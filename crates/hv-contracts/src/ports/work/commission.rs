@@ -12,11 +12,16 @@
 //! bounded yet. Bounding them changes stored and wire values, so it waits
 //! for a follow-up that first measures the values stored today.
 
-use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
 
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::ident::{Digest, Name, ShortText};
 use crate::model::wire_enum;
 
 use crate::identity::PrincipalRef;
+use crate::money::MicroDollars;
 
 use super::admission::AdmissionPlan;
 
@@ -89,6 +94,152 @@ pub struct TaskSpec {
         deserialize_with = "crate::ident::present"
     )]
     pub plan: Option<AdmissionPlan>,
+    /// The commission's inference budget, a sealed term of the commission
+    /// beside its acceptance contract (HV-02; registry 0.16's commission
+    /// document `budget {inference_micro_usd}`). Absent on a spec without
+    /// one, and absent is its one spelling: a present `null` is refused.
+    /// Work seals and shows it; spending against it is the inference
+    /// owner's admission, not this record's.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub budget: Option<CommissionBudget>,
+    /// The commission's deadline, a sealed term (HV-02; the commission
+    /// document's `deadline {minutes}`). It bounds the run, from admission;
+    /// it is not [`AcceptanceContract::decision_timeout_ms`], which bounds
+    /// the receiver's silence after a candidate. Absent is its one
+    /// spelling, as for `budget`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub deadline: Option<CommissionDeadline>,
+    /// The recipe's pin (EXP-FR-40, S15 r8): the digest of the acceptance
+    /// check's profile and command, and the settings profile revision the
+    /// recipe was read at, sealed with the commission so its card reads the
+    /// recipe as pinned, never as a value that may have moved since. Absent
+    /// on a spec sealed without terms, and absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub recipe_pin: Option<RecipePin>,
+    /// The deadline's instant, Unix milliseconds, fixed at commit (EXP-FR-40,
+    /// S15 r8): the commit time plus `deadline.minutes`. Absent on a spec
+    /// sealed without a deadline, and absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub deadline_at_unix_ms: Option<u64>,
+}
+
+/// The pin of a commission's recipe (EXP-FR-40): the sealed digest of the
+/// recipe's profile and command, and the registered settings revision the
+/// recipe was read at, `null` for a recipe that came from a commission file
+/// rather than the installation's `commission.recipe` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipePin {
+    /// `sha256:` and the hex SHA-256 of the recipe's canonical bytes
+    /// ([`RecipePin::of`]).
+    pub digest: Digest,
+    /// The settings profile revision the recipe resolved at; `null` when the
+    /// recipe was not read from settings.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub settings_revision: Option<u64>,
+}
+
+impl RecipePin {
+    /// The pin of the recipe `profile` + `argv` read at `settings_revision`.
+    /// The digest covers the compact JSON `{"argv":[…],"profile":"…"}` (keys
+    /// in sorted order, no whitespace), so the same recipe always digests
+    /// the same, whichever path composed it.
+    pub fn of(profile: &Name, argv: &[ShortText], settings_revision: Option<u64>) -> RecipePin {
+        /// The digested document: its members in sorted order, compact.
+        #[derive(Serialize)]
+        struct Canonical<'a> {
+            argv: &'a [ShortText],
+            profile: &'a Name,
+        }
+        let bytes = serde_json::to_vec(&Canonical { argv, profile }).expect("a recipe serializes");
+        let digest = Digest::new(&crate::installation::sha256_digest(&bytes))
+            .expect("a sha256 digest is a digest");
+        RecipePin {
+            digest,
+            settings_revision,
+        }
+    }
+}
+
+/// The most a commission's run may spend on inference (HV-02). Positive by
+/// construction: [`CommissionBudget::new`] refuses zero, as the decoder
+/// does, so no budget this type holds is one its own decoder would refuse
+/// (AR-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionBudget {
+    /// Exact micro-dollars, never a float, and positive.
+    #[serde(deserialize_with = "positive_micro_usd")]
+    inference_micro_usd: MicroDollars,
+}
+
+impl CommissionBudget {
+    /// A budget of `micros`, or `None` for zero: a commission with nothing
+    /// to spend states no budget instead.
+    pub fn new(micros: MicroDollars) -> Option<Self> {
+        (micros.0 > 0).then_some(Self {
+            inference_micro_usd: micros,
+        })
+    }
+
+    /// The budget, in exact micro-dollars; never zero.
+    pub fn inference_micro_usd(self) -> MicroDollars {
+        self.inference_micro_usd
+    }
+}
+
+/// How long a commission's run may take, from its admission (HV-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionDeadline {
+    /// Whole minutes, positive.
+    pub minutes: NonZeroU32,
+}
+
+impl CommissionDeadline {
+    /// A deadline of `minutes`.
+    pub fn minutes(minutes: NonZeroU32) -> CommissionDeadline {
+        CommissionDeadline { minutes }
+    }
+
+    /// The deadline's instant when it is fixed at `now_unix_ms`: `now` plus
+    /// the minutes (saturating at the end of time). Sealed at commit as
+    /// `TaskSpec::deadline_at_unix_ms` and the card's `deadline_at_unix_ms`
+    /// (EXP-FR-40).
+    pub fn instant_at(self, now_unix_ms: u64) -> u64 {
+        let span = u64::from(self.minutes.get()).saturating_mul(60_000);
+        now_unix_ms.saturating_add(span)
+    }
+}
+
+/// A budget's amount, refusing zero: a commission with nothing to spend
+/// states no budget instead.
+fn positive_micro_usd<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<MicroDollars, D::Error> {
+    let micros = MicroDollars::deserialize(deserializer)?;
+    if micros.0 == 0 {
+        return Err(D::Error::custom(
+            "budget.inference_micro_usd must be positive",
+        ));
+    }
+    Ok(micros)
 }
 
 wire_enum! {

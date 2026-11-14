@@ -11,6 +11,18 @@ use crate::oauth::OAuthCredential;
 /// Fixed public token used by a recorded account. It is not a credential.
 pub const RECORDED_MARKER: &str = "recorded:no-secret";
 
+/// The prefix of a connected recording's replay key (VIBE-3092 K10): the
+/// replay listener mints `recorded-<32 hex>` per start and the recorded
+/// account carries it as its credential, so the forwarder presents it and
+/// an unkeyed local request is refused.
+pub const REPLAY_KEY_PREFIX: &str = "recorded-";
+
+/// Whether an API-key credential names a recording: the configured marker
+/// or a connected recording's replay key. A real provider key never does.
+pub fn is_recorded_key(key: &str) -> bool {
+    key == RECORDED_MARKER || key.starts_with(REPLAY_KEY_PREFIX)
+}
+
 // ---------------------------------------------------------------------------
 // Credential enum
 // ---------------------------------------------------------------------------

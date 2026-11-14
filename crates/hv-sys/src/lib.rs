@@ -21,6 +21,8 @@
 //! On Linux, [`beneath`] resolves paths under an open directory and reports
 //! descriptor facts and directory entry names. Callers decide which files to admit.
 //! On Linux, [`cgroup`] reads cgroup v2 limits from a process's ancestry.
+//! [`platform`] reads the running glibc's version (VIBE-3082 1.4); the
+//! caller compares it with a release's requirement.
 //! The caller re-reads that ancestry after a limit change (INC-14).
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
@@ -63,6 +65,8 @@ pub mod beneath;
 pub mod cgroup;
 pub mod clock;
 pub mod command;
+#[cfg(unix)]
+pub mod fd_flags;
 #[cfg(target_os = "linux")]
 pub mod fd_pass;
 #[cfg(unix)]
@@ -73,6 +77,7 @@ pub mod memfd;
 pub mod nofile;
 #[cfg(unix)]
 pub mod peer_process;
+pub mod platform;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;

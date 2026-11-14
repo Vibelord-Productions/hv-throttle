@@ -466,6 +466,49 @@ pub fn result_card(n: u32, decision: Option<ResultAnswer>) -> ItemBody {
     })
 }
 
+/// The draft terms of a `/hypercode` commission (S15): the recipe pinned at
+/// settings revision 17, the workspace not checked, no instant yet.
+pub fn commission_terms() -> CommissionTerms {
+    CommissionTerms {
+        objective: short("Fix the anchor parser so select:: keeps nested anchors."),
+        source: CommissionSource {
+            repository: None,
+            base: Some(commit('3')),
+            dirty: None,
+        },
+        recipe: CommissionRecipe::pinned(
+            name("rust-node"),
+            BoundedVec::new(vec![short("scripts/check.sh"), short("--fast")]).expect("argv"),
+            Some(17),
+        ),
+        deadline: hv_contracts::ports::work::CommissionDeadline {
+            minutes: std::num::NonZeroU32::new(2880).expect("minutes"),
+        },
+        deadline_at_unix_ms: None,
+    }
+}
+
+/// A commission id fixture.
+pub fn commission_id(text: &str) -> hv_contracts::ports::work::CommissionId {
+    hv_contracts::ports::work::CommissionId::new(text).expect("a commission id")
+}
+
+/// The commission card item body of server request `n` in `state`.
+pub fn commission_card(n: u32, state: CommissionState) -> ItemBody {
+    let mut commission = commission_terms();
+    if !matches!(state, CommissionState::Draft {}) {
+        commission.deadline_at_unix_ms = Some(T0 + 2880 * 60_000);
+    }
+    ItemBody::Commission(CommissionCard {
+        request: request_id(n),
+        operation_id: request_op(n),
+        revision: Revision(1),
+        generation: Generation(1),
+        commission: Box::new(commission),
+        state,
+    })
+}
+
 /// A digest fixture: `sha256:` and 64 hex digits of `nibble`.
 pub fn digest(nibble: char) -> Digest {
     Digest::new(&format!("sha256:{}", nibble.to_string().repeat(64))).expect("fixture digest")
@@ -733,6 +776,34 @@ pub fn items_every_kind() -> Vec<Item> {
         item(22, ItemStatus::Completed, omission()),
         item(23, ItemStatus::Failed, artifact()),
         item(24, ItemStatus::AwaitingApproval, result_card(6, None)),
+        // The commission card (S15) in its three states; the draft is the
+        // `work/commission` server request's item.
+        item(
+            25,
+            ItemStatus::AwaitingApproval,
+            commission_card(7, CommissionState::Draft {}),
+        ),
+        item(
+            26,
+            ItemStatus::Completed,
+            commission_card(
+                7,
+                CommissionState::Commissioned {
+                    commission: commission_id("c-7f3a2"),
+                },
+            ),
+        ),
+        item(
+            27,
+            ItemStatus::Completed,
+            commission_card(
+                7,
+                CommissionState::Superseded {
+                    commission: commission_id("c-7f3a2"),
+                    by: commission_id("c-8b1d4"),
+                },
+            ),
+        ),
     ]
 }
 
@@ -827,6 +898,15 @@ pub fn server_requests() -> Vec<ServerRequest> {
             let mut result = server_request(6, ServerRequestPayload::Result(card));
             result.item = item_id(24);
             result
+        },
+        {
+            // The commission's draft card is item 25 of `items_every_kind`.
+            let mut draft = server_request(
+                7,
+                ServerRequestPayload::Commission(Box::new(commission_terms())),
+            );
+            draft.item = item_id(25);
+            draft
         },
     ]
 }
@@ -1054,6 +1134,17 @@ pub fn variant_requests() -> Vec<Params> {
         workflow_start(WorkflowSource::Template {
             name: name("fix-and-verify"),
         }),
+        // C-23's `edit ‹words›` on an approval and S15's revise on a card.
+        Params::RequestAnswer(answer(
+            1,
+            AnswerBody::Edit {
+                instruction: short("use the fast suite"),
+            },
+        )),
+        Params::RequestAnswer(answer(
+            7,
+            AnswerBody::Commission(CommissionAnswer::Revise {}),
+        )),
     ]
 }
 
@@ -1496,6 +1587,7 @@ pub fn responses() -> Vec<(String, Response)> {
             .expect("values"),
         },
         AnswerBody::Result(ResultAnswer::Accept {}),
+        AnswerBody::Commission(CommissionAnswer::Commit {}),
     ];
     let mut results = vec![
         ResultBody::Initialize(InitializeResult {
@@ -1554,7 +1646,8 @@ pub fn responses() -> Vec<(String, Response)> {
             "req-3" => 3,
             "req-4" => 4,
             "req-5" => 5,
-            _ => 6,
+            "req-6" => 6,
+            _ => 7,
         };
         let reply = answer(n, body);
         results.push(match request.payload {
@@ -1564,6 +1657,7 @@ pub fn responses() -> Vec<(String, Response)> {
             ServerRequestPayload::InputRequest(_) => ResultBody::InputRequest(reply),
             ServerRequestPayload::McpElicitation(_) => ResultBody::McpElicitation(reply),
             ServerRequestPayload::Result(_) => ResultBody::WorkResult(reply),
+            ServerRequestPayload::Commission(_) => ResultBody::WorkCommission(reply),
         });
     }
     for outcome in [

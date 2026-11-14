@@ -246,6 +246,15 @@ mod tests {
         ) {
         }
 
+        fn record_interrupted(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+        ) {
+        }
+
         fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
             Ok(self.row)
         }

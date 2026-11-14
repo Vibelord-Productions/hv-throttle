@@ -99,6 +99,7 @@
         "input/request",
         "mcp/elicitation",
         "work/result",
+        "work/commission",
         "event"
       ],
       "type": "string"

@@ -4057,6 +4057,314 @@
                             "body"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "commission": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "deadline": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "minutes": {
+                                          "maximum": 4294967295,
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      },
+                                      "required": [
+                                        "minutes"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "deadline_at_unix_ms": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "objective": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 4096
+                                    },
+                                    "recipe": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "argv": {
+                                          "items": {
+                                            "maxLength": 4096,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "text",
+                                            "x-lanes-max-bytes": 4096
+                                          },
+                                          "maxItems": 64,
+                                          "type": "array"
+                                        },
+                                        "pin": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "digest": {
+                                              "maxLength": 71,
+                                              "minLength": 71,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "payload-digest",
+                                              "x-lanes-max-bytes": 71
+                                            },
+                                            "settings_revision": {
+                                              "oneOf": [
+                                                {
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "digest",
+                                            "settings_revision"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "profile": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        }
+                                      },
+                                      "required": [
+                                        "profile",
+                                        "argv",
+                                        "pin"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "source": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "base": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 64,
+                                              "minLength": 40,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 64
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "dirty": {
+                                          "oneOf": [
+                                            {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "count": {
+                                                  "maximum": 4294967295,
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "digest": {
+                                                  "maxLength": 71,
+                                                  "minLength": 71,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "payload-digest",
+                                                  "x-lanes-max-bytes": 71
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "digest"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "repository": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 64,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 64
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "repository",
+                                        "base",
+                                        "dirty"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  },
+                                  "required": [
+                                    "objective",
+                                    "source",
+                                    "recipe",
+                                    "deadline",
+                                    "deadline_at_unix_ms"
+                                  ],
+                                  "type": "object"
+                                },
+                                "generation": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "operation_id": {
+                                  "maxLength": 36,
+                                  "minLength": 36,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 36
+                                },
+                                "request": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "revision": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "state": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {},
+                                          "required": [],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "draft"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "commission": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "commission"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "commissioned"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "by": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            },
+                                            "commission": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "commission",
+                                            "by"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "superseded"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "request",
+                                "operation_id",
+                                "revision",
+                                "generation",
+                                "commission",
+                                "state"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "commission"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
                         }
                       ]
                     },
@@ -8093,6 +8401,314 @@
                             "body"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "commission": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "deadline": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "minutes": {
+                                          "maximum": 4294967295,
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      },
+                                      "required": [
+                                        "minutes"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "deadline_at_unix_ms": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "objective": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 4096
+                                    },
+                                    "recipe": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "argv": {
+                                          "items": {
+                                            "maxLength": 4096,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "text",
+                                            "x-lanes-max-bytes": 4096
+                                          },
+                                          "maxItems": 64,
+                                          "type": "array"
+                                        },
+                                        "pin": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "digest": {
+                                              "maxLength": 71,
+                                              "minLength": 71,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "payload-digest",
+                                              "x-lanes-max-bytes": 71
+                                            },
+                                            "settings_revision": {
+                                              "oneOf": [
+                                                {
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "digest",
+                                            "settings_revision"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "profile": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        }
+                                      },
+                                      "required": [
+                                        "profile",
+                                        "argv",
+                                        "pin"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "source": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "base": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 64,
+                                              "minLength": 40,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 64
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "dirty": {
+                                          "oneOf": [
+                                            {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "count": {
+                                                  "maximum": 4294967295,
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "digest": {
+                                                  "maxLength": 71,
+                                                  "minLength": 71,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "payload-digest",
+                                                  "x-lanes-max-bytes": 71
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "digest"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "repository": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 64,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 64
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "repository",
+                                        "base",
+                                        "dirty"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  },
+                                  "required": [
+                                    "objective",
+                                    "source",
+                                    "recipe",
+                                    "deadline",
+                                    "deadline_at_unix_ms"
+                                  ],
+                                  "type": "object"
+                                },
+                                "generation": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "operation_id": {
+                                  "maxLength": 36,
+                                  "minLength": 36,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 36
+                                },
+                                "request": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "revision": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "state": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {},
+                                          "required": [],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "draft"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "commission": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "commission"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "commissioned"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "by": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            },
+                                            "commission": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "commission",
+                                            "by"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "superseded"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "request",
+                                "operation_id",
+                                "revision",
+                                "generation",
+                                "commission",
+                                "state"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "commission"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
                         }
                       ]
                     },
@@ -12077,6 +12693,314 @@
                             "body"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "commission": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "deadline": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "minutes": {
+                                          "maximum": 4294967295,
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      },
+                                      "required": [
+                                        "minutes"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "deadline_at_unix_ms": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "objective": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 4096
+                                    },
+                                    "recipe": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "argv": {
+                                          "items": {
+                                            "maxLength": 4096,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "text",
+                                            "x-lanes-max-bytes": 4096
+                                          },
+                                          "maxItems": 64,
+                                          "type": "array"
+                                        },
+                                        "pin": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "digest": {
+                                              "maxLength": 71,
+                                              "minLength": 71,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "payload-digest",
+                                              "x-lanes-max-bytes": 71
+                                            },
+                                            "settings_revision": {
+                                              "oneOf": [
+                                                {
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "digest",
+                                            "settings_revision"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "profile": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        }
+                                      },
+                                      "required": [
+                                        "profile",
+                                        "argv",
+                                        "pin"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "source": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "base": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 64,
+                                              "minLength": 40,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 64
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "dirty": {
+                                          "oneOf": [
+                                            {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "count": {
+                                                  "maximum": 4294967295,
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "digest": {
+                                                  "maxLength": 71,
+                                                  "minLength": 71,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "payload-digest",
+                                                  "x-lanes-max-bytes": 71
+                                                }
+                                              },
+                                              "required": [
+                                                "count",
+                                                "digest"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "repository": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 64,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 64
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "repository",
+                                        "base",
+                                        "dirty"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  },
+                                  "required": [
+                                    "objective",
+                                    "source",
+                                    "recipe",
+                                    "deadline",
+                                    "deadline_at_unix_ms"
+                                  ],
+                                  "type": "object"
+                                },
+                                "generation": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "operation_id": {
+                                  "maxLength": 36,
+                                  "minLength": 36,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 36
+                                },
+                                "request": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "revision": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "state": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {},
+                                          "required": [],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "draft"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "commission": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "commission"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "commissioned"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "by": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            },
+                                            "commission": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "commission",
+                                            "by"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "kind": {
+                                          "const": "superseded"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "request",
+                                "operation_id",
+                                "revision",
+                                "generation",
+                                "commission",
+                                "state"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "commission"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
                         }
                       ]
                     },
@@ -13254,6 +14178,189 @@
                             "body"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "deadline": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "minutes": {
+                                      "maximum": 4294967295,
+                                      "minimum": 1,
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "minutes"
+                                  ],
+                                  "type": "object"
+                                },
+                                "deadline_at_unix_ms": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "objective": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                },
+                                "recipe": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "argv": {
+                                      "items": {
+                                        "maxLength": 4096,
+                                        "minLength": 1,
+                                        "type": "string",
+                                        "x-lanes-alphabet": "text",
+                                        "x-lanes-max-bytes": 4096
+                                      },
+                                      "maxItems": 64,
+                                      "type": "array"
+                                    },
+                                    "pin": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "digest": {
+                                          "maxLength": 71,
+                                          "minLength": 71,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "payload-digest",
+                                          "x-lanes-max-bytes": 71
+                                        },
+                                        "settings_revision": {
+                                          "oneOf": [
+                                            {
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "digest",
+                                        "settings_revision"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "profile": {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    }
+                                  },
+                                  "required": [
+                                    "profile",
+                                    "argv",
+                                    "pin"
+                                  ],
+                                  "type": "object"
+                                },
+                                "source": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "base": {
+                                      "oneOf": [
+                                        {
+                                          "maxLength": 64,
+                                          "minLength": 40,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "dirty": {
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "count": {
+                                              "maximum": 4294967295,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            "digest": {
+                                              "maxLength": 71,
+                                              "minLength": 71,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "payload-digest",
+                                              "x-lanes-max-bytes": 71
+                                            }
+                                          },
+                                          "required": [
+                                            "count",
+                                            "digest"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "repository": {
+                                      "oneOf": [
+                                        {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "repository",
+                                    "base",
+                                    "dirty"
+                                  ],
+                                  "type": "object"
+                                }
+                              },
+                              "required": [
+                                "objective",
+                                "source",
+                                "recipe",
+                                "deadline",
+                                "deadline_at_unix_ms"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "work/commission"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
                         }
                       ]
                     },
@@ -13711,6 +14818,7 @@
                         "input/request",
                         "mcp/elicitation",
                         "work/result",
+                        "work/commission",
                         "event"
                       ],
                       "type": "string"

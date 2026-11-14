@@ -400,6 +400,78 @@ where
     assert!(serde_json::from_value::<E>(Value::from("no_such_variant")).is_err());
 }
 
+/// `MethodName` is the one wire enum whose schema does not list every
+/// variant. The twelve Work port methods are bound on the session socket but
+/// belong to the hv-node Work contract and leave the `rocket.app/1` export
+/// (integration's P3 refinement, 14 November 2026: only the twelve opaque
+/// port methods leave; `work/result` stays). Serde still round-trips all of
+/// them; the exported enum is `ALL` minus `is_work_port_method`, and the
+/// twelve are asserted absent by name.
+fn method_name_agrees() {
+    const WORK_PORT_METHODS: [&str; 12] = [
+        "work/propose",
+        "work/admit",
+        "work/submit",
+        "work/lookup",
+        "work/commission_view",
+        "work/control",
+        "work/status",
+        "work/verdict",
+        "work/record_disposition",
+        "work/record_inference",
+        "work/begin_run_attempt",
+        "workspace/enroll",
+    ];
+    let mut seen = BTreeSet::new();
+    for variant in MethodName::ALL {
+        let wire = variant.wire();
+        assert!(seen.insert(wire), "{wire} spelled twice");
+        assert_eq!(
+            serde_json::to_value(variant).expect("encode"),
+            Value::from(wire)
+        );
+        let back: MethodName = serde_json::from_value(Value::from(wire)).expect("decode");
+        assert_eq!(back, *variant);
+        assert_eq!(MethodName::from_wire(wire), Some(*variant));
+    }
+    assert_eq!(
+        MethodName::ALL.len(),
+        55,
+        "43 rocket.app/1 methods + 12 Work port methods"
+    );
+    let exported: Vec<Value> = MethodName::ALL
+        .iter()
+        .filter(|method| !method.is_work_port_method())
+        .map(|method| Value::from(method.wire()))
+        .collect();
+    assert_eq!(exported.len(), 43);
+    let listed = MethodName::schema()["enum"]
+        .as_array()
+        .cloned()
+        .expect("the method enum lists its names");
+    assert_eq!(listed, exported);
+    for wire in WORK_PORT_METHODS {
+        let method = MethodName::from_wire(wire).unwrap_or_else(|| panic!("{wire} is bound"));
+        assert!(method.is_work_port_method(), "{wire} is a Work port method");
+        assert!(
+            !listed.contains(&Value::from(wire)),
+            "{wire} must not be in the exported rocket.app/1 method enum"
+        );
+    }
+    assert_eq!(
+        MethodName::ALL
+            .iter()
+            .filter(|method| method.is_work_port_method())
+            .count(),
+        WORK_PORT_METHODS.len()
+    );
+    assert!(
+        listed.contains(&Value::from("work/result")),
+        "work/result stays exported"
+    );
+    assert!(serde_json::from_value::<MethodName>(Value::from("no_such_variant")).is_err());
+}
+
 #[test]
 fn every_wire_enum_agrees_with_serde_and_its_schema() {
     wire_enum_agrees::<Engine>();
@@ -418,7 +490,7 @@ fn every_wire_enum_agrees_with_serde_and_its_schema() {
     wire_enum_agrees::<Delivery>();
     wire_enum_agrees::<Effects>();
     wire_enum_agrees::<WithdrawalReason>();
-    wire_enum_agrees::<MethodName>();
+    method_name_agrees();
     wire_enum_agrees::<McpCallOutcome>();
     wire_enum_agrees::<AttemptOwner>();
     wire_enum_agrees::<BodyKind>();

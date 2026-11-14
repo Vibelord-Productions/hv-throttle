@@ -387,6 +387,23 @@ fn declared(kind: ItemKind) -> Declared {
             actions: vec![ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_APPROVAL_ANSWER],
             pageable: &[P::Content],
         },
+        // S15: the commission card, the /hypercode draft answered commit or
+        // revise; its terms are shown whole, nothing is paged.
+        ItemKind::Commission => Declared {
+            compact: "commission.objective_state",
+            body_kinds: &[B::ApprovalPrompt],
+            statuses: &[
+                S::AwaitingApproval,
+                S::Completed,
+                S::Refused,
+                S::Denied,
+                S::Interrupted,
+                S::Cancelled,
+            ],
+            risk_flags: false,
+            actions: vec![ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_APPROVAL_ANSWER],
+            pageable: &[],
+        },
     }
 }
 

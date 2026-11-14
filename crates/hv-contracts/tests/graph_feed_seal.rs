@@ -13,10 +13,13 @@ use std::fs;
 use std::path::Path;
 
 use graph_fixtures::*;
-use hv_contracts::graph::fact::{FactSource, GRAPH_FACT_MAX_BYTES, ObservedFact};
+use hv_contracts::graph::fact::{
+    FEED_GAP_FAMILIES_MAX, FactSource, GRAPH_FACT_MAX_BYTES, ObservedFact,
+};
 use hv_contracts::graph::feed::*;
+use hv_contracts::graph::read::{CoverageGap, CoverageState, SourceCoverage};
 use hv_contracts::graph::seal::*;
-use hv_contracts::graph::vocab::{Authority, FactKind, GRAPH_VOCAB_REVISION};
+use hv_contracts::graph::vocab::{Authority, FactKind, GRAPH_VOCAB_REVISION, RecordFamily};
 use hv_contracts::ident::{BoundError, BoundedVec, Generation, Revision};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::store::{
@@ -468,11 +471,27 @@ fn the_worst_case_seal_fits_one_store_record() {
         incarnation: StoreGeneration(u64::MAX),
         owner_epoch: OwnerEpoch(u64::MAX),
     };
+    // The widest lost-family list: every family of the authority with the
+    // most families, `service`.
+    let service: Vec<RecordFamily> = RecordFamily::ALL
+        .iter()
+        .copied()
+        .filter(|family| family.authority() == Some(Authority::Service))
+        .collect();
+    for authority in Authority::ALL.iter().copied() {
+        let families = RecordFamily::ALL
+            .iter()
+            .filter(|family| family.authority() == Some(authority))
+            .count();
+        assert!(families <= service.len(), "{authority}");
+    }
+    assert!(service.len() <= FEED_GAP_FAMILIES_MAX);
     let mark = Watermark {
-        authority: hv_contracts::graph::vocab::Authority::Throttle,
+        authority: Authority::Service,
         store: Some(widest_store),
         cursor: Some(cursor(&"c".repeat(OUTBOX_CURSOR_MAX_BYTES))),
         completeness: Completeness::SnapshotComplete,
+        lost_families: BoundedVec::new(service).unwrap(),
     };
     let marks: Vec<Watermark> = (0..SEAL_SOURCES_MAX)
         .map(|index| {
@@ -713,4 +732,141 @@ fn a_seal_covers_a_cut_only_by_the_owners_order() {
         ),
         "feed.rs docs lack the unknown-order rule"
     );
+}
+
+// ------------------------------------------------- lost source records (C5)
+
+/// The fixture seal with Reactor's watermark listing `families` as lost.
+fn with_lost(families: Vec<RecordFamily>) -> ProjectionSeal {
+    let mut seal = graph_fixtures::seal();
+    let mut marks = seal.watermarks.clone().into_inner();
+    marks[2].lost_families = BoundedVec::new(families).unwrap();
+    seal.watermarks = BoundedVec::new(marks).unwrap();
+    resealed(seal)
+}
+
+#[test]
+fn a_watermark_lists_its_lost_families_under_its_own_authority() {
+    let seal = graph_fixtures::seal();
+    let json = serde_json::to_value(&seal).unwrap();
+    assert_eq!(
+        json["watermarks"][0]["lost_families"],
+        serde_json::json!([])
+    );
+    // The member is present on the wire; an absent one is refused.
+    let mut absent = json;
+    absent["watermarks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("lost_families");
+    assert!(serde_json::from_value::<ProjectionSeal>(absent).is_err());
+
+    // Reactor's watermark lists a Reactor family: valid, and digested.
+    let lost = with_lost(vec![RecordFamily::BuildArtifact]);
+    assert_eq!(lost.check(), Ok(()));
+    assert_ne!(lost.digest, seal.digest);
+    let json = serde_json::to_value(&lost).unwrap();
+    assert_eq!(
+        json["watermarks"][2]["lost_families"],
+        serde_json::json!(["build.artifact"])
+    );
+    assert_eq!(
+        serde_json::from_value::<ProjectionSeal>(json).unwrap(),
+        lost
+    );
+
+    // A family of another authority, the feed gap family itself, or a family
+    // listed twice is refused.
+    for (families, family) in [
+        (
+            vec![RecordFamily::WorkCommission],
+            RecordFamily::WorkCommission,
+        ),
+        (vec![RecordFamily::FeedGap], RecordFamily::FeedGap),
+        (
+            vec![RecordFamily::BuildJob, RecordFamily::BuildJob],
+            RecordFamily::BuildJob,
+        ),
+    ] {
+        assert_eq!(
+            with_lost(families).check(),
+            Err(SealError::LostFamily {
+                authority: Authority::Reactor,
+                family,
+            }),
+            "{family}"
+        );
+    }
+}
+
+#[test]
+fn a_read_of_a_lost_family_is_source_records_lost_and_only_that_family() {
+    let seal = with_lost(vec![RecordFamily::BuildArtifact]);
+    let mark = &seal.watermarks[2];
+    assert_eq!(mark.completeness, Completeness::SnapshotComplete);
+    assert!(mark.lost_any(&[RecordFamily::BuildJob, RecordFamily::BuildArtifact]));
+    assert!(!mark.lost_any(&[RecordFamily::BuildJob]));
+
+    let lost =
+        SourceCoverage::of_watermark(mark, &[RecordFamily::BuildJob, RecordFamily::BuildArtifact]);
+    assert_eq!(lost.authority, Authority::Reactor);
+    assert_eq!(lost.store, mark.store);
+    assert_eq!(lost.through, mark.cursor);
+    assert_eq!(lost.state, CoverageState::Gapped);
+    assert_eq!(lost.gap, Some(CoverageGap::SourceRecordsLost));
+
+    // A read that needs only the store's other families is covered.
+    let other = SourceCoverage::of_watermark(mark, &[RecordFamily::BuildJob]);
+    assert_eq!(other.state, CoverageState::Covered);
+    assert_eq!(other.gap, None);
+
+    // The loss outranks every other reason, and never makes a source
+    // covered.
+    for (completeness, cursor_present, state, gap) in [
+        (
+            Completeness::TailThrough,
+            true,
+            CoverageState::Covered,
+            CoverageGap::Quarantined,
+        ),
+        (
+            Completeness::Gapped,
+            true,
+            CoverageState::Gapped,
+            CoverageGap::Quarantined,
+        ),
+        (
+            Completeness::SnapshotInProgress,
+            false,
+            CoverageState::NotCovered,
+            CoverageGap::NotProjected,
+        ),
+        (
+            Completeness::Unavailable,
+            false,
+            CoverageState::NotCovered,
+            CoverageGap::SourceUnavailable,
+        ),
+    ] {
+        let mut mark = mark.clone();
+        mark.completeness = completeness;
+        mark.cursor = cursor_present.then(|| cursor("reactor-seq:77"));
+        let needed = SourceCoverage::of_watermark(&mark, &[RecordFamily::BuildArtifact]);
+        let lost_state = if state == CoverageState::Covered {
+            CoverageState::Gapped
+        } else {
+            state
+        };
+        assert_eq!(needed.state, lost_state, "{completeness}");
+        assert_eq!(
+            needed.gap,
+            Some(CoverageGap::SourceRecordsLost),
+            "{completeness}"
+        );
+        let unneeded = SourceCoverage::of_watermark(&mark, &[RecordFamily::BuildJob]);
+        assert_eq!(unneeded.state, state, "{completeness}");
+        let unneeded_gap = (state != CoverageState::Covered).then_some(gap);
+        assert_eq!(unneeded.gap, unneeded_gap, "{completeness}");
+    }
+    assert_eq!(CoverageGap::SourceRecordsLost.wire(), "source_records_lost");
 }

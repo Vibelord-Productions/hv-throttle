@@ -1701,18 +1701,6 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         owner: "hv-capabilities.graph",
     },
     CommandDescriptor {
-        id: "command.graph.query",
-        path: &["graph", "query"],
-        args: &[Arg::option("file", "query", true, false)],
-        cli: "hyper graph query --file <query>",
-        label: "Query graph",
-        summary: "Query authorized derived evidence with bounded resources and provenance.",
-        family: "graph",
-        product: "Hypervibe",
-        effect: "Inspect",
-        owner: "hv-capabilities.graph",
-    },
-    CommandDescriptor {
         id: "command.graph.sources",
         path: &["graph", "sources"],
         args: &[],

@@ -17,7 +17,7 @@ use std::num::NonZeroU32;
 use hv_contracts::graph::fact::*;
 use hv_contracts::graph::spelling::*;
 use hv_contracts::graph::vocab::*;
-use hv_contracts::ident::{BoundError, BoundedVec, Id, OperationId, Revision};
+use hv_contracts::ident::{BoundError, BoundedVec, Id, Opaque, OperationId, Revision, ShortText};
 use hv_contracts::identity::{MembershipRole, PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
@@ -229,6 +229,54 @@ fn a_missing_optional_identity_is_not_guessed_or_quarantined() {
         RequiredId::Commission,
     );
     assert_eq!(fact.validate(), Validation::Valid);
+}
+
+#[test]
+fn inference_operation_id_is_optional_but_request_is_required() {
+    for kind in [
+        FactKind::InferenceCallRecorded,
+        FactKind::InferenceAttemptRecorded,
+        FactKind::InferenceUsageRecorded,
+    ] {
+        for with_operation in [true, false] {
+            let mut fact = fact(kind);
+            if !with_operation {
+                fact.ids.operation_id = None;
+            }
+            let valid = fact.check().is_ok() && fact.validate().is_valid();
+            let case = if with_operation { "with" } else { "without" };
+            println!("OPID case={}/{case} valid={valid}", kind.wire());
+            assert!(valid, "{kind} with_operation={with_operation}");
+        }
+
+        let mut missing_request = fact(kind);
+        missing_request.ids = without(missing_request.ids, RequiredId::Request);
+        assert_eq!(
+            missing_request.validate(),
+            quarantined(
+                vec![RequiredId::Request],
+                QuarantineReason::MissingRequiredId
+            ),
+            "{kind} without request"
+        );
+    }
+}
+
+#[test]
+fn optional_operation_id_still_refuses_malformed_or_noncanonical_facts() {
+    let good = to_value(&fact(FactKind::InferenceUsageRecorded));
+    let mut malformed = good;
+    malformed["ids"]["operation_id"] = json!("not-an-operation-id");
+    assert!(from_value(malformed).is_err(), "malformed operation id");
+
+    let mut noncanonical = fact(FactKind::WorkRunAttemptStarted);
+    noncanonical.subject.id = id("RA-0001#01");
+    noncanonical.fact_id = noncanonical.expected_fact_id();
+    assert_eq!(
+        noncanonical.validate(),
+        quarantined(vec![], QuarantineReason::NotCanonicalId),
+        "a non-canonical subject is refused"
+    );
 }
 
 #[test]
@@ -460,13 +508,16 @@ fn decoding_refuses_out_of_bound_and_unknown_values() {
 #[test]
 fn a_quarantine_is_typed_and_never_guesses() {
     let mut fact = fact(FactKind::RocketContextInjected);
-    fact.ids = without(without(fact.ids, RequiredId::Turn), RequiredId::Manifest);
+    fact.ids = without(
+        without(fact.ids, RequiredId::Turn),
+        RequiredId::ContextSnapshot,
+    );
     let validation = fact.validate();
     assert!(!validation.is_valid());
     assert_eq!(
         validation,
         quarantined(
-            vec![RequiredId::Turn, RequiredId::Manifest],
+            vec![RequiredId::Turn, RequiredId::ContextSnapshot],
             QuarantineReason::MissingRequiredId
         )
     );
@@ -835,13 +886,13 @@ fn a_refused_request_needs_its_request_not_its_operation() {
         value["payload"],
         json!({"shape": "request_refused", "stage": "admission", "reason": "pool_refused"})
     );
-    // A call keeps its operation required.
+    // A call keeps its request required while its operation is optional.
     let mut call = fact(FactKind::InferenceCallRecorded);
-    call.ids = without(call.ids, RequiredId::OperationId);
+    call.ids = without(call.ids, RequiredId::Request);
     assert_eq!(
         call.validate(),
         quarantined(
-            vec![RequiredId::OperationId],
+            vec![RequiredId::Request],
             QuarantineReason::MissingRequiredId
         )
     );
@@ -1126,7 +1177,19 @@ fn each_identity_has_one_pinned_spelling() {
     assert_eq!(spelled(RequiredId::CatalogRevision), None, "keys no record");
     for home in RequiredId::ALL.iter().copied() {
         if home.is_pending_home() {
-            assert_eq!(spelled(home), Some(format!("{home}-1")), "{home} as is");
+            let expected = match home {
+                RequiredId::ContextSnapshot => {
+                    "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                        .to_owned()
+                }
+                RequiredId::ContextItemRevision => "ctxi:item-1@3".to_owned(),
+                RequiredId::ContextSpan => "ctxs:item-1@3#byte:0-4".to_owned(),
+                RequiredId::ContextView => "ctxv:view-1".to_owned(),
+                RequiredId::RecallReceipt => "ctxr:receipt-1".to_owned(),
+                RequiredId::AccessScope => "ctxa:scope-class-1".to_owned(),
+                _ => format!("{home}-1"),
+            };
+            assert_eq!(spelled(home), Some(expected), "{home} as is");
         }
         // Every spelling the fixture carries is canonical for its identity.
         if let Some(text) = spelled(home) {
@@ -1245,6 +1308,62 @@ fn typed_spellings_refuse_other_forms() {
 }
 
 #[test]
+fn ctx_spellings_round_trip_and_refuse_noncanonical_forms() {
+    let cases = [
+        (
+            RequiredId::ContextItemRevision,
+            "ctxi:item-1@3",
+            "ctxi:item-1@03",
+        ),
+        (
+            RequiredId::ContextSpan,
+            "ctxs:item-1@3#byte:0-4",
+            "ctxs:item-1@03#byte:0-4",
+        ),
+        (RequiredId::ContextView, "ctxv:view-1", "ctxv:view 1"),
+        (
+            RequiredId::RecallReceipt,
+            "ctxr:receipt-1",
+            "ctxr:receipt 1",
+        ),
+        (RequiredId::AccessScope, "ctxa:scope-class-1", "ctxa:"),
+    ];
+    let mut observed = 0;
+    for (id, canonical, noncanonical) in cases {
+        assert!(is_canonical_spelling(id, canonical), "{id}: {canonical}");
+        assert!(
+            !is_canonical_spelling(id, noncanonical),
+            "{id}: {noncanonical}"
+        );
+        observed += 1;
+    }
+    println!("ctx spelling cases observed={observed}");
+    assert_eq!(observed, 5);
+}
+
+#[test]
+fn ctx_payload_unknown_content_field_is_refused() {
+    let mut value = to_value(&fact(FactKind::CtxItemRetained));
+    value["payload"]["query"] = json!("must not enter GraphLake");
+    let refused = from_value(value).is_err();
+    println!("ctx payload sabotage refused={refused}");
+    assert!(refused, "ctx payload accepted an unknown free-text field");
+}
+
+#[test]
+fn rocket_injection_accepts_optional_view_provenance() {
+    let mut fact = fact(FactKind::RocketContextInjected);
+    fact.refs = BoundedVec::new(vec![FactRef {
+        edge: EdgeKind::InjectedFrom,
+        target: Subject::new(RecordFamily::CtxView, "ctxv:view-1").unwrap(),
+    }])
+    .unwrap();
+    let valid = fact.validate().is_valid();
+    println!("injected_from validation valid={valid}");
+    assert!(valid);
+}
+
+#[test]
 fn a_subject_not_spelled_as_its_key_is_quarantined_in_every_keyed_family() {
     let mut families = BTreeSet::new();
     for row in FACT_KINDS {
@@ -1303,11 +1422,15 @@ fn a_subject_not_spelled_as_its_key_is_quarantined_in_every_keyed_family() {
         families,
         BTreeSet::from([
             "build.job",
+            "ctx.item_revision",
+            "ctx.recall",
+            "ctx.snapshot",
+            "ctx.span",
+            "ctx.view",
             "inference.call",
             "lanes.lane",
             "lanes.workspace",
             "principal",
-            "rocket.context_snapshot",
             "rocket.turn",
             "work.attempt",
             "work.commission",
@@ -1344,4 +1467,242 @@ fn a_ref_target_in_a_keyed_family_is_canonical() {
     }])
     .unwrap();
     assert_eq!(revised.validate(), Validation::Valid);
+}
+
+// ------------------------------------------------------------ feed gaps (C5)
+
+/// The subject id of [`feed_gap`]: see the test vector below.
+const FEED_GAP_VECTOR_ID: &str =
+    "sha256:9e34bed4ecbfd999d93ad59667f4cb429cedff3db17159c0ec80bf941b8379f5";
+
+#[test]
+fn a_feed_gap_subject_id_is_derived_from_its_source_and_range() {
+    let gap = feed_gap();
+    // The pinned vector: the SHA-256 of `hv.graph.feed-gap-id/1`, a line
+    // break and
+    // `{"source":"build_receipts","from":"receipt:100","to":"receipt:180"}`.
+    let id = feed_gap_id(&gap.source, gap.from.as_ref(), gap.to.as_ref());
+    assert_eq!(id.as_str(), FEED_GAP_VECTOR_ID);
+    assert_eq!(FEED_GAP_ID_ENCODING, "hv.graph.feed-gap-id/1");
+
+    // A re-export of the same gap reproduces the subject and the fact_id.
+    let first = fact(FactKind::FeedGapRecorded);
+    let again = fact(FactKind::FeedGapRecorded);
+    assert_eq!(first.subject, gap.subject(GAP_AUTHORITY));
+    assert_eq!(first.subject.id, id);
+    assert_eq!(first.fact_id, again.fact_id);
+    assert_eq!(first.sequence, Sequence::Occurrence(1));
+
+    // Every member of the range moves the id, an absent end included.
+    let mut ids = BTreeSet::from([id.clone()]);
+    let other = ShortText::new("activation_journal").unwrap();
+    let at = |text: &str| Opaque::new(text).unwrap();
+    for (source, from, to) in [
+        (&other, gap.from.clone(), gap.to.clone()),
+        (&gap.source, None, gap.to.clone()),
+        (&gap.source, gap.from.clone(), None),
+        (&gap.source, None, None),
+        (&gap.source, Some(at("receipt:101")), gap.to.clone()),
+        // The ends are not interchangeable.
+        (&gap.source, gap.to.clone(), gap.from.clone()),
+    ] {
+        assert!(ids.insert(feed_gap_id(source, from.as_ref(), to.as_ref())));
+    }
+    // The emitting store's authority scopes the subject, so two owners'
+    // equal ranges are two facts.
+    let mut service = gap.clone();
+    service.families = BoundedVec::new(vec![RecordFamily::WorkJob]).unwrap();
+    let service_subject = service.subject(Authority::Service);
+    assert_eq!(service_subject.id, id);
+    assert_ne!(
+        fact_id(
+            FactKind::FeedGapRecorded,
+            &service_subject,
+            Sequence::Occurrence(1)
+        ),
+        first.fact_id
+    );
+
+    // `Subject::new` refuses a family with no authority of its own.
+    assert_eq!(
+        Subject::new(RecordFamily::FeedGap, id.as_str()),
+        Err(FactError::NoFamilyAuthority(RecordFamily::FeedGap))
+    );
+}
+
+#[test]
+fn a_feed_gap_round_trips_with_its_wire_shape() {
+    let fact = fact(FactKind::FeedGapRecorded);
+    let value = to_value(&fact);
+    assert_eq!(value["kind"], json!("feed.gap.recorded"));
+    assert_eq!(
+        value["subject"],
+        json!({
+            "authority": "reactor",
+            "family": "feed.gap",
+            "id": fact.subject.id.as_str(),
+        })
+    );
+    assert_eq!(value["sequence"], json!({"occurrence": 1}));
+    assert_eq!(
+        value["payload"],
+        json!({
+            "shape": "feed_gap",
+            "source": "build_receipts",
+            "from": "receipt:100",
+            "to": "receipt:180",
+            "reason": "source_pruned",
+            "families": ["build.job", "build.artifact"],
+        })
+    );
+    assert_eq!(from_value(value.clone()), Ok(fact.clone()));
+    // An absent end is null on the wire, and present.
+    let mut open = value.clone();
+    open["payload"]["from"] = Value::Null;
+    open["subject"]["id"] = json!(
+        feed_gap_id(
+            &ShortText::new("build_receipts").unwrap(),
+            None,
+            Some(&Opaque::new("receipt:180").unwrap())
+        )
+        .as_str()
+    );
+    let mut open = from_value_unchecked(open);
+    open = rekeyed(open);
+    assert_eq!(open.check(), Ok(()));
+    assert_eq!(open.validate(), Validation::Valid);
+    let mut absent = value;
+    absent["payload"].as_object_mut().unwrap().remove("from");
+    assert!(from_value(absent).is_err());
+    assert_eq!(
+        FeedGapReason::ALL
+            .iter()
+            .map(|reason| reason.wire())
+            .collect::<Vec<_>>(),
+        ["source_pruned", "source_reset", "source_unavailable"]
+    );
+}
+
+/// `value` decoded without [`GraphFact::check`], so a test can rekey it.
+fn from_value_unchecked(value: Value) -> GraphFact {
+    serde_json::from_value(value).expect("a graph fact's shape")
+}
+
+#[test]
+fn a_feed_gap_payload_is_refused_on_decode_unless_it_names_its_own_families() {
+    let good = to_value(&fact(FactKind::FeedGapRecorded));
+    assert!(from_value(good.clone()).is_ok());
+
+    // No family.
+    let mut value = good.clone();
+    value["payload"]["families"] = json!([]);
+    assert_eq!(
+        from_value(value),
+        Err(FactError::Payload("a feed gap names at least one family"))
+    );
+    // A family twice.
+    let mut value = good.clone();
+    value["payload"]["families"] = json!(["build.job", "build.job"]);
+    assert_eq!(
+        from_value(value),
+        Err(FactError::Payload("a feed gap names a family twice"))
+    );
+    // A family of another authority than the emitting store's: Reactor
+    // reporting the service's commissions, or naming the gap family itself.
+    for foreign in ["work.commission", "feed.gap"] {
+        let mut value = good.clone();
+        value["payload"]["families"] = json!(["build.job", foreign]);
+        assert_eq!(
+            from_value(value),
+            Err(FactError::Payload(
+                "a feed gap names a family of another authority than the emitting store's"
+            )),
+            "{foreign}"
+        );
+    }
+    // An unknown reason, an unknown family, an unknown member.
+    for (member, bad) in [
+        ("reason", json!("source_deleted")),
+        ("reason", json!("unknown")),
+        ("families", json!(["build.jobs"])),
+        ("source", json!("")),
+        ("from", json!("receipt 100")),
+    ] {
+        let mut value = good.clone();
+        value["payload"][member] = bad.clone();
+        assert!(from_value(value).is_err(), "{member}: {bad}");
+    }
+    let mut value = good.clone();
+    value["payload"]["records"] = json!(80);
+    assert!(from_value(value).is_err());
+    // The family list stops at its bound.
+    let mut value = good;
+    value["payload"]["families"] =
+        Value::Array(vec![json!("build.job"); FEED_GAP_FAMILIES_MAX + 1]);
+    assert!(from_value(value).is_err());
+}
+
+#[test]
+fn a_feed_gap_that_contradicts_its_kind_is_quarantined() {
+    let good = fact(FactKind::FeedGapRecorded);
+    assert_eq!(good.validate(), Validation::Valid);
+
+    // A subject id that is not the gap's derived id.
+    let mut wrong = good.clone();
+    wrong.subject.id = Id::new("gap-1").unwrap();
+    let wrong = rekeyed(wrong);
+    assert_eq!(wrong.check(), Ok(()));
+    assert_eq!(
+        wrong.validate(),
+        quarantined(vec![], QuarantineReason::SubjectMismatch)
+    );
+    // A second occurrence: a re-export is the same fact, never a new one.
+    let mut again = good.clone();
+    again.sequence = Sequence::Occurrence(2);
+    let again = rekeyed(again);
+    assert_eq!(
+        again.validate(),
+        quarantined(vec![], QuarantineReason::SubjectMismatch)
+    );
+    // A revision where the kind takes an occurrence.
+    let mut revised = good.clone();
+    revised.sequence = Sequence::Revision(Revision(1));
+    let revised = rekeyed(revised);
+    assert_eq!(
+        revised.validate(),
+        quarantined(vec![], QuarantineReason::SequenceMismatch)
+    );
+    // The projector's journal emits no feed gap (A11): a `graph` subject is
+    // refused even when its families are the journal's.
+    let mut journal = good.clone();
+    let FactPayload::FeedGap(gap) = &mut journal.payload else {
+        unreachable!("the fixture is a feed gap")
+    };
+    gap.families = BoundedVec::new(vec![RecordFamily::GraphSeal]).unwrap();
+    journal.subject.authority = Authority::Graph;
+    let journal = rekeyed(journal);
+    assert_eq!(journal.check(), Ok(()));
+    assert_eq!(
+        journal.validate(),
+        quarantined(vec![], QuarantineReason::SubjectMismatch)
+    );
+    // Another kind's payload on the gap kind, and the gap payload on another
+    // kind.
+    let mut other = good.clone();
+    other.payload = FactPayload::None {};
+    assert_eq!(
+        other.validate(),
+        quarantined(vec![], QuarantineReason::PayloadMismatch)
+    );
+    let mut misplaced = fact(FactKind::BuildJobEnded);
+    misplaced.payload = FactPayload::FeedGap(feed_gap());
+    assert_eq!(misplaced.check(), Ok(()));
+    assert_eq!(
+        misplaced.validate(),
+        quarantined(vec![], QuarantineReason::PayloadMismatch)
+    );
+    // A gap with no identities at all is valid: it requires none.
+    let mut bare = good;
+    bare.ids = FactIds::default();
+    assert_eq!(bare.validate(), Validation::Valid);
 }

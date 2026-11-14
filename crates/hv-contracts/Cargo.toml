@@ -16,12 +16,15 @@ workspace = true
 # tests/dependency_gate.rs). It adds no dependency: sha2 and hex are
 # unconditional since `account_identity` derives the email-witness key.
 conv-rocket-app = []
-# The reusable GraphStore conformance suite, `graph::store::conformance` (C2,
+# Pure producer qualification harness and in-memory FactFeed reference, plus
+# the reusable GraphStore conformance suite, `graph::store::conformance` (C2,
 # BEY-7715). Test support only: every GraphStore backend runs the same 15
 # cases (the in-memory store in this crate's tests and throttle-observatory's,
 # the PostgreSQL store in throttle-platform's pg tests). throttle-observatory's
 # own `conformance` feature enables it. No production build enables it, and it
-# adds no dependency.
+# adds no dependency. The same feature carries the FactFeed producer
+# qualification suite and its in-memory reference, `graph::feed::conformance`
+# (C3), which every producer feed and the feed transport run.
 conformance = []
 # Lets integration-test doubles construct deliberately malformed bounded values
 # so the owner under test can exercise its refusal path. Release builds do not
