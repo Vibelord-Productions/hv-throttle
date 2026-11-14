@@ -1199,8 +1199,8 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: "command.exec",
         path: &["exec"],
-        args: &[Arg::positional("goal", true, true), Arg::option("session", "name", false, false), Arg::optional_fixed("output", "ndjson"), Arg::option("output-schema", "file", false, false)],
-        cli: "hyper exec \"<goal>\" [--session <name>] [--output ndjson] [--output-schema <file>]",
+        args: &[Arg::positional("goal", true, true), Arg::option("session", "name", false, false), Arg::optional_fixed("output", "ndjson"), Arg::flag("verbose", false), Arg::option("output-schema", "file", false, false)],
+        cli: "hyper exec \"<goal>\" [--session <name>] [--output ndjson] [--verbose] [--output-schema <file>]",
         label: "Run goal to completion",
         summary: "Run a goal headless to completion and report its outcome: one terminal ExecResult over the five outcome axes, with `--output ndjson` streaming the versioned events. Pauses are bounded by the exec.wait_bound_s setting, approvals follow the session's headless handling (policy, wait or interrupt), and the exit code comes from the exec.exit_reasons and exec.outcome_exits settings. --session names a session; session_name_taken exits 77 for a name already in use, and session_live exits 75 for a session that is already live. --output-schema is planned.",
         family: "exec",
