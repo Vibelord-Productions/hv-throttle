@@ -334,6 +334,61 @@ pub struct InferenceRequest {
     /// keys the blocks. A request without the member has none.
     #[serde(default)]
     pub session: Option<Id>,
+    /// The sealed commission's per-run ceiling. The commission id in
+    /// [`Attribution::commission`] keys the daemon ledger across resumed
+    /// attempts; a budget without that attribution is refused before dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_budget: Option<RunBudget>,
+}
+
+/// The per-commission inference ceiling carried on every dispatch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunBudget {
+    /// `ceiling_micro_usd` is filled by hv-agent at run start from the sealed `TaskSpec.budget.inference_micro_usd` (S15, HV-02) and `unpriced` from the sealed `CommissionBudget.unpriced`; Throttle enforces the sealed figure and defines no second budget; it never crosses rocket.app/1.
+    /// The positive whole-micro-USD ceiling sealed for the commission.
+    #[serde(deserialize_with = "deserialize_positive_micro_dollars")]
+    pub ceiling_micro_usd: MicroDollars,
+    /// Whether an unpriced route may proceed.
+    #[serde(default)]
+    pub unpriced: RunUnpriced,
+}
+
+wire_enum! {
+    /// The policy for a route with no catalogue price.
+    #[derive(Default)]
+    pub enum RunUnpriced {
+        /// Admit and report the call as unpriced or unchecked.
+        #[default]
+        Allow = "allow",
+        /// Refuse before any upstream byte.
+        Refuse = "refuse",
+    }
+}
+
+/// The figures attached to a commission-budget capacity refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunBudgetState {
+    /// The sealed ceiling.
+    pub ceiling_micro_usd: MicroDollars,
+    /// Settled priced facts for this commission and scope.
+    pub settled_micro_usd: MicroDollars,
+    /// In-memory reservations still open for this commission.
+    pub reserved_micro_usd: MicroDollars,
+    /// Calls whose price is not known.
+    pub unpriced_calls: u64,
+}
+
+fn deserialize_positive_micro_dollars<'de, D>(deserializer: D) -> Result<MicroDollars, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = MicroDollars::deserialize(deserializer)?;
+    if value.0 == 0 {
+        return Err(de::Error::custom("ceiling_micro_usd must be positive"));
+    }
+    Ok(value)
 }
 
 /// T1's unsigned attribution members. They feed fairness keys, request logs
@@ -2679,6 +2734,10 @@ pub enum InferenceError {
         /// Integration ruling, 9 November 2026); a detail word is never a
         /// cause.
         detail: ShortText,
+        /// Commission-budget figures, present only for a commission budget
+        /// refusal. This member is provisional through integration (J13).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_budget: Option<RunBudgetState>,
     },
     /// Throttle will not serve the request as asked (`inference_refused`,
     /// with the row in the exit detail). The same request gets the same
@@ -2748,6 +2807,8 @@ wire_enum! {
         /// cumulative burn past the budget, such as a team's daily budget or
         /// its overflow cap. `rocket exec` reports `budget_refused`.
         Budget = "budget",
+        /// The sealed commission ceiling would be exceeded.
+        CommissionBudget = "commission_budget",
     }
 }
 

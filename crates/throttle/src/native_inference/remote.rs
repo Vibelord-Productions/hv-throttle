@@ -218,6 +218,7 @@ impl RemoteRefusal {
             cause,
             scope,
             retry_after_ms,
+            run_budget: None,
             detail: ShortText::new(detail)
                 .unwrap_or_else(|_| ShortText::new("no capacity").expect("a static text")),
         };
@@ -1207,6 +1208,7 @@ mod tests {
             cause: CapacityCause::Pool,
             scope: CapacityScope::Team,
             retry_after_ms: Some(7_000),
+            run_budget: None,
             detail: ShortText::new("full").unwrap(),
         })
         .unwrap();

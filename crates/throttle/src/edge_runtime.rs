@@ -1279,6 +1279,13 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                     let services = std::sync::Arc::new(crate::native_inference::NativeServices {
                         custody: base_services.custody,
                         team_budget: base_services.team_budget,
+                        run_budget: local_usage
+                            .clone()
+                            .map(|usage| crate::native_inference::run_budget::RunBudgetMount(
+                                std::sync::Arc::new(
+                                    crate::native_inference::run_budget::RunBudgetGate::new(usage),
+                                ),
+                            )),
                         operations: base_services.operations,
                         usage: local_usage,
                     });
@@ -1331,6 +1338,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             crate::native_inference::NativeServices {
                                 custody: services.custody.clone(),
                                 team_budget,
+                                run_budget: services.run_budget.clone(),
                                 operations: services.operations.clone(),
                                 usage: services.usage.clone(),
                             },

@@ -115,6 +115,8 @@ pub struct FactRow {
     pub basis: Option<String>,
     pub turn_key: Option<String>,
     pub commission: Option<String>,
+    /// The commission id that keys the per-run inference ledger (0016).
+    pub commission_id: Option<String>,
     pub request_id: Option<String>,
     pub operation_id: Option<String>,
     /// `known` | `pending` | `unknown`: how much of the fact's valuation is
@@ -286,12 +288,26 @@ impl FactRow {
             ("basis", text(&self.basis)),
             ("turn_key", text(&self.turn_key)),
             ("commission", text(&self.commission)),
+            ("commission_id", text(&self.commission_id)),
             ("request_id", uuid(&self.request_id)),
             ("operation_id", uuid(&self.operation_id)),
             ("settlement_coverage", text(&self.settlement_coverage)),
             ("catalog_revision", text(&self.catalog_revision)),
         ]
     }
+}
+
+/// The durable facts folded for one commission and counting scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunLedger {
+    /// Sum of facts with a settled micro-dollar value.
+    pub settled_micros: u64,
+    /// Paid or otherwise unpriced calls with no settled value.
+    pub unpriced_calls: u64,
+    /// Subscription or recorded calls whose money cannot be checked here.
+    pub unchecked_calls: u64,
+    /// Number of matching facts.
+    pub facts: u64,
 }
 
 /// Refuse, before any statement, a uuid column that is not a canonical

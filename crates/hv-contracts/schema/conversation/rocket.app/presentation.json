@@ -399,6 +399,28 @@
         "interrupted",
         "cancelled"
       ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "body_kinds": [
+        "approval_prompt"
+      ],
+      "compact": "commission.objective_state",
+      "kind": "commission",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "awaiting_approval",
+        "completed",
+        "refused",
+        "denied",
+        "interrupted",
+        "cancelled"
+      ]
     }
   ],
   "protocol": "rocket.app",

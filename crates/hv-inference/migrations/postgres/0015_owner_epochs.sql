@@ -1,4 +1,4 @@
--- PROVISIONAL 0015: owner epoch for rollback fencing. Integrate renumbers this pair at composition.
+-- 0015: owner epoch for rollback fencing.
 -- The one row starts at the first epoch. Each writer take moves it forward.
 CREATE TABLE hv_inference.owner_epochs (
     singleton bigint NOT NULL
