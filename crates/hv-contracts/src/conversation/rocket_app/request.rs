@@ -88,6 +88,7 @@ impl ServerRequest {
                 .collect(),
             ServerRequestPayload::McpElicitation(_) => Vec::new(),
             ServerRequestPayload::Result(_) => ResultRequest::options(),
+            ServerRequestPayload::Commission(_) => super::commission::CommissionDecision::options(),
         }
     }
 
@@ -380,6 +381,9 @@ pub enum ServerRequestPayload {
     /// exec` line would carry its size inline.
     #[serde(rename = "work/result")]
     Result(Box<ResultRequest>),
+    /// Commit or revise a commission draft (S15). Boxed like the result.
+    #[serde(rename = "work/commission")]
+    Commission(Box<super::commission::CommissionTerms>),
 }
 
 impl ServerRequestPayload {
@@ -394,6 +398,7 @@ impl ServerRequestPayload {
             ServerRequestPayload::InputRequest(_) => DecisionKind::Question,
             ServerRequestPayload::McpElicitation(_) => DecisionKind::Input,
             ServerRequestPayload::Result(_) => DecisionKind::Result,
+            ServerRequestPayload::Commission(_) => DecisionKind::Commission,
         }
     }
 
@@ -406,6 +411,7 @@ impl ServerRequestPayload {
             ServerRequestPayload::InputRequest(_) => "input/request",
             ServerRequestPayload::McpElicitation(_) => "mcp/elicitation",
             ServerRequestPayload::Result(_) => "work/result",
+            ServerRequestPayload::Commission(_) => "work/commission",
         }
     }
 }
@@ -565,6 +571,8 @@ pub enum AnswerBody {
     },
     /// A result answer: accept, or reject with its reason (C-10).
     Result(super::result::ResultAnswer),
+    /// Commit or revise a commission card (S15).
+    Commission(super::commission::CommissionAnswer),
 }
 
 /// One answered elicitation field.

@@ -47,6 +47,7 @@ pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
     "capability_missing",
+    "commission_sealed",
     "cursor_of_another_thread",
     "effort_unknown",
     "generation_stale",

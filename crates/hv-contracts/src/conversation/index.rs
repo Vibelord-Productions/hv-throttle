@@ -274,6 +274,8 @@ wire_enum! {
         Input = "input",
         /// A Work result to accept or reject (engine rows only).
         Result = "result",
+        /// A commission card (S15): commit or revise.
+        Commission = "commission",
     }
 }
 
