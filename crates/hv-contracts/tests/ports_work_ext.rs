@@ -2929,8 +2929,8 @@ fn task_spec_budget_and_deadline_are_optional_sealed_terms() {
         spec: spec.clone(),
         state: CommissionState::Admitted,
     };
-    let round = serde_json::from_value::<CommissionView>(serde_json::to_value(&view).unwrap())
-        .unwrap();
+    let round =
+        serde_json::from_value::<CommissionView>(serde_json::to_value(&view).unwrap()).unwrap();
     assert_eq!(round, view);
 
     // A spec without them keeps its exact bytes.
