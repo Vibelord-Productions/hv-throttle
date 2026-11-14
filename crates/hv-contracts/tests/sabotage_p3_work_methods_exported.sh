@@ -37,7 +37,7 @@ judge_green() {
 run_detectors > "$out/baseline.log" 2>&1 || true
 judge_green "$out/baseline.log" baseline
 
-python3 - <<'PY'
+python3 -I - <<'PY'
 from pathlib import Path
 p = Path("crates/hv-contracts/src/conversation/rocket_app/schema.rs")
 s = p.read_text()
