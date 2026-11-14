@@ -131,9 +131,9 @@ fn a_zero_deadline_is_refused_at_decode() {
 
 // ---- S15 r8: the seven facts' wire half (EXP-FR-40, the coordinator's route (a)) ----
 
+// req: EXP-FR-40
 #[test]
 fn the_recipe_pin_is_the_digest_of_profile_and_argv_at_the_settings_revision() {
-    // req: EXP-FR-40
     let argv = BoundedVec::new(vec![
         ShortText::new("scripts/check.sh").unwrap(),
         ShortText::new("--fast").unwrap(),
@@ -172,9 +172,9 @@ fn the_recipe_pin_is_the_digest_of_profile_and_argv_at_the_settings_revision() {
     );
 }
 
+// req: EXP-FR-40
 #[test]
 fn the_source_carries_s14s_dirty_inputs_or_null_for_a_workspace_not_checked() {
-    // req: EXP-FR-40
     let terms: CommissionTerms = serde_json::from_str(TERMS).unwrap();
     assert_eq!(
         terms.source.dirty, None,
@@ -204,9 +204,9 @@ fn the_source_carries_s14s_dirty_inputs_or_null_for_a_workspace_not_checked() {
     );
 }
 
+// req: EXP-FR-40
 #[test]
 fn a_draft_deadline_carries_minutes_and_a_sealed_one_its_instant() {
-    // req: EXP-FR-40
     let deadline = CommissionDeadline::minutes(std::num::NonZeroU32::new(2880).unwrap());
     assert_eq!(
         serde_json::to_string(&deadline).unwrap(),
@@ -239,9 +239,9 @@ fn a_draft_deadline_carries_minutes_and_a_sealed_one_its_instant() {
     assert_eq!(serde_json::to_string(&card).unwrap(), committed);
 }
 
+// req: EXP-FR-40 (plant 3: `commit` is a wire option id, never a state word)
 #[test]
 fn the_card_state_words_are_draft_commissioned_and_superseded_and_never_commit() {
-    // req: EXP-FR-40 (plant 3: `commit` is a wire option id, never a state word)
     let commission = hv_contracts::ports::work::CommissionId::new("c-7f3a2").unwrap();
     let by = hv_contracts::ports::work::CommissionId::new("c-8b1d4").unwrap();
     let words: Vec<String> = [
