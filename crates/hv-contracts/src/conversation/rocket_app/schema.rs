@@ -75,17 +75,18 @@ use super::telemetry::{ClassUsage, Coverage, TokenUsage, UsageReport, UsageView}
 use super::thread::{Lineage, Thread, Turn};
 use super::work::{
     AttemptSpecRequest, WorkAdmitReply, WorkAdmitRequest, WorkBeginRunAttemptReply,
-    WorkBeginRunAttemptRequest, WorkCommissionReply, WorkCommissionRequest, WorkControlReply,
-    WorkControlRequest, WorkLookupReply, WorkLookupRequest, WorkProposeReply, WorkProposeRequest,
-    WorkRecordDispositionReply, WorkRecordDispositionRequest, WorkRecordInferenceReply,
-    WorkRecordInferenceRequest, WorkReply, WorkScopeRequest, WorkStatusReply, WorkStatusRequest,
-    WorkSubmitReply, WorkSubmitRequest, WorkVerdictReply, WorkVerdictRequest,
+    WorkBeginRunAttemptRequest, WorkCommissionViewReply, WorkCommissionViewRequest,
+    WorkControlReply, WorkControlRequest, WorkLookupReply, WorkLookupRequest, WorkProposeReply,
+    WorkProposeRequest, WorkRecordDispositionReply, WorkRecordDispositionRequest,
+    WorkRecordInferenceReply, WorkRecordInferenceRequest, WorkReply, WorkScopeRequest,
+    WorkStatusReply, WorkStatusRequest, WorkSubmitReply, WorkSubmitRequest, WorkVerdictReply,
+    WorkVerdictRequest, WorkspaceEnrollAnswer, WorkspaceEnrollReply, WorkspaceEnrollRequest,
 };
 use super::workflow::{
     PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
     WorkflowStageBody,
 };
-use crate::eval::{Outcome, RejectCategory, RejectReason};
+use crate::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name, Opaque, OperationId,
     PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText, TABLE_COLUMNS_MAX,
@@ -93,6 +94,10 @@ use crate::ident::{
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::identity::NativeSessionId;
+use crate::ports::work::{
+    AttemptId, AttemptStatus, CandidateVerdict, CommissionAdmission, CommissionView, Lookup,
+    Proposed,
+};
 
 use crate::ports::checkout::GitObjectId;
 use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
@@ -1365,13 +1370,14 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::WorkAdmit => WorkAdmitRequest::schema(),
         MethodName::WorkSubmit => WorkSubmitRequest::schema(),
         MethodName::WorkLookup => WorkLookupRequest::schema(),
-        MethodName::WorkCommission => WorkCommissionRequest::schema(),
+        MethodName::WorkCommissionView => WorkCommissionViewRequest::schema(),
         MethodName::WorkControl => WorkControlRequest::schema(),
         MethodName::WorkStatus => WorkStatusRequest::schema(),
         MethodName::WorkVerdict => WorkVerdictRequest::schema(),
         MethodName::WorkRecordDisposition => WorkRecordDispositionRequest::schema(),
         MethodName::WorkRecordInference => WorkRecordInferenceRequest::schema(),
         MethodName::WorkBeginRunAttempt => WorkBeginRunAttemptRequest::schema(),
+        MethodName::WorkspaceEnroll => WorkspaceEnrollRequest::schema(),
         MethodName::SkillsList | MethodName::McpStatus | MethodName::HooksList => {
             ThreadScopeParams::schema()
         }
@@ -1423,13 +1429,14 @@ fn result_schema(method: MethodName) -> Option<Value> {
         MethodName::WorkAdmit => WorkAdmitReply::schema(),
         MethodName::WorkSubmit => WorkSubmitReply::schema(),
         MethodName::WorkLookup => WorkLookupReply::schema(),
-        MethodName::WorkCommission => WorkCommissionReply::schema(),
+        MethodName::WorkCommissionView => WorkCommissionViewReply::schema(),
         MethodName::WorkControl => WorkControlReply::schema(),
         MethodName::WorkStatus => WorkStatusReply::schema(),
         MethodName::WorkVerdict => WorkVerdictReply::schema(),
         MethodName::WorkRecordDisposition => WorkRecordDispositionReply::schema(),
         MethodName::WorkRecordInference => WorkRecordInferenceReply::schema(),
         MethodName::WorkBeginRunAttempt => WorkBeginRunAttemptReply::schema(),
+        MethodName::WorkspaceEnroll => WorkspaceEnrollReply::schema(),
         MethodName::SkillsList => SkillsListResult::schema(),
         MethodName::McpStatus => McpStatusResult::schema(),
         MethodName::HooksList => HooksListResult::schema(),
@@ -2360,12 +2367,6 @@ impl WireSchema for NativeSessionId {
     }
 }
 
-impl WireSchema for crate::ports::work::CommissionId {
-    fn schema() -> Value {
-        <Id as WireSchema>::schema()
-    }
-}
-
 impl WireSchema for WorkScopeRequest {
     fn schema() -> Value {
         object(vec![required::<NativeSessionId>("session")])
@@ -2382,13 +2383,14 @@ work_opaque_schema!(
     WorkAdmitRequest,
     WorkSubmitRequest,
     WorkLookupRequest,
-    WorkCommissionRequest,
+    WorkCommissionViewRequest,
     WorkControlRequest,
     WorkStatusRequest,
     WorkVerdictRequest,
     WorkRecordDispositionRequest,
     WorkRecordInferenceRequest,
     WorkBeginRunAttemptRequest,
+    WorkspaceEnrollRequest,
     Proposed,
     CommissionAdmission,
     AttemptId,
@@ -2399,6 +2401,15 @@ work_opaque_schema!(
     Disposition,
     crate::ports::work::WorkError,
 );
+
+impl WireSchema for WorkspaceEnrollAnswer {
+    fn schema() -> Value {
+        object(vec![
+            required::<bool>("created"),
+            required::<Id>("workspace_id"),
+        ])
+    }
+}
 
 impl<T: WireSchema> WireSchema for WorkReply<T> {
     fn schema() -> Value {
