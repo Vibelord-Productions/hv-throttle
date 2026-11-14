@@ -14994,6 +14994,46 @@
                                               {
                                                 "additionalProperties": false,
                                                 "properties": {
+                                                  "dropped_scope_changed": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      },
+                                                      "artefact_scope": {
+                                                        "oneOf": [
+                                                          {
+                                                            "maxLength": 64,
+                                                            "minLength": 1,
+                                                            "type": "string",
+                                                            "x-lanes-alphabet": "token",
+                                                            "x-lanes-max-bytes": 64
+                                                          },
+                                                          {
+                                                            "type": "null"
+                                                          }
+                                                        ]
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact",
+                                                      "artefact_scope"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "dropped_scope_changed"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
                                                   "substituted": {
                                                     "additionalProperties": false,
                                                     "properties": {
@@ -16340,6 +16380,10 @@
                             "budget_refused",
                             "inference_refused",
                             "tool_call_too_large",
+                            "messages_too_many",
+                            "tools_too_many",
+                            "tool_spec_too_large",
+                            "event_too_large",
                             "client_not_admitted",
                             "composition_refused",
                             "pinned_route_unavailable",

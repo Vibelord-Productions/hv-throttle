@@ -11,6 +11,7 @@ use common::{BODY_MAX, fixtures};
 use hv_contracts::conversation::rocket_app::codec::{
     DecodeError, decode, decode_notification, decode_request, decode_response, encode,
 };
+use hv_contracts::conversation::rocket_app::registration;
 use hv_contracts::conversation::rocket_app::schema::WireSchema;
 use hv_contracts::conversation::rocket_app::*;
 
@@ -51,6 +52,87 @@ fn every_fixture_decodes_with_sorted_members() {
         let back = decode(&bytes, BODY_MAX).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(back, message, "{name}");
     }
+}
+
+#[test]
+fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
+    let mut result = InitializeResult {
+        protocol: common::name(PROTOCOL_ID),
+        version: PROTOCOL_VERSION,
+        engine_generation: Generation(1),
+        capabilities: common::names(&[]),
+        max_body_bytes: BODY_MAX as u64,
+        pages: true,
+        schema: None,
+    };
+    let without_schema = serde_json::to_value(&result).expect("initialize result encodes");
+    assert!(
+        without_schema
+            .as_object()
+            .expect("initialize result is an object")
+            .get("schema")
+            .is_none()
+    );
+
+    let current = registration::schema_digest();
+    result.schema = Some(SchemaDigests {
+        current: current.clone(),
+        accepted: BoundedVec::new(vec![current]).expect("one accepted digest fits"),
+    });
+    let with_schema = serde_json::to_value(result).expect("initialize result encodes");
+    assert_eq!(
+        with_schema["schema"]["accepted"][0],
+        with_schema["schema"]["current"]
+    );
+}
+
+fn initialize_schema_response() -> Response {
+    let current = registration::schema_digest();
+    Response::new(
+        1,
+        ResultBody::Initialize(InitializeResult {
+            protocol: common::name(PROTOCOL_ID),
+            version: PROTOCOL_VERSION,
+            engine_generation: Generation(1),
+            capabilities: common::names(&[
+                "threads",
+                "turns",
+                "requests",
+                "events",
+                "pages",
+                CAPABILITY_SCHEMA_DIGESTS,
+            ]),
+            max_body_bytes: BODY_MAX as u64,
+            pages: true,
+            schema: Some(SchemaDigests {
+                current: current.clone(),
+                accepted: BoundedVec::new(vec![current]).expect("one accepted digest fits"),
+            }),
+        }),
+    )
+}
+
+#[test]
+fn initialize_schema_wire_fixture_round_trips() {
+    let response = initialize_schema_response();
+    let bytes = encode(&Message::Response(response.clone()), BODY_MAX).expect("response encodes");
+    assert!(contains(&bytes, br#""schema""#));
+    assert_eq!(
+        decode_response(&bytes, BODY_MAX).expect("response decodes"),
+        response
+    );
+}
+
+#[test]
+fn initialize_schema_rejects_unknown_members() {
+    let fixture = serde_json::to_string(&initialize_schema_response()).expect("fixture JSON");
+    let mut value: serde_json::Value = serde_json::from_str(&fixture).expect("fixture JSON");
+    value["result"]["body"]["schema"]["extra"] = serde_json::json!(true);
+    let bytes = serde_json::to_vec(&value).expect("mutated fixture JSON");
+    assert!(matches!(
+        decode_response(&bytes, BODY_MAX),
+        Err(DecodeError::UnknownField { field, .. }) if field == "extra"
+    ));
 }
 
 #[test]

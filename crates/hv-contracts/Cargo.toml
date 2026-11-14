@@ -23,6 +23,10 @@ conv-rocket-app = []
 # own `conformance` feature enables it. No production build enables it, and it
 # adds no dependency.
 conformance = []
+# Lets integration-test doubles construct deliberately malformed bounded values
+# so the owner under test can exercise its refusal path. Release builds do not
+# enable this feature.
+test-support = []
 
 # Versions are the ones the committed Cargo.lock already pins (closure-and-import.md,
 # "Workspace-level inputs"); `npm run check:cargo` refuses any other.

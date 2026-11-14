@@ -20,6 +20,36 @@
                 {
                   "additionalProperties": false,
                   "properties": {
+                    "capacity_basis": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "subscription",
+                            "api_key",
+                            "overflow",
+                            "reserved"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "catalog_revision": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "cost": {
                       "oneOf": [
                         {
@@ -98,6 +128,20 @@
                         {
                           "minimum": 0,
                           "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "holder": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
                         },
                         {
                           "type": "null"
@@ -184,7 +228,35 @@
                             "completed",
                             "failed",
                             "interrupted",
-                            "refused"
+                            "refused",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sent_at_us": {
+                      "oneOf": [
+                        {
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "settlement": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "known",
+                            "pending",
+                            "unknown"
                           ],
                           "type": "string"
                         },
@@ -260,6 +332,21 @@
                         "reasoning_tokens"
                       ],
                       "type": "object"
+                    },
+                    "valuation": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "list_price",
+                            "allocated_fee",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -268,8 +355,14 @@
                     "request_id",
                     "fact_seq",
                     "sent",
+                    "sent_at_us",
                     "request_class",
                     "model",
+                    "valuation",
+                    "settlement",
+                    "catalog_revision",
+                    "capacity_basis",
+                    "holder",
                     "tokens",
                     "cost"
                   ],
@@ -719,6 +812,36 @@
         }
       ]
     },
+    "coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "hidden_operations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "journal": {
+          "enum": [
+            "present",
+            "absent",
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        "usage": {
+          "enum": [
+            "complete",
+            "partial"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "usage",
+        "hidden_operations",
+        "journal"
+      ],
+      "type": "object"
+    },
     "disposition": {
       "oneOf": [
         {
@@ -920,6 +1043,36 @@
           {
             "additionalProperties": false,
             "properties": {
+              "capacity_basis": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "subscription",
+                      "api_key",
+                      "overflow",
+                      "reserved"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "catalog_revision": {
+                "oneOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 64
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "cost": {
                 "oneOf": [
                   {
@@ -998,6 +1151,20 @@
                   {
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "holder": {
+                "oneOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
                   },
                   {
                     "type": "null"
@@ -1084,7 +1251,35 @@
                       "completed",
                       "failed",
                       "interrupted",
-                      "refused"
+                      "refused",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sent_at_us": {
+                "oneOf": [
+                  {
+                    "maximum": 9223372036854775807,
+                    "minimum": -9223372036854775808,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "settlement": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "known",
+                      "pending",
+                      "unknown"
                     ],
                     "type": "string"
                   },
@@ -1160,6 +1355,21 @@
                   "reasoning_tokens"
                 ],
                 "type": "object"
+              },
+              "valuation": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "list_price",
+                      "allocated_fee",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -1168,8 +1378,14 @@
               "request_id",
               "fact_seq",
               "sent",
+              "sent_at_us",
               "request_class",
               "model",
+              "valuation",
+              "settlement",
+              "catalog_revision",
+              "capacity_basis",
+              "holder",
               "tokens",
               "cost"
             ],
@@ -1591,6 +1807,10 @@
         }
       ]
     },
+    "usage_generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
     "verdict": {
       "oneOf": [
         {
@@ -1606,6 +1826,24 @@
           "type": "null"
         }
       ]
+    },
+    "work_cut": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation",
+        "commit"
+      ],
+      "type": "object"
     }
   },
   "required": [
@@ -1616,7 +1854,10 @@
     "verdict",
     "unverified_reason",
     "disposition",
+    "work_cut",
+    "usage_generation",
     "facts_through",
+    "coverage",
     "attempts",
     "orphans",
     "totals"

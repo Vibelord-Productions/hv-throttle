@@ -418,12 +418,13 @@ struct ServerState {
     started: Instant,
     admission: Mutex<Admission>,
     captured: Mutex<Option<Vec<Vec<u8>>>>,
+    capture_suffix: Option<Vec<u8>>,
 }
 
 impl MockUpstream {
     /// Starts a script on an OS-assigned port bound to IPv4 loopback only.
     pub async fn start(script: Script, limits: Vec<AccountLimit>) -> Result<Self, AddressError> {
-        Self::start_inner(script, limits, false).await
+        Self::start_inner(script, limits, false, None).await
     }
 
     /// Capture at most four synthetic request bodies, never request headers.
@@ -432,13 +433,26 @@ impl MockUpstream {
         script: Script,
         limits: Vec<AccountLimit>,
     ) -> Result<Self, AddressError> {
-        Self::start_inner(script, limits, true).await
+        Self::start_inner(script, limits, true, None).await
+    }
+
+    /// Captures request bodies and appends a test-only suffix to each copy.
+    ///
+    /// This plants a forbidden byte sequence in the mock's recorded body so a
+    /// proof can demonstrate that its absence assertion detects the failure.
+    pub async fn start_capturing_with_body_suffix(
+        script: Script,
+        limits: Vec<AccountLimit>,
+        suffix: &[u8],
+    ) -> Result<Self, AddressError> {
+        Self::start_inner(script, limits, true, Some(suffix.to_vec())).await
     }
 
     async fn start_inner(
         script: Script,
         limits: Vec<AccountLimit>,
         capture: bool,
+        capture_suffix: Option<Vec<u8>>,
     ) -> Result<Self, AddressError> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -452,6 +466,7 @@ impl MockUpstream {
             started: Instant::now(),
             admission: Mutex::new(admission),
             captured: Mutex::new(capture.then(Vec::new)),
+            capture_suffix,
         });
         let (shutdown, receiver) = oneshot::channel();
         let routed = Arc::clone(&state);
@@ -551,10 +566,13 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
     };
     let capture = state.captured.lock().expect("capture lock").is_some();
     if capture {
-        let body = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
-            Ok(body) => body,
+        let mut body = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+            Ok(body) => body.to_vec(),
             Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         };
+        if let Some(suffix) = state.capture_suffix.as_deref() {
+            body.extend_from_slice(suffix);
+        }
         let mut captured = state.captured.lock().expect("capture lock");
         let bodies = captured.as_mut().expect("capture enabled");
         if bodies.len() >= 4 {

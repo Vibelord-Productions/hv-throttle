@@ -406,9 +406,9 @@ fn only_a_pure_read_without_writes_network_or_terminal_skips_work() {
 #[test]
 fn the_tool_spec_is_the_model_facing_shape() {
     let tool = read_tool();
-    let spec = tool.to_tool_spec();
-    assert_eq!(spec.name, "read");
-    assert_eq!(spec.description, "Read a file.");
+    let spec = tool.to_tool_spec().unwrap();
+    assert_eq!(spec.name.as_str(), "read");
+    assert_eq!(spec.description.as_str(), "Read a file.");
     assert_eq!(spec.input_schema, None);
     let schema = r#"{"type":"object","properties":{}}"#;
     let with_schema = ToolDescriptor {
@@ -416,7 +416,7 @@ fn the_tool_spec_is_the_model_facing_shape() {
         ..read_tool()
     };
     assert_eq!(
-        with_schema.to_tool_spec().input_schema.as_deref(),
+        with_schema.to_tool_spec().unwrap().input_schema.as_deref(),
         Some(schema)
     );
 }

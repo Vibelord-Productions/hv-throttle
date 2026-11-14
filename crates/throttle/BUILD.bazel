@@ -361,8 +361,8 @@ hv_library(
         "test-support",
     ],
     deps = [
-        "//crates/hv-contracts:hv-contracts",
-        "//crates/hv-inference:hv-inference",
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
     ],

@@ -88,6 +88,10 @@ use crate::tools::result::{
 };
 use crate::tools::secret::{LeaseId, SecretRef};
 
+pub use crate::run_receipt::{
+    JobRecord, JobRef, ReceiptReadError, RunReceipt, UsageEvidence, WorkCut,
+};
+
 /// Decode a read admission's bounded thread ID with Work's refusal word.
 ///
 /// # Errors
@@ -897,6 +901,63 @@ pub enum WorkError {
     /// No commission or run attempt was admitted by this request.
     #[error("commission refused: {0}")]
     Commission(CommissionRefusal),
+    /// Work refused to link a build job.
+    #[error("job refused: {0}")]
+    Job(JobRefusal),
+}
+
+wire_enum! {
+    /// Why a job could not be admitted to a commissioned run.
+    pub enum JobRefusal {
+        /// The BuildCTL JobId is already listed for another operation.
+        Listed = "job_listed",
+    }
+}
+
+/// Owner read of usage and journal evidence for a commissioned run.
+pub trait UsageEvidencePort {
+    /// Read one bounded page. The cursor is opaque and pins the first page's
+    /// watermark; owner implementations refuse a cursor from another cut.
+    fn usage_evidence(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operations: &[OperationId],
+        cursor: Option<&crate::ident::Opaque>,
+    ) -> Result<UsageEvidence, ReceiptReadError>;
+}
+
+/// Owner read of Reactor job receipts.
+pub trait JobEvidencePort {
+    /// Read the receipts for the listed job identities.
+    fn job_evidence(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        jobs: &[JobRef],
+    ) -> Result<Vec<JobRecord>, ReceiptReadError>;
+}
+
+/// In-process composer port for the R5 run receipt.
+pub trait RunReceiptPort {
+    /// Compose one scoped run receipt without writing any owner record.
+    fn run_receipt(
+        &mut self,
+        scope: &WorkScope,
+        run: &CommissionId,
+    ) -> Result<RunReceipt, ReceiptReadError>;
+}
+
+/// Work's build/job-linking seam.
+pub trait WorkJobPort {
+    /// Link a pre-minted BuildCTL job to a commission operation.
+    fn admit_job(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operation: &OperationId,
+        job: JobRef,
+    ) -> Result<(), WorkError>;
 }
 
 /// A commission, as Work names it: one task with a named receiver, held in
@@ -1008,9 +1069,6 @@ pub enum CandidateVerdictFault {
 pub enum DispositionAdmission {
     /// Record it: it is the candidate's first disposition.
     Record,
-    /// It is the disposition that already stands: answer the original
-    /// record and record nothing.
-    Repeat,
 }
 
 impl CandidateVerdict {
@@ -1072,9 +1130,8 @@ impl CandidateVerdict {
 /// rule 3). This pure function reads no clock.
 ///
 /// 1. Operation replay answers the original scoped record without reading
-///    the clock. This helper also recognizes the identical committed
-///    disposition for the bound receiver and candidate as
-///    [`DispositionAdmission::Repeat`].
+///    the clock. A new operation id never replays a committed disposition;
+///    it reaches the `already_decided` rule below.
 /// 2. Scope and receiver: the owner refuses another scope as not found;
 ///    `not_receiver` means `disposition.receiver()` is not `receiver` exactly
 ///    (kind, id and organization), or `principal` is not `receiver`'s id.
@@ -1100,14 +1157,6 @@ pub fn admit_disposition(
     disposition: &Disposition,
     decision_expired: bool,
 ) -> Result<DispositionAdmission, DispositionRefusal> {
-    if current.is_some_and(|current| {
-        current.disposition.as_ref() == Some(disposition)
-            && *disposition.candidate() == current.candidate
-            && disposition.receiver() == receiver
-            && principal == receiver.id.as_str()
-    }) {
-        return Ok(DispositionAdmission::Repeat);
-    }
     if disposition.receiver() != receiver || principal != receiver.id.as_str() {
         return Err(DispositionRefusal::NotReceiver);
     }
@@ -1303,6 +1352,7 @@ pub trait WorkPort {
         &mut self,
         scope: &WorkScope,
         commission: &CommissionId,
+        operation: &OperationId,
         disposition: Disposition,
     ) -> Result<Disposition, WorkError>;
 
