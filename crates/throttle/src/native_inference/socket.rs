@@ -32,12 +32,19 @@ pub use tokio_util::sync::CancellationToken as ShutdownToken;
 use super::{
     accepts_v1, presents_credential, refusal_body, refusal_response, CredentialLease,
     CredentialRouteRefusal, NativeConnection, NativePrincipal, NativeRefusal, NativeServices,
-    CATALOG_PATH, CREDENTIAL_LEASE_PATH, ENGINE_TOKEN_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
+    CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH,
+    ENGINE_TOKEN_PATH as PARENT_ENGINE_TOKEN_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
 pub const USAGE_PATH: &str = "/hv.inference/1/usage";
 pub const USAGE_JOURNAL_PATH: &str = "/hv.inference/1/usage/journal";
+
+/// The GraphLake lease route on the owner socket.
+pub const CREDENTIAL_LEASE_PATH: &str = PARENT_CREDENTIAL_LEASE_PATH;
+
+/// The plain descriptor exchange route on the owner socket.
+pub const ENGINE_TOKEN_PATH: &str = PARENT_ENGINE_TOKEN_PATH;
 
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
