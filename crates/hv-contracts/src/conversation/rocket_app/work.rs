@@ -106,7 +106,7 @@ impl AttemptSpecRequest {
         Self {
             operation_id: spec.operation_id.clone(),
             session: spec.scope.session.clone(),
-            generation: spec.generation.clone(),
+            generation: spec.generation,
             thread: spec.thread.clone(),
             turn: spec.turn.clone(),
             call_id: spec.call_id.clone(),
@@ -242,6 +242,7 @@ pub type WorkspaceEnrollReply = WorkReply<WorkspaceEnrollAnswer>;
 /// dispatches to the method-specific JSON-RPC variant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "body", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
 pub enum WorkRequest {
     #[serde(rename = "work/propose")]
     Propose(WorkProposeRequest),

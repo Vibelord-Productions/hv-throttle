@@ -308,6 +308,7 @@ impl MethodName {
 /// codec refuses any other (`DecodeError::MethodMismatch`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "body", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
 pub enum Params {
     /// `initialize`.
     #[serde(rename = "initialize")]
