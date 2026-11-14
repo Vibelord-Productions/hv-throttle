@@ -1178,25 +1178,28 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn print_descriptors(prefix: &str) {
         use std::os::unix::fs::MetadataExt as _;
-        let entries: Vec<_> = std::fs::read_dir("/proc/self/fd")
+        // Collect the numbers first: a DirEntry keeps the listing's own
+        // directory descriptor open, so it is closed before anything is
+        // stat()ed and never listed as one of this process's descriptors.
+        let fds: Vec<i32> = std::fs::read_dir("/proc/self/fd")
             .expect("fd directory")
-            .map(|entry| entry.expect("fd entry"))
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
             .collect();
-        for entry in entries {
-            let fd = entry
-                .file_name()
-                .to_string_lossy()
-                .parse::<i32>()
-                .expect("fd name");
+        for fd in fds {
             if fd <= 2 {
                 continue;
             }
-            // The listing's own descriptor is closed by now: skip it.
-            let Ok(metadata) = std::fs::metadata(entry.path()) else {
-                continue;
-            };
-            println!("{prefix} {fd} {} {}", metadata.dev(), metadata.ino());
-            if let Ok(link) = std::fs::read_link(entry.path()) {
+            let path = format!("/proc/self/fd/{fd}");
+            let link = std::fs::read_link(&path);
+            match std::fs::metadata(&path) {
+                Ok(metadata) => {
+                    println!("{prefix} {fd} {} {}", metadata.dev(), metadata.ino());
+                }
+                // The listing's own descriptor (closed by now) reads EBADF
+                // or ENOENT; anything else is printed as a diagnostic.
+                Err(error) => println!("HVSTATERR {prefix} {fd} {error} link {link:?}"),
+            }
+            if let Ok(link) = link {
                 println!("HVLINK {prefix} {fd} {}", link.display());
             }
         }
