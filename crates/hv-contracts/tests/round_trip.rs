@@ -269,7 +269,7 @@ fn kind_wrappers_refuse_other_kinds() {
                 );
             }
             Message::Notification(expected) => {
-                assert_eq!(notification.as_ref(), Ok(expected), "{name}");
+                assert_eq!(notification.as_ref(), Ok(&**expected), "{name}");
                 assert_eq!(
                     request,
                     Err(DecodeError::WrongKind {
