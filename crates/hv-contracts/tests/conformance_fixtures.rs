@@ -786,10 +786,13 @@ fn commission_cards() -> Built {
     let expected = expectation(
         "commission_cards",
         &[ConformanceLeg::C10],
-        vec![
-            expect_item(&draft, &["Fix the anchor parser", "rust-node"], &[], false),
-            expect_item(&committed, &["c-7f3a2"], &[], false),
-        ],
+        // One item, i-16: the fold shows it in its final state, committed.
+        vec![expect_item(
+            &committed,
+            &["Fix the anchor parser", "rust-node", "c-7f3a2"],
+            &[],
+            false,
+        )],
         &[],
         Vec::new(),
         TurnState::Completed,
