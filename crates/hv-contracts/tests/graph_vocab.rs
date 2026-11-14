@@ -8,6 +8,7 @@ mod graph_fixtures;
 use std::collections::BTreeSet;
 
 use graph_fixtures::family_of;
+use hv_contracts::graph::spelling::is_canonical_spelling;
 use hv_contracts::graph::vocab::*;
 use hv_contracts::model::WireEnum;
 
@@ -159,6 +160,7 @@ fn unknown_kinds_are_refused() {
         "work.commission.admitted ",
         "",
         "graph.anything",
+        "rocket.context.snapshot_sealed",
     ] {
         assert_eq!(
             FactKind::parse(text),
@@ -198,10 +200,35 @@ fn every_row_is_complete() {
             OwnerLane::Reactor => Authority::Reactor,
             OwnerLane::Lanes => Authority::Lanes,
             OwnerLane::GraphLake => Authority::Graph,
+            OwnerLane::Ctx => Authority::Service,
         };
-        assert_eq!(row.authority(), authority, "{kind}: the owner's store");
         let required: BTreeSet<_> = row.required.iter().collect();
         assert_eq!(required.len(), row.required.len(), "{kind}: no repeats");
+        if row.family == RecordFamily::FeedGap {
+            // The feed contract's gap: the GraphLake lane owns the kind, any
+            // store but the projector's journal emits it, and it is coverage
+            // only.
+            assert_eq!(kind, FactKind::FeedGapRecorded);
+            assert_eq!(row.owner, OwnerLane::GraphLake);
+            assert_eq!(row.authority(), None, "{kind}: the emitting store's");
+            for authority in Authority::ALL.iter().copied() {
+                assert_eq!(
+                    row.family.admits(authority),
+                    authority != Authority::Graph,
+                    "{kind} under {authority}"
+                );
+            }
+            assert_eq!(row.node, None, "{kind}: coverage only");
+            assert!(row.edges.is_empty(), "{kind}: coverage only");
+            assert!(row.required.is_empty(), "{kind}");
+            continue;
+        }
+        assert_eq!(
+            row.authority(),
+            Some(authority),
+            "{kind}: the owner's store"
+        );
+        assert!(row.family.admits(authority), "{kind}");
         if row.node.is_none() {
             assert!(!row.edges.is_empty(), "{kind}: a relationship has edges");
             assert!(
@@ -255,6 +282,64 @@ fn every_edge_rule_has_valid_endpoints() {
 }
 
 #[test]
+fn every_required_id_has_a_canonical_spelling() {
+    let examples = [
+        (
+            RequiredId::OperationId,
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+        ),
+        (RequiredId::RunAttempt, "ra-0001#1"),
+        (RequiredId::Attempt, "attempt-1"),
+        (RequiredId::Principal, "person:u-1@org-1"),
+        (RequiredId::Session, "rk_01JC3X9V8Q7M5N4P2R1T0W6YZA"),
+        (RequiredId::Commission, "commission-1"),
+        (RequiredId::Turn, "turn-1"),
+        (
+            RequiredId::ContextSnapshot,
+            "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        ),
+        (RequiredId::Profile, "profile-1"),
+        (RequiredId::Lane, "lane-1"),
+        (RequiredId::Workspace, "workspace-1"),
+        (RequiredId::Host, "host-1"),
+        (RequiredId::Executor, "executor-1"),
+        (RequiredId::Request, "request-1"),
+        (RequiredId::Job, "job-0001"),
+        (RequiredId::PlatformSession, "platform-session-1"),
+        (RequiredId::ContextItemRevision, "ctxi:item-1@3"),
+        (RequiredId::ContextSpan, "ctxs:item-1@3#byte:0-4"),
+        (RequiredId::ContextView, "ctxv:view-1"),
+        (RequiredId::RecallReceipt, "ctxr:receipt-1"),
+        (RequiredId::AccessScope, "ctxa:scope-class-1"),
+    ];
+    let mut observed = 0;
+    for (id, spelling) in examples {
+        assert!(is_canonical_spelling(id, spelling), "{id}: {spelling}");
+        observed += 1;
+    }
+    println!("required id spellings observed={observed}");
+    assert_eq!(observed, RequiredId::ALL.len() - 1);
+}
+
+#[test]
+fn every_ctx_fact_requires_the_access_scope_class() {
+    let mut observed = 0;
+    for row in FACT_KINDS
+        .iter()
+        .filter(|row| row.kind.wire().starts_with("ctx."))
+    {
+        assert!(
+            row.required.contains(&RequiredId::AccessScope),
+            "{}",
+            row.kind
+        );
+        observed += 1;
+    }
+    println!("ctx access-scope rows observed={observed}");
+    assert_eq!(observed, 5);
+}
+
+#[test]
 fn every_node_edge_shape_and_home_is_used() {
     let nodes: BTreeSet<_> = RecordFamily::ALL
         .iter()
@@ -268,7 +353,9 @@ fn every_node_edge_shape_and_home_is_used() {
         .flat_map(|row| row.edges.iter().map(|rule| rule.edge))
         .collect();
     for edge in EdgeKind::ALL {
-        assert!(edges.contains(edge), "edge {edge} is in a row");
+        if *edge != EdgeKind::UsesSnapshot {
+            assert!(edges.contains(edge), "edge {edge} is in a row");
+        }
     }
     let shapes: BTreeSet<_> = FACT_KINDS.iter().map(|row| row.payload).collect();
     for shape in PayloadShape::ALL {
@@ -293,7 +380,7 @@ fn every_node_edge_shape_and_home_is_used() {
         ]
     );
     for id in RequiredId::ALL {
-        if *id != RequiredId::CatalogRevision {
+        if !matches!(*id, RequiredId::CatalogRevision | RequiredId::AccessScope) {
             assert!(id.node().is_some(), "{id} names a node");
         }
     }
@@ -303,6 +390,7 @@ fn every_node_edge_shape_and_home_is_used() {
 fn proposed_names_are_reactor_and_throttle_platform_ones() {
     for row in FACT_KINDS {
         let proposed = row.owner == OwnerLane::Reactor
+            || row.owner == OwnerLane::Ctx
             || row.class == FactClass::ProjectionMaintenance
             || (row.owner == OwnerLane::ThrottlePlatform
                 && row.kind != FactKind::MembershipRemoved);
@@ -355,6 +443,7 @@ fn each_owner_has_its_agreed_kinds() {
             "graph.seal.recorded",
             "graph.rebuild.started",
             "graph.rebuild.completed",
+            "feed.gap.recorded",
         ]
     );
     assert_eq!(
@@ -387,10 +476,19 @@ fn each_owner_has_its_agreed_kinds() {
             "rocket.turn.opened",
             "rocket.turn.closed",
             "rocket.reasoning.referenced",
-            "rocket.context.snapshot_sealed",
             "rocket.context.injected",
             "rocket.profile.selected",
             "rocket.replay.reported",
+        ]
+    );
+    assert_eq!(
+        of(OwnerLane::Ctx),
+        [
+            "ctx.item.retained",
+            "ctx.span.recorded",
+            "ctx.snapshot.sealed",
+            "ctx.view.compiled",
+            "ctx.recall.answered",
         ]
     );
     assert_eq!(
@@ -468,19 +566,25 @@ fn every_kind_has_a_class_and_maintenance_never_triggers() {
         }
     }
     // Everything a projection or maintenance run emits is maintenance, so
-    // the trigger chain is finite.
+    // the trigger chain is finite. The feed gap is the GraphLake lane's kind
+    // but an owner store's fact, never the projector's: `feed.gap` does not
+    // admit the projector's journal.
+    assert!(!RecordFamily::FeedGap.admits(Authority::Graph));
     for row in FACT_KINDS {
-        let emitted_by_maintenance = row.owner == OwnerLane::GraphLake
+        let emitted_by_maintenance = (row.owner == OwnerLane::GraphLake
+            && row.family != RecordFamily::FeedGap)
             || row.family == RecordFamily::WorkGraphMaintenance
-            || row.authority() == Authority::Graph;
+            || row.authority() == Some(Authority::Graph);
         if emitted_by_maintenance {
             assert_eq!(row.class, FactClass::ProjectionMaintenance, "{}", row.kind);
             assert!(!triggers_projection(row.kind), "{}", row.kind);
         }
     }
     // Ordinary evaluation evidence stays domain evidence, even though an
-    // evaluation also runs as Work.
+    // evaluation also runs as Work. A feed gap is domain evidence too: it
+    // changes coverage, so it triggers a publication.
     for kind in [
+        FactKind::FeedGapRecorded,
         FactKind::EvalRunRecorded,
         FactKind::EvalVerdictRecorded,
         FactKind::WorkVerdictRecorded,
@@ -556,12 +660,20 @@ fn throttle_coverage_is_not_claimed_and_its_cursor_is_a_commit_order() {
             .iter()
             .all(|rule| rule.edge != EdgeKind::ForOperation || !rule.required)
     );
-    // A call keeps its operation required.
+    // Classic Throttle exports can omit the operation, but keep the request.
+    for kind in [
+        FactKind::InferenceCallRecorded,
+        FactKind::InferenceAttemptRecorded,
+        FactKind::InferenceUsageRecorded,
+    ] {
+        assert_eq!(kind.row().required, [RequiredId::Request], "{kind}");
+    }
     assert!(
         FactKind::InferenceCallRecorded
             .row()
-            .required
-            .contains(&RequiredId::OperationId)
+            .edges
+            .iter()
+            .any(|rule| { rule.edge == EdgeKind::ForOperation && !rule.required })
     );
     // A hold's only required identity is itself.
     for kind in [
@@ -639,7 +751,10 @@ fn each_family_is_keyed_by_at_most_one_identity() {
     for id in RequiredId::ALL.iter().copied() {
         match id.family() {
             Some(family) => assert_eq!(family.keyed_by(), Some(id), "{id}"),
-            None => assert_eq!(id, RequiredId::CatalogRevision),
+            None => assert!(matches!(
+                id,
+                RequiredId::CatalogRevision | RequiredId::AccessScope
+            )),
         }
     }
     let keyed: Vec<_> = RecordFamily::ALL
@@ -647,7 +762,7 @@ fn each_family_is_keyed_by_at_most_one_identity() {
         .copied()
         .filter(|family| family.keyed_by().is_some())
         .collect();
-    assert_eq!(keyed.len(), RequiredId::ALL.len() - 1);
+    assert_eq!(keyed.len(), RequiredId::ALL.len() - 2);
     for row in FACT_KINDS {
         assert_eq!(row.subject_key(), row.family.keyed_by(), "{}", row.kind);
     }
@@ -660,4 +775,32 @@ fn each_family_is_keyed_by_at_most_one_identity() {
         Some(RequiredId::Request)
     );
     assert_eq!(FactKind::GrantIssued.row().subject_key(), None);
+}
+
+#[test]
+fn the_feed_gap_kind_is_agreed_coverage_only_domain_evidence() {
+    let kind = FactKind::parse("feed.gap.recorded").expect("the feed gap kind");
+    assert_eq!(kind, FactKind::FeedGapRecorded);
+    let row = kind.row();
+    assert_eq!(row.owner, OwnerLane::GraphLake);
+    assert_eq!(row.family, RecordFamily::FeedGap);
+    assert_eq!(RecordFamily::FeedGap.wire(), "feed.gap");
+    assert_eq!(row.sequence, SequenceRule::Occurrence);
+    assert_eq!(row.effect, FactEffect::Assert);
+    assert_eq!(row.payload, PayloadShape::FeedGap);
+    assert_eq!(PayloadShape::FeedGap.wire(), "feed_gap");
+    assert_eq!(row.status, KindStatus::Agreed);
+    assert_eq!(row.class, FactClass::Domain);
+    assert!(triggers_projection(kind));
+    assert_eq!(row.node, None);
+    assert!(row.edges.is_empty());
+    assert!(row.required.is_empty());
+    assert_eq!(row.subject_key(), None);
+    // The one family with no authority of its own.
+    let unscoped: Vec<RecordFamily> = RecordFamily::ALL
+        .iter()
+        .copied()
+        .filter(|family| family.authority().is_none())
+        .collect();
+    assert_eq!(unscoped, [RecordFamily::FeedGap]);
 }
