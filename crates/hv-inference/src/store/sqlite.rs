@@ -1499,8 +1499,8 @@ mod tests {
         assert_eq!(
             raw("00000000-0000-4000-8000-000000000002", Some(1)),
             Err(StoreError::Refused(Refusal::Unique(vec![
-                "organization_id".to_owned(),
-                "fact_seq".to_owned()
+                "scope_key".to_owned(),
+                "fact_seq".to_owned(),
             ])))
         );
         assert_eq!(

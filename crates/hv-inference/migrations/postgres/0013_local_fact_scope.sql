@@ -11,6 +11,9 @@ ALTER TABLE hv_inference.usage_facts
 ALTER TABLE hv_inference.usage_facts
   ALTER COLUMN scope_key SET NOT NULL;
 ALTER TABLE hv_inference.usage_facts
+  ADD CONSTRAINT facts_scope_key_check
+  CHECK (scope_key = 'local' OR scope_key ~ '^[0-9a-f-]{36}$');
+ALTER TABLE hv_inference.usage_facts
   DROP CONSTRAINT facts_organization_fact_seq_key;
 ALTER TABLE hv_inference.usage_facts
   ADD CONSTRAINT facts_scope_fact_seq_key UNIQUE (scope_key, fact_seq);

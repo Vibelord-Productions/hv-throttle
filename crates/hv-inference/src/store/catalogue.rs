@@ -768,6 +768,10 @@ pub const UNIQUE_REMOVALS: &[(&str, &str, u64)] =
 /// Columns removed by a later rebuild.
 pub const COLUMN_REMOVALS: &[(&str, &str, u64)] = &[("fact_seq_cursors", "organization_id", 13)];
 
+/// Columns a later rebuild made nullable: the personal profile's facts carry
+/// no organization (0013 derives `scope_key` from it, `local` when absent).
+pub const NULLABLE_SINCE: &[(&str, &str, u64)] = &[("usage_facts", "organization_id", 13)];
+
 /// The pinned spec of a logical table.
 pub fn table(name: &str) -> Option<&'static TableSpec> {
     TABLES.iter().find(|table| table.name == name)
@@ -842,7 +846,10 @@ pub fn expected(dialect: Dialect, version: u64) -> Catalogue {
                 .map(|column| ColumnShape {
                     name: column.name.to_owned(),
                     physical_type: column.logical.physical(dialect).to_owned(),
-                    nullable: column.nullable,
+                    nullable: column.nullable
+                        || NULLABLE_SINCE.iter().any(|(table, name, at)| {
+                            *table == spec.name && column.name == *name && version >= *at
+                        }),
                 })
                 .collect(),
             primary_key: if spec.name == "fact_seq_cursors" && version >= 13 {
