@@ -173,6 +173,11 @@ pub use artefact::{
     ArtefactKind, ArtefactProvenance, MessageArtefactError, ProviderApi, ProviderArtefact,
 };
 
+/// The owner-socket usage read document and its journal sibling. The alias
+/// keeps the port name stable while the receipt crate owns the shared record
+/// definitions and their bounds.
+pub use crate::run_receipt::{UsageJournalRead, UsageReadDocument as UsageRead};
+
 /// Largest number of parts in one [`PromptMessage`]. A message is bounded by
 /// its parts: [`LIST_MAX`], the lanes2 small-list bound, holds an assistant
 /// message's reasoning blocks, text and parallel tool calls, or a user
