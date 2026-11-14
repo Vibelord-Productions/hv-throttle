@@ -356,17 +356,13 @@ pub struct RunBudget {
 
 wire_enum! {
     /// The policy for a route with no catalogue price.
+    #[derive(Default)]
     pub enum RunUnpriced {
         /// Admit and report the call as unpriced or unchecked.
+        #[default]
         Allow = "allow",
         /// Refuse before any upstream byte.
         Refuse = "refuse",
-    }
-}
-
-impl Default for RunUnpriced {
-    fn default() -> Self {
-        Self::Allow
     }
 }
 
