@@ -118,13 +118,31 @@ pub struct TaskSpec {
     pub deadline: Option<CommissionDeadline>,
 }
 
-/// The most a commission's run may spend on inference (HV-02).
+/// The most a commission's run may spend on inference (HV-02). Positive by
+/// construction: [`CommissionBudget::new`] refuses zero, as the decoder
+/// does, so no budget this type holds is one its own decoder would refuse
+/// (AR-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommissionBudget {
-    /// Exact micro-dollars, never a float, and positive: zero is refused.
+    /// Exact micro-dollars, never a float, and positive.
     #[serde(deserialize_with = "positive_micro_usd")]
-    pub inference_micro_usd: MicroDollars,
+    inference_micro_usd: MicroDollars,
+}
+
+impl CommissionBudget {
+    /// A budget of `micros`, or `None` for zero: a commission with nothing
+    /// to spend states no budget instead.
+    pub fn new(micros: MicroDollars) -> Option<Self> {
+        (micros.0 > 0).then_some(Self {
+            inference_micro_usd: micros,
+        })
+    }
+
+    /// The budget, in exact micro-dollars; never zero.
+    pub fn inference_micro_usd(self) -> MicroDollars {
+        self.inference_micro_usd
+    }
 }
 
 /// How long a commission's run may take, from its admission (HV-02).
