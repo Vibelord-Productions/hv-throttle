@@ -398,6 +398,7 @@ impl ServerRequestPayload {
             ServerRequestPayload::InputRequest(_) => DecisionKind::Question,
             ServerRequestPayload::McpElicitation(_) => DecisionKind::Input,
             ServerRequestPayload::Result(_) => DecisionKind::Result,
+            ServerRequestPayload::Commission(_) => DecisionKind::Commission,
         }
     }
 
@@ -410,6 +411,7 @@ impl ServerRequestPayload {
             ServerRequestPayload::InputRequest(_) => "input/request",
             ServerRequestPayload::McpElicitation(_) => "mcp/elicitation",
             ServerRequestPayload::Result(_) => "work/result",
+            ServerRequestPayload::Commission(_) => "work/commission",
         }
     }
 }

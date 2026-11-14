@@ -1369,7 +1369,8 @@ fn params_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
         | MethodName::McpElicitation
-        | MethodName::WorkResult => server_request(method),
+        | MethodName::WorkResult
+        | MethodName::WorkCommission => server_request(method),
         MethodName::Event => return None,
     })
 }
@@ -1415,7 +1416,8 @@ fn result_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
         | MethodName::McpElicitation
-        | MethodName::WorkResult => Answer::schema(),
+        | MethodName::WorkResult
+        | MethodName::WorkCommission => Answer::schema(),
         MethodName::Event => return None,
     })
 }

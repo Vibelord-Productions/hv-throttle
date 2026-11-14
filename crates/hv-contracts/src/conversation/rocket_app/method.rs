@@ -475,6 +475,7 @@ impl Params {
             Payload::InputRequest(_) => Params::InputRequest,
             Payload::McpElicitation(_) => Params::McpElicitation,
             Payload::Result(_) => Params::WorkResult,
+            Payload::Commission(_) => Params::WorkCommission,
         };
         variant(request)
     }
