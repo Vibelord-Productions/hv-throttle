@@ -345,8 +345,11 @@ pub struct JournalEvidence {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiptCoverage {
-    /// Usage attribution state.
-    pub usage: AttributionCoverage,
+    /// Usage ATTRIBUTION coverage: whether every fact the owner returned could be attributed to the
+    /// run (`complete`) or some could not (`partial`). It says nothing about whether those facts carry
+    /// token counts or prices; `totals.complete` says that (run-receipt/1 r3, VIBE-3097: renamed from
+    /// `usage`, which read as "the usage is complete").
+    pub attribution: AttributionCoverage,
     /// Operations hidden by owner scope.
     pub hidden_operations: u64,
     /// Journal owner state.
@@ -692,10 +695,22 @@ impl CostLine {
         }
     }
 
-    /// The key lines are ordered by: inference lines by operation id,
-    /// request id and `fact_seq`, then build jobs, verification jobs and jobs
-    /// of no stated purpose, each by job.
-    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<i64>, Option<u64>) {
+    /// The key lines are ordered by. Rule 6, run-receipt/1 revision 2 (the coordinator's call-order ruling, 14 Nov 2026): inference lines
+    /// in call order. A line with a usage fact sorts by its `fact_seq`. The lines without one (a sent request
+    /// whose fact has not arrived) follow by the journal row's send time: a fact line carries no send time
+    /// (`sent_at_us` is null there), so there is no common clock to interleave them. The operation and
+    /// request ids break ties. Jobs follow by purpose, then job id. Plain and JSON print lines in this order.
+    fn order_key(
+        &self,
+    ) -> (
+        u8,
+        bool,
+        Option<u64>,
+        bool,
+        Option<i64>,
+        Option<&str>,
+        Option<&str>,
+    ) {
         match self {
             CostLine::Inference {
                 operation_id,
@@ -705,10 +720,12 @@ impl CostLine {
                 ..
             } => (
                 0,
+                fact_seq.is_none(),
+                *fact_seq,
+                sent_at_us.is_none(),
+                *sent_at_us,
                 operation_id.as_ref().map(OperationId::as_str),
                 request_id.as_ref().map(Id::as_str),
-                *sent_at_us,
-                *fact_seq,
             ),
             CostLine::Job { job, purpose, .. } => {
                 let rank = match purpose {
@@ -716,7 +733,7 @@ impl CostLine {
                     Some(JobPurpose::Verification) => 2,
                     None => 3,
                 };
-                (rank, Some(job.as_str()), None, None, None)
+                (rank, false, None, false, None, Some(job.as_str()), None)
             }
         }
     }
@@ -1632,7 +1649,7 @@ impl RunReceipt {
         }
         check_lines(&self.orphans, None, self.facts_through.seq, &mut seen)?;
         let mut expected_totals = CostTotals::of(self.lines())?;
-        if !matches!(self.coverage.usage, AttributionCoverage::Complete)
+        if !matches!(self.coverage.attribution, AttributionCoverage::Complete)
             || matches!(self.coverage.journal, JournalState::Unavailable)
         {
             expected_totals.complete = false;
