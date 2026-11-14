@@ -12,7 +12,7 @@ use crate::ident::{BoundedVec, Id};
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::ports::store::{
     Generation, OUTBOX_PAGE_MAX_FACTS, OutboxCursor, OutboxFact, OutboxPage, OwnerEpoch, Revision,
-    StoreError, StoreId, StoreIdentity,
+    StoreCreation, StoreError, StoreId, StoreIdentity,
 };
 
 // These are reference-harness bounds, not production retention policy.
@@ -53,6 +53,8 @@ impl MemFactFeed {
     pub fn new(store_id: StoreId) -> Self {
         Self {
             store: StoreIdentity {
+                creation: StoreCreation::new("0123456789abcdef0123456789abcdef")
+                    .expect("reference store creation"),
                 store_id,
                 incarnation: Generation::FIRST,
                 owner_epoch: OwnerEpoch::FIRST,
