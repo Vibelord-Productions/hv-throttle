@@ -152,6 +152,9 @@ wire_enum! {
         McpElicitation = "mcp/elicitation",
         /// Ask to accept or reject a Work result (server request).
         WorkResult = "work/result",
+        /// Commit or revise a commission draft (S15): the server request
+        /// `work/commission`.
+        WorkCommission = "work/commission",
         /// An event of the item stream (notification).
         Event = "event",
     }
@@ -187,6 +190,7 @@ impl MethodName {
             | MethodName::InputRequest
             | MethodName::McpElicitation
             | MethodName::WorkResult
+            | MethodName::WorkCommission
             | MethodName::Event => None,
             MethodName::ThreadFork
             | MethodName::ThreadList
@@ -253,6 +257,7 @@ impl MethodName {
                 | MethodName::InputRequest
                 | MethodName::McpElicitation
                 | MethodName::WorkResult
+                | MethodName::WorkCommission
         )
     }
 }
@@ -389,6 +394,9 @@ pub enum Params {
     /// `work/result`, sent by the engine.
     #[serde(rename = "work/result")]
     WorkResult(ServerRequest),
+    /// Commit or revise a commission draft (S15).
+    #[serde(rename = "work/commission")]
+    WorkCommission(ServerRequest),
 }
 
 impl Params {
@@ -437,6 +445,7 @@ impl Params {
             Params::InputRequest(_) => MethodName::InputRequest,
             Params::McpElicitation(_) => MethodName::McpElicitation,
             Params::WorkResult(_) => MethodName::WorkResult,
+            Params::WorkCommission(_) => MethodName::WorkCommission,
         }
     }
 
@@ -449,7 +458,8 @@ impl Params {
             | Params::ApprovalPermissions(request)
             | Params::InputRequest(request)
             | Params::McpElicitation(request)
-            | Params::WorkResult(request) => Some(request),
+            | Params::WorkResult(request)
+            | Params::WorkCommission(request) => Some(request),
             _ => None,
         }
     }
@@ -465,6 +475,7 @@ impl Params {
             Payload::InputRequest(_) => Params::InputRequest,
             Payload::McpElicitation(_) => Params::McpElicitation,
             Payload::Result(_) => Params::WorkResult,
+            Payload::Commission(_) => Params::WorkCommission,
         };
         variant(request)
     }
@@ -602,6 +613,9 @@ pub enum ResultBody {
     /// A client's answer to `work/result`.
     #[serde(rename = "work/result")]
     WorkResult(Answer),
+    /// The answer to a commission card (S15).
+    #[serde(rename = "work/commission")]
+    WorkCommission(Answer),
 }
 
 impl ResultBody {
@@ -650,6 +664,7 @@ impl ResultBody {
             ResultBody::InputRequest(_) => MethodName::InputRequest,
             ResultBody::McpElicitation(_) => MethodName::McpElicitation,
             ResultBody::WorkResult(_) => MethodName::WorkResult,
+            ResultBody::WorkCommission(_) => MethodName::WorkCommission,
         }
     }
 }
