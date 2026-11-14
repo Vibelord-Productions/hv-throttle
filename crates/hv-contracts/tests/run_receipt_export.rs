@@ -652,19 +652,19 @@ fn every_golden_receipt_is_byte_unchanged() {
     for (name, digest) in [
         (
             "complete.json",
-            "3ed922034810d289ff6214e543c2832d28620ea97a898d2bac7464396cf12993",
+            "a1df92ead4f7da057a2b28d3302166e48671b12b3d1848bbc38ad40979d45481",
         ),
         (
             "incomplete.json",
-            "aa24dd63cc124fcdfa4a3eee7d8f65a8b6ecf3cc30013379ec57d909e2b1a6d0",
+            "42b1726ef8a01d07e39230047b3a893d782b4ca5f0cbe1218b3db3193603fac1",
         ),
         (
             "reconciling.json",
-            "7b41a834682ab9e9f7f868851a36584312371f13dfc23784de60698b0372e65c",
+            "acec78a6ec99ed917889f6dd6255a145b5c01b64b379ceca6e0ff48cf3c66120",
         ),
         (
             "rejected.json",
-            "f86d03f3bb8c6e865d9c860977b80b720955e1edd1b4dab5813459b87ddf38fb",
+            "343fd4d636d10c2d17540d465cd61386fbf44c15ba8bee9d007bafe5f7c9abc2",
         ),
     ] {
         let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");

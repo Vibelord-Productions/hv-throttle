@@ -24,9 +24,12 @@
     "commit": 1
   },
   "usage_generation": 0,
-  "facts_through": 2,
+  "facts_through": {
+    "scope": "local",
+    "seq": 2
+  },
   "coverage": {
-    "usage": "complete",
+    "attribution": "complete",
     "hidden_operations": 0,
     "journal": "present"
   },

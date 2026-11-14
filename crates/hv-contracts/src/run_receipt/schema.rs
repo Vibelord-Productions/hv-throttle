@@ -317,7 +317,7 @@ fn facts_through() -> Value {
 
 fn coverage() -> Value {
     object(vec![
-        ("usage", wire::<super::AttributionCoverage>()),
+        ("attribution", wire::<super::AttributionCoverage>()),
         ("hidden_operations", unsigned()),
         ("journal", wire::<super::JournalState>()),
     ])
