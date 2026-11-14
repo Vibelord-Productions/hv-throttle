@@ -91,8 +91,8 @@
 //! * [`graph`], the GraphLake contracts (L23, HV-47): the closed graph
 //!   vocabulary and its kind table, the `GraphFact` envelope every owner
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
-//!   derived-read envelope with the v1 products `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`, and the observatory's
+//!   derived-read envelope with the v1 products `graph.work.explain`,
+//!   `graph.cost.explain` and `graph.context.discover`, and the observatory's
 //!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
 //!   BEY-7715), whose 15-case conformance suite the cargo feature
 //!   `conformance` compiles;
@@ -141,3 +141,4 @@ pub mod schema;
 pub mod settings;
 pub mod tools;
 pub mod usage;
+pub mod web_module;

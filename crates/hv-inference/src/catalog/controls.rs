@@ -849,6 +849,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-22
     #[test]
     fn every_row_builds_cited_cells_only() {
         for row in ROWS {
@@ -892,6 +893,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-22
     #[test]
     fn the_source_names_the_caps_version_the_api_read_and_the_metadata_pin() {
         let controls = built(CapsRow::Opus5);
@@ -998,6 +1000,7 @@ mod tests {
 
     // Sabotage twins: an entry that contradicts its row is refused.
 
+    // req: THR-FR-22
     #[test]
     fn sabotage_the_builder_refuses_haiku_cells_that_claim_thinking() {
         // Feed the builder Haiku cells that take thinking and the legacy
@@ -1040,6 +1043,7 @@ mod tests {
         );
     }
 
+    // req: THR-FR-22
     #[test]
     fn sabotage_contradicting_entries_fail_the_consistency_check() {
         // Haiku claiming an opaque reasoning form.

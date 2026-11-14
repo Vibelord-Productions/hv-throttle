@@ -77,6 +77,19 @@ fn write_all(dir: &Path, files: &BTreeMap<String, String>) {
 
 /// Bless when asked, copy out when asked, then compare `dir` with `files`.
 fn compare(dir: &Path, files: &BTreeMap<String, String>, bless: &str, out: &str) -> Vec<String> {
+    let before: BTreeMap<_, _> = files
+        .keys()
+        .map(|name| (name.clone(), fs::read_to_string(dir.join(name)).ok()))
+        .collect();
+    let differed = files
+        .iter()
+        .any(|(name, text)| before.get(name).and_then(Option::as_deref) != Some(text));
+    let mode = if std::env::var_os(bless).is_some() {
+        "bless"
+    } else {
+        "check"
+    };
+    eprintln!("run receipt export: mode={mode} differed={differed}");
     if std::env::var_os(bless).is_some() {
         if dir.exists() {
             for entry in fs::read_dir(dir).expect("read the directory") {
@@ -152,9 +165,8 @@ fn golden_receipts_match_their_builders() {
 fn golden_receipts_decode_round_trip_and_validate() {
     let schema = schema::document();
     for (name, (receipt, text)) in goldens() {
-        let Ok(found) = fs::read_to_string(golden_dir().join(&name)) else {
-            continue; // golden_receipts_match_their_builders reports it
-        };
+        let found = fs::read_to_string(golden_dir().join(&name))
+            .unwrap_or_else(|error| panic!("{name}: expected golden is missing: {error}"));
         let decoded = decode(found.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(decoded, receipt, "{name}");
         assert_eq!(golden(&decoded), text, "{name}");
