@@ -701,7 +701,7 @@ fn commission_terms() -> CommissionTerms {
         source: CommissionSource {
             repository: None,
             base: Some(
-                hv_contracts::ports::checkout::GitObjectId::new(
+                hv_contracts::ports::checkout::GitObjectId::parse(
                     "3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9",
                 )
                 .expect("a git object id"),
