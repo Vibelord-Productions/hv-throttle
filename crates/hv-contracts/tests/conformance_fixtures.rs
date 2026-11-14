@@ -1168,7 +1168,7 @@ fn the_checked_in_streams_match_the_builders() {
         .into_iter()
         .map(|(name, events, expected)| (name, files_of(&events, &expected)))
         .collect();
-    assert_eq!(built.len(), 12);
+    assert_eq!(built.len(), 13, "twelve streams and S15's commission_cards");
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
             for entry in fs::read_dir(&root).expect("read the kit") {
