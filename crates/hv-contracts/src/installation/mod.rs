@@ -239,6 +239,124 @@ pub struct ReleaseSet {
     pub artifacts: Vec<Artifact>,
     #[serde(default)]
     pub state_owners: Vec<StateOwner>,
+    /// The product settings layer each listed profile's processes read
+    /// (`hypervibe.release-set/1` revision 3, S6). Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings_layers: Vec<SettingsLayer>,
+}
+
+/// The folder, beside a release manifest and inside a generation, that holds
+/// the shipped settings layers.
+pub const SETTINGS_LAYER_DIR: &str = "settings";
+
+/// The schema of a shipped settings layer document.
+pub const SETTINGS_LAYER_SCHEMA: &str = "hypervibe.settings-layer/1";
+
+/// One shipped product settings layer of a release set (revision 3, S6). Setup
+/// stages the installed profile's file into its generation, where Rocket!'s
+/// loader reads it as `current/settings/<deployment_profile>.layer.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsLayer {
+    /// One of the set's `deployment_profiles`, listed once.
+    pub deployment_profile: String,
+    /// Relative to the manifest's folder: exactly
+    /// [`SettingsLayer::file_for`] of the profile.
+    pub file: String,
+    /// `sha256:` and 64 lowercase hex digits of the file's bytes.
+    pub digest: String,
+}
+
+impl SettingsLayer {
+    /// The one file name a profile's layer may have.
+    pub fn file_for(deployment_profile: &str) -> String {
+        format!("{SETTINGS_LAYER_DIR}/{deployment_profile}.layer.json")
+    }
+}
+
+/// A shipped settings layer document (`hypervibe.settings-layer/1`): the
+/// envelope the release check and Rocket!'s loader read. `values` maps a
+/// setting key to its plain JSON value; whether a key is registered, allowed
+/// at the product scope and in range is the loader's settings book's check,
+/// not this type's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsLayerDocument {
+    pub schema: String,
+    pub scope: String,
+    pub subject: String,
+    pub revision: u64,
+    pub values: BTreeMap<String, Value>,
+}
+
+impl SettingsLayerDocument {
+    /// The envelope of `deployment_profile`'s shipped product layer: the
+    /// schema, scope `product`, the profile as its subject, a revision of at
+    /// least 1, and keys in the setting-key grammar.
+    pub fn check_for(&self, deployment_profile: &str) -> Result<(), String> {
+        if self.schema != SETTINGS_LAYER_SCHEMA {
+            return Err(format!(
+                "settings layer schema {:?} is not {SETTINGS_LAYER_SCHEMA:?}",
+                self.schema
+            ));
+        }
+        if self.scope != "product" {
+            return Err(format!(
+                "settings layer scope {:?} is not \"product\"",
+                self.scope
+            ));
+        }
+        if self.subject != deployment_profile {
+            return Err(format!(
+                "settings layer subject {:?} is not the profile {deployment_profile:?}",
+                self.subject
+            ));
+        }
+        if self.revision == 0 {
+            return Err(
+                "settings layer revision 0 is not a revision; a layer's revisions start at 1"
+                    .to_owned(),
+            );
+        }
+        for key in self.values.keys() {
+            crate::settings::SettingKey::parse(key)
+                .map_err(|e| format!("settings layer key {key:?} is not a setting key: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// `bytes`' sha256 in the manifest's spelling: `sha256:` and 64 lowercase hex
+/// digits.
+pub fn sha256_digest(bytes: &[u8]) -> String {
+    format!(
+        "{SHA256_DIGEST_PREFIX}{}",
+        hex::encode(Sha256::digest(bytes))
+    )
+}
+
+/// Check a shipped layer's `bytes` against its entry: they match `layer`'s
+/// digest and decode as the profile's layer envelope. Pure (the crate does
+/// no I/O): the release recipe (`release_set_check`) and the stager read the
+/// file beside the manifest and pass its bytes, so a malformed layer fails at
+/// the cut, not at install.
+pub fn check_settings_layer(
+    layer: &SettingsLayer,
+    bytes: &[u8],
+) -> Result<SettingsLayerDocument, String> {
+    let digest = sha256_digest(bytes);
+    if digest != layer.digest {
+        return Err(format!(
+            "{}: digest {digest} is not the pinned {}",
+            layer.file, layer.digest
+        ));
+    }
+    let document: SettingsLayerDocument =
+        serde_json::from_slice(bytes).map_err(|e| format!("{}: {e}", layer.file))?;
+    document
+        .check_for(&layer.deployment_profile)
+        .map_err(|e| format!("{}: {e}", layer.file))?;
+    Ok(document)
 }
 
 /// Signed fields that name the signer and validity window. A key reference
@@ -443,6 +561,29 @@ pub struct StateOwner {
         deserialize_with = "crate::ident::present"
     )]
     pub owner_epoch_schema: Option<u64>,
+    /// The deployment profiles whose installs hold this store
+    /// (`hypervibe.release-set/1` revision 2, BEY-8427). Absence means every
+    /// profile, the meaning every earlier row keeps. When present it is a
+    /// non-empty list of distinct profiles, each one of the set's own
+    /// `deployment_profiles`. A present null is refused. Setup's owner
+    /// composer and rollback's gate 3 ask a row only when the installed
+    /// profile is in it ([`StateOwner::applies_to`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub deployment_profiles: Option<Vec<String>>,
+}
+
+impl StateOwner {
+    /// Whether an install of `profile` holds this owner's store: true when
+    /// the row names no profiles, or names `profile`.
+    pub fn applies_to(&self, profile: &str) -> bool {
+        self.deployment_profiles
+            .as_ref()
+            .is_none_or(|profiles| profiles.iter().any(|p| p == profile))
+    }
 }
 
 impl ReleaseSet {
@@ -519,6 +660,17 @@ impl ReleaseSet {
                     format!(
                         "artifact {:?}: source revision {:?} is not a full Git commit id",
                         artifact.id, artifact.source_revision
+                    ),
+                ));
+            }
+        }
+        for layer in &self.settings_layers {
+            if !is_sha256_digest(&layer.digest) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "settings layer of {}: digest {:?} is not {SHA256_DIGEST_PREFIX} and 64 lowercase hex digits",
+                        layer.deployment_profile, layer.digest
                     ),
                 ));
             }
@@ -705,6 +857,68 @@ impl Document for ReleaseSet {
             .map(|s| format!("{}/{}", s.owner, s.store))
             .collect();
         unique(Self::NAME, "state owner", stores.iter().map(String::as_str))?;
+        for owner in &self.state_owners {
+            let Some(profiles) = &owner.deployment_profiles else {
+                continue;
+            };
+            if profiles.is_empty() {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "state owner {}/{}: deployment_profiles is empty; omit it to mean every profile",
+                        owner.owner, owner.store
+                    ),
+                ));
+            }
+            if let Some(unknown) = profiles
+                .iter()
+                .find(|profile| !self.deployment_profiles.contains(profile))
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "state owner {}/{}: deployment profile {unknown:?} is not one of the set's deployment_profiles",
+                        owner.owner, owner.store
+                    ),
+                ));
+            }
+            unique(
+                Self::NAME,
+                &format!(
+                    "deployment profile of state owner {}/{}",
+                    owner.owner, owner.store
+                ),
+                profiles.iter().map(String::as_str),
+            )?;
+        }
+        for layer in &self.settings_layers {
+            if !self.deployment_profiles.contains(&layer.deployment_profile) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "settings layer: deployment profile {:?} is not one of the set's deployment_profiles",
+                        layer.deployment_profile
+                    ),
+                ));
+            }
+            let expected = SettingsLayer::file_for(&layer.deployment_profile);
+            if layer.file != expected {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "settings layer of {}: file {:?} is not {expected:?}",
+                        layer.deployment_profile, layer.file
+                    ),
+                ));
+            }
+        }
+        unique(
+            Self::NAME,
+            "settings layer profile",
+            self.settings_layers
+                .iter()
+                .map(|layer| layer.deployment_profile.as_str()),
+        )?;
         Ok(())
     }
 }

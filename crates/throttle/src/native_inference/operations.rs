@@ -497,6 +497,7 @@ mod tests {
         Ok(None)
     }
 
+    // req: THR-FR-120
     #[test]
     fn settled_max_is_read_from_its_registered_key() {
         let scratch = tempfile::tempdir().unwrap();

@@ -909,6 +909,10 @@ fn the_byte_bound_covers_the_whole_result() {
     // The worst-case envelope: every list at its bound, every string at its
     // byte bound, every number at its widest, and no row.
     let widest_store = StoreIdentity {
+        creation: hv_contracts::ports::store::StoreCreation::new(
+            "0123456789abcdef0123456789abcdef",
+        )
+        .unwrap(),
         store_id: StoreId::new(&"s".repeat(128)).unwrap(),
         incarnation: hv_contracts::ports::store::Generation(u64::MAX),
         owner_epoch: OwnerEpoch(u64::MAX),
