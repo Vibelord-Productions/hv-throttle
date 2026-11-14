@@ -508,6 +508,21 @@ pub fn serves_native_route(provider: &Provider) -> bool {
     matches!(provider, Provider::Anthropic | Provider::AnthropicApi)
 }
 
+/// Whether a configured account can serve the native route: an Anthropic
+/// native provider that holds a credential (a resolved one, the recorded
+/// source's marker included) or a broker lease. The built-in default's
+/// placeholder (`credential_source = "none"`, loaded with no credential and
+/// no lease) is not an account a call can use: a request against it
+/// answers the typed `no_account_connected` (THR-FR-55, THR-FR-136), never
+/// a capacity shortage that tells a person to wait.
+pub fn account_serves_native_route(
+    provider: &Provider,
+    has_credential: bool,
+    has_broker_lease: bool,
+) -> bool {
+    serves_native_route(provider) && (has_credential || has_broker_lease)
+}
+
 /// The principal an admitted connection speaks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePrincipal {
@@ -2421,6 +2436,26 @@ mod tests {
         ] {
             assert!(!serves_native_route(&foreign), "{foreign:?}");
         }
+    }
+
+    // req: THR-FR-136
+    #[test]
+    fn the_placeholder_account_cannot_serve_the_native_route() {
+        assert!(
+            !account_serves_native_route(&Provider::Anthropic, false, false),
+            "OBSERVED the placeholder counted as a native account; EXPECTED no account connected"
+        );
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            true,
+            false
+        ));
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            false,
+            true
+        ));
+        assert!(!account_serves_native_route(&Provider::OpenAI, true, false));
     }
 
     #[test]
