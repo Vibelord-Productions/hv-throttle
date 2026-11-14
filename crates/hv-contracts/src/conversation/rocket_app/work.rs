@@ -225,18 +225,15 @@ pub type WorkBeginRunAttemptReply = WorkReply<()>;
 
 /// The wire-level request family. This is useful to the holder before it
 /// dispatches to the method-specific JSON-RPC variant.
-// `Submit` carries the whole attempt spec by value; the family is decoded
-// once per request and never stored, so the size spread is not worth a box.
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "body", deny_unknown_fields)]
 pub enum WorkRequest {
     #[serde(rename = "work/propose")]
     Propose(WorkProposeRequest),
     #[serde(rename = "work/admit")]
-    Admit(WorkAdmitRequest),
+    Admit(Box<WorkAdmitRequest>),
     #[serde(rename = "work/submit")]
-    Submit(WorkSubmitRequest),
+    Submit(Box<WorkSubmitRequest>),
     #[serde(rename = "work/lookup")]
     Lookup(WorkLookupRequest),
     #[serde(rename = "work/commission_view")]
