@@ -367,6 +367,13 @@ pub enum ExecPayload {
         /// The effective value of the setting `exec.wait_bound_s`, read at
         /// run time and echoed.
         wait_bound_s: u64,
+        /// The run's commission in Work (S10 ruling A): the id
+        /// `hyper economics cost <run>` takes, under which every model call
+        /// of the run is recorded. Required and nullable, as every rocket.app
+        /// member that may be empty: `null` means the session carries no
+        /// commission (one composed before runs carried one).
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        run: Option<crate::ports::work::CommissionId>,
     },
     /// A durable protocol event. Live deltas appear only when `--stream`
     /// asked for them, without a cursor, as on the socket.

@@ -1352,6 +1352,7 @@ pub fn exec_lines() -> Vec<ExecLine> {
             generation: Generation(1),
             requested_model: Some(model()),
             wait_bound_s: 600,
+            run: None,
         },
         ExecPayload::Event {
             event: Box::new(Event {
