@@ -69,6 +69,23 @@ impl ProcessHandle {
         Ok(ticks)
     }
 
+    /// This incarnation's start as Unix time in milliseconds: the boot time
+    /// (`btime` in `/proc/stat`, whole seconds) plus its start ticks at the
+    /// kernel's clock rate. A record written by the process itself compares
+    /// against it to within about a second; a record older than this start
+    /// names an earlier process that had the same pid.
+    pub fn start_unix_ms(&self) -> io::Result<u64> {
+        let ticks = self.start_ticks()?;
+        let hz = clock_ticks_per_second()?;
+        let boot = fs::read_to_string("/proc/stat")?;
+        let btime = parse_btime(&boot).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "no btime line in /proc/stat")
+        })?;
+        Ok(btime
+            .saturating_mul(1_000)
+            .saturating_add(ticks.saturating_mul(1_000) / hz))
+    }
+
     fn fdinfo_pid(&self) -> io::Result<u32> {
         let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", self.fd.as_raw_fd()))?;
         match crate::peer_process::parse_fdinfo_pid(&info) {
@@ -183,6 +200,25 @@ impl ProcessHandle {
 }
 
 /// Parse stat field 22 after the command name's last closing parenthesis.
+/// The kernel's clock ticks per second, the unit of stat's `starttime`.
+fn clock_ticks_per_second() -> io::Result<u64> {
+    // SAFETY: sysconf reads a configuration value; it takes no pointers.
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    u64::try_from(hz)
+        .ok()
+        .filter(|hz| *hz > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no clock tick rate"))
+}
+
+/// The boot time, in seconds since the Unix epoch, from `/proc/stat`.
+fn parse_btime(stat: &str) -> Option<u64> {
+    stat.lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()
+}
+
 pub(crate) fn parse_start_ticks(stat: &str) -> Option<u64> {
     let (_, rest) = stat.rsplit_once(')')?;
     // The remaining fields start at state (3); starttime is field 22.
@@ -375,6 +411,27 @@ mod tests {
             child.0.wait().expect("reap shell").signal(),
             Some(libc::SIGKILL)
         );
+    }
+
+    #[test]
+    fn this_process_started_before_now_on_the_unix_clock() {
+        assert_eq!(
+            parse_btime("cpu  1 2 3\nbtime 1794600000\nprocesses 9\n"),
+            Some(1_794_600_000)
+        );
+        assert_eq!(parse_btime("cpu  1 2 3\n"), None);
+        let handle = ProcessHandle::open(std::process::id()).expect("own pidfd");
+        let started = handle.start_unix_ms().expect("start time");
+        let now = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("after the epoch")
+                .as_millis(),
+        )
+        .expect("ms fit u64");
+        // btime is whole seconds: allow one second either way.
+        assert!(started <= now + 1_000, "{started} > {now}");
+        assert!(started + 86_400_000 > now, "a test process started today");
     }
 
     #[test]
