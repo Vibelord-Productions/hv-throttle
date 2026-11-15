@@ -41,11 +41,25 @@ run_green_hv_sys() {
   grep -Fq "test $hv_sys_detector ... ok" "$log"
   grep -Fq '1 passed; 0 failed;' "$log"
 }
+run_green_path() {
+  local log=$1
+  cargo test --locked -p hv-sys --features crypto-init --lib provider_search_path_is_absolute_and_dev_null_is_not_a_directory -- --exact >"$log" 2>&1
+  grep -Fq 'running 1 test' "$log"
+  grep -Fq 'test crypto_init::tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... ok' "$log"
+  grep -Fq '1 passed; 0 failed;' "$log"
+}
 run_green_inference() {
   local log=$1
   cargo test --locked -p hv-inferenced --test crypto_init_unit "$inference_detector" -- --exact >"$log" 2>&1
   grep -Fq 'running 1 test' "$log"
   grep -Fq "test $inference_detector ... ok" "$log"
+  grep -Fq '1 passed; 0 failed;' "$log"
+}
+run_green_inference_config() {
+  local log=$1
+  cargo test --locked -p hv-inferenced --test crypto_init_unit hv_inferenced_store_opens_with_observable_config_plant -- --exact >"$log" 2>&1
+  grep -Fq 'running 1 test' "$log"
+  grep -Fq 'test hv_inferenced_store_opens_with_observable_config_plant ... ok' "$log"
   grep -Fq '1 passed; 0 failed;' "$log"
 }
 run_green_rc() {
@@ -100,7 +114,7 @@ if [ "$path_status" -eq 0 ] || ! grep -Fq 'running 1 test' "$out/path.red.log" \
 fi
 restore_all
 git diff --exit-code
-run_green_hv_sys "$out/path.restored.log"
+run_green_path "$out/path.restored.log"
 
 # Plant 0b: the state read always answers true and must fail its fresh-process witness.
 python3 -I - <<'PY_PLANT_STATE'
@@ -163,10 +177,10 @@ if s.count(needle) != 1:
     raise SystemExit("expected one no-load-config anchor")
 p.write_text(s.replace(needle, "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0;", 1))
 PY_PLANT_CONFIG
-run_red hv-inferenced '--test crypto_init_unit' hv_inferenced_store_opens_with_observable_config_plant "$inference_message" "$out/no-config.red.log"
+run_red hv-inferenced '--test crypto_init_unit' hv_inferenced_store_opens_with_observable_config_plant 'OBSERVED crypto_init state set before the hv-inferenced opener' "$out/no-config.red.log"
 restore_all
 git diff --exit-code
-run_green_inference "$out/no-config.restored.log"
+run_green_inference_config "$out/no-config.restored.log"
 
 # Plant-SKIP: remove each opener's ensure call and require the true-after
 # witness to fail by name.
