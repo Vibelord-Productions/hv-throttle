@@ -282,7 +282,9 @@ impl StreamScanner {
                     // far, never an increment (CQ-01, VIBE-3143).
                     Some(StreamMarker::MessageDelta) => (
                         previous.0,
-                        output.map(|value| previous.1.max(value)).unwrap_or(previous.1),
+                        output
+                            .map(|value| previous.1.max(value))
+                            .unwrap_or(previous.1),
                         previous.2,
                         previous.3,
                     ),
