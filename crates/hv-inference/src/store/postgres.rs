@@ -388,7 +388,7 @@ impl PgStore {
         let row = tx
             .query_opt(
                 "SELECT next_seq FROM hv_inference.fact_seq_cursors
-                  WHERE organization_id = $1::text::uuid",
+                  WHERE scope_key = $1::text",
                 &[&organization_id],
             )
             .await
@@ -946,8 +946,10 @@ impl PgStore {
 }
 
 /// Write `facts`, all of `organization_id`, inside the caller's transaction,
-/// which has set `app.current_org` to it: the organization's cursor row is
-/// taken `FOR UPDATE`, its `n` facts get `next_seq .. next_seq + n - 1`, and
+/// which has set `app.current_org` to it: the organization's cursor row,
+/// keyed since 0013 by `scope_key` (the organization's canonical lower-case
+/// uuid as text; the table's scope check and its row-security policy refuse
+/// any other spelling), is taken `FOR UPDATE`, its `n` facts get `next_seq .. next_seq + n - 1`, and
 /// `next_seq + n` is written back in the same transaction (0004). The one
 /// fact writer of this adapter: [`PgStore::insert_facts`] and the team
 /// budget's settlement (team wave PR 6) both write through it.
@@ -957,8 +959,8 @@ async fn insert_facts_in(
     facts: &[FactRow],
 ) -> Result<(), StoreError> {
     tx.execute(
-        "INSERT INTO hv_inference.fact_seq_cursors (organization_id, next_seq)
-         VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
+        "INSERT INTO hv_inference.fact_seq_cursors (scope_key, next_seq)
+         VALUES ($1::text, 1) ON CONFLICT (scope_key) DO NOTHING",
         &[&organization_id],
     )
     .await
@@ -966,7 +968,7 @@ async fn insert_facts_in(
     let next_seq: i64 = tx
         .query_one(
             "SELECT next_seq FROM hv_inference.fact_seq_cursors
-              WHERE organization_id = $1::text::uuid
+              WHERE scope_key = $1::text
               FOR UPDATE",
             &[&organization_id],
         )
@@ -977,7 +979,7 @@ async fn insert_facts_in(
         .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
     tx.execute(
         "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
-          WHERE organization_id = $1::text::uuid",
+          WHERE scope_key = $1::text",
         &[&organization_id, &(next_seq + count)],
     )
     .await
