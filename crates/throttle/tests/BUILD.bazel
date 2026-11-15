@@ -1867,6 +1867,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
