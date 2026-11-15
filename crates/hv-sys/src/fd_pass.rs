@@ -481,7 +481,7 @@ mod tests {
     }
 
     fn child_command(test: &str, role: &str) -> Command {
-        let mut command = Command::new(std::env::current_exe().expect("current test binary"));
+        let mut command = crate::command::child_command(std::env::current_exe().expect("current test binary"));
         command
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(CHILD_ROLE, role)

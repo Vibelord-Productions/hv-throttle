@@ -572,7 +572,7 @@ mod tests {
     fn a_child_can_receive_sigterm_when_its_spawning_thread_ends() {
         use std::os::unix::process::ExitStatusExt as _;
         let spawner = std::thread::spawn(|| {
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .terminate_with_parent()
                 .spawn()
@@ -588,7 +588,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn observing_an_exit_keeps_the_child_unreaped_until_wait() {
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::command::child_command("sleep")
             .arg("300")
             .spawn()
             .expect("sleep spawns");
@@ -611,7 +611,7 @@ mod tests {
     fn a_child_that_dies_with_its_parent_is_killed_when_the_spawning_thread_ends() {
         use std::os::unix::process::ExitStatusExt as _;
         let spawner = std::thread::spawn(|| {
-            let mut command = std::process::Command::new("sleep");
+            let mut command = crate::command::child_command("sleep");
             command.arg("300").die_with_parent();
             command.spawn().expect("sleep spawns")
         });
@@ -656,14 +656,14 @@ mod tests {
         let own_session = unsafe { libc::getsid(0) };
         assert!(own_session > 0, "getsid(0) failed");
 
-        let mut detached = std::process::Command::new("sleep");
+        let mut detached = crate::command::child_command("sleep");
         let (pid, session) = session_of_a_sleeping_child(detached.create_new_session());
         assert_eq!(
             session, pid,
             "a new-session child must lead its own session"
         );
 
-        let mut plain = std::process::Command::new("sleep");
+        let mut plain = crate::command::child_command("sleep");
         let (pid, session) = session_of_a_sleeping_child(&mut plain);
         assert_eq!(
             session, own_session,
@@ -715,12 +715,12 @@ mod tests {
             .into_string()
             .expect("UTF-8 temp path");
 
-        let mut inheriting = std::process::Command::new("sh");
+        let mut inheriting = crate::command::child_command("sh");
         inheriting
             .inherit_liveness_lock(&lock)
             .expect("duplicate the lock descriptor");
         let inherited = descriptor_targets_of_a_shell_child(&mut inheriting);
-        let plain = descriptor_targets_of_a_shell_child(&mut std::process::Command::new("sh"));
+        let plain = descriptor_targets_of_a_shell_child(&mut crate::command::child_command("sh"));
         drop(lock);
         let _ = std::fs::remove_file(&path);
 
@@ -1231,7 +1231,7 @@ mod tests {
     #[test]
     fn kill_process_group_kills_a_child_group_leader() {
         use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::command::child_command("sleep")
             .arg("300")
             .process_group(0)
             .spawn()
@@ -1279,7 +1279,7 @@ mod tests {
     #[test]
     fn terminate_group_ends_a_new_session_child_by_sigterm_not_sigkill() {
         use std::os::unix::process::ExitStatusExt as _;
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::command::child_command("sleep")
             .arg("300")
             .create_new_session()
             .spawn()
@@ -1315,7 +1315,7 @@ mod tests {
             "hv-sys-terminate-group-{}-{nonce}",
             std::process::id()
         ));
-        let mut child = std::process::Command::new("sh")
+        let mut child = crate::command::child_command("sh")
             .args([
                 "-c",
                 r#"trap 'printf "TERM %s" "$?" > "$1"; exit 0' TERM
@@ -1378,7 +1378,7 @@ exit 1"#,
     #[test]
     fn same_uid_process_state_inspection_denial_clears_the_dumpable_flag() {
         let executable = std::env::current_exe().expect("resolve current test executable");
-        let output = std::process::Command::new(executable)
+        let output = crate::command::child_command(executable)
             .args([
                 "--exact",
                 "process::tests::dumpable_denial_probe_helper",
