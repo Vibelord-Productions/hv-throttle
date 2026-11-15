@@ -424,7 +424,9 @@ mod tests {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    async fn start(admission: Fixed) -> (tempfile::TempDir, std::path::PathBuf, CancellationToken) {
+    async fn start(
+        admission: impl NativeAdmission,
+    ) -> (tempfile::TempDir, std::path::PathBuf, CancellationToken) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -444,6 +446,99 @@ mod tests {
             shutdown.clone(),
         ));
         (dir, path, shutdown)
+    }
+
+    /// An admitted peer whose account session must never see a message: the
+    /// transport bound refuses before any message is decoded.
+    struct AdmittedWithAccount;
+
+    impl NativeAdmission for AdmittedWithAccount {
+        fn admit(&self, _peer: RawFd) -> Result<NativePrincipal, String> {
+            Ok(NativePrincipal::local_person(1000))
+        }
+
+        fn account_connect(&self, _peer: OwnedFd) -> Option<Arc<dyn AccountConnectSession>> {
+            Some(Arc::new(NoMessage))
+        }
+    }
+
+    struct NoMessage;
+
+    impl AccountConnectSession for NoMessage {
+        fn handle(
+            &self,
+            _message: hv_contracts::ports::inference::AccountConnectMessage,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = hv_contracts::ports::inference::AccountConnectResponse,
+                    > + Send,
+            >,
+        > {
+            Box::pin(async {
+                unreachable!("the transport bound refuses before any message is decoded")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_peer_that_already_sent_its_request_reads_the_whole_refusal() {
+        let (_dir, path, shutdown) = start(Fixed(Err("uid 4242 is not admitted".to_owned()))).await;
+        // The peer sends a complete request before it reads. A Unix stream
+        // closed with unread bytes answers the peer's next read with
+        // ECONNRESET, so the refusal must be drained-for, not just written.
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let sent = stream
+            .write_all(b"POST /hv.inference/1/infer HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n\r\nhello")
+            .await;
+        assert!(
+            sent.is_ok(),
+            "OBSERVED {sent:?}; EXPECTED the request accepted"
+        );
+        let mut out = Vec::new();
+        let read = stream.read_to_end(&mut out).await;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert!(
+            read.is_ok(),
+            "OBSERVED {read:?} after {} bytes; EXPECTED the refusal then EOF, never a reset",
+            out.len()
+        );
+        assert!(text.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{text}");
+        assert!(text.contains("native_peer_not_admitted"), "{text}");
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn an_account_message_over_its_bound_is_refused_and_the_peer_reads_it_to_the_end() {
+        let (_dir, path, shutdown) = start(AdmittedWithAccount).await;
+        // Twice the 32 KiB transport bound, declared and sent whole: the
+        // refusal names the bound and the peer reads it to EOF.
+        let body = vec![b'x'; 65_536];
+        let head = format!(
+            "POST {ACCOUNT_CONNECT_PATH} HTTP/1.1\r\nhost: localhost\r\naccept: {media}\r\ncontent-type: {media}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len(),
+            media = MEDIA_TYPE,
+        );
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let sent = async {
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(&body).await
+        }
+        .await;
+        assert!(
+            sent.is_ok(),
+            "OBSERVED {sent:?}; EXPECTED the whole message accepted"
+        );
+        let mut out = Vec::new();
+        let read = stream.read_to_end(&mut out).await;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert!(
+            read.is_ok(),
+            "OBSERVED {read:?} after {} bytes; EXPECTED the refusal then EOF, never a reset",
+            out.len()
+        );
+        assert!(text.contains("native_request_too_large"), "{text}");
+        shutdown.cancel();
     }
 
     #[tokio::test]
