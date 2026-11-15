@@ -21599,12 +21599,15 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .into_iter()
         .map(|(account, info)| (account, (info.utilization_5h, info.utilization_7d)))
         .collect();
-    let context = Arc::new(native::NativeRouteContext::new(
-        native::base_receipt(&plan),
-        before,
-        capability_epoch,
-        identity.clone(),
-    ));
+    let context = Arc::new(
+        native::NativeRouteContext::new(
+            native::base_receipt(&plan),
+            before,
+            capability_epoch,
+            identity.clone(),
+        )
+        .with_api_key_accounts(native::api_key_account_names(&s.config)),
+    );
     context.set_reasoning_replay(
         request.reasoning_scope.clone(),
         native::held_reasoning(&request, &plan),

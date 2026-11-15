@@ -252,6 +252,7 @@ mod tests {
             _request: &hv_contracts::ports::inference::InferenceRequest,
             _served_model: Option<&str>,
             _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
         ) {
         }
 
