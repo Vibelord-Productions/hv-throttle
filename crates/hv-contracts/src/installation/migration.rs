@@ -5,7 +5,7 @@
 //! its composition root, run as the owner's role user:
 //!
 //! ```text
-//! <root> migration <compat|plan|backup|restore|apply|status|probe> --json
+//! <root> migration <compat|plan|backup|restore|cutover|apply|status|probe> --json
 //!   stdin:  one MigrationRequest (at most 64 KiB)
 //!   stdout: one result document (at most 1 MiB); nothing on exit 2
 //!   exit:   0 done, 2 usage, 3 refused with nothing changed,
@@ -63,6 +63,7 @@
 //!
 //! - /1: published shape (A38, hypervibe PR 123), with `owner_epoch` additive.
 //! - BEY-8166: `restore` (`MigrationOp::Restore`, `OpKind::Restore`), `StepResult::check_restore`, and `StoreStatus.content_digest`, additive; integration AR-3 12 Nov 2026.
+//! - B3: `cutover` (`MigrationOp::Cutover`, `OpKind::Cutover`), [`cutover_step_id`] and `StepResult::check_cutover`, additive to /1 as `restore` was, with no contract version bump; Reactor and integration, 15 Nov 2026.
 //! - H1 v2: `StoreStatus.owner_epoch` is `OwnerEpoch::NEVER_HELD` (0) for a store that exists but that no writer has taken; absent still means the owner could not read its record; integration ruling 12 Nov 2026.
 //!
 //! Sources: the gate-3 contract proposal and the owners' declarations
@@ -113,6 +114,12 @@ pub fn schema_version(schema: &str) -> Option<u32> {
 /// `<store>@<to_schema>`. Re-planning gives the same id.
 pub fn step_id(store: &Id, to_schema: u64) -> Result<Id, BoundError> {
     Id::new(&format!("{}@{to_schema}", store.as_str()))
+}
+
+/// The cutover's step id, `<store>@cutover`, built like restore's: a
+/// location change has no target schema.
+pub fn cutover_step_id(store: &Id) -> Result<Id, BoundError> {
+    Id::new(&format!("{}@cutover", store.as_str()))
 }
 
 /// A migration file's digest, as an owner's journal records it and a release
@@ -194,6 +201,18 @@ pub enum MigrationOp {
     /// already applied, exit 3 refused, and exit 4 unknown. Restore never
     /// returns `NeedsDecision`; exit 5 keeps its one producer, `apply`.
     Restore { plan_digest: Digest, backup: Opaque },
+    /// Move the local control store under its new owner (B3): the new
+    /// generation's owner takes the file from the old owner's folder, with
+    /// backup evidence first, and leaves the old owner its moved marker. The
+    /// owner derives both paths from its layout; the request names none. The
+    /// answer is a [`StepResult`] with step id `<store>@cutover`
+    /// ([`cutover_step_id`]): exit 0 means applied or already applied (an
+    /// identical repeat under the same operation), exit 3 refused with
+    /// nothing moved, and exit 4 unknown. Cutover never returns
+    /// `NeedsDecision`; exit 5 keeps its one producer, `apply`. An owner from
+    /// before this op refuses it as unknown (exit 2); activation sends it only
+    /// to the release that serves it.
+    Cutover {},
     /// One step, idempotent by `step_id`. `answer` replies to a
     /// [`StepOutcome::NeedsDecision`] under the same operation and step.
     Apply {
@@ -215,6 +234,7 @@ impl MigrationOp {
             Self::Plan { .. } => OpKind::Plan,
             Self::Backup { .. } => OpKind::Backup,
             Self::Restore { .. } => OpKind::Restore,
+            Self::Cutover {} => OpKind::Cutover,
             Self::Apply { .. } => OpKind::Apply,
             Self::Status { .. } => OpKind::Status,
             Self::Probe {} => OpKind::Probe,
@@ -230,6 +250,7 @@ pub enum OpKind {
     Plan,
     Backup,
     Restore,
+    Cutover,
     Apply,
     Status,
     Probe,
@@ -1111,6 +1132,34 @@ impl StepResult {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Check a cutover result against its request: the same operation and
+    /// store, a cutover request, the step id `<store>@cutover`, and never a
+    /// needs-decision outcome. An applied cutover keeps the store's writer
+    /// schema; the caller compares it with the schema it observed.
+    pub fn check_cutover(&self, request: &MigrationRequest) -> Result<(), ContractError> {
+        let name = Self::NAME;
+        if !matches!(request.op, MigrationOp::Cutover {}) {
+            return Err(invalid(name, "a cutover result answers a cutover request"));
+        }
+        if self.operation_id != request.operation_id || self.store != request.store {
+            return Err(invalid(
+                name,
+                "the cutover result belongs to another operation or store",
+            ));
+        }
+        let expected_step = format!("{}@cutover", request.store.as_str());
+        if self.step_id.as_str() != expected_step {
+            return Err(invalid(
+                name,
+                format!("cutover step id must be {expected_step}"),
+            ));
+        }
+        if let StepOutcome::NeedsDecision { .. } = self.outcome {
+            return Err(invalid(name, "cutover never answers with needs-decision"));
+        }
+        Ok(())
     }
 
     fn check_document(&self) -> Result<(), ContractError> {
