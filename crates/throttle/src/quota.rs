@@ -1837,16 +1837,14 @@ impl SseScanner {
                         }
                     }
                 }
-                // Anthropic message_delta carries the completion token count.
+                // Anthropic message_delta carries the completion token count
+                // as the cumulative total so far, never an increment (CQ-01,
+                // VIBE-3143): the largest total seen is the count.
                 match u64_field(&v["usage"], "output_tokens") {
                     NumberField::Value(value) => {
-                        if let Some(total) = self.output_tokens.checked_add(value) {
-                            self.output_tokens = total;
-                            self.output_observed = true;
-                            self.output_observed_in_chunk = true;
-                        } else {
-                            self.record_malformed();
-                        }
+                        self.output_tokens = self.output_tokens.max(value);
+                        self.output_observed = true;
+                        self.output_observed_in_chunk = true;
                     }
                     NumberField::Malformed => self.record_malformed(),
                     NumberField::Missing => {}
