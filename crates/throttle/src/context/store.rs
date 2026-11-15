@@ -147,7 +147,7 @@ impl ContextStore {
         refuse_networked_fs(user_dir)?;
         let custody = KeyCustody::load_or_create(user_dir)?;
         let db_path = user_dir.join("context.sqlite");
-        ensure(&user_dir.join("openssl-modules"))
+        ensure()
             .map_err(|error| StoreError::Custody(format!("crypto_init: {error}")))?;
         let conn = Connection::open(&db_path)?;
         apply_key(&conn, &custody)?;
@@ -171,7 +171,7 @@ impl ContextStore {
         let custody = KeyCustody::try_load(&keyfile)?.ok_or_else(|| {
             StoreError::Custody(format!("keyfile {} does not exist", keyfile.display()))
         })?;
-        ensure(&user_dir.join("openssl-modules"))
+        ensure()
             .map_err(|error| StoreError::Custody(format!("crypto_init: {error}")))?;
         let conn = Connection::open_with_flags(
             user_dir.join("context.sqlite"),

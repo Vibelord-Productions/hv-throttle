@@ -44,10 +44,8 @@
 //! binary identification) needs the same amendment to name it.
 //! On Linux, `sandbox` holds self-sandbox mechanism only.
 //! With the optional `crypto-init` feature, [`crypto_init`] provides the
-//! OS-level libcrypto initialization primitive: callers supply the provider
-//! directory, and `ensure` verifies its facts without choosing a provider or
-//! creating state. `ensure_creating` creates missing directories at mode 0700
-//! for a composition root's startup and never changes an existing mode.
+//! OS-level libcrypto initialization primitive. `ensure()` applies one fixed
+//! process-global provider search path and never creates or verifies state.
 //!
 //! Under A25 as amended, [`command`] holds the one raw process constructor.
 //! It always removes reserved-provider environment names from a fixed table
@@ -73,7 +71,7 @@ pub mod command;
 #[cfg(feature = "crypto-init")]
 pub mod crypto_init;
 #[cfg(feature = "crypto-init")]
-pub use crypto_init::{ensure, ensure_creating, initialised, CryptoInitRefusal};
+pub use crypto_init::{ensure, initialised, CryptoInitRefusal, PROVIDER_SEARCH_PATH};
 #[cfg(unix)]
 pub mod fd_flags;
 #[cfg(target_os = "linux")]

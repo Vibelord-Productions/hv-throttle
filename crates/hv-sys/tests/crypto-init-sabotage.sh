@@ -37,6 +37,50 @@ run_red() {
 
 run_green "$out/baseline.log"
 
+# Plant 0: a world-writable constant violates the fixed absolute path witness.
+python3 -I - <<'PLANT'
+from pathlib import Path
+p = Path("crates/hv-sys/src/crypto_init.rs")
+s = p.read_text()
+needle = 'pub const PROVIDER_SEARCH_PATH: &str = "/dev/null/hypervibe-openssl-modules";'
+if s.count(needle) != 1:
+    raise SystemExit("expected one provider search path anchor")
+p.write_text(s.replace(needle, 'pub const PROVIDER_SEARCH_PATH: &str = "/tmp/hypervibe-openssl-modules";', 1))
+PLANT
+set +e
+cargo test --locked -p hv-sys --features crypto-init --lib provider_search_path_is_absolute_and_dev_null_is_not_a_directory -- --exact >"$out/path.red.log" 2>&1
+path_status=$?
+set -e
+if [ "$path_status" -eq 0 ] || ! grep -Fq 'test tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... FAILED' "$out/path.red.log"; then
+  echo "SABOTAGE MISSED: unsafe provider search path did not red the named unit test"
+  exit 1
+fi
+restore
+cargo test --locked -p hv-sys --features crypto-init --lib provider_search_path_is_absolute_and_dev_null_is_not_a_directory -- --exact >"$out/path.restored.log" 2>&1
+grep -Fq 'test tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... ok' "$out/path.restored.log"
+
+# Plant 0b: the state read always answers true and must fail its fresh-process witness.
+python3 -I - <<'PLANT'
+from pathlib import Path
+p = Path("crates/hv-sys/src/crypto_init.rs")
+s = p.read_text()
+needle = "    INITIALIZED.get().is_some()"
+if s.count(needle) != 1:
+    raise SystemExit("expected one initialised cache read")
+p.write_text(s.replace(needle, "    true", 1))
+PLANT
+set +e
+cargo test --locked -p hv-sys --features crypto-init --lib initialised_is_false_before_and_true_after_success -- --exact >"$out/state.red.log" 2>&1
+state_status=$?
+set -e
+if [ "$state_status" -eq 0 ] || ! grep -Fq 'test tests::initialised_is_false_before_and_true_after_success ... FAILED' "$out/state.red.log"; then
+  echo "SABOTAGE MISSED: constant initialised state did not red the named witness"
+  exit 1
+fi
+restore
+cargo test --locked -p hv-sys --features crypto-init --lib initialised_is_false_before_and_true_after_success -- --exact >"$out/state.restored.log" 2>&1
+grep -Fq 'test tests::initialised_is_false_before_and_true_after_success ... ok' "$out/state.restored.log"
+
 # Plant 1: libcrypto is initialised with the default options, so the planted
 # config is read.
 python3 -I - <<'PLANT'
@@ -61,7 +105,7 @@ python3 -I - <<'PLANT'
 from pathlib import Path
 p = Path("crates/hv-inference/src/store/sqlite.rs")
 s = p.read_text()
-needle = "ensure(&provider_search_dir)"
+needle = "ensure()"
 if s.count(needle) != 1:
     raise SystemExit("expected one hv-inference opener anchor")
 p.write_text(s.replace(needle, "Ok(())", 1))

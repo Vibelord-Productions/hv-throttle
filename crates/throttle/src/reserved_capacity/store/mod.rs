@@ -682,7 +682,7 @@ impl Store {
     ) -> Result<Self, ReservedError> {
         let custody = StoreCustody::prepare(directory)?;
         let db_path = custody.db_path.clone();
-        ensure(&directory.join("openssl-modules")).map_err(|error| {
+        ensure().map_err(|error| {
             ReservedError::new(ErrorCode::StoreUnavailable, format!("crypto_init: {error}"))
         })?;
         let mut conn = Connection::open_with_flags(
@@ -749,13 +749,7 @@ impl Store {
         if !self.ready() {
             return Err(store_unavailable());
         }
-        ensure(
-            self.db_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("openssl-modules")
-                .as_path(),
-        )
+        ensure()
         .map_err(|error| {
             self.writer.ready.store(false, Ordering::Release);
             ReservedError::new(ErrorCode::StoreUnavailable, format!("crypto_init: {error}"))

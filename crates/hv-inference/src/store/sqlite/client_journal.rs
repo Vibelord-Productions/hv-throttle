@@ -20,11 +20,7 @@ pub struct ClientJournalStore {
 impl ClientJournalStore {
     /// Open the dedicated file, refusing an owner store before writing pragmas.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let provider_search_dir = path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("openssl-modules");
-        ensure(&provider_search_dir)
+        ensure()
             .map_err(|error| StoreError::Backend(format!("crypto_init: {error}")))?;
         if path.exists() {
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)

@@ -183,11 +183,7 @@ impl SqliteStore {
     /// Open (creating when absent) the store file at `path` in WAL with
     /// `synchronous=FULL`. It does not migrate.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let provider_search_dir = path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("openssl-modules");
-        ensure(&provider_search_dir)
+        ensure()
             .map_err(|error| StoreError::Backend(format!("crypto_init: {error}")))?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE

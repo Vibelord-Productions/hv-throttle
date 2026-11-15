@@ -1012,12 +1012,7 @@ impl StateEngineStore {
     /// version 1 on a fresh file, refusing a future on-disk version, and
     /// probing every required index and hot statement before returning.
     pub fn open(path: &Path) -> Result<Self, StoreOpenError> {
-        ensure(
-            &path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("openssl-modules"),
-        )
+        ensure()
         .map_err(|error| StoreOpenError::CryptoInit(error.to_string()))?;
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "wal")?;
