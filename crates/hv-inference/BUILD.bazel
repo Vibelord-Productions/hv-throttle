@@ -161,7 +161,10 @@ hv_library(
         "pg",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts",
+        "//crates/hv-sys:hv-sys",
+    ],
 )
 
 # Test-scoped: the library as configuration `hv` compiles it.
@@ -213,7 +216,10 @@ hv_library(
         "pg",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -271,7 +277,10 @@ hv_library(
         "sqlite",
         "test-support",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-sys:hv-sys_hv_all",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -326,7 +335,10 @@ hv_library(
         "default",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_observatory_conformance"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_observatory_conformance",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -381,7 +393,10 @@ hv_library(
         "default",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_rc"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -433,7 +448,10 @@ hv_library(
         "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     features = ["default"],
-    deps = ["//crates/hv-contracts:hv-contracts_rc"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -449,6 +467,7 @@ hv_doc_test(
         "pg",
         "sqlite",
     ],
+    deps = ["//crates/hv-sys:hv-sys"],
 )
 
 hv_doc_test(
@@ -462,6 +481,7 @@ hv_doc_test(
         "sqlite",
         "test-support",
     ],
+    deps = ["//crates/hv-sys:hv-sys_hv_all"],
 )
 
 hv_unit_test(
@@ -473,6 +493,7 @@ hv_unit_test(
         "pg",
         "sqlite",
     ],
+    deps = ["//crates/hv-sys:hv-sys"],
     compile_data = [
         "fixtures/usage/economics-ledger.sql",
         "fixtures/usage/team_usage.owner.json",
@@ -527,6 +548,7 @@ hv_unit_test(
         "sqlite",
         "test-support",
     ],
+    deps = ["//crates/hv-sys:hv-sys_hv_all"],
     compile_data = [
         "fixtures/usage/economics-ledger.sql",
         "fixtures/usage/team_usage.owner.json",

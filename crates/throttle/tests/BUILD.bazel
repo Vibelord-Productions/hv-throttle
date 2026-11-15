@@ -202,6 +202,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -234,6 +235,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -264,6 +266,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -294,6 +297,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_rc",
@@ -325,6 +329,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -355,6 +360,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -385,6 +391,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -413,6 +420,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -446,6 +454,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -476,6 +485,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -504,6 +514,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -535,6 +546,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -566,6 +578,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -597,6 +610,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -625,6 +639,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -653,6 +668,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -683,6 +699,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -712,6 +729,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -747,6 +765,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -783,6 +802,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -815,6 +835,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -846,6 +867,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -877,6 +899,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -907,6 +930,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -939,6 +963,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -969,6 +994,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1002,6 +1028,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -1033,6 +1060,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1060,6 +1088,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1087,6 +1116,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1116,6 +1146,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -1149,6 +1180,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1184,6 +1216,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -1213,6 +1246,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -1241,6 +1275,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -1269,6 +1304,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -1297,6 +1333,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -1325,6 +1362,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -1355,6 +1393,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1385,6 +1424,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1423,6 +1463,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite_durability",
@@ -1451,6 +1492,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -1478,6 +1520,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1505,6 +1548,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1544,6 +1588,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite_durability",
@@ -1577,6 +1622,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite_durability",
@@ -1610,6 +1656,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite_durability",
@@ -1637,6 +1684,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1667,6 +1715,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite_durability",
@@ -1696,6 +1745,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_test_support",
@@ -1726,6 +1776,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1753,6 +1804,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1786,6 +1838,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite_durability",
@@ -1813,6 +1866,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1845,6 +1899,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1875,6 +1930,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1905,6 +1961,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1935,6 +1992,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1965,6 +2023,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -1993,6 +2052,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2021,6 +2081,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2050,6 +2111,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -2082,6 +2144,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2114,6 +2177,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2150,6 +2214,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -2185,6 +2250,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2212,6 +2278,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2243,6 +2310,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2271,6 +2339,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2298,6 +2367,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2330,6 +2400,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2357,6 +2428,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2389,6 +2461,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -2418,6 +2491,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2446,6 +2520,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
@@ -2473,6 +2548,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2504,6 +2580,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2540,6 +2617,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
@@ -2571,6 +2649,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2601,6 +2680,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
@@ -2656,6 +2736,7 @@ hv_integration_test(
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_throttle",
+        "//crates/hv-sys:hv-sys",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
