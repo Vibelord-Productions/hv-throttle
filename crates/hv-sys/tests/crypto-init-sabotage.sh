@@ -13,15 +13,19 @@ module_original="$out/crypto_init.rs.original"
 inference_original="$out/inference-sqlite.rs.original"
 rc_original="$out/rc-edge.rs.original"
 observatory_original="$out/observatory-spool.rs.original"
+gate=build/cargo-check.mjs
+gate_original="$out/cargo-check.mjs.original"
 cp "$module" "$module_original"
 cp "$inference" "$inference_original"
 cp "$rc" "$rc_original"
 cp "$observatory" "$observatory_original"
+cp "$gate" "$gate_original"
 restore_all() {
   cp "$module_original" "$module"
   cp "$inference_original" "$inference"
   cp "$rc_original" "$rc"
   cp "$observatory_original" "$observatory"
+  cp "$gate_original" "$gate"
 }
 trap restore_all EXIT
 
@@ -179,7 +183,7 @@ if s.count(needle) != 1:
     raise SystemExit("expected one no-load-config anchor")
 p.write_text(s.replace(needle, "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0;", 1))
 PY_PLANT_CONFIG
-run_red hv-inferenced '--test crypto_init_unit' hv_inferenced_store_opens_with_observable_config_plant 'OBSERVED crypto_init state set before the hv-inferenced opener' "$out/no-config.red.log"
+run_red hv-inferenced '--test crypto_init_unit' hv_inferenced_store_opens_with_observable_config_plant 'crypto_init did not suppress the plant' "$out/no-config.red.log"
 restore_all
 git diff --exit-code
 run_green_inference_config "$out/no-config.restored.log"
@@ -251,5 +255,32 @@ git diff --exit-code
 run_green_inference "$out/scan-memory.restored.log"
 node build/cargo-check.mjs --crypto-init-scan >"$out/scan.restored.log" 2>&1
 grep -Fq '0 problems' "$out/scan.restored.log"
+
+# Self-test count pin (integration, gate-tool rule): an early return before the
+# OpenSSL gate's cases must change the pinned self-test count.
+self_test_cases=240
+node build/cargo-check.mjs --self-test >"$out/self-test.baseline.log" 2>&1
+grep -Fq "$self_test_cases self-test cases, 0 failures" "$out/self-test.baseline.log"
+python3 -I - <<'PY_PLANT_SELFTEST'
+from pathlib import Path
+p = Path("build/cargo-check.mjs")
+s = p.read_text()
+needle = "  // The OpenSSL gate (VIBE-3092 option A)"
+if s.count(needle) != 1:
+    raise SystemExit("expected one OpenSSL gate anchor")
+p.write_text(s.replace(needle, "  return { cases: 0, failures };\n" + needle, 1))
+PY_PLANT_SELFTEST
+cmp -s "$gate_original" "$gate" && { echo "self-test plant was not applied"; exit 1; }
+set +e
+node build/cargo-check.mjs --self-test >"$out/self-test.red.log" 2>&1
+set -e
+if grep -Fq "$self_test_cases self-test cases" "$out/self-test.red.log"; then
+  echo "SABOTAGE MISSED: an early return before the OpenSSL gate kept the self-test count"
+  exit 1
+fi
+restore_all
+git diff --exit-code
+node build/cargo-check.mjs --self-test >"$out/self-test.restored.log" 2>&1
+grep -Fq "$self_test_cases self-test cases, 0 failures" "$out/self-test.restored.log"
 
 echo "RESTORED crypto-init sabotage legs"
