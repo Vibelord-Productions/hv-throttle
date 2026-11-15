@@ -3503,7 +3503,9 @@ impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
         match (mode.as_str(), text.as_str()) {
             ("claude-account", "Throttle holds it on this machine") => Ok(Self::Encrypted),
             ("recorded", "recorded") => Ok(Self::Recorded),
-            _ => Err(serde::de::Error::custom("invalid account custody statement")),
+            _ => Err(serde::de::Error::custom(
+                "invalid account custody statement",
+            )),
         }
     }
 }

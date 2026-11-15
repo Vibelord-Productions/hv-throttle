@@ -2719,9 +2719,18 @@ fn account_connect_custody_is_a_closed_pair() {
             "a crossed pair, claude-account mode with the recorded text",
             serde_json::json!({"mode":"claude-account","text":"recorded"}),
         ),
-        ("a wrong text", serde_json::json!({"mode":"claude-account","text":"encrypted"})),
-        ("an unknown mode", serde_json::json!({"mode":"vault","text":"recorded"})),
-        ("a null text", serde_json::json!({"mode":"recorded","text":null})),
+        (
+            "a wrong text",
+            serde_json::json!({"mode":"claude-account","text":"encrypted"}),
+        ),
+        (
+            "an unknown mode",
+            serde_json::json!({"mode":"vault","text":"recorded"}),
+        ),
+        (
+            "a null text",
+            serde_json::json!({"mode":"recorded","text":null}),
+        ),
         ("a bare string", serde_json::json!("recorded")),
     ];
     for (name, value) in refused {
