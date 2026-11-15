@@ -13,6 +13,7 @@ use hv_contracts::ports::work::{
     AcceptanceContract, AttemptControl, AttemptId, CandidateRef, CommissionAdmission, CommissionId,
     TaskSpec,
 };
+use hv_contracts::workspace::WorkspaceEnrollment;
 
 /// CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4.
 pub const BODY_MAX: usize = 1_032_192; // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
