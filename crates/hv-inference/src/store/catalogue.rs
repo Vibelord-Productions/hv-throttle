@@ -223,6 +223,7 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("settlement_coverage", Text, true, 6),
     col("catalog_revision", Text, false, 8),
     col("scope_key", Text, false, 13),
+    col("commission_id", Text, true, 16),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -517,6 +518,7 @@ pub const TABLES: [TableSpec; 15] = [
             ("facts_settlement_coverage_check", 6),
             ("facts_catalog_revision_check", 8),
             ("facts_scope_key_check", 13),
+            ("facts_commission_id_check", 16),
         ],
     },
     TableSpec {
@@ -758,6 +760,12 @@ pub const TABLES: [TableSpec; 15] = [
 
 /// Indexes added to existing tables: table, name, columns and version.
 pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
+    (
+        "usage_facts",
+        "facts_scope_commission_key",
+        &["scope_key", "commission_id"],
+        16,
+    ),
     (
         "usage_facts",
         "facts_organization_request_ix",
