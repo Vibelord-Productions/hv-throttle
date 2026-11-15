@@ -77,3 +77,35 @@ fn cancellation_and_denial_are_terminal_and_refuse_unknown_fields() {
         assert!(serde_json::from_value::<Item>(wire).is_err());
     }
 }
+
+// req: HV-03
+#[test]
+fn approval_withdrawn_is_optional_and_rejects_present_null() {
+    let schema = ApprovalBody::schema();
+    let properties = schema["properties"].as_object().unwrap();
+    assert_eq!(
+        properties["withdrawn"]["type"],
+        Value::String("string".to_owned())
+    );
+    assert_eq!(
+        properties["withdrawn"]["enum"],
+        serde_json::json!(["stale_revision", "withdrawn", "generation_ended"])
+    );
+    assert!(
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "withdrawn")
+    );
+    assert!(properties["withdrawn"].get("oneOf").is_none());
+
+    let ItemBody::Approval(body) = common::approval(None) else {
+        panic!("expected approval body");
+    };
+    let absent = serde_json::to_value(&body).expect("approval encodes");
+    assert!(!absent.as_object().unwrap().contains_key("withdrawn"));
+    let mut null = absent;
+    null["withdrawn"] = Value::Null;
+    assert!(serde_json::from_value::<ApprovalBody>(null).is_err());
+}
