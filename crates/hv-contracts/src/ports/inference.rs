@@ -3491,27 +3491,19 @@ impl serde::Serialize for AccountConnectCustody {
 
 impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        match value {
-            serde_json::Value::Object(value) => {
-                let mode = value.get("mode").and_then(serde_json::Value::as_str);
-                let text = value.get("text").and_then(serde_json::Value::as_str);
-                if value.len() == 2
-                    && mode == Some("claude-account")
-                    && text == Some("Throttle holds it on this machine")
-                {
-                    Ok(Self::Encrypted)
-                } else if value.len() == 2 && mode == Some("recorded") && text == Some("recorded") {
-                    Ok(Self::Recorded)
-                } else {
-                    Err(serde::de::Error::custom(
-                        "invalid account custody statement",
-                    ))
-                }
-            }
-            _ => Err(serde::de::Error::custom(
-                "invalid account custody statement",
-            )),
+        /// The wire shape: exactly `mode` and `text`; an unknown member refuses
+        /// (no untyped value, decision D-T1).
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Statement {
+            mode: ShortText,
+            text: ShortText,
+        }
+        let Statement { mode, text } = Statement::deserialize(deserializer)?;
+        match (mode.as_str(), text.as_str()) {
+            ("claude-account", "Throttle holds it on this machine") => Ok(Self::Encrypted),
+            ("recorded", "recorded") => Ok(Self::Recorded),
+            _ => Err(serde::de::Error::custom("invalid account custody statement")),
         }
     }
 }
