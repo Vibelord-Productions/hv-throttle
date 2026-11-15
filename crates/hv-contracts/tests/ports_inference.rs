@@ -2679,10 +2679,10 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
         serde_json::json!({"operation_id":op,"confirmed_unix_ms":1_800_000_000_001_u64});
     let decoded: PersonPresentConfirmation = serde_json::from_value(confirmation.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), confirmation);
-    let receipt = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"acct-local-1","email":"ana@example.com","revision":1},"availability":"unknown","custody":"Throttle holds it on this machine"});
+    let receipt = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"acct-local-1","email":"ana@example.com","revision":1},"availability":"unknown","custody":{"mode":"claude-account","text":"Throttle holds it on this machine"}});
     let decoded: AccountConnectReceipt = serde_json::from_value(receipt.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), receipt);
-    let recorded = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"recorded/fixture","email":null,"revision":1},"availability":"unknown","custody":"recorded"});
+    let recorded = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"recorded/fixture","email":null,"revision":1},"availability":"unknown","custody":{"mode":"recorded","text":"recorded"}});
     let decoded: AccountConnectReceipt = serde_json::from_value(recorded.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
 }
@@ -2934,4 +2934,33 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
             bytes.strip_suffix(b"\n").unwrap()
         );
     }
+}
+
+/// The paid start answers no `auth_url`: the member is absent on the wire,
+/// never null, and a null refuses on decode (AR-3).
+#[test]
+fn account_connect_started_auth_url_is_absent_never_null() {
+    use hv_contracts::ports::inference::AccountConnectStarted;
+    let op = OperationId::from_fields(1_800_000_000_000, 7, 11);
+    let paid: AccountConnectStarted =
+        serde_json::from_value(serde_json::json!({"operation_id": op})).unwrap();
+    assert!(paid.auth_url.is_none());
+    let encoded = serde_json::to_value(&paid).unwrap();
+    assert!(
+        encoded.get("auth_url").is_none(),
+        "OBSERVED {encoded}; EXPECTED no auth_url member"
+    );
+    let subscription: AccountConnectStarted = serde_json::from_value(serde_json::json!({
+        "operation_id": op,
+        "auth_url": "https://claude.ai/oauth/authorize?state=fixture-state"
+    }))
+    .unwrap();
+    assert!(subscription.auth_url.is_some());
+    assert!(
+        serde_json::from_value::<AccountConnectStarted>(
+            serde_json::json!({"operation_id": op, "auth_url": null})
+        )
+        .is_err(),
+        "OBSERVED a null auth_url accepted; EXPECTED a decode refusal"
+    );
 }

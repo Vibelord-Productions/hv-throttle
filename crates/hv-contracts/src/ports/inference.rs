@@ -3336,13 +3336,21 @@ pub struct AccountConnectStart {
 
 /// The public browser destination. The PKCE verifier stays in the daemon.
 /// `auth_url` carries only the PKCE challenge and state, never the verifier.
+/// A paid start (`start_api_key`) opens no browser flow, so it answers no
+/// `auth_url`: the member is absent on the wire, never null.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountConnectStarted {
     /// Daemon-issued identity, bound to this socket connection.
     pub operation_id: OperationId,
-    /// Public authorization URL with the provider's fixed OAuth parameters.
-    pub auth_url: ShortText,
+    /// Public authorization URL with the provider's fixed OAuth parameters;
+    /// absent for the paid start, never null (AR-3: `present` refuses null).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub auth_url: Option<ShortText>,
 }
 
 /// A separate confirmation accepted only from the admitted owner.
@@ -3442,13 +3450,69 @@ pub enum AccountConnectMessage {
     Finish(AccountConnectFinish),
 }
 
-wire_enum! {
-    /// The custody statement in an account connection receipt.
-    pub enum AccountConnectCustody {
-        /// The real provider credential is held by encrypted Throttle custody.
-        Encrypted = "Throttle holds it on this machine",
-        /// A recording is public fixture data and carries no secret.
-        Recorded = "recorded",
+/// The custody statement in an account connection receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountConnectCustody {
+    /// The real provider credential is held by encrypted Throttle custody.
+    Encrypted,
+    /// A recording is public fixture data and carries no secret.
+    Recorded,
+}
+
+impl std::fmt::Display for AccountConnectCustody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Encrypted => "Throttle holds it on this machine",
+            Self::Recorded => "recorded",
+        })
+    }
+}
+
+impl serde::Serialize for AccountConnectCustody {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Encrypted => {
+                use serde::ser::SerializeStruct;
+                let mut value = serializer.serialize_struct("AccountConnectCustody", 2)?;
+                value.serialize_field("mode", "claude-account")?;
+                value.serialize_field("text", "Throttle holds it on this machine")?;
+                value.end()
+            }
+            Self::Recorded => {
+                use serde::ser::SerializeStruct;
+                let mut value = serializer.serialize_struct("AccountConnectCustody", 2)?;
+                value.serialize_field("mode", "recorded")?;
+                value.serialize_field("text", "recorded")?;
+                value.end()
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::Object(value) => {
+                let mode = value.get("mode").and_then(serde_json::Value::as_str);
+                let text = value.get("text").and_then(serde_json::Value::as_str);
+                if value.len() == 2
+                    && mode == Some("claude-account")
+                    && text == Some("Throttle holds it on this machine")
+                {
+                    Ok(Self::Encrypted)
+                } else if value.len() == 2 && mode == Some("recorded") && text == Some("recorded") {
+                    Ok(Self::Recorded)
+                } else {
+                    Err(serde::de::Error::custom(
+                        "invalid account custody statement",
+                    ))
+                }
+            }
+            _ => Err(serde::de::Error::custom(
+                "invalid account custody statement",
+            )),
+        }
     }
 }
 
