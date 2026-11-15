@@ -5,6 +5,12 @@
 #![allow(dead_code)]
 
 use hv_contracts::conversation::rocket_app::*;
+use hv_contracts::ports::work::wire::{
+    AttemptSpecRequest, WorkAdmitRequest, WorkBeginRunAttemptRequest, WorkCommissionViewRequest,
+    WorkControlRequest, WorkLookupRequest, WorkProposeRequest, WorkRecordDispositionRequest,
+    WorkRecordInferenceRequest, WorkScopeRequest, WorkStatusRequest, WorkSubmitRequest,
+    WorkVerdictRequest, WorkspaceEnrollRequest,
+};
 use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
