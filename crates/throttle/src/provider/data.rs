@@ -50,7 +50,10 @@ pub(super) const MATRIX: &[Facts] = &[
         auth: ApiKey,
         wire: WAnthropic,
         upstream: "https://api.anthropic.com",
-        model: "claude-haiku-4-5-20251001",
+        // VIBE-3155 (15 Nov 2026): the current Haiku, off the dated
+        // previous-generation id; the catalogue names it as the default for a
+        // connected API-key account.
+        model: "claude-haiku-5-5",
         port: 8094,
         env: Some("ANTHROPIC_API_KEY"),
         accepts_claude: true,

@@ -687,19 +687,48 @@ fn project(config: &Config, inventory: &discovery::Inventory) -> Result<ModelCat
         })
         .collect();
     let mut snapshot = seal(models, pools, exclusions)?;
-    snapshot.default_model = config
+    snapshot.default_model = default_model_for(config, &snapshot);
+    Ok(snapshot)
+}
+
+/// The catalogue's `default_model` (VIBE-3155): the recorded account's own
+/// model when one is connected; else the connected Claude account's declared
+/// provider default (`anthropic-api`, an API key: `claude-haiku-5-5`;
+/// `anthropic`, a subscription: its own), and only when that id is an enabled
+/// row of the claude pool with controls, so the agent can resolve and send
+/// it. Never an invented id; derived here at every seal and stored in no
+/// document.
+fn default_model_for(
+    config: &Config,
+    snapshot: &ModelCatalogSnapshot,
+) -> Option<hv_contracts::model::ModelRef> {
+    let claude = |model: &str| {
+        Some(hv_contracts::model::ModelRef {
+            pool: hv_contracts::ident::Name::new(CLAUDE_POOL).ok()?,
+            model: hv_contracts::ident::Name::new(model).ok()?,
+            effort: None,
+        })
+    };
+    if let Some(model) = config
         .accounts
         .iter()
         .find(|account| account.name == "recorded")
         .and_then(|account| account.model.as_deref())
-        .and_then(|model| {
-            Some(hv_contracts::model::ModelRef {
-                pool: hv_contracts::ident::Name::new("claude").ok()?,
-                model: hv_contracts::ident::Name::new(model).ok()?,
-                effort: None,
-            })
-        });
-    Ok(snapshot)
+    {
+        return claude(model);
+    }
+    let connected = config.accounts.iter().find(|account| {
+        matches!(
+            account.provider,
+            Provider::Anthropic | Provider::AnthropicApi
+        ) && ordinary_source(config, account)
+            && !crate::recorded_binding::is_recorded_account(account)
+    })?;
+    let declared = connected.provider.default_model();
+    let listed = snapshot.models.iter().any(|row| {
+        row.enabled && row.pool == CLAUDE_POOL && row.id == declared && row.controls.is_some()
+    });
+    listed.then(|| claude(declared)).flatten()
 }
 
 /// The local credential pools a catalog client declared it can bind, from

@@ -1171,7 +1171,7 @@ mod tests {
                 auth: AuthKind::ApiKey,
                 wire: WireProtocol::Anthropic,
                 upstream: "https://api.anthropic.com",
-                model: "claude-haiku-4-5-20251001",
+                model: "claude-haiku-5-5",
                 port: 8094,
                 env: Some("ANTHROPIC_API_KEY"),
                 accepts_claude: true,
@@ -2355,5 +2355,14 @@ mod tests {
             "2099-01-01",
             "a client-supplied anthropic-version must be preserved, not overwritten"
         );
+    }
+
+    /// VIBE-3155: the declared defaults the catalogue names for a connected
+    /// Claude account: the API-key kind on the current Haiku, the subscription
+    /// kind unchanged in this member.
+    #[test]
+    fn anthropic_defaults_name_the_current_haiku_for_api_keys() {
+        assert_eq!(Provider::AnthropicApi.default_model(), "claude-haiku-5-5");
+        assert_eq!(Provider::Anthropic.default_model(), "claude-sonnet-4-6");
     }
 }
