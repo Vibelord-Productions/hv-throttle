@@ -3428,10 +3428,14 @@ impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
                 {
                     Ok(Self::Encrypted)
                 } else {
-                    Err(serde::de::Error::custom("invalid account custody statement"))
+                    Err(serde::de::Error::custom(
+                        "invalid account custody statement",
+                    ))
                 }
             }
-            _ => Err(serde::de::Error::custom("invalid account custody statement")),
+            _ => Err(serde::de::Error::custom(
+                "invalid account custody statement",
+            )),
         }
     }
 }
