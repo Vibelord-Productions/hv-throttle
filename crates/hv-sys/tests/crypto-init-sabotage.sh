@@ -99,23 +99,27 @@ run_green_rc "$out/baseline-throttle-rc.log"
 run_green_observatory "$out/baseline-observatory.log"
 run_green_path "$out/baseline-path.log"
 
-# Plant 0a: a world-writable constant violates the fixed absolute path witness.
+# Plant 0a: the C literal OpenSSL receives moved under a world-writable parent
+# must red the fixed absolute path witness by its parent message. The Rust
+# constant is derived from this literal, so one plant moves the path everywhere.
 python3 -I - <<'PY_PLANT_PATH'
 from pathlib import Path
 p = Path("crates/hv-sys/src/crypto_init.rs")
 s = p.read_text()
-needle = 'pub const PROVIDER_SEARCH_PATH: &str = "/dev/null/hypervibe-openssl-modules";'
+needle = 'const PROVIDER_SEARCH_PATH_C: &CStr = c"/dev/null/hypervibe-openssl-modules";'
 if s.count(needle) != 1:
     raise SystemExit("expected one provider search path anchor")
-p.write_text(s.replace(needle, 'pub const PROVIDER_SEARCH_PATH: &str = "/tmp/hypervibe-openssl-modules";', 1))
+p.write_text(s.replace(needle, 'const PROVIDER_SEARCH_PATH_C: &CStr = c"/tmp/hypervibe-openssl-modules";', 1))
 PY_PLANT_PATH
+path_message="OBSERVED the provider search path's parent is not /dev/null"
 set +e
 cargo test --locked -p hv-sys --features crypto-init --lib "$path_detector" -- --exact >"$out/path.red.log" 2>&1
 path_status=$?
 set -e
 if [ "$path_status" -eq 0 ] || ! grep -Fq 'running 1 test' "$out/path.red.log" \
-  || ! grep -Fq "test $path_detector ... FAILED" "$out/path.red.log"; then
-  echo "SABOTAGE MISSED: unsafe provider search path did not red the named unit test"
+  || ! grep -Fq "test $path_detector ... FAILED" "$out/path.red.log" \
+  || ! grep -Fq "$path_message" "$out/path.red.log"; then
+  echo "SABOTAGE MISSED: unsafe provider search path did not red the named unit test by its parent message"
   exit 1
 fi
 restore_all

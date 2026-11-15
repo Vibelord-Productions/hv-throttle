@@ -20,11 +20,15 @@ use std::sync::{Mutex, OnceLock};
 
 const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0x0000_0080;
 
-/// The only provider path accepted by this process-global initialization.
-pub const PROVIDER_SEARCH_PATH: &str = "/dev/null/hypervibe-openssl-modules";
-/// The same path as the C string OpenSSL receives; a literal, so no runtime
-/// conversion can fail. The unit test pins the two equal.
+/// The only provider path accepted by this process-global initialization, as
+/// the C string OpenSSL receives: one literal, so no runtime conversion can
+/// fail and no second copy can drift from what the setter passes.
 const PROVIDER_SEARCH_PATH_C: &CStr = c"/dev/null/hypervibe-openssl-modules";
+/// The same path for Rust readers, derived from the C literal at compile time.
+pub const PROVIDER_SEARCH_PATH: &str = match PROVIDER_SEARCH_PATH_C.to_str() {
+    Ok(path) => path,
+    Err(_) => panic!("the provider search path is UTF-8"),
+};
 
 unsafe extern "C" {
     /// OpenSSL 3 binding absent from openssl-sys 0.9.117.
@@ -127,13 +131,9 @@ mod tests {
     fn provider_search_path_is_absolute_and_dev_null_is_not_a_directory() {
         assert!(Path::new(PROVIDER_SEARCH_PATH).is_absolute());
         assert_eq!(
-            PROVIDER_SEARCH_PATH_C.to_str(),
-            Ok(PROVIDER_SEARCH_PATH),
-            "OBSERVED the C provider path differs from PROVIDER_SEARCH_PATH"
-        );
-        assert_eq!(
             Path::new(PROVIDER_SEARCH_PATH).parent(),
-            Some(Path::new("/dev/null"))
+            Some(Path::new("/dev/null")),
+            "OBSERVED the provider search path's parent is not /dev/null"
         );
         let metadata = std::fs::metadata("/dev/null").expect("/dev/null");
         assert!(!metadata.is_dir());
