@@ -26,6 +26,7 @@ restore_all() {
 trap restore_all EXIT
 
 hv_sys_detector=crypto_init::tests::initialised_is_false_before_and_true_after_success
+path_detector=crypto_init::tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory
 hv_sys_message='OBSERVED crypto_init state set before the hv-sys opener'
 inference_detector=provider_search_path_does_not_load_planted_modules
 inference_message='OBSERVED crypto_init state set before the hv-inferenced provider opener'
@@ -43,9 +44,9 @@ run_green_hv_sys() {
 }
 run_green_path() {
   local log=$1
-  cargo test --locked -p hv-sys --features crypto-init --lib provider_search_path_is_absolute_and_dev_null_is_not_a_directory -- --exact >"$log" 2>&1
+  cargo test --locked -p hv-sys --features crypto-init --lib "$path_detector" -- --exact >"$log" 2>&1
   grep -Fq 'running 1 test' "$log"
-  grep -Fq 'test crypto_init::tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... ok' "$log"
+  grep -Fq "test $path_detector ... ok" "$log"
   grep -Fq '1 passed; 0 failed;' "$log"
 }
 run_green_inference() {
@@ -92,6 +93,7 @@ run_green_hv_sys "$out/baseline-hv-sys.log"
 run_green_inference "$out/baseline-hv-inferenced.log"
 run_green_rc "$out/baseline-throttle-rc.log"
 run_green_observatory "$out/baseline-observatory.log"
+run_green_path "$out/baseline-path.log"
 
 # Plant 0a: a world-writable constant violates the fixed absolute path witness.
 python3 -I - <<'PY_PLANT_PATH'
@@ -104,11 +106,11 @@ if s.count(needle) != 1:
 p.write_text(s.replace(needle, 'pub const PROVIDER_SEARCH_PATH: &str = "/tmp/hypervibe-openssl-modules";', 1))
 PY_PLANT_PATH
 set +e
-cargo test --locked -p hv-sys --features crypto-init --lib provider_search_path_is_absolute_and_dev_null_is_not_a_directory -- --exact >"$out/path.red.log" 2>&1
+cargo test --locked -p hv-sys --features crypto-init --lib "$path_detector" -- --exact >"$out/path.red.log" 2>&1
 path_status=$?
 set -e
 if [ "$path_status" -eq 0 ] || ! grep -Fq 'running 1 test' "$out/path.red.log" \
-  || ! grep -Fq 'test crypto_init::tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... FAILED' "$out/path.red.log"; then
+  || ! grep -Fq "test $path_detector ... FAILED" "$out/path.red.log"; then
   echo "SABOTAGE MISSED: unsafe provider search path did not red the named unit test"
   exit 1
 fi
