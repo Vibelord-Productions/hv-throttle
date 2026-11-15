@@ -96,6 +96,7 @@ exports_files(
         "src/graph/feed/wire.rs",
         "src/graph/mod.rs",
         "src/graph/products.rs",
+        "src/graph/projector_settings.rs",
         "src/graph/read.rs",
         "src/graph/seal.rs",
         "src/graph/spelling.rs",

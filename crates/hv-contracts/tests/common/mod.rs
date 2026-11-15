@@ -1621,7 +1621,7 @@ pub fn exec_result() -> ExecResult {
     .expect("still consistent")
 }
 
-/// One request per method: the client methods and the six server
+/// One request per method: the client methods and the seven server
 /// requests.
 pub fn requests() -> Vec<(String, Request)> {
     let mut requests = vec![

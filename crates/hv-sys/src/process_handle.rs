@@ -300,13 +300,13 @@ mod tests {
     #[test]
     fn terminate_signals_only_the_pinned_incarnation() {
         let mut owned = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("owned"),
         );
         let mut control = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("control"),
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn wait_exit_respects_deadlines_and_observes_zombies() {
         let mut child = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("child"),
@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn ignored_sigterm_is_not_escalated() {
         let mut child = ChildGuard(
-            std::process::Command::new("sh")
+            crate::command::child_command("sh")
                 .args(["-c", "trap \"\" TERM; while :; do sleep 1; done"])
                 .spawn()
                 .expect("shell"),
@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn start_ticks_and_open_birth_bind_the_recorded_incarnation() {
         let mut child = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("child"),
@@ -482,14 +482,14 @@ mod tests {
     #[test]
     fn session_members_are_pinned_and_signals_leave_other_sessions_alone() {
         let mut owned = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .create_new_session()
                 .spawn()
                 .expect("owned"),
         );
         let mut control = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .create_new_session()
                 .spawn()

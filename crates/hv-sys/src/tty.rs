@@ -447,7 +447,7 @@ mod tests {
         #[test]
         fn a_host_sigwinch_handler_refuses_the_resize_wake() {
             let executable = std::env::current_exe().expect("resolve the test executable");
-            let output = std::process::Command::new(executable)
+            let output = crate::command::child_command(executable)
                 .args([
                     "--exact",
                     "tty::tests::host_handler::probe_helper",
