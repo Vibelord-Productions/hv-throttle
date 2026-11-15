@@ -249,6 +249,16 @@ impl Notification {
 ///
 /// The event-carrying notification is boxed so the enum stays small; serde
 /// sees through the box, so the wire form is unchanged.
+///
+/// `Response` carries its `ResultBody` inline, and the result set's growth
+/// (the run's result variants) puts it past clippy's size gap from `Request`.
+/// No single result variant dominates, so there is nothing narrow to box, and
+/// boxing `Response` itself would change every construction and struct pattern
+/// across the engine, the agent and the client for no wire change. A message is
+/// a short-lived frame, built and moved once per send or receive, so the size
+/// costs nothing that matters (integration, hv-contracts custodian, 15 Nov 2026;
+/// the crate's other wire enums carry the same reasoned allow).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// A request.
