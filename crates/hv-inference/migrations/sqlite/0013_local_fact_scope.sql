@@ -1,4 +1,4 @@
--- 0013: local fact scope for personal stores.
+-- PROVISIONAL 0013: local fact scope for personal stores. Integrate renumbers this pair at composition.
 -- The rebuild makes organization_id nullable and derives scope_key as the
 -- organization UUID or the reserved local scope.
 
