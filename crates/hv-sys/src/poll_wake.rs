@@ -991,7 +991,7 @@ mod tests {
     #[test]
     fn descriptors_close_on_drop() {
         let executable = std::env::current_exe().expect("resolve the test executable");
-        let output = std::process::Command::new(executable)
+        let output = crate::command::child_command(executable)
             .args([
                 "--exact",
                 "poll_wake::tests::descriptors_close_on_drop_probe_helper",
