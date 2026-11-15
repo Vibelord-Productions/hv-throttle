@@ -535,4 +535,25 @@ event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_toke
             }
         );
     }
+
+    /// CQ-01 (VIBE-3143): `message_delta.usage.output_tokens` is cumulative;
+    /// 3 then 5 is 5 output tokens, never 8 (nor 9 with message_start's 1).
+    #[test]
+    fn anthropic_delta_usage_is_the_latest_cumulative_total() {
+        let fixture = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n";
+        let (_, facts) = scan_at_offsets(fixture, &[]);
+        assert_eq!(
+            facts.usage,
+            UsageFacts::Known {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_read_tokens: None,
+                cache_creation_tokens: None,
+            },
+            "OBSERVED {:?}; EXPECTED the last cumulative total, 5",
+            facts.usage
+        );
+    }
 }

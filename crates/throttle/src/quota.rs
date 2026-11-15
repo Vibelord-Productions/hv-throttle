@@ -3757,4 +3757,26 @@ mod tests {
             "two clean EOFs prove full delivery even when the translated protocol carries no usage field"
         );
     }
+
+    /// CQ-01 (VIBE-3143): Anthropic's `message_delta.usage.output_tokens` is
+    /// the cumulative total so far, not an increment. A stream that reports 3
+    /// and then 5 produced 5 output tokens; adding the two reads 8 and inflates
+    /// settlement and the emitted usage fact.
+    #[tokio::test]
+    async fn anthropic_message_delta_output_tokens_are_the_cumulative_total() {
+        let evidence = scan_anthropic_evidence(sse_fixture(&[
+            r#"{"type":"message_start","message":{"model":"claude-opus-4-8","usage":{"input_tokens":10,"output_tokens":1}}}"#,
+            r#"{"type":"message_delta","delta":{},"usage":{"output_tokens":3}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+            r#"{"type":"message_stop"}"#,
+        ]))
+        .await;
+        assert!(evidence.usage.output_observed);
+        assert_eq!(
+            evidence.usage.output, 5,
+            "OBSERVED output {}; EXPECTED 5, the last cumulative message_delta total",
+            evidence.usage.output
+        );
+        assert_eq!(evidence.usage.input, 10);
+    }
 }
