@@ -112,6 +112,7 @@ exports_files(
         "schema_subset.rs",
         "session_pages.rs",
         "settings.rs",
+        "settings_value_labels.rs",
         "store_durability.rs",
         "tools_descriptors.rs",
         "tools_effect.rs",
@@ -1824,6 +1825,25 @@ hv_integration_test(
         "//crates/hv-control:src/profile/record.rs",
         "//crates/lanes-protocol:src/contracts/presentation.rs",
         "//crates/lanes-protocol:src/limits.rs",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "settings_value_labels",
+    package = "crates/hv-contracts",
+    crate_name = "settings_value_labels",
+    crate_root = "settings_value_labels.rs",
+    srcs = ["settings_value_labels.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
         ":all_files",
     ],
     size = "medium",
