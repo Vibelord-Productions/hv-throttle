@@ -162,13 +162,6 @@ fn read_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
         _ => return None,
     };
     let absolute = fs::canonicalize(path).ok()?;
-    ensure(
-        &path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("openssl-modules"),
-    )
-    .ok()?;
     let mut uri = String::from("file:");
     for byte in absolute.as_os_str().as_encoded_bytes() {
         use std::fmt::Write as _;
