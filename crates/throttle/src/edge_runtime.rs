@@ -1288,6 +1288,9 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             )),
                         operations: base_services.operations,
                         usage: local_usage,
+                        credentials: local_mount
+                            .as_ref()
+                            .and_then(|mount| mount.credentials.clone()),
                     });
                     if let Some(mount) = local_mount {
                         let crate::native_inference::NativeInferenceMount {
@@ -1295,6 +1298,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             admission,
                             store_root: _,
                             usage: _,
+                            credentials: _,
                             path_lock,
                         } = mount;
                         native_listener
@@ -1341,6 +1345,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                                 run_budget: services.run_budget.clone(),
                                 operations: services.operations.clone(),
                                 usage: services.usage.clone(),
+                                credentials: services.credentials.clone(),
                             },
                         );
                         remote_listener

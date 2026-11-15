@@ -2,7 +2,7 @@
 //! 8 November 20:20 UTC, "all credentials and inference is handled by
 //! throttle, never rocket or lanes"; one-bus design, section 2).
 //!
-//! The composition root binds the socket (`hv_sys::local_socket::bind`: the
+//! The composition root binds the socket through the OS-primitive leaf (the
 //! `0700` directory and the `0600` socket) and decides who it admits
 //! ([`NativeAdmission`], from the connection's peer credentials). [`serve`]
 //! asks that decision for every accepted connection **before reading any
@@ -30,13 +30,17 @@ use tokio_util::sync::CancellationToken;
 pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
-    accepts_v1, presents_credential, refusal_body, refusal_response, NativeConnection,
-    NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
+    accepts_v1, presents_credential, refusal_body, refusal_response, CredentialRouteRefusal,
+    NativeConnection, NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH,
+    CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
 pub const USAGE_PATH: &str = "/hv.inference/1/usage";
 pub const USAGE_JOURNAL_PATH: &str = "/hv.inference/1/usage/journal";
+
+/// The GraphLake lease route on the owner socket.
+pub const CREDENTIAL_LEASE_PATH: &str = PARENT_CREDENTIAL_LEASE_PATH;
 
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
@@ -53,6 +57,98 @@ pub trait NativeAdmission: Send + Sync + 'static {
 
 /// The account path is served only on the native local socket.
 pub const ACCOUNT_CONNECT_PATH: &str = "/hv.inference/1/account/connect";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialLeaseRequest {
+    schema: String,
+    credential: String,
+    holder: String,
+    #[serde(default)]
+    renew: Option<String>,
+}
+
+fn credential_refusal(refusal: CredentialRouteRefusal) -> Response {
+    let detail = refusal.word();
+    let body = serde_json::to_vec(
+        &hv_contracts::ports::inference::InferenceError::NotAdmitted {
+            reason: detail.to_owned(),
+        },
+    )
+    .unwrap_or_default();
+    let mut response = Response::new(axum::body::Body::from(body));
+    *response.status_mut() = axum::http::StatusCode::from_u16(refusal.status())
+        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    if matches!(refusal, CredentialRouteRefusal::LeaseUnavailable) {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+        response.headers_mut().insert(
+            "retry-after-ms",
+            axum::http::HeaderValue::from_static("1000"),
+        );
+    }
+    response
+}
+
+async fn credential_lease(request: Request) -> Response {
+    let Some(connection) = request.extensions().get::<NativeConnection>().cloned() else {
+        return credential_refusal(CredentialRouteRefusal::NativePeerNotAdmitted);
+    };
+    if !accepts_v1(request.headers()) {
+        return refusal_response(
+            NativeRefusal::MediaTypeRequired,
+            None,
+            None,
+            "credential lease requires hv.inference/1",
+        );
+    }
+    let bytes = match axum::body::to_bytes(request.into_body(), 32 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => return credential_refusal(CredentialRouteRefusal::LeaseUnavailable),
+    };
+    let body: CredentialLeaseRequest = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => {
+            return refusal_response(
+                NativeRefusal::RequestInvalid,
+                None,
+                None,
+                "invalid credential lease request",
+            )
+        }
+    };
+    if body.schema != "hv.inference.credential.lease/1"
+        || body.credential != "graphlake.service_token"
+    {
+        return refusal_response(
+            NativeRefusal::RequestInvalid,
+            None,
+            None,
+            "credential lease schema or name is invalid",
+        );
+    }
+    let Some(route) = connection.services.credentials.clone() else {
+        return credential_refusal(CredentialRouteRefusal::CredentialAbsent);
+    };
+    match route.lease_credential(&connection.principal, &body.holder, body.renew.as_deref()) {
+        Ok(lease) => {
+            let body = serde_json::to_vec(&lease).unwrap_or_default();
+            let mut response = Response::new(axum::body::Body::from(body));
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(MEDIA_TYPE),
+            );
+            response
+        }
+        Err(refusal) => credential_refusal(refusal),
+    }
+}
 
 /// Connection-local authority supplied by hv-inferenced, never by HTTP fields.
 pub trait AccountConnectSession: Send + Sync + 'static {
@@ -258,6 +354,7 @@ async fn gate(request: Request, next: Next) -> Response {
         && path != ACCOUNT_CONNECT_PATH
         && path != USAGE_PATH
         && path != USAGE_JOURNAL_PATH
+        && path != CREDENTIAL_LEASE_PATH
     {
         return refusal_response(
             NativeRefusal::UnknownPath,
@@ -292,6 +389,14 @@ async fn gate(request: Request, next: Next) -> Response {
             );
         }
     }
+    if path == CREDENTIAL_LEASE_PATH && request.method() != axum::http::Method::POST {
+        return refusal_response(
+            NativeRefusal::UnknownPath,
+            None,
+            None,
+            "the credential lease route is written with POST",
+        );
+    }
     next.run(request).await
 }
 
@@ -321,6 +426,7 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let gated = app
         .route(ACCOUNT_CONNECT_PATH, axum::routing::post(account_connect))
+        .route(CREDENTIAL_LEASE_PATH, axum::routing::post(credential_lease))
         .route(USAGE_PATH, axum::routing::get(usage_read))
         .route(USAGE_JOURNAL_PATH, axum::routing::get(usage_journal))
         .layer(axum::middleware::from_fn(gate));
