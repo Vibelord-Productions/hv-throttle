@@ -288,11 +288,11 @@ impl FactRow {
             ("basis", text(&self.basis)),
             ("turn_key", text(&self.turn_key)),
             ("commission", text(&self.commission)),
-            ("commission_id", text(&self.commission_id)),
             ("request_id", uuid(&self.request_id)),
             ("operation_id", uuid(&self.operation_id)),
             ("settlement_coverage", text(&self.settlement_coverage)),
             ("catalog_revision", text(&self.catalog_revision)),
+            ("commission_id", text(&self.commission_id)),
         ]
     }
 }

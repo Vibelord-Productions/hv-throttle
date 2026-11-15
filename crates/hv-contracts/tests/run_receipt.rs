@@ -585,6 +585,7 @@ fn the_token_total_is_always_on_the_wire() {
 /// Every attempt appears, by number, whatever order Work returned them in;
 /// each shows an inference line, and a job with no receipt shows an
 /// unknown job line.
+// req: INT-FR-20
 #[test]
 fn every_attempt_is_present_in_number_order() {
     let attempts = vec![
@@ -633,6 +634,7 @@ fn every_attempt_is_present_in_number_order() {
 /// A usage fact whose operation no attempt lists, a sent request whose
 /// operation no attempt lists, and a job receipt no attempt admitted are
 /// kept as orphans and counted in the run's totals.
+// req: INT-FR-20
 #[test]
 fn orphans_are_kept_and_counted() {
     let receipt = assemble(
@@ -900,6 +902,7 @@ fn attribution_coverage_never_reads_as_complete_usage() {
 // ------------------------------------------------------------ determinism
 
 /// The same records in any order give the same receipt and the same bytes.
+// req: INT-FR-20
 #[test]
 fn the_join_is_deterministic() {
     for records in [complete_run(), incomplete_run()] {
@@ -1012,6 +1015,7 @@ fn r2_a_receipt_from_another_scope_never_supersedes() {
 const ELSEWHERE: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A record that would count twice, or that two attempts claim, is refused.
+// req: INT-FR-20
 #[test]
 fn duplicates_are_refused() {
     let one = || run(vec![attempt(1, &[("job-1", JobPurpose::Build)])]);
@@ -1090,6 +1094,7 @@ fn duplicates_are_refused() {
 /// Every attempt names the receipt's run: an attempt of another run is
 /// refused, never joined, and the receipt's attempt id is the run attempt's
 /// text form.
+// req: INT-FR-20
 #[test]
 fn an_attempt_names_the_receipts_run() {
     let receipt = assembled(run(vec![attempt(2, &[])]), Vec::new(), Vec::new());
@@ -1116,6 +1121,7 @@ fn an_attempt_names_the_receipts_run() {
 /// A disposition decides on the receipt's exact candidate, and a verdict
 /// is given on one. The receipt writes the disposition's `answered_via`
 /// always, `null` when Work recorded none (FC-T1; HV-12, CMP-FR-41).
+// req: INT-FR-20
 #[test]
 fn a_disposition_names_the_receipts_candidate() {
     let mut records = run(vec![attempt(1, &[])]);

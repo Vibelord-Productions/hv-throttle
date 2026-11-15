@@ -120,6 +120,7 @@ exports_files(
         "paid_ceiling.rs",
         "perf_baseline_freeze.rs",
         "pre_dispatch_durability.rs",
+        "private_store_dirs.rs",
         "product_identity_isolation.rs",
         "proxy_anthropic_characterization.rs",
         "proxy_execution_binding.rs",
@@ -1795,6 +1796,33 @@ hv_integration_test(
         ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "private_store_dirs",
+    package = "crates/throttle",
+    crate_name = "private_store_dirs",
+    crate_root = "private_store_dirs.rs",
+    srcs = ["private_store_dirs.rs"],
+    features = [
+        "default",
+        "full",
+        "monitor",
+        "swarm",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-inference:hv-inference_throttle",
+        "//crates/throttle-base:throttle-base",
+        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle:throttle_lib_throttle",
+    ],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
+    build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
 

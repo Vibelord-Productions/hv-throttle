@@ -5,9 +5,21 @@
 #![allow(dead_code)]
 
 use hv_contracts::conversation::rocket_app::*;
-use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
+use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
+use hv_contracts::ports::identity::NativeSessionId;
+use hv_contracts::ports::work::wire::{
+    AttemptSpecRequest, WorkAdmitRequest, WorkBeginRunAttemptRequest, WorkCommissionViewRequest,
+    WorkControlRequest, WorkLookupRequest, WorkProposeRequest, WorkRecordDispositionRequest,
+    WorkRecordInferenceRequest, WorkScopeRequest, WorkStatusRequest, WorkSubmitRequest,
+    WorkVerdictRequest, WorkspaceEnrollRequest,
+};
+use hv_contracts::ports::work::{
+    AcceptanceContract, AttemptControl, AttemptId, CandidateRef, CommissionAdmission, CommissionId,
+    TaskSpec,
+};
+use hv_contracts::workspace::WorkspaceEnrollment;
 
 /// CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4.
 pub const BODY_MAX: usize = 1_032_192; // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
@@ -356,6 +368,7 @@ pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision
         cwd: None,
         worktree: None,
         sandbox: None,
+        withdrawn: None,
         policy: None,
         effect_digest: None,
         always: None,
@@ -946,9 +959,126 @@ pub fn absorbed_view() -> InputDispositionView {
     }
 }
 
+/// One real request for every Work method, used by the wire and bridge tests.
+pub fn work_requests() -> Vec<Params> {
+    let session = NativeSessionId::parse("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA").expect("session");
+    let scope = || WorkScopeRequest {
+        session: session.clone(),
+    };
+    let commission = || CommissionId::new("commission-fixture").expect("commission");
+    let attempt = || AttemptId("attempt-fixture".to_owned());
+    let operation = |n: u8| op(30 + n);
+    let principal =
+        PrincipalRef::new(PrincipalKind::Person, "fixture-user", "fixture-org").expect("principal");
+    let admission = CommissionAdmission {
+        operation_id: operation(1),
+        spec: TaskSpec {
+            repository: Some(id("repo-fixture")),
+            base: Some(GitObjectId::parse(&"b".repeat(40)).expect("base")),
+            outcome: "verify Work routing".to_owned(),
+            description: "verify Work routing".to_owned(),
+            allowed_effects: vec!["read".to_owned()],
+            acceptance: AcceptanceContract {
+                check: None,
+                criteria: vec!["the Work grant is explicit".to_owned()],
+                verifier: principal.clone(),
+                receiver: principal.clone(),
+                decision_timeout_ms: None,
+            },
+            plan: None,
+            budget: None,
+            deadline: None,
+            recipe_pin: None,
+            deadline_at_unix_ms: None,
+        },
+        revision_of: None,
+    };
+    let candidate = CandidateRef {
+        attempt: attempt(),
+        digest: GitObjectId::parse(&"a".repeat(40)).expect("candidate digest"),
+        candidate_ref: hv_contracts::eval::CandidateRef::parse("refs/heads/candidate")
+            .expect("candidate ref"),
+    };
+    let submit = AttemptSpecRequest {
+        operation_id: operation(2),
+        session: session.clone(),
+        generation: Generation(1),
+        thread: id("thread-fixture"),
+        turn: id("turn-fixture"),
+        call_id: "call-fixture".to_owned(),
+        tool: "read".to_owned(),
+        command: "cat README.md".to_owned(),
+        cwd: Some("/workspace".to_owned()),
+        descriptor: None,
+        payload: None,
+        footprint: None,
+        arguments_digest: None,
+        context: None,
+        env_refs: Vec::new(),
+        credential_refs: Vec::new(),
+        effect_digest: None,
+        approval: None,
+        policy_revision: None,
+        inline_output_max_bytes: Some(1024),
+    };
+    let enrollment: WorkspaceEnrollment =
+        serde_json::from_str(include_str!("../fixtures/workspace/enrollment.json"))
+            .expect("workspace enrollment fixture");
+    vec![
+        Params::WorkLookup(WorkLookupRequest {
+            scope: scope(),
+            operation: operation(3),
+        }),
+        Params::WorkCommissionView(WorkCommissionViewRequest {
+            scope: scope(),
+            commission: commission(),
+        }),
+        Params::WorkStatus(WorkStatusRequest { attempt: attempt() }),
+        Params::WorkVerdict(WorkVerdictRequest {
+            scope: scope(),
+            commission: commission(),
+        }),
+        Params::WorkPropose(WorkProposeRequest {
+            scope: scope(),
+            commission: commission(),
+            candidate,
+        }),
+        Params::WorkAdmit(Box::new(WorkAdmitRequest {
+            scope: scope(),
+            admission,
+        })),
+        Params::WorkSubmit(Box::new(WorkSubmitRequest { spec: submit })),
+        Params::WorkControl(WorkControlRequest {
+            attempt: attempt(),
+            control: AttemptControl::Cancel,
+        }),
+        Params::WorkRecordDisposition(WorkRecordDispositionRequest {
+            scope: scope(),
+            commission: commission(),
+            operation: operation(4),
+            disposition: Disposition::Accepted {
+                receiver: principal,
+                candidate: GitObjectId::parse(&"c".repeat(40)).expect("candidate"),
+                answered_via: None,
+            },
+        }),
+        Params::WorkRecordInference(WorkRecordInferenceRequest {
+            scope: scope(),
+            commission: commission(),
+            operation: operation(5),
+        }),
+        Params::WorkBeginRunAttempt(WorkBeginRunAttemptRequest {
+            scope: scope(),
+            commission: commission(),
+            operation: operation(6),
+        }),
+        Params::WorkspaceEnroll(WorkspaceEnrollRequest { enrollment }),
+    ]
+}
+
 /// The client methods added after the first cut, one request each.
 pub fn added_requests() -> Vec<Params> {
-    vec![
+    let requests = vec![
         Params::ThreadFork(ThreadForkParams {
             operation_id: op(5),
             thread: thread_id(),
@@ -1090,7 +1220,8 @@ pub fn added_requests() -> Vec<Params> {
         Params::HooksList(ThreadScopeParams {
             thread: thread_id(),
         }),
-    ]
+    ];
+    requests
 }
 
 /// A `review/start` of `scope`.
@@ -1886,7 +2017,7 @@ pub fn fixtures() -> Vec<(String, Message)> {
     all.extend(
         notifications()
             .into_iter()
-            .map(|(n, m)| (n, Message::Notification(m))),
+            .map(|(n, m)| (n, Message::notification(m))),
     );
     all
 }

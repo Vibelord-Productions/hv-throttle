@@ -837,7 +837,8 @@ mod tests {
         flag: &str,
         vars: &[(&str, &std::path::Path)],
     ) -> std::process::Output {
-        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        let mut command =
+            crate::command::child_command(std::env::current_exe().expect("test binary"));
         command
             .args(["--exact", driver, "--nocapture", "--test-threads=1"])
             .env(flag, "1");
@@ -908,7 +909,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn spawn_missing_program(handed: [&std::fs::File; 2], prepare: impl FnOnce()) {
         use std::os::fd::AsFd as _;
-        let mut command = std::process::Command::new("/nonexistent/hv-sys-no-such-program");
+        let mut command = crate::command::child_command("/nonexistent/hv-sys-no-such-program");
         command
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::inherit())
@@ -994,7 +995,8 @@ mod tests {
             .expect("second source");
         let mut inherited = inheritable_files();
         print_descriptors("HVDRIVER");
-        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        let mut command =
+            crate::command::child_command(std::env::current_exe().expect("test binary"));
         command
             .args([
                 "--exact",
@@ -1096,7 +1098,7 @@ mod tests {
         let handed_path = scratch_file("relocate-handed");
         let (existing_file, handed_file) = (file_id(&existing_path), file_id(&handed_path));
         let helper = std::env::current_exe().expect("test binary");
-        let mut command = std::process::Command::new("sh");
+        let mut command = crate::command::child_command("sh");
         command
             .args([
                 "-c",
@@ -1149,7 +1151,7 @@ mod tests {
         let handed = std::fs::File::open(handed_path).expect("handed source");
         print_descriptors("HVDRIVER");
         let helper = std::env::current_exe().expect("test binary");
-        let mut command = std::process::Command::new(helper);
+        let mut command = crate::command::child_command(helper);
         command
             .args([
                 "--exact",

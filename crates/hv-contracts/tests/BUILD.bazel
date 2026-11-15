@@ -33,6 +33,7 @@ exports_files(
         "device_grants_export.rs",
         "edit_answer.rs",
         "effect.rs",
+        "engine_token_wire.rs",
         "env_scrub.rs",
         "eval.rs",
         "exec.rs",
@@ -183,6 +184,7 @@ hv_integration_test(
         "bounds.rs",
         "common/mod.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -282,6 +284,7 @@ hv_integration_test(
         "common/mod.rs",
         "conformance_fixtures.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -387,7 +390,10 @@ hv_integration_test(
         "common/mod.rs",
         "cursor_refusal.rs",
     ],
-    compile_data = ["//crates/hv-engine:src/engine.rs"],
+    compile_data = [
+        "//crates/hv-engine:src/engine.rs",
+        "fixtures/workspace/enrollment.json",
+    ],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -486,6 +492,7 @@ hv_integration_test(
         "contract_values/mod.rs",
         "design_alignment.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -590,6 +597,25 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "engine_token_wire",
+    package = "crates/hv-contracts",
+    crate_name = "engine_token_wire",
+    crate_root = "engine_token_wire.rs",
+    srcs = ["engine_token_wire.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "env_scrub",
     package = "crates/hv-contracts",
     crate_name = "env_scrub",
@@ -648,6 +674,7 @@ hv_integration_test(
         "contract_values/mod.rs",
         "exec.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -1516,6 +1543,7 @@ hv_integration_test(
         "common/mod.rs",
         "presentation.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -1557,6 +1585,7 @@ hv_integration_test(
         "common/mod.rs",
         "result_card.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -1610,6 +1639,7 @@ hv_integration_test(
         "contract_values/mod.rs",
         "round_trip.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -1724,6 +1754,7 @@ hv_integration_test(
         "fixtures/identity/device_grant/withheld.not_granted_at_pairing.json",
         "fixtures/identity/device_grant/withheld.revoked.json",
         "fixtures/identity/device_grant/withheld.team_policy.json",
+        "fixtures/workspace/enrollment.json",
     ],
     features = [
         "conformance",
@@ -2033,6 +2064,7 @@ hv_integration_test(
         "common/mod.rs",
         "wp15.rs",
     ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",

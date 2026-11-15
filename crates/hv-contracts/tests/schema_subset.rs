@@ -69,15 +69,82 @@ fn registered_reason_schema(map: &serde_json::Map<String, Value>) -> bool {
         })
 }
 
+/// AR-3's optional members. Every member of the subset is required, except
+/// one named member at exactly one place each; it may be absent, and when
+/// present it is never null.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Optional {
+    /// No member may be absent here.
+    Never,
+    /// `schema` at the initialize result's body: emitted only when
+    /// `schema/digests` is granted.
+    InitializeResult,
+    /// `withdrawn` at an approval item's body (V8.9, the coordinator's
+    /// ruling: on the wire, never persisted): set only when recovery withdrew
+    /// the approval and omitted otherwise, so a reader from before V8.9
+    /// meets it only on a withdrawn approval. A required member that is null
+    /// when unset would put it on every approval and break that reader on
+    /// all of them.
+    ApprovalItem,
+}
+
+impl Optional {
+    /// The one member this place lets be absent.
+    fn member(self) -> Option<&'static str> {
+        match self {
+            Self::Never => None,
+            Self::InitializeResult => Some("schema"),
+            Self::ApprovalItem => Some("withdrawn"),
+        }
+    }
+
+    /// The context a `oneOf` alternative opens for its `body`.
+    fn of_alternative(option: &Value) -> Self {
+        let tag = |key: &str| {
+            option
+                .get("properties")
+                .and_then(Value::as_object)
+                .and_then(|properties| properties.get(key))
+                .and_then(|value| value.get("const"))
+                .and_then(Value::as_str)
+        };
+        if tag("method") == Some("initialize") {
+            Self::InitializeResult
+        } else if tag("kind") == Some("approval") {
+            Self::ApprovalItem
+        } else {
+            Self::Never
+        }
+    }
+}
+
+/// Whether a member schema admits JSON null.
+fn admits_null(schema: &Value) -> bool {
+    let typed_null = match schema.get("type") {
+        Some(Value::String(name)) => name == "null",
+        Some(Value::Array(names)) => names.iter().any(|name| name == "null"),
+        _ => false,
+    };
+    let listed_null = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .is_some_and(|values| values.iter().any(Value::is_null));
+    let alternative_null = schema
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .is_some_and(|options| options.iter().any(admits_null));
+    typed_null || listed_null || alternative_null || schema.get("const") == Some(&Value::Null)
+}
+
 /// Every rule of spec 1.14 (f) that `schema` breaks, with its path.
 fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
-    subset_violations_with_context(schema, path, false, out);
+    subset_violations_with_context(schema, path, Optional::Never, out);
 }
 
 fn subset_violations_with_context(
     schema: &Value,
     path: &str,
-    initialize_result: bool,
+    optional: Optional,
     out: &mut Vec<String>,
 ) {
     let Some(map) = schema.as_object() else {
@@ -107,12 +174,19 @@ fn subset_violations_with_context(
                 .map(|names| names.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
             if let Some(properties) = map.get("properties").and_then(Value::as_object) {
-                for name in properties.keys() {
-                    // AR-3 permits this one optional member because `schema` is
-                    // emitted only when `schema/digests` is granted.
-                    let negotiated_schema = initialize_result && name == "schema";
-                    if !required.contains(name.as_str()) && !negotiated_schema {
+                for (name, member) in properties {
+                    if required.contains(name.as_str()) {
+                        continue;
+                    }
+                    // AR-3 permits one optional member at each `Optional` place:
+                    // the alternative's `body`, never the alternative itself.
+                    let at_body = path.ends_with("/properties/body");
+                    if !at_body || optional.member() != Some(name.as_str()) {
                         out.push(format!("{path}: member {name} is not required"));
+                    } else if admits_null(member) {
+                        out.push(format!(
+                            "{path}: optional member {name} admits null (absent, never null)"
+                        ));
                     }
                 }
             }
@@ -151,27 +225,24 @@ fn subset_violations_with_context(
             subset_violations_with_context(
                 sub,
                 &format!("{path}/properties/{name}"),
-                initialize_result && name == "body",
+                if name == "body" {
+                    optional
+                } else {
+                    Optional::Never
+                },
                 out,
             );
         }
     }
     if let Some(items) = map.get("items") {
-        subset_violations_with_context(items, &format!("{path}/items"), false, out);
+        subset_violations_with_context(items, &format!("{path}/items"), Optional::Never, out);
     }
     if let Some(options) = map.get("oneOf").and_then(Value::as_array) {
         for (index, option) in options.iter().enumerate() {
-            let initialize_alternative = option
-                .get("properties")
-                .and_then(Value::as_object)
-                .and_then(|properties| properties.get("method"))
-                .and_then(|method| method.get("const"))
-                .and_then(Value::as_str)
-                == Some("initialize");
             subset_violations_with_context(
                 option,
                 &format!("{path}/oneOf/{index}"),
-                initialize_alternative,
+                Optional::of_alternative(option),
                 out,
             );
         }
@@ -310,6 +381,136 @@ fn the_schema_exception_rejects_schema_at_a_sibling_path() {
             "rpc_response/properties/result/oneOf/0/properties/sibling: member schema is not required"
         ]
     );
+}
+
+/// An item-shaped document with one `oneOf` alternative tagged `kind`, its
+/// `body` carrying `members`, required only as `required` names.
+fn planted_item(kind: &str, members: Value, required: &[&str]) -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "body": {
+                "oneOf": [{
+                    "type": "object",
+                    "properties": {
+                        "kind": { "const": kind },
+                        "body": {
+                            "type": "object",
+                            "properties": members,
+                            "required": required,
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["kind", "body"],
+                    "additionalProperties": false
+                }]
+            }
+        },
+        "required": ["body"],
+        "additionalProperties": false
+    })
+}
+
+#[test]
+fn the_withdrawn_exception_only_allows_withdrawn_at_the_approval_item_body() {
+    let planted = planted_item(
+        "approval",
+        serde_json::json!({
+            "decision": { "const": "planted" },
+            "withdrawn": { "type": "string", "enum": ["stale_revision", "withdrawn", "generation_ended"] },
+            "optional_twin": { "const": "planted" }
+        }),
+        &["decision"],
+    );
+    let mut violations = Vec::new();
+    subset_violations(&planted, "item", &mut violations);
+    assert_eq!(
+        violations,
+        ["item/properties/body/oneOf/0/properties/body: member optional_twin is not required"]
+    );
+}
+
+#[test]
+fn the_withdrawn_exception_rejects_withdrawn_outside_an_approval_body() {
+    let withdrawn = serde_json::json!({
+        "withdrawn": { "type": "string", "enum": ["generation_ended"] }
+    });
+    let mut violations = Vec::new();
+    subset_violations(
+        &planted_item("message", withdrawn.clone(), &[]),
+        "item",
+        &mut violations,
+    );
+    assert_eq!(
+        violations,
+        ["item/properties/body/oneOf/0/properties/body: member withdrawn is not required"]
+    );
+    // On the approval alternative itself, beside `kind` and `body`.
+    let mut alternative = planted_item("approval", serde_json::json!({}), &[]);
+    alternative["properties"]["body"]["oneOf"][0]["properties"]["withdrawn"] =
+        withdrawn["withdrawn"].clone();
+    let mut violations = Vec::new();
+    subset_violations(&alternative, "item", &mut violations);
+    assert_eq!(
+        violations,
+        ["item/properties/body/oneOf/0: member withdrawn is not required"]
+    );
+    // The initialize result's place does not admit it either.
+    let mut initialize = planted_item("approval", withdrawn, &[]);
+    initialize["properties"]["body"]["oneOf"][0]["properties"]
+        .as_object_mut()
+        .expect("properties")
+        .remove("kind");
+    initialize["properties"]["body"]["oneOf"][0]["properties"]["method"] =
+        serde_json::json!({ "const": "initialize" });
+    initialize["properties"]["body"]["oneOf"][0]["required"] =
+        serde_json::json!(["method", "body"]);
+    let mut violations = Vec::new();
+    subset_violations(&initialize, "rpc_response", &mut violations);
+    assert_eq!(
+        violations,
+        ["rpc_response/properties/body/oneOf/0/properties/body: member withdrawn is not required"]
+    );
+}
+
+#[test]
+fn an_optional_member_is_absent_never_null() {
+    for nullable in [
+        serde_json::json!({ "type": ["string", "null"], "enum": ["generation_ended", null] }),
+        serde_json::json!({ "oneOf": [{ "type": "string", "enum": ["generation_ended"] }, { "type": "null" }] }),
+    ] {
+        let planted = planted_item(
+            "approval",
+            serde_json::json!({ "withdrawn": nullable }),
+            &[],
+        );
+        let mut violations = Vec::new();
+        subset_violations(&planted, "item", &mut violations);
+        assert!(
+            violations.iter().any(|line| line
+                == "item/properties/body/oneOf/0/properties/body: optional member withdrawn admits null (absent, never null)"),
+            "{violations:?}"
+        );
+    }
+}
+
+#[test]
+fn the_export_keeps_withdrawn_optional_and_non_null() {
+    let item = ItemBody::schema();
+    let approval = item["oneOf"]
+        .as_array()
+        .expect("item body alternatives")
+        .iter()
+        .find(|option| option["properties"]["kind"]["const"] == "approval")
+        .expect("the approval alternative");
+    let body = &approval["properties"]["body"];
+    assert!(body["properties"].get("withdrawn").is_some(), "{body}");
+    let required = body["required"].as_array().expect("required");
+    assert!(
+        !required.iter().any(|name| name == "withdrawn"),
+        "{required:?}"
+    );
+    assert!(!admits_null(&body["properties"]["withdrawn"]), "{body}");
 }
 
 #[test]
