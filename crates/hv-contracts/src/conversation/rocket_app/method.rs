@@ -188,7 +188,7 @@ wire_enum! {
 
 impl MethodName {
     /// Whether a client sends this method to the engine: every method but
-    /// the six server requests and the `event` notification.
+    /// the seven server requests and the `event` notification.
     pub fn is_client_method(self) -> bool {
         !self.is_server_request() && self != MethodName::Event
     }
@@ -585,7 +585,7 @@ impl Params {
         }
     }
 
-    /// The server request these parameters carry, for the six
+    /// The server request these parameters carry, for the seven
     /// server-request methods.
     pub fn server_request(&self) -> Option<&ServerRequest> {
         match self {
