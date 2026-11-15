@@ -2671,7 +2671,7 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
         serde_json::json!({"operation_id":op,"confirmed_unix_ms":1_800_000_000_001_u64});
     let decoded: PersonPresentConfirmation = serde_json::from_value(confirmation.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), confirmation);
-    let receipt = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"acct-local-1","email":"ana@example.com","revision":1},"availability":"unknown","custody":"Throttle holds it on this machine"});
+    let receipt = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"acct-local-1","email":"ana@example.com","revision":1},"availability":"unknown","custody":{"mode":"claude-account","text":"Throttle holds it on this machine"}});
     let decoded: AccountConnectReceipt = serde_json::from_value(receipt.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), receipt);
     let recorded = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"recorded/fixture","email":null,"revision":1},"availability":"unknown","custody":"recorded"});
