@@ -3,10 +3,12 @@
 //! `ensure` applies the no-config initialization flag and sets one
 //! process-global provider search path. The path lies beneath `/dev/null`,
 //! which is a device and not a directory on every shipped Unix platform.
-//! No user other than root can create `/dev/null/hypervibe-openssl-modules`,
-//! so an environment variable or a baked OpenSSL module directory cannot
-//! plant a provider below it. `ensure` never creates or verifies filesystem
-//! state. The first successful call is cached; refusals are retryable.
+//! `/dev/null/hypervibe-openssl-modules` cannot exist: `/dev/null` is a
+//! character device, so path resolution beneath it fails with `ENOTDIR` for
+//! every user, root included, and neither an environment variable nor a baked
+//! OpenSSL module directory can plant a provider below it. `ensure` never
+//! creates or verifies filesystem state. The first successful call is cached;
+//! refusals are retryable.
 //!
 //! This build does not load provider objects. The provider path is still set
 //! before the first SQLCipher open, and the no-module witness checks that a

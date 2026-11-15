@@ -204,8 +204,11 @@ impl SqliteStore {
         Ok(SqliteStore { conn })
     }
 
-    /// An in-memory store, for tests.
+    /// An in-memory store, for tests. `RemoteRecords::in_memory` reaches it
+    /// from product code, so it initialises libcrypto like every other opener:
+    /// a first in-process open that skips `ensure` cannot be repaired later.
     pub fn open_in_memory() -> Result<Self, StoreError> {
+        ensure().map_err(|error| StoreError::Backend(format!("crypto_init: {error}")))?;
         Ok(SqliteStore {
             conn: Connection::open_in_memory().map_err(map_err)?,
         })
