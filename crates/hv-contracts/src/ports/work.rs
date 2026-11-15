@@ -1322,10 +1322,11 @@ pub trait WorkPort {
     /// The current candidate of `commission` in `scope`, with its recorded
     /// verdict and the receiver's disposition ([`CandidateVerdict`], whose
     /// documentation holds the field rules). `Ok(None)` means no candidate
-    /// has a completed typed verification yet. A legacy verification record
-    /// without that typed verdict refuses with `verdict_unrecorded`; Work
-    /// never invents the case, base, or executor evidence. An accepted
-    /// disposition without a typed verdict uses the same refusal. An unknown
+    /// yet; a candidate without a completed typed verification reads
+    /// `verdict: None`, and an accepted disposition without a typed verdict
+    /// refuses `verdict_unrecorded`. A legacy verification record without
+    /// that typed verdict uses the same refusal; Work never invents the case,
+    /// base, or executor evidence. An unknown
     /// commission, and one another scope holds, are both
     /// [`WorkError::NotFound`], so the answer leaks nothing (the rule of
     /// [`WorkPort::lookup`]).
