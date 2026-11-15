@@ -2938,7 +2938,10 @@ fn account_connect_started_auth_url_is_absent_never_null() {
         serde_json::from_value(serde_json::json!({"operation_id": op})).unwrap();
     assert!(paid.auth_url.is_none());
     let encoded = serde_json::to_value(&paid).unwrap();
-    assert!(encoded.get("auth_url").is_none(), "OBSERVED {encoded}; EXPECTED no auth_url member");
+    assert!(
+        encoded.get("auth_url").is_none(),
+        "OBSERVED {encoded}; EXPECTED no auth_url member"
+    );
     let subscription: AccountConnectStarted = serde_json::from_value(serde_json::json!({
         "operation_id": op,
         "auth_url": "https://claude.ai/oauth/authorize?state=fixture-state"
