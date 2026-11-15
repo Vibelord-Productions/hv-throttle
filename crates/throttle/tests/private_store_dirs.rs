@@ -59,7 +59,11 @@ fn the_store_creates_its_directories_owner_only_and_keeps_an_existing_one() {
         "OBSERVED {} mode; EXPECTED 0700",
         store_dir.display()
     );
-    assert_eq!(mode(&file), 0o600, "OBSERVED store file mode; EXPECTED 0600");
+    assert_eq!(
+        mode(&file),
+        0o600,
+        "OBSERVED store file mode; EXPECTED 0600"
+    );
 
     // An existing config/ keeps its mode (the installer owns what it made);
     // only what the store adds is 0700.
