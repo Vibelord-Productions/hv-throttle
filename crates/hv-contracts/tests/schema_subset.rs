@@ -436,8 +436,8 @@ fn method_name_agrees() {
     }
     assert_eq!(
         MethodName::ALL.len(),
-        55,
-        "43 rocket.app/1 methods + 12 Work port methods"
+        56,
+        "44 rocket.app/1 methods (36 client + 7 server + 1 notification) + 12 Work port methods"
     );
     let exported: Vec<Value> = MethodName::ALL
         .iter()
