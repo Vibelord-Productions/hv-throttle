@@ -3275,13 +3275,17 @@ pub struct AccountConnectStart {
 
 /// The public browser destination. The PKCE verifier stays in the daemon.
 /// `auth_url` carries only the PKCE challenge and state, never the verifier.
+/// A paid start (`start_api_key`) opens no browser flow, so it answers no
+/// `auth_url`: the member is absent on the wire, never null.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountConnectStarted {
     /// Daemon-issued identity, bound to this socket connection.
     pub operation_id: OperationId,
-    /// Public authorization URL with the provider's fixed OAuth parameters.
-    pub auth_url: ShortText,
+    /// Public authorization URL with the provider's fixed OAuth parameters;
+    /// absent for the paid start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<ShortText>,
 }
 
 /// A separate confirmation accepted only from the admitted owner.
