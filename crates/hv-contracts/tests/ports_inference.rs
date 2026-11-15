@@ -1222,7 +1222,10 @@ fn every_new_wire_enum_has_its_frozen_table() {
     agrees::<RedeliveredContent>();
     assert_eq!(wires::<RedeliveredContent>(), ["metadata_only"]);
     agrees::<CapacityCause>();
-    assert_eq!(wires::<CapacityCause>(), ["pool", "concurrency", "budget"]);
+    assert_eq!(
+        wires::<CapacityCause>(),
+        ["pool", "concurrency", "budget", "commission_budget"]
+    );
     agrees::<CapacityScope>();
     assert_eq!(wires::<CapacityScope>(), ["team", "person"]);
     agrees::<OptionKind>();
