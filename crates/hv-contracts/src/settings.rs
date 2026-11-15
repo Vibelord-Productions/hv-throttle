@@ -113,6 +113,7 @@
 //! characters. An absent map displays raw values; a present `null` is refused.
 //! Clients display labels but send and store values. Labels never participate
 //! in value validation, merge, ceiling resolution or layer revisions.
+//! No descriptor carries the member yet: the field's own text says until when.
 //!
 //! # Values
 //!
@@ -1147,6 +1148,15 @@ pub struct SettingDescriptor {
     /// Only choice, choice_set and choice_list carry this member. Each label
     /// follows the line rules and has at most [`DISPLAY_TEXT_MAX_CHARS`]
     /// characters. An absent map leaves the raw values as their labels.
+    /// `hypervibe.settings-registry/1` revision 2: optional, omitted when
+    /// absent; a present `null` is refused.
+    ///
+    /// No descriptor carries `value_labels` until the tolerant readers of
+    /// VIBE-3082 1.1 are installed, or until integration records that a
+    /// settings descriptor never reaches a build older than its writer. This
+    /// type refuses unknown fields, so an older build refuses the whole
+    /// document of the first descriptor that carries the member. The scan in
+    /// `tests/settings_value_labels.rs` fails by name on that first use.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
