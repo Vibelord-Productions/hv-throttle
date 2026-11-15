@@ -1134,7 +1134,6 @@ pub fn added_requests() -> Vec<Params> {
             thread: thread_id(),
         }),
     ];
-    requests.extend(work_requests());
     requests
 }
 
