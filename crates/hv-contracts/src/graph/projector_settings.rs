@@ -232,3 +232,45 @@ pub fn deployment_for(
         engine_digest,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ident::Digest;
+
+    #[test]
+    fn builder_round_trips_through_parse_byte_for_byte() {
+        let settings = projector_settings(
+            "http://127.0.0.1:7171",
+            deployment_for(
+                "installation:0123456789abcdef",
+                Digest::new(&format!("sha256:{}", "0".repeat(64))).expect("digest"),
+            ),
+            "installation:0123456789abcdef",
+            "generation-1",
+        );
+        let bytes = serde_json::to_vec(&settings).expect("encode");
+        let parsed = parse(&bytes).expect("parse");
+        assert_eq!(serde_json::to_vec(&parsed).expect("encode again"), bytes);
+    }
+
+    #[test]
+    fn installation_domain_mismatch_is_refused() {
+        let settings = projector_settings(
+            "http://127.0.0.1:7171",
+            deployment_for(
+                "installation:0123456789abcdef",
+                Digest::new(&format!("sha256:{}", "0".repeat(64))).expect("digest"),
+            ),
+            "installation:0123456789abcdef",
+            "generation-1",
+        );
+        let bytes = serde_json::to_vec(&settings).expect("encode");
+        let error = parse_for_installation(&bytes, "installation:fedcba9876543210")
+            .expect_err("domain mismatch");
+        assert!(
+            error.contains("domain differs from the installation"),
+            "{error}"
+        );
+    }
+}
