@@ -219,12 +219,17 @@ pub fn parse_for_installation(
 }
 
 pub fn engine_service_id(installation_id: &str) -> Result<Id, SettingsError> {
-    let hex = installation_id.strip_prefix("installation:").ok_or_else(|| {
-        SettingsError::Installation("must start with installation:".to_owned())
-    })?;
-    if hex.len() != 16 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+    let hex = installation_id
+        .strip_prefix("installation:")
+        .ok_or_else(|| SettingsError::Installation("must start with installation:".to_owned()))?;
+    if hex.len() != 16
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
         return Err(SettingsError::Installation(
-            "must contain exactly 16 lowercase hexadecimal characters after installation:".to_owned(),
+            "must contain exactly 16 lowercase hexadecimal characters after installation:"
+                .to_owned(),
         ));
     }
     Id::new(&format!("hv-{hex}")).map_err(|error| SettingsError::Installation(error.to_string()))
@@ -236,8 +241,8 @@ pub fn projector_settings(
     installation_id: &str,
     written_by: impl Into<String>,
 ) -> Result<ProjectorSettings, SettingsError> {
-    let install = Id::new(installation_id)
-        .map_err(|error| SettingsError::Installation(error.to_string()))?;
+    let install =
+        Id::new(installation_id).map_err(|error| SettingsError::Installation(error.to_string()))?;
     let service_id = engine_service_id(installation_id)?;
     let mut deployment = deployment.clone();
     deployment.service_id = service_id;
@@ -355,7 +360,10 @@ mod tests {
         .expect("document");
         let error = parse_for_installation(&bytes, "installation:fedcba9876543210")
             .expect_err("domain mismatch");
-        assert!(error.contains("domain differs from the installation"), "{error}");
+        assert!(
+            error.contains("domain differs from the installation"),
+            "{error}"
+        );
     }
 
     #[test]
