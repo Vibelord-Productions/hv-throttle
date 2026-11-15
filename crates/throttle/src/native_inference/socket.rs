@@ -295,7 +295,36 @@ async fn gate(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Answer a refused peer once, without reading from it, and close.
+/// Bytes a refused peer may have sent that are read and discarded before its
+/// stream closes. A Unix stream closed with unread bytes answers the peer's
+/// next read with ECONNRESET, which loses the refusal; the drain is bounded
+/// in bytes and time so a flooding peer cannot hold the task.
+const REFUSED_PEER_DRAIN_BYTES: usize = 64 * 1024;
+const REFUSED_PEER_DRAIN_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Read and discard what `stream`'s peer sends until EOF, `bound` bytes or
+/// `within` elapses, whichever comes first.
+async fn drain_peer(
+    stream: &mut tokio::net::UnixStream,
+    bound: usize,
+    within: std::time::Duration,
+) {
+    use tokio::io::AsyncReadExt as _;
+    let mut buffer = [0u8; 4096];
+    let mut total = 0usize;
+    let _ = tokio::time::timeout(within, async {
+        while total < bound {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total += n,
+            }
+        }
+    })
+    .await;
+}
+
+/// Answer a refused peer once, without acting on anything it sent, then
+/// drain what it sent (bounded) so the close never resets its read.
 async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String) {
     let refusal = NativeRefusal::PeerNotAdmitted;
     let body = refusal_body(refusal, None, None, &detail);
@@ -309,6 +338,12 @@ async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String) {
     let _ = stream.write_all(head.as_bytes()).await;
     let _ = stream.write_all(&body).await;
     let _ = stream.shutdown().await;
+    drain_peer(
+        &mut stream,
+        REFUSED_PEER_DRAIN_BYTES,
+        REFUSED_PEER_DRAIN_WITHIN,
+    )
+    .await;
 }
 
 /// Serve `app`'s native route on `listener` until `shutdown`.
