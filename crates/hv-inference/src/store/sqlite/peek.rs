@@ -1,4 +1,5 @@
 //! Side-effect-free schema inspection for the owner's migration command.
+//! The inspector initializes libcrypto without creating anything.
 //!
 //! Immutable read-only SQLite never creates sidecars. Empty WAL and rollback
 //! journal files, and empty or stale SHM files, are idle. A non-empty WAL or
@@ -14,6 +15,7 @@ use std::io;
 use std::path::Path;
 
 use hv_contracts::ports::store::OwnerEpoch;
+use hv_sys::crypto_init::ensure;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::store::registration::{StoreRegistration, CLIENT_JOURNAL, INFERENCE_SQLITE};
@@ -41,57 +43,92 @@ impl std::fmt::Display for SchemaUnknown {
 
 impl std::error::Error for SchemaUnknown {}
 
+/// Why the inspector refused before it could answer the schema question.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PeekRefusal {
+    /// The process-wide OpenSSL policy could not be established.
+    CryptoInit(String),
+    /// The SQLite state could not be observed without side effects.
+    SchemaUnknown(SchemaUnknown),
+}
+
+impl std::fmt::Display for PeekRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CryptoInit(detail) => write!(f, "crypto_init: {detail}"),
+            Self::SchemaUnknown(cause) => cause.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PeekRefusal {}
+
+impl From<SchemaUnknown> for PeekRefusal {
+    fn from(cause: SchemaUnknown) -> Self {
+        Self::SchemaUnknown(cause)
+    }
+}
+
 /// Inspect the current schema without creating, recovering, or migrating state.
 /// Missing files are schema zero. Empty WAL/journal files and stale SHM files
 /// permit inspection; a non-empty WAL or rollback journal returns its cause.
 /// Writer locks cannot be probed without risking side effects and are treated
 /// as idle. Activation must first drain and hold the writers. Missing migration
 /// markers, malformed files, and metadata changes also return unknown.
-pub fn writer_schema(path: &Path, store: StoreRegistration) -> Result<u64, SchemaUnknown> {
-    idle_sidecars(path)?;
+pub fn writer_schema(path: &Path, store: StoreRegistration) -> Result<u64, PeekRefusal> {
+    ensure().map_err(|error| PeekRefusal::CryptoInit(error.to_string()))?;
+    idle_sidecars(path).map_err(PeekRefusal::from)?;
     let schema = read_schema(path, store);
-    idle_sidecars(path)?;
-    schema.ok_or(SchemaUnknown::Unobserved)
+    idle_sidecars(path).map_err(PeekRefusal::from)?;
+    schema
+        .ok_or(SchemaUnknown::Unobserved)
+        .map_err(PeekRefusal::from)
 }
 
 /// Read the SQLite store's owner epoch without creating sidecars or moving it.
-pub fn owner_epoch(path: &Path, store: StoreRegistration) -> Result<OwnerEpoch, SchemaUnknown> {
+pub fn owner_epoch(path: &Path, store: StoreRegistration) -> Result<OwnerEpoch, PeekRefusal> {
+    ensure().map_err(|error| PeekRefusal::CryptoInit(error.to_string()))?;
     if store != INFERENCE_SQLITE {
-        return Err(SchemaUnknown::Unobserved);
+        return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved));
     }
-    idle_sidecars(path)?;
-    let before = fs::symlink_metadata(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    idle_sidecars(path).map_err(PeekRefusal::from)?;
+    let before = fs::symlink_metadata(path)
+        .map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
     if !before.is_file() {
-        return Err(SchemaUnknown::Unobserved);
+        return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved));
     }
-    let absolute = fs::canonicalize(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    let absolute = fs::canonicalize(path)
+        .map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
     let mut uri = String::from("file:");
     for byte in absolute.as_os_str().as_encoded_bytes() {
         use std::fmt::Write as _;
-        write!(uri, "%{byte:02X}").map_err(|_| SchemaUnknown::Unobserved)?;
+        write!(uri, "%{byte:02X}")
+            .map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
     }
     uri.push_str("?mode=ro&immutable=1");
     let conn = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
-    .map_err(|_| SchemaUnknown::Unobserved)?;
+    .map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
     let epoch: i64 = conn
         .query_row(
             "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
             [],
             |row| row.get(0),
         )
-        .map_err(|_| SchemaUnknown::Unobserved)?;
-    let epoch = u64::try_from(epoch).map_err(|_| SchemaUnknown::Unobserved)?;
+        .map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
+    let epoch =
+        u64::try_from(epoch).map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
     if epoch < OwnerEpoch::FIRST.0 {
-        return Err(SchemaUnknown::Unobserved);
+        return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved));
     }
-    let after = fs::symlink_metadata(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    let after = fs::symlink_metadata(path)
+        .map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
     if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
-        return Err(SchemaUnknown::Unobserved);
+        return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved));
     }
-    idle_sidecars(path)?;
+    idle_sidecars(path).map_err(PeekRefusal::from)?;
     Ok(OwnerEpoch(epoch))
 }
 
@@ -119,6 +156,7 @@ fn read_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
         write!(uri, "%{byte:02X}").ok()?;
     }
     uri.push_str("?mode=ro&immutable=1");
+    ensure().ok()?;
     let conn = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,

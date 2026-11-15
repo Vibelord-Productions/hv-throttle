@@ -21,6 +21,7 @@ use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::run_receipt::{
     CapacityBasis, Settlement, UsageRecord, Valuation, RUN_RECEIPT_LINES_MAX,
 };
+use hv_sys::crypto_init::ensure;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     ffi, params, params_from_iter, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
@@ -182,6 +183,7 @@ impl SqliteStore {
     /// Open (creating when absent) the store file at `path` in WAL with
     /// `synchronous=FULL`. It does not migrate.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        ensure().map_err(|error| StoreError::Backend(format!("crypto_init: {error}")))?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -202,8 +204,11 @@ impl SqliteStore {
         Ok(SqliteStore { conn })
     }
 
-    /// An in-memory store, for tests.
+    /// An in-memory store, for tests. `RemoteRecords::in_memory` reaches it
+    /// from product code, so it initialises libcrypto like every other opener:
+    /// a first in-process open that skips `ensure` cannot be repaired later.
     pub fn open_in_memory() -> Result<Self, StoreError> {
+        ensure().map_err(|error| StoreError::Backend(format!("crypto_init: {error}")))?;
         Ok(SqliteStore {
             conn: Connection::open_in_memory().map_err(map_err)?,
         })

@@ -63,7 +63,7 @@ redb = ["dep:redb"]
 # (no system libsqlite; cross-compile unchanged). Unlike redb, SQLite in WAL mode
 # supports one writer + N reader PROCESSES with no cross-process exclusive lock,
 # so the CLI/monitor read path is safe (see `SqliteBackend::open_read_only`).
-sqlite = ["dep:rusqlite", "hv-inference/sqlite"]
+sqlite = ["dep:rusqlite", "hv-inference/sqlite", "hv-sys/crypto-init"]
 # Only proof tests enable this seam. No release feature may enable it.
 test-support = ["recorded-upstream"]
 # The daemon-owned Anthropic SSE replay server used by the recorded provider.
@@ -154,12 +154,14 @@ redb = { version = "2", optional = true }
 # code landed on top.
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl", "hooks", "serialize"], optional = true }
 throttle-base = { path = "../throttle-base" }
+hv-sys = { path = "../hv-sys" }
 hv-contracts = { path = "../hv-contracts" }
 hv-inference = { path = "../hv-inference" }
 throttle-providers = { path = "../throttle-providers" }
 
 [dev-dependencies]
 tempfile = "3"
+hv-sys = { path = "../hv-sys", features = ["crypto-init"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls"], default-features = false }
 

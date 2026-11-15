@@ -12,11 +12,13 @@ workspace = true
 
 [features]
 tokio = ["dep:tokio"]
+crypto-init = ["dep:openssl-sys"]
 
 # OS primitives only, with no workspace dependency or domain policy (A25).
 # Tokio is optional and off by default. Both versions are already pinned.
 [dependencies]
 libc = "0.2.185"
+openssl-sys = { version = "0.9.117", optional = true, default-features = false }
 tokio = { version = "1.52.1", default-features = false, features = ["process"], optional = true }
 
 [dev-dependencies]
