@@ -646,6 +646,18 @@ wire_enum! {
     }
 }
 
+wire_enum! {
+    /// Why an approval item was withdrawn by the engine.
+    pub enum WithdrawnCode {
+        /// A newer revision replaced the request.
+        StaleRevision = "stale_revision",
+        /// The request was already closed.
+        Withdrawn = "withdrawn",
+        /// The engine generation that opened the request ended.
+        GenerationEnded = "generation_ended",
+    }
+}
+
 /// A withdrawal: the request closed without this client's answer. It names
 /// the whole decision identity, so a close from one generation can never
 /// close a decision of another.

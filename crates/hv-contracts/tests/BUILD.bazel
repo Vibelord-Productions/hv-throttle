@@ -33,6 +33,7 @@ exports_files(
         "device_grants_export.rs",
         "edit_answer.rs",
         "effect.rs",
+        "engine_token_wire.rs",
         "env_scrub.rs",
         "eval.rs",
         "exec.rs",
@@ -583,6 +584,25 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts_hv"],
     data = [
         "//:docs/brand/command-registry.json",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "engine_token_wire",
+    package = "crates/hv-contracts",
+    crate_name = "engine_token_wire",
+    crate_root = "engine_token_wire.rs",
+    srcs = ["engine_token_wire.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
     ],
