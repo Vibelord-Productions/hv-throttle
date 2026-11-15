@@ -253,7 +253,7 @@ hv_library(
         "sqlite",
         "test-support",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
     tags = [
         "hv-test-configuration",
         "manual",
