@@ -120,6 +120,10 @@ mod tests {
     #[test]
     fn provider_search_path_is_absolute_and_dev_null_is_not_a_directory() {
         assert!(Path::new(PROVIDER_SEARCH_PATH).is_absolute());
+        assert_eq!(
+            Path::new(PROVIDER_SEARCH_PATH).parent(),
+            Some(Path::new("/dev/null"))
+        );
         let metadata = std::fs::metadata("/dev/null").expect("/dev/null");
         assert!(!metadata.is_dir());
     }

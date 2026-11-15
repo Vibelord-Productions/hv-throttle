@@ -51,13 +51,13 @@ set +e
 cargo test --locked -p hv-sys --features crypto-init --lib provider_search_path_is_absolute_and_dev_null_is_not_a_directory -- --exact >"$out/path.red.log" 2>&1
 path_status=$?
 set -e
-if [ "$path_status" -eq 0 ] || ! grep -Fq 'test tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... FAILED' "$out/path.red.log"; then
+if [ "$path_status" -eq 0 ] || ! grep -Fq 'test crypto_init::tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... FAILED' "$out/path.red.log"; then
   echo "SABOTAGE MISSED: unsafe provider search path did not red the named unit test"
   exit 1
 fi
 restore
 cargo test --locked -p hv-sys --features crypto-init --lib provider_search_path_is_absolute_and_dev_null_is_not_a_directory -- --exact >"$out/path.restored.log" 2>&1
-grep -Fq 'test tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... ok' "$out/path.restored.log"
+grep -Fq 'test crypto_init::tests::provider_search_path_is_absolute_and_dev_null_is_not_a_directory ... ok' "$out/path.restored.log"
 
 # Plant 0b: the state read always answers true and must fail its fresh-process witness.
 python3 -I - <<'PLANT'
@@ -73,13 +73,13 @@ set +e
 cargo test --locked -p hv-sys --features crypto-init --lib initialised_is_false_before_and_true_after_success -- --exact >"$out/state.red.log" 2>&1
 state_status=$?
 set -e
-if [ "$state_status" -eq 0 ] || ! grep -Fq 'test tests::initialised_is_false_before_and_true_after_success ... FAILED' "$out/state.red.log"; then
+if [ "$state_status" -eq 0 ] || ! grep -Fq 'test crypto_init::tests::initialised_is_false_before_and_true_after_success ... FAILED' "$out/state.red.log"; then
   echo "SABOTAGE MISSED: constant initialised state did not red the named witness"
   exit 1
 fi
 restore
 cargo test --locked -p hv-sys --features crypto-init --lib initialised_is_false_before_and_true_after_success -- --exact >"$out/state.restored.log" 2>&1
-grep -Fq 'test tests::initialised_is_false_before_and_true_after_success ... ok' "$out/state.restored.log"
+grep -Fq 'test crypto_init::tests::initialised_is_false_before_and_true_after_success ... ok' "$out/state.restored.log"
 
 # Plant 1: libcrypto is initialised with the default options, so the planted
 # config is read.
