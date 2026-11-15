@@ -322,6 +322,42 @@ mod tests {
     use super::*;
     use crate::store::catalogue::{table, Logical};
 
+    /// VIBE-3173: since 0013 the PostgreSQL cursor is keyed by the
+    /// organization's id as text (`scope_key`), so the adapter no longer
+    /// normalises the id's spelling through a uuid cast. Every fact writer of
+    /// both adapters passes each fact through [`validate_uuids`] before its
+    /// first statement, and that refuses any spelling but the canonical
+    /// lower-case one, by column name.
+    #[test]
+    fn an_upper_case_organization_id_is_refused_before_any_statement() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let deployment = "22222222-2222-4222-8222-222222222222";
+        let organization = "0192a4c2-7d3e-7a10-8b2c-0000000000aa";
+        let canonical = FactRow::new(id, 0, deployment, organization, "request", "s", "e");
+        assert!(
+            validate_uuids(&canonical).is_ok(),
+            "the canonical lower-case organization id passes"
+        );
+        let upper = FactRow::new(
+            id,
+            0,
+            deployment,
+            &organization.to_uppercase(),
+            "request",
+            "s",
+            "e",
+        );
+        match validate_uuids(&upper) {
+            Err(StoreError::InvalidInput(reason)) => assert!(
+                reason.contains("organization_id") && reason.contains("canonical lower-case uuid"),
+                "OBSERVED {reason:?}; EXPECTED the refusal to name organization_id"
+            ),
+            other => panic!(
+                "OBSERVED {other:?}; EXPECTED the upper-case organization id refused before any statement"
+            ),
+        }
+    }
+
     /// The INSERT both adapters build names every pinned column but the two
     /// the store assigns, in the table's order, each with its logical type.
     /// A field mapped to the wrong column, or a column the row forgot, fails.
