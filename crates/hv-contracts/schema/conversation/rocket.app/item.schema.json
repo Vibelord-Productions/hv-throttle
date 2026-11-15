@@ -903,6 +903,14 @@
                   "x-lanes-alphabet": "text",
                   "x-lanes-max-bytes": 256
                 },
+                "withdrawn": {
+                  "enum": [
+                    "stale_revision",
+                    "withdrawn",
+                    "generation_ended"
+                  ],
+                  "type": "string"
+                },
                 "worktree": {
                   "oneOf": [
                     {

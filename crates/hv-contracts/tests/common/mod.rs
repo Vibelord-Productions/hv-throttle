@@ -356,6 +356,7 @@ pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision
         cwd: None,
         worktree: None,
         sandbox: None,
+        withdrawn: None,
         policy: None,
         effect_digest: None,
         always: None,
@@ -1792,7 +1793,7 @@ pub fn fixtures() -> Vec<(String, Message)> {
     all.extend(
         notifications()
             .into_iter()
-            .map(|(n, m)| (n, Message::Notification(m))),
+            .map(|(n, m)| (n, Message::notification(m))),
     );
     all
 }
