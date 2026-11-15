@@ -1676,7 +1676,7 @@ impl CredentialsStore {
             .context("credential-store read worker failed")?
     }
 
-    fn mutate_path<T>(path: &Path, mutation: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    pub fn mutate_path<T>(path: &Path, mutation: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let _guard = PrivateFileMutationGuard::acquire(path)?;
         reclaim_credential_temp_residues(path)?;
         let mut store = load_credentials_strict(path)?;

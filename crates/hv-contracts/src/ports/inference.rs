@@ -3409,7 +3409,13 @@ impl serde::Serialize for AccountConnectCustody {
                 value.serialize_field("text", "Throttle holds it on this machine")?;
                 value.end()
             }
-            Self::Recorded => serializer.serialize_str("recorded"),
+            Self::Recorded => {
+                use serde::ser::SerializeStruct;
+                let mut value = serializer.serialize_struct("AccountConnectCustody", 2)?;
+                value.serialize_field("mode", "recorded")?;
+                value.serialize_field("text", "recorded")?;
+                value.end()
+            }
         }
     }
 }
@@ -3418,7 +3424,6 @@ impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
         match value {
-            serde_json::Value::String(value) if value == "recorded" => Ok(Self::Recorded),
             serde_json::Value::Object(value) => {
                 let mode = value.get("mode").and_then(serde_json::Value::as_str);
                 let text = value.get("text").and_then(serde_json::Value::as_str);
@@ -3427,6 +3432,11 @@ impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
                     && text == Some("Throttle holds it on this machine")
                 {
                     Ok(Self::Encrypted)
+                } else if value.len() == 2
+                    && mode == Some("recorded")
+                    && text == Some("recorded")
+                {
+                    Ok(Self::Recorded)
                 } else {
                     Err(serde::de::Error::custom(
                         "invalid account custody statement",
