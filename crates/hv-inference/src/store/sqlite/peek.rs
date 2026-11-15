@@ -106,7 +106,6 @@ pub fn owner_epoch(path: &Path, store: StoreRegistration) -> Result<OwnerEpoch, 
             .map_err(|_| PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved))?;
     }
     uri.push_str("?mode=ro&immutable=1");
-    ensure().ok()?;
     let conn = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
@@ -157,6 +156,7 @@ fn read_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
         write!(uri, "%{byte:02X}").ok()?;
     }
     uri.push_str("?mode=ro&immutable=1");
+    ensure().ok()?;
     let conn = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
