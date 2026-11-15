@@ -134,6 +134,16 @@
 //! ([`RequestControls`], [`ControlsReceipt`], [`ModelControls`],
 //! [`CatalogDocument`]) are bounded member by member, and
 //! `tests/ports_inference.rs` encodes the largest legal one of each.
+//! Independently legal messages and tools can exceed the aggregate transport
+//! cap when combined; their member limits do not replace that cap.
+//!
+//! A request carries at most [`INFERENCE_MESSAGES_MAX`] messages and
+//! [`INFERENCE_TOOLS_MAX`] tools. Tool names are [`Name`], descriptions are
+//! [`Content`], and schemas are [`ToolInputSchema`]. Constructors and decoding
+//! return a [`BoundError`] for invalid members; neither truncates a value.
+//! Text and reasoning deltas carry [`Content`]; provisional call ids carry
+//! [`Id`], and failure reasons carry [`Name`]. Producers use snake_case reasons.
+//! The request frame cap still applies to the sum of all bounded members.
 //!
 //! An event is one line of at most [`INFERENCE_EVENT_LINE_MAX_BYTES`]. A
 //! [`InferenceEvent::ToolCall`] is bounded member by member to fit it: its
@@ -162,6 +172,11 @@ mod artefact;
 pub use artefact::{
     ArtefactKind, ArtefactProvenance, MessageArtefactError, ProviderApi, ProviderArtefact,
 };
+
+/// The owner-socket usage read document and its journal sibling. The alias
+/// keeps the port name stable while the receipt crate owns the shared record
+/// definitions and their bounds.
+pub use crate::run_receipt::{UsageJournalRead, UsageReadDocument as UsageRead};
 
 /// Largest number of parts in one [`PromptMessage`]. A message is bounded by
 /// its parts: [`LIST_MAX`], the lanes2 small-list bound, holds an assistant
@@ -198,16 +213,18 @@ pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_MESSAGE_ENCODED_MAX + PROMPT_
 /// Largest encoded [`InferenceRequest`], in bytes: the transport bound of
 /// PR 4, which both ends enforce on the one frame a request is. It holds one
 /// message at [`PROMPT_MESSAGE_MAX_BYTES`] and 1 MiB for the request's other
-/// members, whose largest legal encoding `tests/ports_inference.rs`
-/// measures under the 1,032,192-byte conversation body bound:
+/// members. With no tools and unset attribution/cache intent, the maximum
+/// controls fixture fits the 1,032,192-byte conversation body bound:
 /// 33,555,520 + 1,048,576 = 34,604,096 bytes. A conversation of several
 /// messages shares it, as it shares the provider's 32 MiB request ceiling.
 pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 * 1024;
 /// Largest line of the `hv.inference/1` event stream, in bytes, its newline
 /// included: 1 MiB, the one-bus NDJSON codec's line cap. Both ends enforce
-/// it. The daemon splits a [`InferenceEvent::TextDelta`] or
-/// [`InferenceEvent::ReasoningDelta`] that would pass it into several
-/// events on character boundaries, and ends the stream with a typed
+/// it. The daemon splits provider text and reasoning on character boundaries
+/// at [`crate::ident::CONTENT_MAX_BYTES`] before constructing events. Even
+/// escaped chunks fit this line cap: text needs at most 327,698 bytes and
+/// reasoning at most 327,730, including the newline (the max-fill tests).
+/// It ends the stream with a typed
 /// [`InferenceEvent::Failed`] rather than write a longer line of any other
 /// event; a client refuses a longer line as a framing error.
 pub const INFERENCE_EVENT_LINE_MAX_BYTES: usize = 1024 * 1024;
@@ -229,6 +246,12 @@ pub const TOOL_CALL_RESERVE_BYTES: usize = 1024;
 /// `tool_call_too_large`, PRD RKT-OD-38).
 pub const TOOL_CALL_ARGUMENTS_MAX_BYTES: usize =
     INFERENCE_EVENT_LINE_MAX_BYTES - TOOL_CALL_RESERVE_BYTES;
+/// Largest number of messages in one inference request.
+pub const INFERENCE_MESSAGES_MAX: usize = 1024;
+/// Largest number of tools in one inference request.
+pub const INFERENCE_TOOLS_MAX: usize = 256;
+/// Largest encoded tool input schema, including JSON string quotes and escapes.
+pub const TOOL_INPUT_SCHEMA_MAX_BYTES: usize = TOOL_CALL_ARGUMENTS_MAX_BYTES;
 /// Largest number of stop sequences in [`RequestControls::stop`].
 pub const STOP_MAX: usize = 8;
 /// Largest number of betas in [`RequestControls::betas`].
@@ -267,9 +290,9 @@ pub struct InferenceRequest {
     /// model; it reports the one it served.
     pub model: ModelRef,
     /// The conversation so far, oldest first.
-    pub messages: Vec<PromptMessage>,
+    pub messages: BoundedVec<PromptMessage, INFERENCE_MESSAGES_MAX>,
     /// The tools the model may call.
-    pub tools: Vec<ToolSpec>,
+    pub tools: BoundedVec<ToolSpec, INFERENCE_TOOLS_MAX>,
     /// T1's unsigned attribution members.
     #[serde(default)]
     pub attribution: Attribution,
@@ -1288,19 +1311,104 @@ pub enum PromptRole {
     },
 }
 
-/// A tool the model may call.
+/// A tool the model may call. At every member bound its encoding is
+/// 1,375,340 bytes, measured by `tool_spec_members_max_fill_and_one_over`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSpec {
     /// The tool's name.
-    pub name: String,
+    pub name: Name,
     /// What it does, for the model.
-    pub description: String,
+    pub description: Content,
     /// The JSON Schema text of the tool's arguments, from its descriptor
     /// (SPEC-TOOLS section 3.4). `None` when the descriptor has none, and in
     /// messages written before this field.
     #[serde(default)]
-    pub input_schema: Option<String>,
+    pub input_schema: Option<ToolInputSchema>,
+}
+
+impl ToolSpec {
+    /// Validate all descriptor members without truncating their contents.
+    pub fn new(
+        name: &str,
+        description: &str,
+        input_schema: Option<String>,
+    ) -> Result<Self, BoundError> {
+        Ok(Self {
+            name: Name::new(name)?,
+            description: Content::new(description)?,
+            input_schema: input_schema.map(ToolInputSchema::new).transpose()?,
+        })
+    }
+}
+
+/// JSON Schema text bounded by its JSON string encoding, including quotes
+/// and escapes. Schema semantics are validated by the provider adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolInputSchema(String);
+
+impl ToolInputSchema {
+    /// Refuse text whose encoding exceeds [`TOOL_INPUT_SCHEMA_MAX_BYTES`].
+    pub fn new(text: impl Into<String>) -> Result<Self, BoundError> {
+        let text = text.into();
+        check_tool_call_arguments(&text)?;
+        Ok(Self(text))
+    }
+
+    /// Borrow the original schema text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Return the original schema text.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
+    /// Encoded size in bytes, including quotes and escapes.
+    pub fn encoded_len(&self) -> usize {
+        json_string_len(&self.0)
+    }
+}
+
+impl std::ops::Deref for ToolInputSchema {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Serialize for ToolInputSchema {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolInputSchema {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SchemaVisitor;
+        impl Visitor<'_> for SchemaVisitor {
+            type Value = ToolInputSchema;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(
+                    f,
+                    "a string of at most {TOOL_INPUT_SCHEMA_MAX_BYTES} bytes encoded"
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                check_tool_call_arguments(text).map_err(E::custom)?;
+                Ok(ToolInputSchema(text.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, text: String) -> Result<Self::Value, E> {
+                ToolInputSchema::new(text).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(SchemaVisitor)
+    }
 }
 
 /// The controls of one model call. Every field comes from a registry key on
@@ -1535,14 +1643,22 @@ pub enum InferenceEvent {
         /// What is re-served.
         content: RedeliveredContent,
     },
-    /// A chunk of the answer's text.
-    TextDelta(String),
+    /// A chunk of the answer's text. Its wire encoding remains the original
+    /// `{"text_delta":"..."}` shape.
+    #[serde(
+        serialize_with = "serialize_text_delta",
+        deserialize_with = "deserialize_text_delta"
+    )]
+    TextDelta {
+        /// The bounded text chunk.
+        text: Content,
+    },
     /// A chunk of readable or summary reasoning (PRD section 5B.19).
     ReasoningDelta {
         /// Readable or summary.
         form: ReasoningForm,
         /// The chunk.
-        text: String,
+        text: Content,
     },
     /// An opaque reasoning block. Only its size, scope and reference cross
     /// this port; the block stays with Throttle (PRD RKT-CM-6, T12).
@@ -1556,7 +1672,7 @@ pub enum InferenceEvent {
     OpaqueReasoning {
         /// The stored block's size, in bytes.
         bytes: u64,
-        /// Throttle's reasoning scope token (T12), when it gives one.
+        /// Throttle's current scope for this call (T12), when it gives one.
         reasoning_scope: Option<String>,
         /// Throttle's reference to the block: stable, bounded and opaque to
         /// the engine, which journals it instead of the bytes.
@@ -1571,7 +1687,7 @@ pub enum InferenceEvent {
     ToolCallDelta {
         /// The model's call id, the one its [`InferenceEvent::ToolCall`]
         /// will carry.
-        call_id: String,
+        call_id: Id,
         /// The tool.
         tool: String,
         /// The next chunk of the provisional arguments.
@@ -1608,7 +1724,7 @@ pub enum InferenceEvent {
     Failed {
         /// A snake_case reason (contract value `exec.exit_reasons` where one
         /// applies).
-        reason: String,
+        reason: Name,
         /// Whether the same call may be retried.
         retryable: bool,
     },
@@ -1623,6 +1739,16 @@ pub enum InferenceEvent {
     /// The served route, when Throttle reports it before the call completes
     /// (T3).
     ServedRoute(ServedRoute),
+}
+
+// Keep the original newtype variant's wire encoding while exposing a named,
+// bounded member to producers. Decoding still invokes Content's visitor.
+fn serialize_text_delta<S: Serializer>(text: &Content, serializer: S) -> Result<S::Ok, S::Error> {
+    text.serialize(serializer)
+}
+
+fn deserialize_text_delta<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Content, D::Error> {
+    Content::deserialize(deserializer)
 }
 
 /// The arguments of a model's tool call, as the model gave them: text whose
@@ -1847,6 +1973,17 @@ pub enum ReplayDisposition {
         /// The artefact.
         artefact: Opaque,
     },
+    /// Not sent because the scope the artefact was produced under
+    /// (`artefact_scope`, the token its own `OpaqueReasoning` carried; `None`
+    /// when the artefact had no minted scope) is no longer the scope Throttle
+    /// serves this call under. The call's current scope is on
+    /// [`ServedRoute::reasoning_scope`].
+    DroppedScopeChanged {
+        /// The artefact.
+        artefact: Opaque,
+        /// The artefact's own scope token, when it carried one.
+        artefact_scope: Option<String>,
+    },
     /// Not sent; `with` was sent in its place.
     Substituted {
         /// The artefact.
@@ -1871,6 +2008,7 @@ impl ReplayDisposition {
             | Self::DroppedUnreadable { artefact }
             | Self::DroppedPrefixChanged { artefact }
             | Self::DroppedAccountBound { artefact }
+            | Self::DroppedScopeChanged { artefact, .. }
             | Self::Substituted { artefact, .. }
             | Self::RefusedOpenTurn { artefact } => artefact,
         }
@@ -1893,6 +2031,8 @@ wire_enum! {
         DroppedPrefixChanged = "dropped_prefix_changed",
         /// [`ReplayDisposition::DroppedAccountBound`].
         DroppedAccountBound = "dropped_account_bound",
+        /// [`ReplayDisposition::DroppedScopeChanged`].
+        DroppedScopeChanged = "dropped_scope_changed",
         /// [`ReplayDisposition::Substituted`].
         Substituted = "substituted",
         /// [`ReplayDisposition::RefusedOpenTurn`].
@@ -1907,6 +2047,7 @@ impl From<&ReplayDisposition> for ReplayDispositionWord {
             ReplayDisposition::DroppedUnreadable { .. } => Self::DroppedUnreadable,
             ReplayDisposition::DroppedPrefixChanged { .. } => Self::DroppedPrefixChanged,
             ReplayDisposition::DroppedAccountBound { .. } => Self::DroppedAccountBound,
+            ReplayDisposition::DroppedScopeChanged { .. } => Self::DroppedScopeChanged,
             ReplayDisposition::Substituted { .. } => Self::Substituted,
             ReplayDisposition::RefusedOpenTurn { .. } => Self::RefusedOpenTurn,
         }
@@ -2112,7 +2253,7 @@ pub struct ServedRoute {
     /// The beta headers the served route stripped or the client withdrew
     /// (T1, T3), as Throttle reports them.
     pub stripped_betas: Vec<String>,
-    /// The opaque reasoning scope token echoed for this response (T12).
+    /// Throttle's current scope for this call (T12), echoed for this response.
     pub reasoning_scope: Option<String>,
     /// The T2 capability epoch the route was served under.
     pub capability_epoch: Option<u64>,
@@ -2569,9 +2710,8 @@ pub enum InferenceError {
     /// The requested model is not in the qualified catalog.
     #[error("model not in catalog")]
     ModelNotInCatalog,
-    /// The reasoning scope the request named is no longer valid (T12): a
-    /// typed refusal instead of the upstream invalid-content error. The
-    /// thread's reasoning continuity is broken.
+    /// No placement can serve the named reasoning scope (T12). A mere scope
+    /// change is not a refusal; Throttle drops stale artefacts and continues.
     #[error("reasoning scope changed")]
     ReasoningScopeChanged {
         /// The scope Throttle now has, when it has one.

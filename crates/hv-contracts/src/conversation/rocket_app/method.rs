@@ -45,6 +45,11 @@ pub const CAPABILITY_MODELS: &str = "model/*";
 /// The capability word that grants `skills/list`, `mcp/status` and
 /// `hooks/list`.
 pub const CAPABILITY_EXTENSIONS: &str = "extensions/*";
+/// The capability word that grants the current and accepted schema digests.
+pub const CAPABILITY_SCHEMA_DIGESTS: &str = "schema/digests";
+
+/// The maximum number of schema-set digests a host accepts.
+pub const SCHEMA_DIGESTS_MAX: usize = 8;
 
 /// The `limit` of `thread/read`: 1 to [`PAGE_MAX_ITEMS`] items.
 pub type PageLimit = Limit<PAGE_MAX_ITEMS>;
@@ -663,6 +668,16 @@ pub struct InitializeParams {
     pub capabilities: BoundedVec<Name, LIST_MAX>,
 }
 
+/// The schema-set digests a host can decode for `rocket.app/1`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchemaDigests {
+    /// The schema set the host currently emits.
+    pub current: Digest,
+    /// Schema sets the host accepts, including `current`.
+    pub accepted: BoundedVec<Digest, SCHEMA_DIGESTS_MAX>,
+}
+
 /// `initialize` result. On the bridge the version negotiated at conversation
 /// `open` is the one authority, and this answer agrees with it (PRD section
 /// 5B.12, "Versioning").
@@ -681,6 +696,9 @@ pub struct InitializeResult {
     pub max_body_bytes: u64,
     /// Whether the engine serves `item/page`.
     pub pages: bool,
+    /// The schema sets the host can emit and decode, when negotiated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<SchemaDigests>,
 }
 
 /// `thread/start` parameters.

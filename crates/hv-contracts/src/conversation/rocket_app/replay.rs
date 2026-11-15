@@ -70,6 +70,7 @@ impl ReplayEntry {
             ReplayDisposition::DroppedUnreadable { .. } => "dropped_unreadable",
             ReplayDisposition::DroppedPrefixChanged { .. } => "dropped_prefix_changed",
             ReplayDisposition::DroppedAccountBound { .. } => "dropped_account_bound",
+            ReplayDisposition::DroppedScopeChanged { .. } => "dropped_scope_changed",
             ReplayDisposition::Substituted { .. } => "substituted",
             ReplayDisposition::RefusedOpenTurn { .. } => "refused_open_turn",
         }
@@ -85,6 +86,7 @@ const REPLAY_WORDS: &[&str] = &[
     "dropped_unreadable",
     "dropped_prefix_changed",
     "dropped_account_bound",
+    "dropped_scope_changed",
     "substituted",
     "refused_open_turn",
 ];
@@ -93,6 +95,13 @@ const REPLAY_WORDS: &[&str] = &[
 #[serde(deny_unknown_fields)]
 struct ArtefactBody {
     artefact: crate::ident::Opaque,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopeChangedBody {
+    artefact: crate::ident::Opaque,
+    artefact_scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,24 +140,35 @@ fn read_disposition<'de, D: Deserializer<'de>>(de: D) -> Result<ReplayDispositio
                 if !REPLAY_WORDS.contains(&word.as_str()) {
                     return Err(de::Error::unknown_field(&word, REPLAY_WORDS));
                 }
-                let body: ArtefactBody = map.next_value()?;
                 match word.as_str() {
-                    "sent" => ReplayDisposition::Sent {
-                        artefact: body.artefact,
-                    },
-                    "dropped_unreadable" => ReplayDisposition::DroppedUnreadable {
-                        artefact: body.artefact,
-                    },
-                    "dropped_prefix_changed" => ReplayDisposition::DroppedPrefixChanged {
-                        artefact: body.artefact,
-                    },
-                    "dropped_account_bound" => ReplayDisposition::DroppedAccountBound {
-                        artefact: body.artefact,
-                    },
-                    "refused_open_turn" => ReplayDisposition::RefusedOpenTurn {
-                        artefact: body.artefact,
-                    },
-                    _ => return Err(de::Error::unknown_field(&word, REPLAY_WORDS)),
+                    "dropped_scope_changed" => {
+                        let body: ScopeChangedBody = map.next_value()?;
+                        ReplayDisposition::DroppedScopeChanged {
+                            artefact: body.artefact,
+                            artefact_scope: body.artefact_scope,
+                        }
+                    }
+                    _ => {
+                        let body: ArtefactBody = map.next_value()?;
+                        match word.as_str() {
+                            "sent" => ReplayDisposition::Sent {
+                                artefact: body.artefact,
+                            },
+                            "dropped_unreadable" => ReplayDisposition::DroppedUnreadable {
+                                artefact: body.artefact,
+                            },
+                            "dropped_prefix_changed" => ReplayDisposition::DroppedPrefixChanged {
+                                artefact: body.artefact,
+                            },
+                            "dropped_account_bound" => ReplayDisposition::DroppedAccountBound {
+                                artefact: body.artefact,
+                            },
+                            "refused_open_turn" => ReplayDisposition::RefusedOpenTurn {
+                                artefact: body.artefact,
+                            },
+                            _ => return Err(de::Error::unknown_field(&word, REPLAY_WORDS)),
+                        }
+                    }
                 }
             };
             if let Some(extra) = map.next_key::<String>()? {

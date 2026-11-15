@@ -18,7 +18,10 @@ use hv_contracts::identity::PrincipalRef;
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::{CapacityClass, Usage};
-use hv_contracts::run_receipt::{UnknownReason, UsageRead, UsageRecord};
+use hv_contracts::run_receipt::{
+    CapacityBasis as ReceiptCapacityBasis, Settlement as ReceiptSettlement, UnknownReason,
+    UsageRead, UsageRecord, Valuation as ReceiptValuation,
+};
 
 use super::allocation::{
     allocate, Allocation, AllocationInputs, CalibratedSegment, FeePeriod, MeterReading,
@@ -620,10 +623,10 @@ pub fn usage_read(document: &TeamUsageDocument, member: &MemberUsage) -> UsageRe
         };
         for request in &group.requests {
             for fact in &request.facts {
-                facts.push(UsageRecord {
+                let record = UsageRecord {
                     fact_seq: fact.fact_seq,
-                    operation_id: operation_id.clone(),
-                    request_id: request.request_id.clone(),
+                    operation_id: Some(operation_id.clone()),
+                    request_id: Id::new(request.request_id.as_str()).ok(),
                     request_class: fact.request_class,
                     model: fact
                         .model
@@ -632,11 +635,37 @@ pub fn usage_read(document: &TeamUsageDocument, member: &MemberUsage) -> UsageRe
                     tokens: fact.tokens.clone(),
                     settled_micros: micros(fact.settled_micros),
                     list_micros: micros(fact.list_micros),
-                });
+                    valuation: Some(match fact.valuation {
+                        Valuation::ListPrice => ReceiptValuation::ListPrice,
+                        Valuation::AllocatedFee => ReceiptValuation::AllocatedFee,
+                        Valuation::Unknown => ReceiptValuation::Unknown,
+                    }),
+                    settlement: Some(if fact.settled_micros.is_some() {
+                        ReceiptSettlement::Known
+                    } else if fact.list_micros.is_some() {
+                        ReceiptSettlement::Pending
+                    } else {
+                        ReceiptSettlement::Unknown
+                    }),
+                    catalog_revision: None,
+                    capacity_basis: fact.capacity_basis.map(|basis| match basis {
+                        CapacityClass::Subscription => ReceiptCapacityBasis::Subscription,
+                        CapacityClass::ApiKey => ReceiptCapacityBasis::ApiKey,
+                        CapacityClass::Overflow => ReceiptCapacityBasis::Overflow,
+                        CapacityClass::Reserved => ReceiptCapacityBasis::Reserved,
+                    }),
+                    holder: fact.holder.clone(),
+                };
+                // Keep the producer's cost projection on the same mapping
+                // function the receipt join uses. The wire document stores
+                // the source values; this call prevents a second cost table.
+                let _cost = record.cost();
+                facts.push(record);
             }
         }
     }
     UsageRead {
+        usage_generation: hv_contracts::ident::Generation(0),
         facts_through: document.facts_through,
         facts,
     }

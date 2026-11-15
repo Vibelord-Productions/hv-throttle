@@ -20,6 +20,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     AttemptCost, AttemptState, CostLine, CostTotals, ErrorCause, ErrorClass, EstimateBasis,
     JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, RUN_RECEIPT_LINES_MAX,
@@ -55,6 +57,8 @@ pub struct RunRecord {
     /// The receiver's decision on the candidate, the one [`Disposition`];
     /// `None` when not decided.
     pub disposition: Option<Disposition>,
+    /// The consistent Work-store cut used for this read.
+    pub work_cut: super::WorkCut,
     /// Every attempt of the run.
     pub attempts: Vec<AttemptRecord>,
 }
@@ -94,6 +98,8 @@ pub struct JobRef {
 /// the run's operations, and the watermark the reader states it read up to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageRead {
+    /// The usage owner's store generation; a restore starts a new generation.
+    pub usage_generation: crate::ident::Generation,
     /// The `fact_seq` the read reached; every fact is at or below it.
     pub facts_through: u64,
     /// The facts read.
@@ -102,55 +108,92 @@ pub struct UsageRead {
 
 /// One usage fact as hv-inference's usage store holds it
 /// (DM-HVI-USAGE-FACT, `hv_inference.usage_facts`, A34).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageRecord {
     /// The fact's place in its organization's monotonic `fact_seq`: its
     /// identity, and what the watermark counts.
     pub fact_seq: u64,
     /// The call's operation id: the join key.
-    pub operation_id: OperationId,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub operation_id: Option<OperationId>,
     /// Throttle's request id.
-    pub request_id: Id,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub request_id: Option<Id>,
     /// Why the call was made, when the store records it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub request_class: Option<RequestClass>,
     /// The served model, when known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub model: Option<Name>,
     /// The tokens the call used; unknown counts stay `None`.
     pub tokens: Usage,
     /// The money engine's settlement (`settled_cost_micros`); `None` when
     /// it did not settle, which is not zero.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub settled_micros: Option<MicroDollars>,
     /// The list-price equivalent of the observed tokens
     /// (`list_cost_micros`); `None` when the price table does not know the
     /// model or no token was observed.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub list_micros: Option<MicroDollars>,
+    /// Economic valuation provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub valuation: Option<super::Valuation>,
+    /// Settlement provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub settlement: Option<super::Settlement>,
+    /// Price catalog revision, or `pre-catalog`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub catalog_revision: Option<Name>,
+    /// Capacity basis provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub capacity_basis: Option<super::CapacityBasis>,
+    /// Pool holder provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub holder: Option<Id>,
+}
+
+/// Shared usage-cost mapping used by the receipt join and Throttle producers.
+pub fn line_cost(record: &UsageRecord) -> LineCost {
+    match (record.settled_micros, record.list_micros) {
+        (Some(micros), _) => LineCost::Settled { micros },
+        (None, Some(micros)) if record.valuation != Some(super::Valuation::AllocatedFee) => {
+            LineCost::Estimated {
+                micros,
+                basis: EstimateBasis::ListPrice,
+            }
+        }
+        _ => LineCost::Unknown {
+            reason: if record.settlement == Some(super::Settlement::Pending) {
+                UnknownReason::PendingSettlement
+            } else {
+                UnknownReason::NotPriced
+            },
+        },
+    }
 }
 
 impl UsageRecord {
     /// The line cost: the settlement when there is one, else the list-price
     /// estimate, else unknown (`not_priced`).
     pub fn cost(&self) -> LineCost {
-        match (self.settled_micros, self.list_micros) {
-            (Some(micros), _) => LineCost::Settled { micros },
-            (None, Some(micros)) => LineCost::Estimated {
-                micros,
-                basis: EstimateBasis::ListPrice,
-            },
-            (None, None) => LineCost::Unknown {
-                reason: UnknownReason::NotPriced,
-            },
-        }
+        line_cost(self)
     }
 }
 
 /// One row of hv-inferenced's client journal on the commissioning machine: a
 /// request it sent, which is what makes a missing fact `pending_fact`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JournalRecord {
     /// The call's operation id.
     pub operation_id: OperationId,
     /// Throttle's request id, once the outcome echoed it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub request_id: Option<Id>,
+    /// The send identity's timestamp component.
+    pub started_at_us: i64,
     /// What the journal says about the request.
     pub outcome: SentOutcome,
 }
@@ -306,6 +349,7 @@ fn factless(
     operation_id: Option<OperationId>,
     request_id: Option<Id>,
     sent: Option<SentOutcome>,
+    sent_at_us: Option<i64>,
     reason: UnknownReason,
 ) -> CostLine {
     CostLine::Inference {
@@ -313,8 +357,14 @@ fn factless(
         request_id,
         fact_seq: None,
         sent,
+        sent_at_us,
         request_class: None,
         model: None,
+        valuation: None,
+        settlement: None,
+        catalog_revision: None,
+        capacity_basis: None,
+        holder: None,
         tokens: Usage::default(),
         cost: LineCost::Unknown { reason },
     }
@@ -358,9 +408,11 @@ pub fn assemble(
         candidate_revision,
         verdict,
         disposition,
+        work_cut,
         mut attempts,
     } = run;
     let UsageRead {
+        usage_generation,
         facts_through,
         mut facts,
     } = usage;
@@ -430,25 +482,42 @@ pub fn assemble(
             facts_through,
         });
     }
-    let fact_operations: BTreeSet<OperationId> =
-        facts.iter().map(|fact| fact.operation_id.clone()).collect();
-    let fact_requests: BTreeMap<String, OperationId> = facts
+    let fact_operations: BTreeSet<OperationId> = facts
         .iter()
-        .map(|fact| (fact.request_id.to_string(), fact.operation_id.clone()))
+        .filter(|fact| fact.request_id.is_some())
+        .filter_map(|fact| fact.operation_id.clone())
         .collect();
+    let fact_requests: BTreeMap<String, (OperationId, u64)> = facts
+        .iter()
+        .filter_map(|fact| match (&fact.request_id, &fact.operation_id) {
+            (Some(request), Some(operation)) => {
+                Some((request.to_string(), (operation.clone(), fact.fact_seq)))
+            }
+            _ => None,
+        })
+        .collect();
+    let partial_attribution = facts
+        .iter()
+        .any(|fact| fact.operation_id.is_none() || fact.request_id.is_none());
+    let journal_present = !journal.is_empty();
+    let mut claimed_facts = BTreeSet::new();
 
     let mut orphans = Vec::new();
     let mut seen_operations: BTreeSet<OperationId> = fact_operations.clone();
     journal.sort_by(|a, b| {
-        a.operation_id.cmp(&b.operation_id).then_with(|| {
-            a.request_id
-                .as_ref()
-                .map(Id::as_str)
-                .cmp(&b.request_id.as_ref().map(Id::as_str))
-        })
+        a.operation_id
+            .cmp(&b.operation_id)
+            .then_with(|| a.started_at_us.cmp(&b.started_at_us))
+            .then_with(|| {
+                a.request_id
+                    .as_ref()
+                    .map(Id::as_str)
+                    .cmp(&b.request_id.as_ref().map(Id::as_str))
+            })
     });
     if let Some(pair) = journal.windows(2).find(|pair| {
-        pair[0].operation_id == pair[1].operation_id && pair[0].request_id == pair[1].request_id
+        pair[0].operation_id == pair[1].operation_id
+            && pair[0].started_at_us == pair[1].started_at_us
     }) {
         return Err(ReceiptError::DuplicateJournalEntry {
             operation: pair[0].operation_id.to_string(),
@@ -457,7 +526,9 @@ pub fn assemble(
     for row in journal {
         let has_fact = match &row.request_id {
             Some(request) => match fact_requests.get(request.as_str()) {
-                Some(operation) if *operation == row.operation_id => true,
+                Some((found, fact_seq)) if *found == row.operation_id => {
+                    claimed_facts.insert(*fact_seq)
+                }
                 Some(_) => {
                     return Err(ReceiptError::JournalFactMismatch {
                         request_id: request.to_string(),
@@ -465,7 +536,11 @@ pub fn assemble(
                 }
                 None => false,
             },
-            None => fact_operations.contains(&row.operation_id),
+            None => facts.iter().any(|fact| {
+                fact.operation_id.as_ref() == Some(&row.operation_id)
+                    && fact.request_id.is_some()
+                    && claimed_facts.insert(fact.fact_seq)
+            }),
         };
         seen_operations.insert(row.operation_id.clone());
         if has_fact {
@@ -476,6 +551,7 @@ pub fn assemble(
             Some(row.operation_id),
             row.request_id,
             Some(row.outcome),
+            Some(row.started_at_us),
             UnknownReason::PendingFact,
         );
         match index {
@@ -485,14 +561,26 @@ pub fn assemble(
     }
     for fact in facts {
         let cost = fact.cost();
-        let index = owner.get(&fact.operation_id).copied();
+        let index = if fact.request_id.is_some() {
+            fact.operation_id
+                .as_ref()
+                .and_then(|operation| owner.get(operation).copied())
+        } else {
+            None
+        };
         let line = CostLine::Inference {
-            operation_id: Some(fact.operation_id),
-            request_id: Some(fact.request_id),
+            operation_id: fact.operation_id,
+            request_id: fact.request_id,
             fact_seq: Some(fact.fact_seq),
             sent: None,
+            sent_at_us: None,
             request_class: fact.request_class,
             model: fact.model,
+            valuation: fact.valuation,
+            settlement: fact.settlement,
+            catalog_revision: fact.catalog_revision,
+            capacity_basis: fact.capacity_basis,
+            holder: fact.holder,
             tokens: fact.tokens,
             cost,
         };
@@ -555,6 +643,7 @@ pub fn assemble(
                 Some(operation),
                 None,
                 None,
+                None,
                 UnknownReason::NoUsageFact,
             ));
         }
@@ -564,7 +653,7 @@ pub fn assemble(
             .any(|line| matches!(line, CostLine::Inference { .. }));
         if !has_inference {
             slot.lines
-                .push(factless(None, None, None, UnknownReason::NoUsageFact));
+                .push(factless(None, None, None, None, UnknownReason::NoUsageFact));
         }
     }
 
@@ -588,13 +677,16 @@ pub fn assemble(
         });
     }
     orphans.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
-    let totals = CostTotals::of(
+    let mut totals = CostTotals::of(
         costs
             .iter()
             .flat_map(|attempt| attempt.lines.iter())
             .chain(orphans.iter()),
     )?;
 
+    if partial_attribution {
+        totals.complete = false;
+    }
     let receipt = RunReceipt {
         schema: RUN_RECEIPT_SCHEMA.to_owned(),
         run: RunIdentity {
@@ -610,7 +702,22 @@ pub fn assemble(
         candidate_revision,
         verdict,
         disposition,
+        work_cut,
+        usage_generation,
         facts_through,
+        coverage: super::ReceiptCoverage {
+            usage: if partial_attribution {
+                super::AttributionCoverage::Partial
+            } else {
+                super::AttributionCoverage::Complete
+            },
+            hidden_operations: 0,
+            journal: if !journal_present {
+                super::JournalState::Absent
+            } else {
+                super::JournalState::Present
+            },
+        },
         attempts: bounded("attempts", costs)?,
         orphans: bounded("orphans", orphans)?,
         totals,

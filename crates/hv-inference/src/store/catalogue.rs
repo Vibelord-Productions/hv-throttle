@@ -221,10 +221,12 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("operation_id", Uuid, true, 6),
     col("settlement_coverage", Text, true, 6),
     col("catalog_revision", Text, false, 8),
+    col("scope_key", Text, false, 13),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
     col("organization_id", Uuid, false, 4),
+    col("scope_key", Text, false, 13),
     col("next_seq", Int64, false, 4),
 ];
 
@@ -458,6 +460,7 @@ pub const TABLES: [TableSpec; 14] = [
                 &["organization_id", "fact_seq"],
                 4,
             ),
+            ("facts_scope_fact_seq_key", &["scope_key", "fact_seq"], 13),
         ],
         indexes: &[
             (
@@ -497,6 +500,7 @@ pub const TABLES: [TableSpec; 14] = [
             ("facts_commission_check", 6),
             ("facts_settlement_coverage_check", 6),
             ("facts_catalog_revision_check", 8),
+            ("facts_scope_key_check", 13),
         ],
     },
     TableSpec {
@@ -530,7 +534,10 @@ pub const TABLES: [TableSpec; 14] = [
         primary_key: Some(("fact_seq_cursors_pkey", &["organization_id"])),
         uniques: &[],
         indexes: &[],
-        checks: &[("fact_seq_cursors_next_seq_check", 4)],
+        checks: &[
+            ("fact_seq_cursors_next_seq_check", 4),
+            ("fact_seq_cursors_scope_check", 13),
+        ],
     },
     TableSpec {
         name: "requests",
@@ -753,6 +760,18 @@ pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
 /// original declaration remains pinned for historical-schema validation.
 pub const CHECK_REMOVALS: &[(&str, &str, u64)] = &[("usage_facts", "facts_provider_check", 8)];
 
+/// Unique keys removed by a later rebuild, kept here so historical catalogue
+/// versions still describe the schema that their migration created.
+pub const UNIQUE_REMOVALS: &[(&str, &str, u64)] =
+    &[("usage_facts", "facts_organization_fact_seq_key", 13)];
+
+/// Columns removed by a later rebuild.
+pub const COLUMN_REMOVALS: &[(&str, &str, u64)] = &[("fact_seq_cursors", "organization_id", 13)];
+
+/// Columns a later rebuild made nullable: the personal profile's facts carry
+/// no organization (0013 derives `scope_key` from it, `local` when absent).
+pub const NULLABLE_SINCE: &[(&str, &str, u64)] = &[("usage_facts", "organization_id", 13)];
+
 /// The pinned spec of a logical table.
 pub fn table(name: &str) -> Option<&'static TableSpec> {
     TABLES.iter().find(|table| table.name == name)
@@ -762,6 +781,9 @@ pub fn table(name: &str) -> Option<&'static TableSpec> {
 /// a unique constraint), as a dialect that reports a key by name refuses it.
 pub fn key_columns(table_name: &str, constraint: &str) -> Option<Vec<String>> {
     let spec = table(table_name)?;
+    if table_name == "fact_seq_cursors" && constraint == "fact_seq_cursors_pkey" {
+        return Some(vec!["scope_key".to_owned()]);
+    }
     let columns = match spec.primary_key {
         Some((name, columns)) if name == constraint => columns,
         _ => {
@@ -815,21 +837,37 @@ pub fn expected(dialect: Dialect, version: u64) -> Catalogue {
             columns: spec
                 .columns
                 .iter()
-                .filter(|column| column.since <= version)
+                .filter(|column| {
+                    column.since <= version
+                        && !COLUMN_REMOVALS.iter().any(|(table, removed, at)| {
+                            *table == spec.name && column.name == *removed && version >= *at
+                        })
+                })
                 .map(|column| ColumnShape {
                     name: column.name.to_owned(),
                     physical_type: column.logical.physical(dialect).to_owned(),
-                    nullable: column.nullable,
+                    nullable: column.nullable
+                        || NULLABLE_SINCE.iter().any(|(table, name, at)| {
+                            *table == spec.name && column.name == *name && version >= *at
+                        }),
                 })
                 .collect(),
-            primary_key: spec
-                .primary_key
-                .map(|(_, cols)| owned(cols))
-                .unwrap_or_default(),
+            primary_key: if spec.name == "fact_seq_cursors" && version >= 13 {
+                owned(&["scope_key"])
+            } else {
+                spec.primary_key
+                    .map(|(_, cols)| owned(cols))
+                    .unwrap_or_default()
+            },
             uniques: spec
                 .uniques
                 .iter()
-                .filter(|(_, _, since)| *since <= version)
+                .filter(|(name, _, since)| {
+                    *since <= version
+                        && !UNIQUE_REMOVALS.iter().any(|(table, removed, at)| {
+                            *table == spec.name && *name == *removed && version >= *at
+                        })
+                })
                 .map(|(_, cols, _)| owned(cols))
                 .collect(),
             indexes: spec

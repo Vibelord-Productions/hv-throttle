@@ -73,7 +73,7 @@ use hv_contracts::ports::inference::{
     InferenceEvent, InferenceOutcome, InferenceRefusal, InferenceRequest, InferenceRequestRefusal,
     NativeCounters, OptionScalar, Part, PromptMessage, PromptRole, Provenance, QuotaMovement,
     QuotaMovements, QuotaWindow, ReasoningDisposition, ReasoningOrigin, RedeliveredContent,
-    StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
+    ReplayDisposition, StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
 };
 use sha2::Digest as _;
 use throttle::config::Config;
@@ -750,7 +750,7 @@ fn request(
     }))
     .unwrap();
     request.model = model;
-    request.messages = messages;
+    request.messages = messages.try_into().unwrap();
     request.session = session.map(|session| Id::new(session).unwrap());
     request.controls.max_output_tokens = Some(4096);
     request.catalog_revision = revision;
@@ -803,7 +803,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let position = |wanted: fn(&InferenceEvent) -> bool| events.iter().position(wanted).unwrap();
     let reasoning_at = position(|e| matches!(e, InferenceEvent::ReasoningDelta { .. }));
     let opaque_at = position(|e| matches!(e, InferenceEvent::OpaqueReasoning { .. }));
-    let text_at = position(|e| matches!(e, InferenceEvent::TextDelta(_)));
+    let text_at = position(|e| matches!(e, InferenceEvent::TextDelta { .. }));
     let tool_at = position(|e| matches!(e, InferenceEvent::ToolCall { .. }));
     assert!(reasoning_at < opaque_at && opaque_at < text_at && text_at < tool_at);
     let block_ref = block_ref_of(&events).unwrap();
@@ -1369,9 +1369,10 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
 
     let schema = r##"{"type":"object","properties":{"path":{"type":"string"},"lines":{"type":"array","items":{"$ref":"#/$defs/range"}},"mode":{"enum":["read","write"]}},"required":["path"],"additionalProperties":false,"$defs":{"range":{"type":"object","properties":{"start":{"type":"integer","minimum":1}},"required":["start"]}}}"##;
     let tool = |name: &str, input_schema: Option<&str>| ToolSpec {
-        name: name.to_owned(),
-        description: format!("The {name} tool."),
-        input_schema: input_schema.map(str::to_owned),
+        name: Name::new(name).unwrap(),
+        description: Content::new(&format!("The {name} tool.")).unwrap(),
+        input_schema: input_schema
+            .map(|text| hv_contracts::ports::inference::ToolInputSchema::new(text).unwrap()),
     };
     let daemon = start_daemon().await;
     let calls_before = daemon.upstream.len();
@@ -1381,7 +1382,9 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
         vec![text(PromptRole::User, "read a file")],
         None,
     );
-    served.tools = vec![tool("read", Some(schema)), tool("shell", None)];
+    served.tools = vec![tool("read", Some(schema)), tool("shell", None)]
+        .try_into()
+        .unwrap();
     let reply = infer(&daemon.socket, &encode(&served)).await;
     assert_eq!(
         reply.status,
@@ -1413,7 +1416,9 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
         // Its own operation: under the served call's operation another
         // payload is an `operation_conflict` (L24 A02).
         let mut refused = under_a_fresh_operation(&served);
-        refused.tools = vec![tool("shell", None), tool("read", Some(text_of_schema))];
+        refused.tools = vec![tool("shell", None), tool("read", Some(text_of_schema))]
+            .try_into()
+            .unwrap();
         let reply = infer(&daemon.socket, &encode(&refused)).await;
         assert_eq!(
             reply.status,
@@ -1606,14 +1611,14 @@ async fn after_the_head_a_failure_is_one_terminal_failed_line_and_never_a_second
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, InferenceEvent::TextDelta(text) if text == "Partial.")),
+            .any(|event| matches!(event, InferenceEvent::TextDelta { text } if text.as_str() == "Partial.")),
         "{events:?}"
     );
     // One terminal, the last line: the typed Failed.
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_overloaded".to_owned(),
+            reason: Name::new("upstream_overloaded").unwrap(),
             retryable: true,
         })
     );
@@ -2188,7 +2193,7 @@ async fn a_failed_call_reports_its_attempt_and_cost_basis_before_the_failed_line
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_overloaded".to_owned(),
+            reason: Name::new("upstream_overloaded").unwrap(),
             retryable: true,
         })
     );
@@ -2209,7 +2214,7 @@ async fn a_failed_call_reports_its_attempt_and_cost_basis_before_the_failed_line
     // After the content the provider streamed, before the terminal.
     let text_at = events
         .iter()
-        .position(|event| matches!(event, InferenceEvent::TextDelta(text) if text == "Partial."))
+        .position(|event| matches!(event, InferenceEvent::TextDelta { text } if text.as_str() == "Partial."))
         .unwrap();
     let attempt_at = events
         .iter()
@@ -2227,7 +2232,7 @@ async fn an_interrupted_call_reports_its_attempt_and_cost_basis_before_interrupt
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, InferenceEvent::TextDelta(text) if text == "Partial.")),
+            .any(|event| matches!(event, InferenceEvent::TextDelta { text } if text.as_str() == "Partial.")),
         "{events:#?}"
     );
     let facts = attempts_of(&events);
@@ -2262,7 +2267,7 @@ async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "stream_retention_exceeded".to_owned(),
+            reason: Name::new("stream_retention_exceeded").unwrap(),
             retryable: false,
         })
     );
@@ -2287,7 +2292,7 @@ async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() 
     assert_eq!(
         decode_events(&reply).last(),
         Some(&InferenceEvent::Failed {
-            reason: "stream_retention_exceeded".to_owned(),
+            reason: Name::new("stream_retention_exceeded").unwrap(),
             retryable: false,
         })
     );
@@ -2312,14 +2317,14 @@ async fn captured_output_mutation_is_only_a_weak_aggregate_control() {
     assert!(matches!(
         events.last(),
         Some(InferenceEvent::Failed { reason, retryable: false })
-            if reason == "stream_retention_exceeded"
+            if reason.as_str() == "stream_retention_exceeded"
     ));
     let mut sabotaged = events;
     sabotaged.pop();
     assert!(!matches!(
         sabotaged.last(),
         Some(InferenceEvent::Failed { reason, retryable: false })
-            if reason == "stream_retention_exceeded"
+            if reason.as_str() == "stream_retention_exceeded"
     ));
 }
 
@@ -2349,7 +2354,7 @@ async fn sabotage_removing_the_aggregate_check_turns_the_flood_tests_red() {
         let events = decode_events(&reply);
         assert!(!events.iter().any(|event| matches!(
             event,
-            InferenceEvent::Failed { reason, .. } if reason == "stream_retention_exceeded"
+            InferenceEvent::Failed { reason, .. } if reason.as_str() == "stream_retention_exceeded"
         )));
         assert!(
             matches!(events.last(), Some(InferenceEvent::Completed(_))),
@@ -2418,7 +2423,7 @@ async fn aggregate_bounds_accept_exact_minimums_and_refuse_one_over() {
             assert_eq!(
                 events.last(),
                 Some(&InferenceEvent::Failed {
-                    reason: "stream_retention_exceeded".to_owned(),
+                    reason: Name::new("stream_retention_exceeded").unwrap(),
                     retryable: false,
                 })
             );
@@ -2445,7 +2450,7 @@ async fn the_aggregate_bounds_are_read_from_their_registered_keys() {
     assert!(matches!(
         decode_events(&reply).last(),
         Some(InferenceEvent::Failed { reason, retryable: false })
-            if reason == "stream_retention_exceeded"
+            if reason.as_str() == "stream_retention_exceeded"
     ));
 }
 
@@ -2467,7 +2472,7 @@ async fn a_call_refused_at_the_head_reports_that_attempt_with_an_unknown_cost_ba
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_status_400".to_owned(),
+            reason: Name::new("upstream_status_400").unwrap(),
             retryable: false,
         })
     );
@@ -2505,7 +2510,7 @@ async fn an_attempt_abandoned_before_any_head_is_reported_with_an_unknown_cost_b
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_status_504".to_owned(),
+            reason: Name::new("upstream_status_504").unwrap(),
             retryable: true,
         })
     );
@@ -3051,7 +3056,9 @@ async fn an_identical_repeat_after_completion_is_re_served_with_zero_upstream_ca
     // original, before any upstream byte; its row records its own digest
     // and does not hold the operation.
     let mut conflicting = call.clone();
-    conflicting.messages = vec![text(PromptRole::User, "list other files")];
+    conflicting.messages = vec![text(PromptRole::User, "list other files")]
+        .try_into()
+        .unwrap();
     let conflicting_frame = encode(&conflicting);
     let refused = infer(&daemon.socket, &conflicting_frame).await;
     assert_eq!(refused.status, 409);
@@ -3230,7 +3237,7 @@ async fn no_content_line_follows_redelivered() {
         let (_, _, original, events) = settled_redelivery(body_text).await;
         assert!(original
             .iter()
-            .any(|event| matches!(event, InferenceEvent::TextDelta(_))));
+            .any(|event| matches!(event, InferenceEvent::TextDelta { .. })));
         assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
     }
 }
@@ -3239,7 +3246,12 @@ async fn no_content_line_follows_redelivered() {
 async fn sabotage_emitting_a_text_delta_after_redelivered_turns_the_test_red() {
     let (_, _, _, mut events) = settled_redelivery("list files").await;
     assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
-    events.insert(1, InferenceEvent::TextDelta("duplicate output".to_owned()));
+    events.insert(
+        1,
+        InferenceEvent::TextDelta {
+            text: Content::new("duplicate output").unwrap(),
+        },
+    );
     assert_eq!(
         redelivery_problems(&events),
         vec!["content follows redelivered"]
@@ -3335,7 +3347,9 @@ async fn operation_conflict_and_operation_in_custody_carry_their_typed_rows_and_
     assert_eq!(repeat.status, 409);
     let running = request_refusal_reason(&repeat, InferenceRefusal::OperationInCustody);
     let mut conflict = call.clone();
-    conflict.messages = vec![text(PromptRole::User, "different payload")];
+    conflict.messages = vec![text(PromptRole::User, "different payload")]
+        .try_into()
+        .unwrap();
     let conflicting = infer(&daemon.socket, &encode(&conflict)).await;
     assert_eq!(conflicting.status, 409);
     let detail = request_refusal_reason(&conflicting, InferenceRefusal::OperationInCustody);
@@ -3453,7 +3467,9 @@ async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_dig
     );
     let facts = daemon.sink.count();
     let mut conflicting = call.clone();
-    conflicting.messages = vec![text(PromptRole::User, "list other files")];
+    conflicting.messages = vec![text(PromptRole::User, "list other files")]
+        .try_into()
+        .unwrap();
     let refused = infer(&daemon.socket, &encode(&conflicting)).await;
     assert_eq!(refused.status, 409);
     let reason = request_refusal_reason(&refused, InferenceRefusal::OperationConflict);
@@ -3541,7 +3557,9 @@ async fn cp17_process_helper() {
     let frame = if mode == "race" || mode == "terminal_conflict" {
         let mut call: InferenceRequest = serde_json::from_slice(&frame).unwrap();
         let racer = std::env::var("HV_CP17_RACER").unwrap_or_else(|_| "conflict".to_owned());
-        call.messages = vec![text(PromptRole::User, &format!("race payload {racer}"))];
+        call.messages = vec![text(PromptRole::User, &format!("race payload {racer}"))]
+            .try_into()
+            .unwrap();
         let frame = encode(&call);
         std::fs::write(root.join(format!("frame-{racer}.json")), &frame).unwrap();
         frame
@@ -3580,7 +3598,9 @@ async fn cp17_process_helper() {
         let reason = request_refusal_reason(&reply, InferenceRefusal::OperationInCustody);
         assert!(reason.contains("durable request record"));
         let mut conflict: InferenceRequest = serde_json::from_slice(&frame).unwrap();
-        conflict.messages = vec![text(PromptRole::User, "another payload")];
+        conflict.messages = vec![text(PromptRole::User, "another payload")]
+            .try_into()
+            .unwrap();
         let refused = infer(&daemon.socket, &encode(&conflict)).await;
         assert_eq!(refused.status, 409);
         request_refusal_reason(&refused, InferenceRefusal::OperationInCustody);
@@ -3617,4 +3637,207 @@ async fn the_fallback_never_reads_the_memory_ring() {
     let reply = infer(&daemon.socket, &frame).await;
     assert_eq!(reply.status, 200);
     assert_eq!(daemon.upstream.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_reasoning_scope_drops_old_bytes_and_carries_the_new_token() {
+    let daemon = start_daemon_with(|config| {
+        let mut second = config.accounts[0].clone();
+        second.name = "acct-2".into();
+        config.accounts.push(second);
+    })
+    .await;
+    daemon.state.set_pinned(Some("acct-1".to_owned()));
+    let first_events = first_turn(&daemon, Some("scope-change")).await;
+    let block_ref = block_ref_of(&first_events).expect("the first turn stores an opaque block");
+    let old_scope = first_events
+        .iter()
+        .find_map(|event| match event {
+            InferenceEvent::OpaqueReasoning {
+                reasoning_scope: Some(scope),
+                ..
+            } => Some(scope.clone()),
+            _ => None,
+        })
+        .expect("the first turn mints a scope token");
+    let old_bytes = throttle::test_support::daemon::stored_thinking_block_fixture().bytes;
+
+    daemon.state.set_pinned(Some("acct-2".to_owned()));
+    let mut stale_reasoning = reasoning(block_ref.as_str());
+    if let Part::Reasoning { scope, .. } = &mut stale_reasoning {
+        *scope = Some(name(&old_scope));
+    }
+    let mut replay = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(PromptRole::Assistant, vec![stale_reasoning, tool_use()]),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("scope-change"),
+    );
+    replay.reasoning_scope = Some(old_scope.clone());
+    let reply = infer(&daemon.socket, &encode(&replay)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let events = decode_events(&reply);
+    let outcome = completed(&events);
+    let new_scope = outcome
+        .route
+        .as_ref()
+        .and_then(|route| route.reasoning_scope.clone())
+        .expect("the changed placement reports its current scope");
+    assert_ne!(new_scope, old_scope, "observed scope token did not change");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        InferenceEvent::OpaqueReasoning {
+            reasoning_scope: Some(scope),
+            ..
+        } if scope == &new_scope
+    )));
+    assert!(outcome.replay.iter().any(|disposition| matches!(
+        disposition,
+        ReplayDisposition::DroppedScopeChanged {
+            artefact_scope: Some(scope),
+            ..
+        } if scope == &old_scope
+    )));
+    let sent = daemon.upstream.get(1).body;
+    assert!(
+        !sent
+            .windows(old_bytes.len())
+            .any(|window| window == old_bytes),
+        "old opaque block bytes crossed the changed-scope boundary"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_reasoning_scope_sends_the_block_without_a_disposition() {
+    let daemon = start_daemon().await;
+    let first_events = first_turn(&daemon, Some("same-scope")).await;
+    let block_ref = block_ref_of(&first_events).expect("the first turn stores an opaque block");
+    let scope = first_events
+        .iter()
+        .find_map(|event| match event {
+            InferenceEvent::OpaqueReasoning {
+                reasoning_scope: Some(scope),
+                ..
+            } => Some(scope.clone()),
+            _ => None,
+        })
+        .expect("the first turn mints a scope token");
+    let mut held_reasoning = reasoning(block_ref.as_str());
+    if let Part::Reasoning {
+        scope: part_scope, ..
+    } = &mut held_reasoning
+    {
+        *part_scope = Some(name(&scope));
+    }
+    let mut replay = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(PromptRole::Assistant, vec![held_reasoning, tool_use()]),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("same-scope"),
+    );
+    replay.reasoning_scope = Some(scope.clone());
+    let reply = infer(&daemon.socket, &encode(&replay)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let outcome = completed(&decode_events(&reply));
+    assert!(
+        outcome.replay.is_empty(),
+        "same-scope replay: {:?}",
+        outcome.replay
+    );
+    let sent = daemon.upstream.get(1).body;
+    let fixture = throttle::test_support::daemon::stored_thinking_block_fixture();
+    assert!(sent
+        .windows(fixture.bytes.len())
+        .any(|window| window == fixture.bytes));
+    assert_eq!(
+        outcome.route.and_then(|route| route.reasoning_scope),
+        Some(scope)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unservable_reasoning_scope_refuses_before_dispatch() {
+    let daemon = start_daemon().await;
+    let mut request = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, "no placement")],
+        Some("unservable-scope"),
+    );
+    request.reasoning_scope = Some("rs_unservable_scope".to_owned());
+    let reply = infer(&daemon.socket, &encode(&request)).await;
+    assert_eq!(reply.status, 422);
+    let error: InferenceError = serde_json::from_slice(&reply.body).unwrap();
+    assert!(matches!(
+        error,
+        InferenceError::ReasoningScopeChanged {
+            reasoning_scope: Some(scope)
+        } if scope == "rs_unservable_scope"
+    ));
+    assert_eq!(daemon.upstream.len(), 0, "the refusal dispatched upstream");
+}
+
+#[test]
+fn the_scope_sabotage_twin_rejects_a_pinned_old_token() {
+    let old_scope = throttle::native_inference::reasoning_scope_token(
+        "claude-sonnet-4-6",
+        Engine::Native,
+        "acct-1",
+    );
+    let new_scope = throttle::native_inference::reasoning_scope_token(
+        "claude-sonnet-4-6",
+        Engine::Native,
+        "acct-2",
+    );
+    assert_ne!(old_scope, new_scope, "sabotage twin pinned the old token");
+    let identity = throttle::native_inference::NativeIdentity::of(
+        &request(
+            CatalogRevision(0),
+            sonnet(),
+            vec![text(PromptRole::User, "sabotage")],
+            Some("sabotage"),
+        ),
+        &NativePrincipal::local_person(1000),
+        "sabotage-request".to_owned(),
+        "sabotage-digest".to_owned(),
+    );
+    let context = throttle::native_inference::NativeRouteContext::new(
+        Default::default(),
+        Default::default(),
+        None,
+        identity,
+    );
+    context.set_reasoning_replay(
+        Some(old_scope.clone()),
+        vec![throttle::native_inference::HeldReasoning {
+            block_ref: Id::new("sabotage-block").unwrap(),
+            scope: Some(old_scope),
+            bytes: br#"{"type":"redacted_thinking"}"#.to_vec(),
+        }],
+    );
+    let filtered =
+        context.prepare_reasoning_body(br#"{"thinking":{"type":"redacted_thinking"}}"#, new_scope);
+    assert!(String::from_utf8_lossy(&filtered).contains("redacted_thinking"));
+    assert!(context
+        .replay()
+        .iter()
+        .any(|disposition| matches!(disposition, ReplayDisposition::DroppedScopeChanged { .. })));
 }

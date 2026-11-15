@@ -113,12 +113,12 @@ pub fn disable_aggregate_check_for_test() -> AggregateCheckSabotage {
     AggregateCheckSabotage
 }
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -129,8 +129,8 @@ use hv_contracts::ports::inference::{
     Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
     InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
     QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
-    ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES,
-    REASONING_DISPOSITIONS_MAX,
+    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
+    INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -246,6 +246,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(503, "native_record_unavailable", Final),
     site(409, "operation_conflict", Final),
     site(409, "operation_in_custody", Final),
+    site(400, "usage_operations_too_many", Final),
     site(422, "stream_retention_exceeded", Final),
 ];
 
@@ -281,6 +282,9 @@ pub enum NativeRefusal {
     /// its effect unknown, or on the durable record only. No second dispatch
     /// (L24 A02, DUR-14).
     OperationInCustody,
+    /// The usage read contains more operation ids than a run receipt can
+    /// carry. The owner refuses the request instead of truncating it.
+    UsageOperationsTooMany,
 }
 
 impl NativeRefusal {
@@ -303,6 +307,7 @@ impl NativeRefusal {
             Self::RecordUnavailable => "native_record_unavailable",
             Self::OperationConflict => "operation_conflict",
             Self::OperationInCustody => "operation_in_custody",
+            Self::UsageOperationsTooMany => "usage_operations_too_many",
         }
     }
 
@@ -362,6 +367,9 @@ pub fn refusal_error(
         | NativeRefusal::RequestTooLarge => InferenceError::NotAdmitted {
             reason: format!("{}: {detail}", refusal.code()),
         },
+        NativeRefusal::UsageOperationsTooMany => InferenceError::NotAdmitted {
+            reason: format!("{}: {detail}", refusal.code()),
+        },
     }
 }
 
@@ -405,6 +413,21 @@ pub fn refusal_response(
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// Answer when no configured placement can serve the request's named scope.
+pub fn reasoning_scope_changed_response(scope: Option<String>) -> Response {
+    let body = serde_json::to_vec(&InferenceError::ReasoningScopeChanged {
+        reasoning_scope: scope,
+    })
+    .unwrap_or_default();
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
     );
     response
 }
@@ -483,6 +506,21 @@ pub fn selects_v1(headers: &HeaderMap) -> bool {
 /// that speaks the Anthropic wire (Kimi, Muse Code, Z.ai), is excluded.
 pub fn serves_native_route(provider: &Provider) -> bool {
     matches!(provider, Provider::Anthropic | Provider::AnthropicApi)
+}
+
+/// Whether a configured account can serve the native route: an Anthropic
+/// native provider that holds a credential (a resolved one, the recorded
+/// source's marker included) or a broker lease. The built-in default's
+/// placeholder (`credential_source = "none"`, loaded with no credential and
+/// no lease) is not an account a call can use: a request against it
+/// answers the typed `no_account_connected` (THR-FR-55, THR-FR-136), never
+/// a capacity shortage that tells a person to wait.
+pub fn account_serves_native_route(
+    provider: &Provider,
+    has_credential: bool,
+    has_broker_lease: bool,
+) -> bool {
+    serves_native_route(provider) && (has_credential || has_broker_lease)
 }
 
 /// The principal an admitted connection speaks for.
@@ -565,6 +603,49 @@ pub struct NativeServices {
     /// refused. One per daemon, shared by the local socket and the remote
     /// listener.
     pub operations: Arc<operations::NativeOperations>,
+    /// The personal profile's usage writer and owner-socket reader.
+    pub usage: Option<Arc<dyn PersonalUsageSink>>,
+}
+
+/// The one writer seam for personal native-route usage facts.
+pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
+    /// Persist one completed native call without changing its outcome.
+    fn record(
+        &self,
+        identity: &NativeIdentity,
+        request: &InferenceRequest,
+        outcome: &InferenceOutcome,
+    );
+
+    /// Persist one interrupted native call (the provider's stream ended
+    /// before its end): the usage seen so far, unknown where none was seen,
+    /// never absent, so a receipt can show a call the provider bills
+    /// (VIBE-3092 K6). `served_model` is the model the stream named, when it
+    /// got that far.
+    fn record_interrupted(
+        &self,
+        identity: &NativeIdentity,
+        request: &InferenceRequest,
+        served_model: Option<&str>,
+        usage: &Usage,
+    );
+
+    /// Read usage facts for the admitted scope.
+    fn read(
+        &self,
+        _scope: &str,
+        _operations: &[hv_contracts::ident::OperationId],
+    ) -> Result<hv_contracts::run_receipt::UsageReadDocument, String> {
+        Err("usage reader is unavailable".to_owned())
+    }
+
+    /// Read client-journal rows for the admitted scope.
+    fn journal(
+        &self,
+        _operations: &[hv_contracts::ident::OperationId],
+    ) -> Result<hv_contracts::run_receipt::UsageJournalRead, String> {
+        Err("usage journal reader is unavailable".to_owned())
+    }
 }
 
 impl NativeServices {
@@ -579,6 +660,7 @@ impl NativeServices {
             operations: Arc::new(operations::NativeOperations::new(
                 config.operations.settled_max,
             )),
+            usage: None,
         }
     }
 }
@@ -603,6 +685,8 @@ pub struct NativeInferenceMount {
     pub admission: Arc<dyn socket::NativeAdmission>,
     /// The directory that holds `reasoning-custody.sqlite`.
     pub store_root: std::path::PathBuf,
+    /// The optional personal usage writer mounted by hv-inferenced.
+    pub usage: Option<Arc<dyn PersonalUsageSink>>,
     /// What the binder holds for the socket's lifetime (the root passes
     /// `hv_sys::local_socket`'s path lock); the serve task keeps it until
     /// the socket stops serving.
@@ -1068,10 +1152,46 @@ pub struct NativeRouteContext {
     before: HashMap<String, (Option<f64>, Option<f64>)>,
     attempts: Mutex<Vec<NativeAttempt>>,
     recorded: tokio::sync::Notify,
+    reasoning: Mutex<ReasoningState>,
     /// The call's ingress identity: the serve loop takes its request id, so
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
     identity: NativeIdentity,
+}
+
+/// One opaque block held for this request. The scope is the token carried by
+/// the block's own `OpaqueReasoning` event.
+#[derive(Clone, Debug)]
+pub struct HeldReasoning {
+    /// The custody reference.
+    pub block_ref: Id,
+    /// The block's production scope, when it carried one.
+    pub scope: Option<String>,
+    /// The provider bytes held by custody.
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Default, Debug)]
+struct ReasoningState {
+    current_scope: Option<String>,
+    held: Vec<HeldReasoning>,
+    dropped: HashSet<String>,
+    replay: Vec<ReplayDisposition>,
+}
+
+/// Mint the stable opaque scope token for one served placement.
+pub fn reasoning_scope_token(served_model: &str, engine: Engine, placement_scope: &str) -> String {
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"hypervibe.reasoning-scope\0");
+    digest.update(served_model.as_bytes());
+    digest.update([0]);
+    digest.update(hv_contracts::model::WireEnum::wire(engine).as_bytes());
+    digest.update([0]);
+    digest.update(placement_scope.as_bytes());
+    let digest = hex::encode(digest.finalize());
+    // `Part::Reasoning.scope` is a bounded `Name`; keep the opaque token
+    // below that contract's 64-byte ceiling while retaining 240 bits.
+    format!("rs_{}", &digest[..60])
 }
 
 impl NativeRouteContext {
@@ -1092,8 +1212,85 @@ impl NativeRouteContext {
             before,
             attempts: Mutex::new(Vec::new()),
             recorded: tokio::sync::Notify::new(),
+            reasoning: Mutex::new(ReasoningState::default()),
             identity,
         }
+    }
+
+    /// Attach the request's held opaque blocks before the serve loop starts.
+    pub fn set_reasoning_replay(&self, _request_scope: Option<String>, held: Vec<HeldReasoning>) {
+        let mut state = self.reasoning.lock();
+        state.held = held;
+    }
+
+    /// Set the scope of the placement selected for the current attempt.
+    pub fn set_serving_scope(&self, scope: String) {
+        self.reasoning.lock().current_scope = Some(scope);
+    }
+
+    /// The scope of the placement that served this call.
+    pub fn reasoning_scope(&self) -> Option<String> {
+        self.reasoning.lock().current_scope.clone()
+    }
+
+    /// Remove held opaque blocks whose own scope differs from the selected
+    /// placement. The body is rebuilt before the first upstream byte.
+    pub fn prepare_reasoning_body(&self, body: &[u8], scope: String) -> Vec<u8> {
+        let mut state = self.reasoning.lock();
+        state.current_scope = Some(scope.clone());
+        let stale: Vec<HeldReasoning> = state
+            .held
+            .iter()
+            .filter(|held| {
+                held.scope
+                    .as_deref()
+                    .is_some_and(|held_scope| held_scope != scope.as_str())
+            })
+            .cloned()
+            .collect();
+        if stale.is_empty() {
+            return body.to_vec();
+        }
+        for held in &stale {
+            let key = held.block_ref.as_str().to_owned();
+            if state.dropped.insert(key) {
+                state.replay.push(ReplayDisposition::DroppedScopeChanged {
+                    artefact: hv_contracts::ident::Opaque::new(held.block_ref.as_str())
+                        .expect("an id always fits the opaque artefact bound"),
+                    artefact_scope: held.scope.clone(),
+                });
+            }
+        }
+        let stale_values: Vec<serde_json::Value> = stale
+            .iter()
+            .filter_map(|held| serde_json::from_slice(&held.bytes).ok())
+            .collect();
+        let Some(mut value) = serde_json::from_slice::<serde_json::Value>(body).ok() else {
+            return b"{}".to_vec();
+        };
+        fn remove(value: &mut serde_json::Value, stale: &[serde_json::Value]) {
+            match value {
+                serde_json::Value::Array(items) => {
+                    items.retain(|item| !stale.iter().any(|candidate| candidate == item));
+                    for item in items {
+                        remove(item, stale);
+                    }
+                }
+                serde_json::Value::Object(fields) => {
+                    for item in fields.values_mut() {
+                        remove(item, stale);
+                    }
+                }
+                _ => {}
+            }
+        }
+        remove(&mut value, &stale_values);
+        serde_json::to_vec(&value).unwrap_or_default()
+    }
+
+    /// Replay dispositions recorded while preparing the upstream body.
+    pub fn replay(&self) -> Vec<ReplayDisposition> {
+        self.reasoning.lock().replay.clone()
     }
 
     /// The request id the serve loop takes for this call: minted once by
@@ -1423,7 +1620,7 @@ pub fn outcome(
             }),
             attempts: u32::try_from(attempts.len()).unwrap_or(u32::MAX),
             stripped_betas,
-            reasoning_scope: request.reasoning_scope.clone(),
+            reasoning_scope: context.reasoning_scope(),
             capability_epoch: context.capability_epoch,
         }),
         cache: None,
@@ -1431,7 +1628,7 @@ pub fn outcome(
         settlement,
         turn_key: request.attribution.turn_key.clone(),
         controls: receipt,
-        replay: Vec::new(),
+        replay: context.replay(),
     }
 }
 
@@ -1450,6 +1647,31 @@ pub fn base_receipt(plan: &Plan) -> ControlsReceipt {
         )
         .unwrap_or_default(),
     }
+}
+
+/// Collect the held opaque blocks and their own scope tokens for the route
+/// context. The provider body can drop them after placement selection.
+pub fn held_reasoning(request: &InferenceRequest, plan: &Plan) -> Vec<HeldReasoning> {
+    let mut held = Vec::new();
+    let mut part_index = 0u32;
+    for message in &request.messages {
+        for part in message.parts() {
+            if let hv_contracts::ports::inference::Part::Reasoning {
+                block_ref, scope, ..
+            } = part
+            {
+                if let Some(bytes) = plan.held.get(&part_index) {
+                    held.push(HeldReasoning {
+                        block_ref: block_ref.clone(),
+                        scope: scope.as_ref().map(|scope| scope.as_str().to_owned()),
+                        bytes: bytes.clone(),
+                    });
+                }
+            }
+            part_index = part_index.saturating_add(1);
+        }
+    }
+    held
 }
 
 /// The receipt a refused request's row carries: the refused control, or the
@@ -1601,7 +1823,7 @@ impl Drop for HeadGuard {
 /// carry within [`INFERENCE_EVENT_LINE_MAX_BYTES`]: an existing
 /// `exec.exit_reasons` value, not retryable (the same call would produce the
 /// same event). Aggregate retention has its own typed refusal row below.
-pub const LINE_BOUND_REASON: &str = "stream_interrupted";
+pub const LINE_BOUND_REASON: &str = "event_too_large";
 
 /// The `Failed` reason for a stream that crosses either aggregate retention
 /// setting. The bound detail stays in the refusal log; the wire reason is the
@@ -1670,7 +1892,7 @@ impl Emitter {
     fn refuse(&mut self, refused: LineTooLarge) {
         warn_line_bound(refused);
         self.failed.get_or_insert(InferenceEvent::Failed {
-            reason: LINE_BOUND_REASON.to_owned(),
+            reason: hv_contracts::ident::Name::new(LINE_BOUND_REASON).expect("static refusal name"),
             retryable: false,
         });
         self.cut = true;
@@ -1681,7 +1903,8 @@ impl Emitter {
     fn refuse_retention(&mut self, exceeded: stream::RetentionExceeded) {
         warn_stream_retention(exceeded, &self.request_id);
         self.failed.get_or_insert(InferenceEvent::Failed {
-            reason: STREAM_RETENTION_REASON.to_owned(),
+            reason: hv_contracts::ident::Name::new(STREAM_RETENTION_REASON)
+                .expect("static refusal name"),
             retryable: false,
         });
         self.cut = true;
@@ -1778,6 +2001,10 @@ fn report_settled(
 /// `Attempt`, the terminal), which an identical repeat is answered with; the
 /// content lines are not kept. A stream dropped before its end leaves the
 /// operation's effect unknown.
+// Eight parameters: the personal usage sink (S10) joined the route context,
+// custody, claim and limits the dispatch already passes through; a struct
+// would only rename the seam.
+#[allow(clippy::too_many_arguments)]
 pub fn stream_response(
     upstream: Response,
     request: InferenceRequest,
@@ -1785,6 +2012,7 @@ pub fn stream_response(
     custody: Option<Arc<ReasoningCustody>>,
     principal: String,
     claim: operations::OperationClaim,
+    usage: Option<Arc<dyn PersonalUsageSink>>,
     limits: StreamLimits,
 ) -> Response {
     let mut emitter = Emitter {
@@ -1794,7 +2022,7 @@ pub fn stream_response(
             .session
             .as_ref()
             .map(|session| session.as_str().to_owned()),
-        scope: request.reasoning_scope.clone(),
+        scope: context.reasoning_scope(),
         fallback_model: request.model.model.as_str().to_owned(),
         request_id: context.request_id().to_owned(),
         failed: None,
@@ -1862,14 +2090,45 @@ pub fn stream_response(
         }
         let terminal = match emitter.failed.take() {
             Some(failed) => failed,
-            None if decoder.stopped() => InferenceEvent::Completed(outcome(
-                &request,
-                &decoder,
-                &context,
-                &attempts,
-                crate::state::now_ms_pub(),
-            )),
-            None => InferenceEvent::Interrupted,
+            None if decoder.stopped() => {
+                let completed = outcome(
+                    &request,
+                    &decoder,
+                    &context,
+                    &attempts,
+                    crate::state::now_ms_pub(),
+                );
+                if let Some(sink) = usage.clone() {
+                    let identity = context.identity().clone();
+                    let request_for_sink = request.clone();
+                    let outcome_for_sink = completed.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        sink.record(&identity, &request_for_sink, &outcome_for_sink)
+                    })
+                    .await;
+                }
+                InferenceEvent::Completed(completed)
+            }
+            None => {
+                // An interrupted call leaves its fact too (VIBE-3092 K6):
+                // the usage the stream carried, unknown where it did not.
+                if let Some(sink) = usage.clone() {
+                    let identity = context.identity().clone();
+                    let request_for_sink = request.clone();
+                    let served = decoder.served_model().map(str::to_owned);
+                    let seen = decoder.usage();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        sink.record_interrupted(
+                            &identity,
+                            &request_for_sink,
+                            served.as_deref(),
+                            &seen,
+                        )
+                    })
+                    .await;
+                }
+                InferenceEvent::Interrupted
+            }
         };
         let last = match emitter.encode(&terminal) {
             Some(bytes) => bytes,
@@ -1904,12 +2163,14 @@ pub fn failed_response(
         Some(refused) => {
             warn_line_bound(refused);
             InferenceEvent::Failed {
-                reason: LINE_BOUND_REASON.to_owned(),
+                reason: hv_contracts::ident::Name::new(LINE_BOUND_REASON)
+                    .expect("static refusal name"),
                 retryable: false,
             }
         }
         None => InferenceEvent::Failed {
-            reason: format!("upstream_status_{}", status.as_u16()),
+            reason: hv_contracts::ident::Name::new(&format!("upstream_status_{}", status.as_u16()))
+                .expect("HTTP status is a bounded integer"),
             retryable: status.is_server_error(),
         },
     };
@@ -2207,6 +2468,26 @@ mod tests {
         ] {
             assert!(!serves_native_route(&foreign), "{foreign:?}");
         }
+    }
+
+    // req: THR-FR-136
+    #[test]
+    fn the_placeholder_account_cannot_serve_the_native_route() {
+        assert!(
+            !account_serves_native_route(&Provider::Anthropic, false, false),
+            "OBSERVED the placeholder counted as a native account; EXPECTED no account connected"
+        );
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            true,
+            false
+        ));
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            false,
+            true
+        ));
+        assert!(!account_serves_native_route(&Provider::OpenAI, true, false));
     }
 
     #[test]

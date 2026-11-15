@@ -75,7 +75,9 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
 use crate::eval::{Disposition, Outcome};
-use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS};
+use crate::ident::{
+    BoundError, BoundedVec, Generation, Id, Name, OperationId, PAGE_MAX_ITEMS, Revision,
+};
 use crate::model::{RequestClass, WireEnum, wire_enum};
 use crate::money::MicroDollars;
 use crate::ports::inference::Usage;
@@ -197,6 +199,189 @@ pub use join::{
     derive_error,
 };
 
+/// The scoped watermark returned by the owner socket's usage read. The
+/// existing run-receipt join keeps its numeric sequence for compatibility;
+/// the owner document carries this additive scope member beside it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageReadDocument {
+    /// The usage store generation.
+    pub usage_generation: Generation,
+    /// The numeric sequence reached by this read.
+    pub facts_through: u64,
+    /// The organization UUID or the reserved `local` store scope.
+    pub facts_scope: Name,
+    /// Facts in sequence order.
+    pub facts: BoundedVec<UsageRecord, RUN_RECEIPT_LINES_MAX>,
+}
+
+/// The sibling journal route's response document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageJournalRead {
+    /// The sent records for the requested operation ids.
+    pub records: BoundedVec<JournalRecord, RUN_RECEIPT_LINES_MAX>,
+}
+
+/// The consistent Work-store cut used to compose a receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkCut {
+    /// The store generation. A restored store starts a new generation.
+    pub generation: Generation,
+    /// The commit observed at that generation.
+    pub commit: Revision,
+}
+
+wire_enum! {
+    /// The owner-side attribution state for usage evidence.
+    pub enum AttributionCoverage {
+        /// Every visible operation was attributed.
+        Complete = "complete",
+        /// Some operations were hidden by the reader's scope.
+        Partial = "partial",
+    }
+}
+
+/// Usage visibility and paging coverage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageCoverage {
+    /// Whether attribution is complete for this reader.
+    pub attribution: AttributionCoverage,
+    /// Number of operations hidden by the reader's scope.
+    pub hidden_operations: u64,
+}
+
+wire_enum! {
+    /// The state of the journal owner read.
+    pub enum JournalState {
+        /// Rows were read.
+        Present = "present",
+        /// The owner has no journal rows for this run.
+        Absent = "absent",
+        /// The owner could not read the journal without losing truth.
+        Unavailable = "unavailable",
+    }
+}
+
+/// Evidence returned by the usage owner for one bounded page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageEvidence {
+    /// The usage store generation. A restore starts a new generation, so a
+    /// lower watermark is only comparable within this generation.
+    pub usage_generation: Generation,
+    /// The watermark shared by every page of this read.
+    pub facts_through: u64,
+    /// Facts at or below the watermark.
+    pub facts: Vec<UsageRecord>,
+    /// Journal evidence for the same owner read.
+    pub journal: JournalEvidence,
+    /// Scope coverage for the page.
+    pub coverage: UsageCoverage,
+    /// Opaque continuation cursor. Its first page pins `facts_through`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub next: Option<crate::ident::Opaque>,
+}
+
+/// A continuation token paired with the first page's usage cut. The owner
+/// still receives only the opaque token; the reader checks every returned page
+/// against this pin before composing any receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageEvidenceCursor {
+    /// The owner's opaque continuation token.
+    pub token: crate::ident::Opaque,
+    /// The generation pinned by the first page.
+    pub usage_generation: Generation,
+    /// The watermark pinned by the first page.
+    pub facts_through: u64,
+}
+
+impl UsageEvidenceCursor {
+    /// Capture the first page's cut when it offers a continuation.
+    pub fn from_page(page: &UsageEvidence) -> Option<Self> {
+        page.next.clone().map(|token| Self {
+            token,
+            usage_generation: page.usage_generation,
+            facts_through: page.facts_through,
+        })
+    }
+
+    /// Refuse a later page from another cut or a fact beyond the pinned cut.
+    pub fn check_page(&self, page: &UsageEvidence) -> Result<(), ReceiptError> {
+        if page.usage_generation != self.usage_generation
+            || page.facts_through != self.facts_through
+        {
+            return Err(invalid("usage evidence page changed the pinned cut"));
+        }
+        if let Some(fact) = page
+            .facts
+            .iter()
+            .find(|fact| fact.fact_seq > self.facts_through)
+        {
+            return Err(ReceiptError::FactAboveWatermark {
+                fact_seq: fact.fact_seq,
+                facts_through: self.facts_through,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Journal evidence carried with a usage page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalEvidence {
+    /// Whether the journal was present and readable.
+    pub state: JournalState,
+    /// Rows returned by the owner, empty when absent or unavailable.
+    pub rows: Vec<JournalRecord>,
+}
+
+/// Receipt-level coverage. The usage owner supplies attribution and hidden
+/// operation counts; the journal state remains explicit so unavailable is not
+/// mistaken for an empty read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptCoverage {
+    /// Usage attribution state.
+    pub usage: AttributionCoverage,
+    /// Operations hidden by owner scope.
+    pub hidden_operations: u64,
+    /// Journal owner state.
+    pub journal: JournalState,
+}
+
+/// Why an owner could not serve the scoped run receipt read.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReceiptReadError {
+    /// The commission or run is not visible in this scope.
+    #[error("commission_not_found")]
+    NotFound,
+    /// Work is currently unavailable.
+    #[error("work_unavailable")]
+    WorkUnavailable,
+    /// An evidence owner is unavailable.
+    #[error("owner_unavailable: {owner}")]
+    OwnerUnavailable { owner: EvidenceOwner },
+    /// Evidence did not form a consistent receipt.
+    #[error("receipt_inconsistent: {0}")]
+    Inconsistent(ReceiptError),
+    /// The receipt exceeded its bounded response size.
+    #[error("receipt_too_large")]
+    TooLarge,
+}
+
+wire_enum! {
+    /// The owner whose evidence could not be read.
+    pub enum EvidenceOwner {
+        Usage = "usage",
+        Journal = "journal",
+        Jobs = "jobs",
+    }
+}
+
 /// The schema every run receipt names.
 pub const RUN_RECEIPT_SCHEMA: &str = "hypervibe.run-receipt/1";
 /// The most attempts one receipt holds: one page of items.
@@ -240,11 +425,17 @@ pub struct RunReceipt {
     /// (FC-T1); the disposition's own encoding omits it then.
     #[serde(with = "disposition_member")]
     pub disposition: Option<Disposition>,
+    /// The consistent Work-store cut used for this composition.
+    pub work_cut: WorkCut,
+    /// The usage owner's store generation, independent of the Work store.
+    pub usage_generation: Generation,
     /// The watermark of the usage read the receipt was assembled from: the
     /// `fact_seq` the reader states it read up to. A receipt at a higher
     /// watermark supersedes one at a lower watermark
     /// ([`RunReceipt::supersedes`]).
     pub facts_through: u64,
+    /// Visibility and journal coverage for the read.
+    pub coverage: ReceiptCoverage,
     /// Every attempt of the run, by ascending number.
     pub attempts: BoundedVec<AttemptCost, RUN_RECEIPT_ATTEMPTS_MAX>,
     /// Usage facts and job receipts that match no attempt of the run.
@@ -371,12 +562,30 @@ pub enum CostLine {
         /// yet; `null` on every other line.
         #[serde(deserialize_with = "crate::ident::nullable")]
         sent: Option<SentOutcome>,
+        /// The journal row's send time; `null` on a usage fact line.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        sent_at_us: Option<i64>,
         /// Why the call was made, when the usage store records it.
         #[serde(deserialize_with = "crate::ident::nullable")]
         request_class: Option<RequestClass>,
         /// The model that served the call, when known.
         #[serde(deserialize_with = "crate::ident::nullable")]
         model: Option<Name>,
+        /// The economic valuation basis supplied by the owner.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        valuation: Option<Valuation>,
+        /// The settlement state supplied by the owner.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        settlement: Option<Settlement>,
+        /// The price catalog revision, or `pre-catalog`.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        catalog_revision: Option<Name>,
+        /// The capacity basis supplied by the owner.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        capacity_basis: Option<CapacityBasis>,
+        /// The holder of the capacity pool.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        holder: Option<Id>,
         /// The tokens the call used; `null` counts are unknown, never zero.
         tokens: Usage,
         /// The line's cost.
@@ -396,6 +605,34 @@ pub enum CostLine {
         /// The line's cost.
         cost: LineCost,
     },
+}
+
+wire_enum! {
+    /// The economic valuation basis of an inference fact.
+    pub enum Valuation {
+        ListPrice = "list_price",
+        AllocatedFee = "allocated_fee",
+        Unknown = "unknown",
+    }
+}
+
+wire_enum! {
+    /// Settlement coverage of an inference fact.
+    pub enum Settlement {
+        Known = "known",
+        Pending = "pending",
+        Unknown = "unknown",
+    }
+}
+
+wire_enum! {
+    /// Capacity provenance carried by an inference fact.
+    pub enum CapacityBasis {
+        Subscription = "subscription",
+        ApiKey = "api_key",
+        Overflow = "overflow",
+        Reserved = "reserved",
+    }
 }
 
 impl CostLine {
@@ -419,17 +656,19 @@ impl CostLine {
     /// The key lines are ordered by: inference lines by operation id,
     /// request id and `fact_seq`, then build jobs, verification jobs and jobs
     /// of no stated purpose, each by job.
-    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<u64>) {
+    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<i64>, Option<u64>) {
         match self {
             CostLine::Inference {
                 operation_id,
                 request_id,
                 fact_seq,
+                sent_at_us,
                 ..
             } => (
                 0,
                 operation_id.as_ref().map(OperationId::as_str),
                 request_id.as_ref().map(Id::as_str),
+                *sent_at_us,
                 *fact_seq,
             ),
             CostLine::Job { job, purpose, .. } => {
@@ -438,7 +677,7 @@ impl CostLine {
                     Some(JobPurpose::Verification) => 2,
                     None => 3,
                 };
-                (rank, Some(job.as_str()), None, None)
+                (rank, Some(job.as_str()), None, None, None)
             }
         }
     }
@@ -458,6 +697,9 @@ wire_enum! {
         Interrupted = "interrupted",
         /// Throttle refused the call.
         Refused = "refused",
+    /// The owner returned a row whose raw outcome was malformed. The raw
+    /// word stays at the owner edge; the receipt preserves only this state.
+    Unknown = "unknown",
     }
 }
 
@@ -1153,6 +1395,14 @@ pub enum ReceiptError {
         /// This receipt's `facts_through`.
         next: u64,
     },
+    /// The Work cut moved backwards within a generation.
+    #[error("run receipt: the Work cut moved backwards")]
+    WorkCutBehind {
+        /// The previous cut.
+        previous: WorkCut,
+        /// The next cut.
+        next: WorkCut,
+    },
     /// Two receipts of different runs.
     #[error("run receipt: the receipts describe different runs")]
     NotTheSameRun,
@@ -1328,28 +1578,48 @@ impl RunReceipt {
             }
         }
         check_lines(&self.orphans, None, self.facts_through, &mut seen)?;
-        if self.totals != CostTotals::of(self.lines())? {
+        let mut expected_totals = CostTotals::of(self.lines())?;
+        if !matches!(self.coverage.usage, AttributionCoverage::Complete)
+            || matches!(self.coverage.journal, JournalState::Unavailable)
+        {
+            expected_totals.complete = false;
+        }
+        if self.totals != expected_totals {
             return Err(invalid("the totals do not match the lines"));
         }
         Ok(())
     }
 
     /// Whether this receipt supersedes `previous`, a receipt of the same run
-    /// assembled earlier: `true` when its watermark is higher, `false` when
-    /// it is the same. A watermark lower than the previous one is a store
+    /// assembled earlier: any changed evidence refreshes it, even at the same
+    /// cuts. A watermark lower than the previous one is a store
     /// inconsistency and is refused ([`ReceiptError::WatermarkBehind`]), as
     /// is a receipt of another run.
     pub fn supersedes(&self, previous: &RunReceipt) -> Result<bool, ReceiptError> {
         if self.run != previous.run {
             return Err(ReceiptError::NotTheSameRun);
         }
-        if self.facts_through < previous.facts_through {
+        if self.usage_generation < previous.usage_generation {
+            return Err(invalid("usage generation is behind the previous receipt"));
+        }
+        if self.usage_generation == previous.usage_generation
+            && self.facts_through < previous.facts_through
+        {
             return Err(ReceiptError::WatermarkBehind {
                 previous: previous.facts_through,
                 next: self.facts_through,
             });
         }
-        Ok(self.facts_through > previous.facts_through)
+        if self.work_cut.generation < previous.work_cut.generation
+            || (self.work_cut.generation == previous.work_cut.generation
+                && self.work_cut.commit < previous.work_cut.commit)
+        {
+            return Err(ReceiptError::WorkCutBehind {
+                previous: previous.work_cut,
+                next: self.work_cut,
+            });
+        }
+        Ok(self != previous)
     }
 }
 
@@ -1408,6 +1678,12 @@ fn check_lines<'a>(
                 request_id,
                 fact_seq,
                 sent,
+                sent_at_us,
+                valuation,
+                settlement,
+                catalog_revision,
+                capacity_basis,
+                holder,
                 tokens,
                 cost,
                 ..
@@ -1422,7 +1698,7 @@ fn check_lines<'a>(
                                 attempt.attempt
                             )));
                         }
-                        None if listed => {
+                        None if listed && request_id.is_some() => {
                             return Err(invalid(format!(
                                 "an orphan names operation {operation}, which an attempt lists"
                             )));
@@ -1444,9 +1720,12 @@ fn check_lines<'a>(
                                 facts_through,
                             });
                         }
-                        if operation_id.is_none() || request_id.is_none() || sent.is_some() {
+                        if ((operation_id.is_none() || request_id.is_none()) && parent.is_some())
+                            || sent.is_some()
+                            || sent_at_us.is_some()
+                        {
                             return Err(invalid(format!(
-                                "usage fact {fact_seq} must name its operation and request, and no journal outcome"
+                                "usage fact {fact_seq}: nullable identities require an orphan; journal data is forbidden"
                             )));
                         }
                         if matches!(
@@ -1463,6 +1742,14 @@ fn check_lines<'a>(
                     (None, cost) => {
                         if *tokens != Usage::default() {
                             return Err(invalid("a line without a usage fact carries tokens"));
+                        }
+                        if valuation.is_some()
+                            || settlement.is_some()
+                            || catalog_revision.is_some()
+                            || capacity_basis.is_some()
+                            || holder.is_some()
+                        {
+                            return Err(invalid("a line without a usage fact carries provenance"));
                         }
                         match cost {
                             LineCost::Unknown {

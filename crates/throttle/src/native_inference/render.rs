@@ -122,7 +122,7 @@ fn tool_input(arguments: &str) -> Result<Value, RenderError> {
 /// reader holds its own copy because hv-contracts builds no
 /// `serde_json::Value` in production (decision D-T1).
 fn tool_schema(tool: &ToolSpec) -> Result<Value, RenderError> {
-    let Some(text) = tool.input_schema.as_deref() else {
+    let Some(text) = tool.input_schema.as_ref().map(|schema| schema.as_str()) else {
         // The tool's descriptor names no schema; the route takes any object
         // as input.
         return Ok(json!({"type": "object"}));
@@ -386,6 +386,12 @@ mod tests {
         .unwrap()
     }
 
+    fn append_message(request: &mut InferenceRequest, message: PromptMessage) {
+        let mut messages = std::mem::take(&mut request.messages).into_inner();
+        messages.push(message);
+        request.messages = messages.try_into().unwrap();
+    }
+
     #[test]
     fn native_inference_render_leaves_every_unset_control_absent() {
         let rendered = render(&request(), &Plan::default()).unwrap();
@@ -431,10 +437,12 @@ mod tests {
         request.controls.betas =
             BoundedVec::new(vec![Name::new("context-1m-2025-08-07").unwrap()]).unwrap();
         request.tools = vec![ToolSpec {
-            name: "shell".to_owned(),
-            description: "Run a command.".to_owned(),
+            name: Name::new("shell").unwrap(),
+            description: Content::new("Run a command.").unwrap(),
             input_schema: None,
-        }];
+        }]
+        .try_into()
+        .unwrap();
         let plan = Plan {
             effort: Some(hv_contracts::ports::inference::Effort::Max),
             forwarded: vec![
@@ -533,8 +541,9 @@ mod tests {
             Provenance::Model,
         )
         .unwrap();
-        request.messages.push(assistant);
-        request.messages.push(
+        append_message(&mut request, assistant);
+        append_message(
+            &mut request,
             PromptMessage::new(
                 PromptRole::User,
                 BoundedVec::new(vec![
@@ -579,7 +588,8 @@ mod tests {
     #[test]
     fn native_inference_render_refuses_what_the_route_cannot_carry() {
         let mut request = request();
-        request.messages.push(
+        append_message(
+            &mut request,
             PromptMessage::new(
                 PromptRole::User,
                 BoundedVec::new(vec![
@@ -634,9 +644,10 @@ mod tests {
 
     fn tool(name: &str, input_schema: Option<&str>) -> ToolSpec {
         ToolSpec {
-            name: name.to_owned(),
-            description: format!("The {name} tool."),
-            input_schema: input_schema.map(str::to_owned),
+            name: Name::new(name).unwrap(),
+            description: Content::new(&format!("The {name} tool.")).unwrap(),
+            input_schema: input_schema
+                .map(|text| hv_contracts::ports::inference::ToolInputSchema::new(text).unwrap()),
         }
     }
 
@@ -650,7 +661,7 @@ mod tests {
             if rendered["name"] != json!(tool.name) {
                 problems.push(format!("tool {index} is not `{}`", tool.name));
             }
-            let expected = match tool.input_schema.as_deref() {
+            let expected = match tool.input_schema.as_ref().map(|schema| schema.as_str()) {
                 Some(text) => serde_json::from_str::<Value>(text).unwrap(),
                 None => json!({"type": "object"}),
             };
@@ -666,7 +677,7 @@ mod tests {
 
     fn render_tools(tools: Vec<ToolSpec>) -> Result<Value, RenderError> {
         let mut request = request();
-        request.tools = tools;
+        request.tools = tools.try_into().unwrap();
         let rendered = render(&request, &Plan::default())?;
         Ok(serde_json::from_slice(&rendered.body).unwrap())
     }

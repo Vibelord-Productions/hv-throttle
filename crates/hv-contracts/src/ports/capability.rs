@@ -52,7 +52,7 @@ use crate::tools::result::{
 /// let tool = ToolDescriptor::conservative("mcp.search", "Search the index.");
 /// assert_eq!(tool.effect_class, EffectClass::Unknown);
 /// assert!(!tool.is_pure_read());
-/// assert_eq!(tool.to_tool_spec().name, "mcp.search");
+/// assert_eq!(tool.to_tool_spec().unwrap().name.as_str(), "mcp.search");
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,13 +230,9 @@ impl ToolDescriptor {
     }
 
     /// The model-facing shape the inference port carries, with the
-    /// descriptor's argument schema.
-    pub fn to_tool_spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            input_schema: self.input_schema.clone(),
-        }
+    /// descriptor's argument schema. Refuse a descriptor outside the port bounds.
+    pub fn to_tool_spec(&self) -> Result<ToolSpec, crate::ident::BoundError> {
+        ToolSpec::new(&self.name, &self.description, self.input_schema.clone())
     }
 
     /// The reference an attempt or a decision records: which descriptor

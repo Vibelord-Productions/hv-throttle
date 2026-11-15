@@ -37,6 +37,7 @@ use super::{Refusal, StoreError};
 
 // The team daily budget through both adapters (team wave PR 6): a child
 // module, so it shares this harness's fixtures and its PostgreSQL server.
+mod cursor_scope;
 mod spent_jti;
 mod team_budget;
 mod team_usage;
@@ -486,7 +487,7 @@ fn rollup_facts() -> Vec<FactRow> {
     f8.input_tokens = Some(5);
 
     let mut f9 = classed(109, at(9, 30), None, Some(MAIN_SUBSCRIPTION));
-    f9.organization_id = OTHER_ORG.to_owned();
+    f9.organization_id = Some(OTHER_ORG.to_owned());
     f9.attribution_grain = some("caller");
     f9.input_tokens = Some(11);
 
@@ -616,7 +617,7 @@ fn interleaved_facts() -> Vec<FactRow> {
         .map(|n| {
             let mut f = fact(n, day_start() - 7 * 86_400_000_000 + i64::from(n));
             if n % 2 == 0 {
-                f.organization_id = OTHER_ORG.to_owned();
+                f.organization_id = Some(OTHER_ORG.to_owned());
             }
             f
         })

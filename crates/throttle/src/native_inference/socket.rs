@@ -31,8 +31,12 @@ pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
     accepts_v1, presents_credential, refusal_body, refusal_response, NativeConnection,
-    NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH, NATIVE_ROUTE_PATH,
+    NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
+
+/// The bounded owner-socket usage read and its journal sibling.
+pub const USAGE_PATH: &str = "/hv.inference/1/usage";
+pub const USAGE_JOURNAL_PATH: &str = "/hv.inference/1/usage/journal";
 
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
@@ -74,7 +78,7 @@ async fn account_connect(request: Request) -> Response {
             NativeRefusal::PeerNotAdmitted,
             None,
             None,
-            "account connect requires the daemon owner",
+            "account connect requires the daemon owner's installed hyper",
         );
     };
     if !super::accepts_v1(request.headers()) {
@@ -120,10 +124,141 @@ async fn account_connect(request: Request) -> Response {
     axum::response::IntoResponse::into_response((status, axum::Json(response)))
 }
 
+fn usage_operations(
+    request: &Request,
+) -> Result<Vec<hv_contracts::ident::OperationId>, NativeRefusal> {
+    let query = request.uri().query().unwrap_or_default();
+    let raw = query
+        .split('&')
+        .find_map(|part| part.strip_prefix("operations="))
+        .unwrap_or_default();
+    let values = if raw.is_empty() {
+        Vec::new()
+    } else {
+        raw.split(',').collect::<Vec<_>>()
+    };
+    if values.len() > hv_contracts::run_receipt::RUN_RECEIPT_LINES_MAX {
+        return Err(NativeRefusal::UsageOperationsTooMany);
+    }
+    values
+        .into_iter()
+        .map(|value| {
+            hv_contracts::ident::OperationId::new(value).map_err(|_| NativeRefusal::RequestInvalid)
+        })
+        .collect()
+}
+
+async fn usage_read(request: Request) -> Response {
+    let Some(connection) = request.extensions().get::<NativeConnection>().cloned() else {
+        return refusal_response(
+            NativeRefusal::PeerNotAdmitted,
+            None,
+            None,
+            "usage read requires the daemon owner",
+        );
+    };
+    let operations = match usage_operations(&request) {
+        Ok(operations) => operations,
+        Err(refusal) => {
+            return refusal_response(
+                refusal,
+                None,
+                None,
+                "usage read operation ids are invalid or exceed the run receipt bound",
+            )
+        }
+    };
+    let Some(sink) = connection.services.usage.clone() else {
+        return refusal_response(
+            NativeRefusal::CatalogUnavailable,
+            None,
+            None,
+            "the usage reader is not mounted",
+        );
+    };
+    let scope = connection
+        .principal
+        .organization
+        .as_deref()
+        .unwrap_or("local")
+        .to_owned();
+    let result = tokio::task::spawn_blocking(move || sink.read(&scope, &operations)).await;
+    match result {
+        Ok(Ok(document)) => {
+            let body = serde_json::to_vec(&document).unwrap_or_default();
+            let mut response = Response::new(axum::body::Body::from(body));
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(MEDIA_TYPE),
+            );
+            response
+        }
+        _ => refusal_response(
+            NativeRefusal::CatalogUnavailable,
+            None,
+            None,
+            "the usage reader could not answer",
+        ),
+    }
+}
+
+async fn usage_journal(request: Request) -> Response {
+    let Some(connection) = request.extensions().get::<NativeConnection>().cloned() else {
+        return refusal_response(
+            NativeRefusal::PeerNotAdmitted,
+            None,
+            None,
+            "usage journal read requires the daemon owner",
+        );
+    };
+    let operations = match usage_operations(&request) {
+        Ok(operations) => operations,
+        Err(refusal) => {
+            return refusal_response(
+                refusal,
+                None,
+                None,
+                "usage journal operation ids are invalid or exceed the run receipt bound",
+            )
+        }
+    };
+    let Some(sink) = connection.services.usage.clone() else {
+        return refusal_response(
+            NativeRefusal::CatalogUnavailable,
+            None,
+            None,
+            "the usage journal reader is not mounted",
+        );
+    };
+    let result = tokio::task::spawn_blocking(move || sink.journal(&operations)).await;
+    match result {
+        Ok(Ok(document)) => {
+            let body = serde_json::to_vec(&document).unwrap_or_default();
+            let mut response = Response::new(axum::body::Body::from(body));
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(MEDIA_TYPE),
+            );
+            response
+        }
+        _ => refusal_response(
+            NativeRefusal::CatalogUnavailable,
+            None,
+            None,
+            "the usage journal reader could not answer",
+        ),
+    }
+}
+
 /// The gate every request of an admitted connection passes.
 async fn gate(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if path != NATIVE_ROUTE_PATH && path != CATALOG_PATH && path != ACCOUNT_CONNECT_PATH {
+    if path != NATIVE_ROUTE_PATH
+        && path != CATALOG_PATH
+        && path != ACCOUNT_CONNECT_PATH
+        && path != USAGE_PATH
+        && path != USAGE_JOURNAL_PATH
+    {
         return refusal_response(
             NativeRefusal::UnknownPath,
             None,
@@ -139,13 +274,13 @@ async fn gate(request: Request, next: Next) -> Response {
             "no credential is read on this socket; the peer is authenticated by its credentials",
         );
     }
-    if path == CATALOG_PATH {
+    if path == CATALOG_PATH || path == USAGE_PATH || path == USAGE_JOURNAL_PATH {
         if request.method() != axum::http::Method::GET {
             return refusal_response(
                 NativeRefusal::UnknownPath,
                 None,
                 None,
-                "the catalogue document is read with GET",
+                "the owner document is read with GET",
             );
         }
         if !accepts_v1(request.headers()) {
@@ -186,6 +321,8 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let gated = app
         .route(ACCOUNT_CONNECT_PATH, axum::routing::post(account_connect))
+        .route(USAGE_PATH, axum::routing::get(usage_read))
+        .route(USAGE_JOURNAL_PATH, axum::routing::get(usage_journal))
         .layer(axum::middleware::from_fn(gate));
     let mut connections = tokio::task::JoinSet::new();
     loop {
