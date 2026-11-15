@@ -131,9 +131,14 @@ mod tests {
     }
 
     #[test]
+    // No supported build here can drive a deterministic libcrypto refusal, so
+    // this witness pins false-before and true-after only.
     fn initialised_is_false_before_and_true_after_success() {
         if std::env::var_os(CHILD).is_some() {
-            assert!(!initialised(), "initialised before the first ensure");
+            assert!(
+                !initialised(),
+                "OBSERVED crypto_init state set before the hv-sys opener"
+            );
             ensure().expect("crypto initialization");
             assert!(initialised(), "initialised after ensure");
             return;
