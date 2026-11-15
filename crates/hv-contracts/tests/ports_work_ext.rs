@@ -1042,6 +1042,7 @@ impl WorkPort for Ledger {
             CommissionView {
                 spec: admission.spec.clone(),
                 state: hv_contracts::ports::work::CommissionState::Admitted,
+                revision_of: admission.revision_of.clone(),
             },
         );
         self.admissions.insert(
@@ -2842,6 +2843,47 @@ fn the_commission_refusal_words_and_their_place_in_work_error() {
     }
 }
 
+/// integration's ruling (15 Nov): `CommissionView.revision_of` is optional,
+/// absent never null (AR-3), computed from the stored record. New work omits
+/// it, a revision names the commission it revises, and null is refused.
+#[test]
+fn commission_view_revision_of_is_absent_or_an_id_never_null() {
+    // Mutation that must make this red: drop `deserialize_with = present`
+    // (null decodes as absent) or serialize `None` as null.
+    use hv_contracts::ports::work::{CommissionState, TaskSpec};
+
+    let spec: TaskSpec = serde_json::from_str(include_str!(
+        "fixtures/ports/work/commission/with_plan.json"
+    ))
+    .unwrap();
+    let new_work = CommissionView {
+        spec,
+        state: CommissionState::Admitted,
+        revision_of: None,
+    };
+    let absent = serde_json::to_value(&new_work).unwrap();
+    assert!(absent.get("revision_of").is_none(), "absent for new work");
+    assert_eq!(
+        serde_json::from_value::<CommissionView>(absent.clone()).unwrap(),
+        new_work
+    );
+    let revision = CommissionView {
+        revision_of: Some(CommissionId::new("commission-prior").unwrap()),
+        ..new_work
+    };
+    let present = serde_json::to_value(&revision).unwrap();
+    assert_eq!(present["revision_of"], "commission-prior");
+    assert_eq!(
+        serde_json::from_value::<CommissionView>(present).unwrap(),
+        revision
+    );
+    let mut null = absent;
+    null["revision_of"] = serde_json::Value::Null;
+    let refused = serde_json::from_value::<CommissionView>(null);
+    println!("revision_of null: {refused:?}");
+    assert!(refused.is_err(), "null is refused");
+}
+
 #[test]
 fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     use hv_contracts::ports::work::{CommissionState, TaskSpec};
@@ -2853,6 +2895,7 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     let view = CommissionView {
         spec,
         state: CommissionState::Admitted,
+        revision_of: None,
     };
     let value = serde_json::to_value(&view).unwrap();
     assert_eq!(value["state"], "admitted");
@@ -2946,6 +2989,7 @@ fn task_spec_budget_and_deadline_are_optional_sealed_terms() {
     let view = CommissionView {
         spec: spec.clone(),
         state: CommissionState::Admitted,
+        revision_of: None,
     };
     let round =
         serde_json::from_value::<CommissionView>(serde_json::to_value(&view).unwrap()).unwrap();
