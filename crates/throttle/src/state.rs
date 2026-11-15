@@ -8137,8 +8137,7 @@ impl SqliteBackend {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        ensure()
-        .map_err(|error| anyhow::anyhow!("crypto_init: {error}"))?;
+        ensure().map_err(|error| anyhow::anyhow!("crypto_init: {error}"))?;
         let conn = Connection::open(&path)?;
         Self::configure(&conn)?;
         Self::migrate(&conn)?;

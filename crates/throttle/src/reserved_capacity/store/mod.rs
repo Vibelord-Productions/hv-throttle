@@ -749,8 +749,7 @@ impl Store {
         if !self.ready() {
             return Err(store_unavailable());
         }
-        ensure()
-        .map_err(|error| {
+        ensure().map_err(|error| {
             self.writer.ready.store(false, Ordering::Release);
             ReservedError::new(ErrorCode::StoreUnavailable, format!("crypto_init: {error}"))
         })?;

@@ -76,8 +76,7 @@ impl From<SchemaUnknown> for PeekRefusal {
 /// as idle. Activation must first drain and hold the writers. Missing migration
 /// markers, malformed files, and metadata changes also return unknown.
 pub fn writer_schema(path: &Path, store: StoreRegistration) -> Result<u64, PeekRefusal> {
-    ensure()
-    .map_err(|error| PeekRefusal::CryptoInit(error.to_string()))?;
+    ensure().map_err(|error| PeekRefusal::CryptoInit(error.to_string()))?;
     idle_sidecars(path).map_err(PeekRefusal::from)?;
     let schema = read_schema(path, store);
     idle_sidecars(path).map_err(PeekRefusal::from)?;
@@ -88,8 +87,7 @@ pub fn writer_schema(path: &Path, store: StoreRegistration) -> Result<u64, PeekR
 
 /// Read the SQLite store's owner epoch without creating sidecars or moving it.
 pub fn owner_epoch(path: &Path, store: StoreRegistration) -> Result<OwnerEpoch, PeekRefusal> {
-    ensure()
-    .map_err(|error| PeekRefusal::CryptoInit(error.to_string()))?;
+    ensure().map_err(|error| PeekRefusal::CryptoInit(error.to_string()))?;
     if store != INFERENCE_SQLITE {
         return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved));
     }

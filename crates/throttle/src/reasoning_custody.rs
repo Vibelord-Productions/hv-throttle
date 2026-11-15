@@ -356,8 +356,7 @@ mod sqlite {
                 CustodyError::Unavailable(format!("creating {}: {error}", parent.display()))
             })?;
         }
-        ensure()
-        .map_err(|error| CustodyError::Unavailable(format!("crypto_init: {error}")))?;
+        ensure().map_err(|error| CustodyError::Unavailable(format!("crypto_init: {error}")))?;
         let conn = Connection::open(path).map_err(store_error)?;
         #[cfg(unix)]
         {
