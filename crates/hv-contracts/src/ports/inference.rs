@@ -3283,8 +3283,12 @@ pub struct AccountConnectStarted {
     /// Daemon-issued identity, bound to this socket connection.
     pub operation_id: OperationId,
     /// Public authorization URL with the provider's fixed OAuth parameters;
-    /// absent for the paid start.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// absent for the paid start, never null (AR-3: `present` refuses null).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub auth_url: Option<ShortText>,
 }
 

@@ -2927,3 +2927,29 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
         );
     }
 }
+
+/// The paid start answers no `auth_url`: the member is absent on the wire,
+/// never null, and a null refuses on decode (AR-3).
+#[test]
+fn account_connect_started_auth_url_is_absent_never_null() {
+    use hv_contracts::ports::inference::AccountConnectStarted;
+    let op = OperationId::from_fields(1_800_000_000_000, 7, 11);
+    let paid: AccountConnectStarted =
+        serde_json::from_value(serde_json::json!({"operation_id": op})).unwrap();
+    assert!(paid.auth_url.is_none());
+    let encoded = serde_json::to_value(&paid).unwrap();
+    assert!(encoded.get("auth_url").is_none(), "OBSERVED {encoded}; EXPECTED no auth_url member");
+    let subscription: AccountConnectStarted = serde_json::from_value(serde_json::json!({
+        "operation_id": op,
+        "auth_url": "https://claude.ai/oauth/authorize?state=fixture-state"
+    }))
+    .unwrap();
+    assert!(subscription.auth_url.is_some());
+    assert!(
+        serde_json::from_value::<AccountConnectStarted>(
+            serde_json::json!({"operation_id": op, "auth_url": null})
+        )
+        .is_err(),
+        "OBSERVED a null auth_url accepted; EXPECTED a decode refusal"
+    );
+}
