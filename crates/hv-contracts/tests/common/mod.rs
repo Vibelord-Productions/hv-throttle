@@ -991,7 +991,7 @@ pub fn work_requests() -> Vec<Params> {
 
 /// The client methods added after the first cut, one request each.
 pub fn added_requests() -> Vec<Params> {
-    let mut requests = vec![
+    let requests = vec![
         Params::ThreadFork(ThreadForkParams {
             operation_id: op(5),
             thread: thread_id(),
