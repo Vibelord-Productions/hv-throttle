@@ -125,6 +125,7 @@ exports_files(
         "src/ports/checkout.rs",
         "src/ports/context.rs",
         "src/ports/device_grant.rs",
+        "src/ports/engine_token.rs",
         "src/ports/execution.rs",
         "src/ports/execution/handoff.rs",
         "src/ports/hooks.rs",
