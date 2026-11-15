@@ -266,6 +266,15 @@ pub struct CommissionView {
     pub spec: TaskSpec,
     /// The state derived from the commission record.
     pub state: CommissionState,
+    /// The commission this one revises, from the record. A revision names it
+    /// before its first candidate, which [`super::CandidateVerdict`] cannot
+    /// carry. Absent means new work; null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub revision_of: Option<super::CommissionId>,
 }
 
 /// Admit a new sealed commission, optionally revising an open commission.
