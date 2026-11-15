@@ -195,7 +195,7 @@ from pathlib import Path
 import re
 p = Path("crates/hv-inference/src/store/sqlite.rs")
 s = p.read_text()
-match = re.search(r'(pub fn open\(path: &Path\) -> Result<Self, StoreError> \{\n)(    ensure\(\)\.map_err\(\|error\| StoreError::Backend\(format!\("crypto_init: \{error\}"\)\)\)\?;)', s)
+match = re.search(r'(    pub fn open\(path: &Path\) -> Result<Self, StoreError> \{\n)(        ensure\(\)\.map_err\(\|error\| StoreError::Backend\(format!\("crypto_init: \{error\}"\)\)\)\?;)', s)
 if not match:
     raise SystemExit("expected hv-inference open ensure anchor")
 p.write_text(s[:match.start(2)] + "    let _ = (); // PLANT-SKIP: no crypto init\n" + s[match.end(2):])
