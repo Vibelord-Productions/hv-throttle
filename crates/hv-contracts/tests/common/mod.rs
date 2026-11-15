@@ -1886,7 +1886,7 @@ pub fn fixtures() -> Vec<(String, Message)> {
     all.extend(
         notifications()
             .into_iter()
-            .map(|(n, m)| (n, Message::Notification(m))),
+            .map(|(n, m)| (n, Message::notification(m))),
     );
     all
 }

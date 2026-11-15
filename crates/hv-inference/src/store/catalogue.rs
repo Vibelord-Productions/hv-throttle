@@ -217,12 +217,12 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("basis", Text, true, 6),
     col("turn_key", Text, true, 6),
     col("commission", Text, true, 6),
-    col("commission_id", Text, true, 16),
     col("request_id", Uuid, true, 6),
     col("operation_id", Uuid, true, 6),
     col("settlement_coverage", Text, true, 6),
     col("catalog_revision", Text, false, 8),
     col("scope_key", Text, false, 13),
+    col("commission_id", Text, true, 16),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -517,6 +517,7 @@ pub const TABLES: [TableSpec; 15] = [
             ("facts_settlement_coverage_check", 6),
             ("facts_catalog_revision_check", 8),
             ("facts_scope_key_check", 13),
+            ("facts_commission_id_check", 16),
         ],
     },
     TableSpec {
