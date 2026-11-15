@@ -880,7 +880,7 @@ pub fn work_requests() -> Vec<Params> {
     };
     let commission = || CommissionId::new("commission-fixture").expect("commission");
     let attempt = || AttemptId("attempt-fixture".to_owned());
-    let operation = |n| op(30 + n);
+    let operation = |n: u8| op(30 + n);
     let principal =
         PrincipalRef::new(PrincipalKind::Person, "fixture-user", "fixture-org").expect("principal");
     let admission = CommissionAdmission {
