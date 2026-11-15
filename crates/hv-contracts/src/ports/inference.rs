@@ -3432,10 +3432,7 @@ impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
                     && text == Some("Throttle holds it on this machine")
                 {
                     Ok(Self::Encrypted)
-                } else if value.len() == 2
-                    && mode == Some("recorded")
-                    && text == Some("recorded")
-                {
+                } else if value.len() == 2 && mode == Some("recorded") && text == Some("recorded") {
                     Ok(Self::Recorded)
                 } else {
                     Err(serde::de::Error::custom(
