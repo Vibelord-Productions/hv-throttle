@@ -43,6 +43,7 @@
 //! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
 //! binary identification) needs the same amendment to name it.
 //! On Linux, `sandbox` holds self-sandbox mechanism only.
+//! With the optional `crypto-init` feature, [`crypto_init`] provides the OS-level libcrypto initialization primitive: callers supply the provider directory, and `ensure` verifies its facts without choosing a provider or creating state.
 //!
 //! Under A25 as amended, [`command`] holds the one raw process constructor.
 //! It always removes reserved-provider environment names from a fixed table
@@ -68,7 +69,7 @@ pub mod command;
 #[cfg(feature = "crypto-init")]
 pub mod crypto_init;
 #[cfg(feature = "crypto-init")]
-pub use crypto_init::{crypto_init, CryptoInitRefusal};
+pub use crypto_init::{ensure, ensure_creating, CryptoInitRefusal};
 #[cfg(unix)]
 pub mod fd_flags;
 #[cfg(target_os = "linux")]

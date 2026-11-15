@@ -20,14 +20,14 @@ trap restore EXIT
 detector=hv_inferenced_store_opens_with_observable_config_plant
 run_green() {
   local log=$1
-  cargo test --locked -p hv-inferenced --test crypto_init "$detector" -- --exact >"$log" 2>&1
+  cargo test --locked -p hv-inferenced --test crypto_init_unit "$detector" -- --exact >"$log" 2>&1
   grep -Fq "test $detector ... ok" "$log"
   grep -Fq '1 passed; 0 failed;' "$log"
 }
 run_red() {
   local log=$1
   set +e
-  cargo test --locked -p hv-inferenced --test crypto_init "$detector" -- --exact >"$log" 2>&1
+  cargo test --locked -p hv-inferenced --test crypto_init_unit "$detector" -- --exact >"$log" 2>&1
   local status=$?
   set -e
   if [ "$status" -eq 0 ] || ! grep -Fq "test $detector ... FAILED" "$log"; then
@@ -61,7 +61,7 @@ python3 -I - <<'PLANT'
 from pathlib import Path
 p = Path("crates/hv-inference/src/store/sqlite.rs")
 s = p.read_text()
-needle = "crypto_init(&provider_search_dir)"
+needle = "ensure(&provider_search_dir)"
 if s.count(needle) != 1:
     raise SystemExit("expected one hv-inference opener anchor")
 p.write_text(s.replace(needle, "Ok(())", 1))

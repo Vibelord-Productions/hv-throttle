@@ -21,7 +21,7 @@ use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::run_receipt::{
     CapacityBasis, Settlement, UsageRecord, Valuation, RUN_RECEIPT_LINES_MAX,
 };
-use hv_sys::crypto_init::crypto_init;
+use hv_sys::crypto_init::ensure;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     ffi, params, params_from_iter, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
@@ -187,7 +187,7 @@ impl SqliteStore {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("openssl-modules");
-        crypto_init(&provider_search_dir)
+        ensure(&provider_search_dir)
             .map_err(|error| StoreError::Backend(format!("crypto_init: {error}")))?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE

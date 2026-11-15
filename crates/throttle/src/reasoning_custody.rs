@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hv_contracts::ident::Id;
 use hv_contracts::model::Engine;
-use hv_sys::crypto_init::crypto_init;
+use hv_sys::crypto_init::ensure;
 use sha2::{Digest, Sha256};
 
 /// Everything a stored block is keyed by. A lookup matches only when every
@@ -356,7 +356,7 @@ mod sqlite {
                 CustodyError::Unavailable(format!("creating {}: {error}", parent.display()))
             })?;
         }
-        crypto_init(
+        ensure(
             &path
                 .parent()
                 .unwrap_or_else(|| Path::new("."))

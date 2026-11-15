@@ -87,7 +87,7 @@
 
 use std::path::Path;
 
-use hv_sys::crypto_init::crypto_init;
+use hv_sys::crypto_init::ensure;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
@@ -1012,7 +1012,7 @@ impl StateEngineStore {
     /// version 1 on a fresh file, refusing a future on-disk version, and
     /// probing every required index and hot statement before returning.
     pub fn open(path: &Path) -> Result<Self, StoreOpenError> {
-        crypto_init(
+        ensure(
             &path
                 .parent()
                 .unwrap_or_else(|| Path::new("."))

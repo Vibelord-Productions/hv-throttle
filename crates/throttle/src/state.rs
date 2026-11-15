@@ -5,7 +5,7 @@
 use crate::config::RoutingStrategy;
 use crate::plan_health::{AccountFacts, AccountFailureTrack, PlanHealth, WindowFacts};
 use anyhow::Result;
-use hv_sys::crypto_init::crypto_init;
+use hv_sys::crypto_init::ensure;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -8137,7 +8137,7 @@ impl SqliteBackend {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        crypto_init(
+        ensure(
             &path
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
