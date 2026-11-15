@@ -49,6 +49,7 @@ exports_files(
         "src/store/migrations.rs",
         "src/store/mod.rs",
         "src/store/parity.rs",
+        "src/store/parity/cursor_scope.rs",
         "src/store/parity/spent_jti.rs",
         "src/store/parity/team_budget.rs",
         "src/store/parity/team_usage.rs",
