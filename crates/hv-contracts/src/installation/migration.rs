@@ -1227,7 +1227,8 @@ impl MigrationResult for StepResult {
 
 /// A refusal at `plan`, `backup`, `status` or `probe` (exit 3). Those ops are
 /// read-only or idempotent per operation, so they have no unknown outcome. A
-/// refusal at `apply` is a [`StepResult`]; at `compat`, a [`CompatAnswer`].
+/// refusal at `apply` or `cutover` is a [`StepResult`]; at `compat`, a
+/// [`CompatAnswer`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MigrationRefused {
@@ -1241,7 +1242,7 @@ pub struct MigrationRefused {
 
 impl MigrationRefused {
     fn check_document(&self) -> Result<(), ContractError> {
-        if matches!(self.op, OpKind::Compat | OpKind::Apply) {
+        if matches!(self.op, OpKind::Compat | OpKind::Apply | OpKind::Cutover) {
             return Err(invalid(
                 Self::NAME,
                 format!(
