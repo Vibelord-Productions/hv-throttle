@@ -133,7 +133,7 @@ pub fn ensure_creating(provider_search_dir: &Path) -> Result<(), CryptoInitRefus
 pub fn initialised() -> Option<Result<(), CryptoInitRefusal>> {
     INITIALIZED
         .get()
-        .map(|path| cached_path_result(path, path).map(|()| ()))
+        .map(|path| cached_path_result(path, path))
 }
 
 fn cached_path_result(applied: &Path, requested: &Path) -> Result<(), CryptoInitRefusal> {

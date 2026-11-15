@@ -43,10 +43,10 @@ python3 -I - <<'PLANT'
 from pathlib import Path
 p = Path("crates/hv-sys/src/crypto_init.rs")
 s = p.read_text()
-needle = "const OPENSSL_INIT_NO_LOAD_CONFIG: c_ulong = 0x0000_0080;"
+needle = "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0x0000_0080;"
 if s.count(needle) != 1:
     raise SystemExit("expected one no-load-config anchor")
-p.write_text(s.replace(needle, "const OPENSSL_INIT_NO_LOAD_CONFIG: c_ulong = 0;", 1))
+p.write_text(s.replace(needle, "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0;", 1))
 PLANT
 if ! run_red "$out/no-config.red.log"; then
   echo "SABOTAGE MISSED: no-load-config flag removed"
