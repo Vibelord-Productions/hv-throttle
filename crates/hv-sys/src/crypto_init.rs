@@ -48,7 +48,10 @@ pub enum CryptoInitRefusal {
     /// The provider directory must be absolute for the process-global OpenSSL setting.
     NotAbsolute { path: PathBuf },
     /// A prior successful call applied a different provider directory.
-    InitializedWithOtherPath { initialized: PathBuf, requested: PathBuf },
+    InitializedWithOtherPath {
+        initialized: PathBuf,
+        requested: PathBuf,
+    },
     /// The process could not create or inspect the path.
     Io {
         path: PathBuf,
@@ -96,7 +99,9 @@ impl std::error::Error for CryptoInitRefusal {}
 /// Verify the provider directory and initialize libcrypto without reading
 /// openssl.cnf. This call never creates provider_search_dir.
 pub fn ensure(provider_search_dir: &Path) -> Result<(), CryptoInitRefusal> {
-    let _guard = INITIALIZE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = INITIALIZE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(applied) = INITIALIZED.get() {
         return cached_path_result(applied, provider_search_dir);
     }
@@ -110,7 +115,9 @@ pub fn ensure(provider_search_dir: &Path) -> Result<(), CryptoInitRefusal> {
 /// Verify and create a provider directory for a composition root's startup.
 /// Missing ancestors receive mode 0700; existing modes remain unchanged.
 pub fn ensure_creating(provider_search_dir: &Path) -> Result<(), CryptoInitRefusal> {
-    let _guard = INITIALIZE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = INITIALIZE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(applied) = INITIALIZED.get() {
         return cached_path_result(applied, provider_search_dir);
     }
@@ -335,7 +342,11 @@ fn verify_directory(
             });
         }
         let mode = metadata.mode() & 0o777;
-        let loose = if parent { mode & 0o022 != 0 } else { mode & 0o077 != 0 };
+        let loose = if parent {
+            mode & 0o022 != 0
+        } else {
+            mode & 0o077 != 0
+        };
         if loose {
             return if parent {
                 Err(CryptoInitRefusal::ParentModeLoose {
@@ -384,10 +395,7 @@ mod tests {
         let loose = temp_path("loose");
         fs::create_dir(&loose).expect("loose directory");
         fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).expect("loose mode");
-        assert_eq!(
-            verify_facts(&loose).unwrap_err().word(),
-            "mode_not_private"
-        );
+        assert_eq!(verify_facts(&loose).unwrap_err().word(), "mode_not_private");
         let link = temp_path("link");
         std::os::unix::fs::symlink(&loose, &link).expect("symlink");
         assert_eq!(verify_facts(&link).unwrap_err().word(), "symlink");
@@ -397,14 +405,22 @@ mod tests {
 
     #[test]
     fn facts_cover_absolute_and_parent_mode_rules() {
-        assert_eq!(ensure_inner(Path::new("relative"), false).unwrap_err().word(), "not_absolute");
+        assert_eq!(
+            ensure_inner(Path::new("relative"), false)
+                .unwrap_err()
+                .word(),
+            "not_absolute"
+        );
         let parent = temp_path("parent-loose");
         fs::create_dir(&parent).expect("parent");
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).expect("parent mode");
         let child = parent.join("missing");
         assert!(verify_facts(&child).is_ok());
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o775)).expect("loose mode");
-        assert_eq!(verify_facts(&child).unwrap_err().word(), "parent_mode_loose");
+        assert_eq!(
+            verify_facts(&child).unwrap_err().word(),
+            "parent_mode_loose"
+        );
         let _ = fs::remove_dir_all(parent);
     }
 
