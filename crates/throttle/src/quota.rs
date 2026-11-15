@@ -1839,7 +1839,7 @@ impl SseScanner {
                 }
                 // Anthropic message_delta carries the completion token count
                 // as the cumulative total so far, never an increment (CQ-01,
-                // VIBE-3143): the largest total seen is the count.
+                // VIBE-3151): the largest total seen is the count.
                 match u64_field(&v["usage"], "output_tokens") {
                     NumberField::Value(value) => {
                         self.output_tokens = self.output_tokens.max(value);
@@ -3756,7 +3756,8 @@ mod tests {
         );
     }
 
-    /// CQ-01 (VIBE-3143): Anthropic's `message_delta.usage.output_tokens` is
+    /// CQ-01 (VIBE-3151, the finding in VIBE-3143): Anthropic's
+    /// `message_delta.usage.output_tokens` is
     /// the cumulative total so far, not an increment. A stream that reports 3
     /// and then 5 produced 5 output tokens; adding the two reads 8 and inflates
     /// settlement and the emitted usage fact.
