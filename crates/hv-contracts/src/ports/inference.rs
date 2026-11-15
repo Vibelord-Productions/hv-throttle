@@ -2895,7 +2895,10 @@ pub struct CatalogDocument {
     pub revision: CatalogRevision,
     /// The models.
     pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
-    /// The model named by the connected recorded account, when one exists.
+    /// The model named by the connected account, when one exists: the
+    /// recorded account's own, or a Claude account's declared provider
+    /// default when the catalogue lists it (VIBE-3155). Derived by the daemon
+    /// at each seal, stored nowhere.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

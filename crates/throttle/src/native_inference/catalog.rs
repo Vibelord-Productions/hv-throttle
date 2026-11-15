@@ -158,4 +158,23 @@ pub(crate) mod tests {
             }
         }
     }
+
+    /// VIBE-3155: the catalogue's verdicts for `claude-haiku-5-5`, the
+    /// API-key default: a thinking budget and every sampling parameter are
+    /// refused cells, so none reaches the request; effort is taken on the
+    /// cited ladder, `low` through `max`, and is sent only when a request
+    /// sets one (the provider's default is `medium`).
+    #[test]
+    fn haiku_5_5_refuses_thinking_budget_and_sampling_and_takes_the_cited_ladder() {
+        let haiku = built("claude-haiku-5-5", 128_000);
+        assert_eq!(haiku.upstream_model, "claude-haiku-5-5");
+        assert_eq!(haiku.row, Some(crate::model_caps::CapsRow::Haiku5));
+        assert_eq!(haiku.verdict(Control::ThinkingBudget), Verdict::Refuses);
+        assert_eq!(haiku.verdict(Control::TemperatureMilli), Verdict::Refuses);
+        assert_eq!(haiku.verdict(Control::TopPMilli), Verdict::Refuses);
+        assert_eq!(haiku.verdict(Control::TopK), Verdict::Refuses);
+        assert_eq!(haiku.verdict(Control::Effort), Verdict::Takes);
+        assert_eq!(haiku.ladder().len(), 5, "low, medium, high, xhigh, max");
+        assert_eq!(haiku.family_max(), haiku.ladder().last().copied());
+    }
 }
