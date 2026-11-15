@@ -924,6 +924,9 @@ fn a_cutover_result_names_the_stores_cutover_step_and_never_needs_a_decision() {
         applied.check_cutover(&probe).is_err(),
         "it answers a cutover request only"
     );
+    // A cutover refusal is the StepResult's refused outcome, never a bare
+    // MigrationRefused (integration's custody read, 15 Nov 2026).
+    assert!(invalid(refused(OpKind::Cutover).check()).contains("own document"));
 }
 
 #[test]
