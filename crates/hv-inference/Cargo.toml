@@ -18,7 +18,7 @@ test-support = []
 # root `throttle` crate, which depends on this crate with default features,
 # links no SQLite through it. The unit tests always have the adapter: rusqlite
 # is also a dev-dependency, with the same spec.
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "hv-sys/crypto-init"]
 # The PostgreSQL adapter (team and hosted servers, `store::postgres`).
 pg = ["dep:tokio-postgres"]
 # The parity test's PostgreSQL half. It runs where HV_INFERENCE_TEST_PG (or
@@ -34,7 +34,7 @@ pg-tests = ["pg", "dep:tokio"]
 # the owner migration contract's ids, step ids and compositions
 # (`store::registration`).
 hv-contracts = { path = "../hv-contracts" }
-hv-sys = { path = "../hv-sys", features = ["crypto-init"] }
+hv-sys = { path = "../hv-sys" }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
