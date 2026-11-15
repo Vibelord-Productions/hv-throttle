@@ -24,7 +24,7 @@ import pathlib
 import sys
 path = pathlib.Path(sys.argv[1])
 text = path.read_text()
-anchor = 'const OPENSSL_INIT_NO_LOAD_CONFIG: c_ulong = 0x0000_0040;'
+anchor = 'const OPENSSL_INIT_NO_LOAD_CONFIG: c_ulong = 0x0000_0080;'
 assert text.count(anchor) == 1, text.count(anchor)
 path.with_name(path.name + '.crypto-init-original').write_text(text)
 path.write_text(text.replace(anchor, 'const OPENSSL_INIT_NO_LOAD_CONFIG: c_ulong = 0;', 1))

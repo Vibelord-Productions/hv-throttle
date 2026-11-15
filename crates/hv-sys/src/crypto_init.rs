@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The OpenSSL option that prevents implicit `openssl.cnf` loading.
-const OPENSSL_INIT_NO_LOAD_CONFIG: c_ulong = 0x0000_0040;
+const OPENSSL_INIT_NO_LOAD_CONFIG: c_ulong = 0x0000_0080;
 /// The OpenSSL option used only by the ordering test.
 #[cfg(test)]
-const OPENSSL_INIT_LOAD_CONFIG: c_ulong = 0;
+const OPENSSL_INIT_LOAD_CONFIG: c_ulong = 0x0000_0040;
 /// The `OPENSSL_version` selector for the baked OpenSSL directory.
 #[cfg(test)]
 const OPENSSL_DIR: c_int = 4;
