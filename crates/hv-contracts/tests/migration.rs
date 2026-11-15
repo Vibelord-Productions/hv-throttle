@@ -307,6 +307,7 @@ fn op_cases() -> Vec<(Value, &'static [&'static str])> {
             &[],
         ),
         (json!({"kind": "probe"}), &[]),
+        (json!({"kind": "cutover"}), &[]),
     ]
 }
 
@@ -844,6 +845,88 @@ fn a_step_result_names_its_target() {
         )
         .contains("not in the plan")
     );
+}
+
+#[test]
+fn a_cutover_result_names_the_stores_cutover_step_and_never_needs_a_decision() {
+    // B3 (Reactor, 15 Nov 2026): `MigrationOp::Cutover {}` moves the local
+    // control store under its new owner. It answers a StepResult at
+    // `<store>@cutover`, built like restore's: exit 0 applied or already
+    // applied, 3 refused, 4 unknown, and never needs-decision.
+    let cutover = decode(&request(json!({"kind": "cutover"}))).expect("a cutover request");
+    assert_eq!(cutover.op.kind(), OpKind::Cutover);
+    assert_eq!(round_trip(&OpKind::Cutover), json!("cutover"));
+    assert_eq!(
+        cutover_step_id(&store())
+            .expect("a bounded step id")
+            .as_str(),
+        "control-sqlite@cutover"
+    );
+
+    let applied = step_result(
+        "control-sqlite@cutover",
+        StepOutcome::Applied { writer_schema: 5 },
+    );
+    applied.check_cutover(&cutover).expect("an applied cutover");
+    assert_eq!(applied.exit_code(), SetupOutcome::EXIT_READY);
+    for (outcome, exit) in [
+        (
+            StepOutcome::AlreadyApplied { writer_schema: 5 },
+            SetupOutcome::EXIT_READY,
+        ),
+        (
+            StepOutcome::Refused {
+                reason: RefusalReason::OpenWriter,
+                detail: short("store_in_use: a session holds the writer lock"),
+            },
+            SetupOutcome::EXIT_REFUSED_UNCHANGED,
+        ),
+        (
+            StepOutcome::Unknown {
+                detail: short("cutover outcome unknown"),
+            },
+            SetupOutcome::EXIT_UNKNOWN,
+        ),
+    ] {
+        let answer = step_result("control-sqlite@cutover", outcome);
+        answer.check_cutover(&cutover).expect("a cutover answer");
+        assert_eq!(answer.exit_code(), exit);
+    }
+
+    let needs = step_result(
+        "control-sqlite@cutover",
+        StepOutcome::NeedsDecision {
+            decision: decision(2),
+        },
+    );
+    assert!(
+        needs.check_cutover(&cutover).is_err(),
+        "never needs-decision"
+    );
+    let wrong_step = step_result("control-sqlite@5", applied.outcome.clone());
+    assert!(
+        wrong_step.check_cutover(&cutover).is_err(),
+        "the cutover step id"
+    );
+    let restore_step = step_result("control-sqlite@restore", applied.outcome.clone());
+    assert!(
+        restore_step.check_cutover(&cutover).is_err(),
+        "not restore's step"
+    );
+    let mut other_operation = applied.clone();
+    other_operation.operation_id = OperationId::new(OTHER_OP).expect("operation id");
+    assert!(other_operation.check_cutover(&cutover).is_err());
+    let mut other_store = applied.clone();
+    other_store.store = id("other-store");
+    assert!(other_store.check_cutover(&cutover).is_err());
+    let probe = decode(&request(json!({"kind": "probe"}))).expect("a probe request");
+    assert!(
+        applied.check_cutover(&probe).is_err(),
+        "it answers a cutover request only"
+    );
+    // A cutover refusal is the StepResult's refused outcome, never a bare
+    // MigrationRefused (integration's custody read, 15 Nov 2026).
+    assert!(invalid(refused(OpKind::Cutover).check()).contains("own document"));
 }
 
 #[test]
