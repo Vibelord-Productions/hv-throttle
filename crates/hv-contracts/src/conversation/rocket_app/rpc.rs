@@ -258,9 +258,13 @@ impl Notification {
 /// boxing `Response` itself would change every construction and struct pattern
 /// across the engine, the agent and the client for no wire change. A message is
 /// a short-lived frame, built and moved once per send or receive, so the size
-/// costs nothing that matters (integration, hv-contracts custodian, 15 Nov 2026;
-/// the crate's other wire enums carry the same reasoned allow).
-#[allow(clippy::large_enum_variant)]
+/// costs nothing that matters (integration, hv-contracts custodian, 15 Nov 2026).
+/// An expectation, not an allow (the board's rule): it reads red the day the
+/// lint stops firing, so Rocket!'s `Response(Box<Response>)` change removes it.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Response carries ResultBody inline; boxing it would rewrite every construction and struct pattern for no wire change"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// A request.
