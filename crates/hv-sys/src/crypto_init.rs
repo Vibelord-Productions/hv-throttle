@@ -32,6 +32,7 @@ extern "C" {
     fn OSSL_PROVIDER_set_default_search_path(libctx: *mut c_void, path: *const c_char) -> c_int;
     // SAFETY: OpenSSL returns a static NUL-terminated string for this selector.
     #[cfg(test)]
+    #[link_name = "OpenSSL_version"]
     fn OPENSSL_version(kind: c_int) -> *const c_char;
     // SAFETY: Reading the thread-local OpenSSL error queue is side-effect free.
     fn ERR_get_error() -> c_ulong;
