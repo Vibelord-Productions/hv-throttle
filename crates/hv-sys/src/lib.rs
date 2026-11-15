@@ -65,6 +65,10 @@ pub mod beneath;
 pub mod cgroup;
 pub mod clock;
 pub mod command;
+#[cfg(feature = "crypto-init")]
+pub mod crypto_init;
+#[cfg(feature = "crypto-init")]
+pub use crypto_init::{crypto_init, CryptoInitRefusal};
 #[cfg(unix)]
 pub mod fd_flags;
 #[cfg(target_os = "linux")]

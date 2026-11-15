@@ -34,6 +34,7 @@ pg-tests = ["pg", "dep:tokio"]
 # the owner migration contract's ids, step ids and compositions
 # (`store::registration`).
 hv-contracts = { path = "../hv-contracts" }
+hv-sys = { path = "../hv-sys", features = ["crypto-init"] }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

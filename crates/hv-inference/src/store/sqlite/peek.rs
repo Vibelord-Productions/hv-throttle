@@ -14,6 +14,7 @@ use std::io;
 use std::path::Path;
 
 use hv_contracts::ports::store::OwnerEpoch;
+use hv_sys::crypto_init::crypto_init;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::store::registration::{StoreRegistration, CLIENT_JOURNAL, INFERENCE_SQLITE};
@@ -65,6 +66,13 @@ pub fn owner_epoch(path: &Path, store: StoreRegistration) -> Result<OwnerEpoch, 
         return Err(SchemaUnknown::Unobserved);
     }
     let absolute = fs::canonicalize(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    crypto_init(
+        &path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("openssl-modules"),
+    )
+    .map_err(|_| SchemaUnknown::Unobserved)?;
     let mut uri = String::from("file:");
     for byte in absolute.as_os_str().as_encoded_bytes() {
         use std::fmt::Write as _;
@@ -113,6 +121,13 @@ fn read_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
         _ => return None,
     };
     let absolute = fs::canonicalize(path).ok()?;
+    crypto_init(
+        &path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("openssl-modules"),
+    )
+    .ok()?;
     let mut uri = String::from("file:");
     for byte in absolute.as_os_str().as_encoded_bytes() {
         use std::fmt::Write as _;
