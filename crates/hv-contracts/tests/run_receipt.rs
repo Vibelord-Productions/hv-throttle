@@ -795,6 +795,108 @@ fn the_attempt_state_follows_the_work_status() {
     }
 }
 
+// ------------------------------------------------------------ call order
+
+/// Rule 6, run-receipt/1 revision 2 (the coordinator's call-order ruling, 14
+/// Nov 2026): inference lines follow `fact_seq` whatever their operation ids
+/// say, and the lines without a fact follow by the journal row's send time.
+/// testing's S18 sighting (ahead ff90284f6: fact 2 printed before fact 1,
+/// because the second call drew the smaller operation id) is this case.
+// req: EXP-FR-56, INT-FR-21
+#[test]
+fn inference_lines_follow_call_order_whatever_the_operation_ids() {
+    // Call 2 ran first (fact 1) and call 1 second (fact 2): their operation
+    // ids sort opposite to the call order. Calls 3 and 4 are sent with no
+    // fact yet, 4's journal row listed first.
+    let records = run(vec![calls(attempt(1, &[]), [1, 2, 3, 4])]);
+    let receipt = assemble(
+        records,
+        read(vec![fact(2, 1, Some(20), None), fact(1, 2, Some(10), None)]),
+        vec![
+            sent(4, None, SentOutcome::InFlight),
+            sent(3, None, SentOutcome::InFlight),
+        ],
+        Vec::new(),
+    )
+    .expect("the records assemble");
+    let order: Vec<(Option<u64>, Option<i64>)> = receipt.attempts[0]
+        .lines
+        .iter()
+        .map(|line| match line {
+            CostLine::Inference {
+                fact_seq,
+                sent_at_us,
+                ..
+            } => (*fact_seq, *sent_at_us),
+            CostLine::Job { .. } => (None, None),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (Some(1), None),
+            (Some(2), None),
+            (None, Some(3)),
+            (None, Some(4))
+        ],
+        "OBSERVED lines (fact_seq, sent_at_us) {order:?}; EXPECTED call order: facts by fact_seq, then sent requests by send time (rule 6, run-receipt/1 r2)"
+    );
+    // The receipt's own check accepts the order it was built in.
+    let bytes = encode(&receipt).expect("encode");
+    decode(&bytes).expect("the call-ordered receipt decodes and checks");
+}
+
+/// VIBE-3097: `coverage.attribution` is attribution coverage, never
+/// completeness. A fact the owner attributed to the run but that carries no
+/// token counts and no price gives attribution `complete`, while the totals
+/// read incomplete and the line is unknown with a reason, never an amount
+/// (the smoke run at job 58c4865f read `usage: complete` with every count
+/// null).
+// req: EXP-FR-56, INT-FR-21
+#[test]
+fn attribution_coverage_never_reads_as_complete_usage() {
+    let mut bare = fact(1, 1, None, None);
+    bare.tokens = Usage {
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+    };
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![bare],
+        Vec::new(),
+    );
+    assert_eq!(
+        receipt.coverage.attribution,
+        AttributionCoverage::Complete,
+        "OBSERVED attribution {:?}; EXPECTED complete: the one fact is attributed to the run",
+        receipt.coverage.attribution
+    );
+    assert!(
+        !receipt.totals.complete,
+        "OBSERVED totals.complete true with no token count and no price; EXPECTED false"
+    );
+    let line = &receipt.attempts[0].lines[0];
+    assert!(
+        matches!(line.cost(), LineCost::Unknown { .. }),
+        "OBSERVED line cost {:?}; EXPECTED unknown with a reason, never an amount",
+        line.cost()
+    );
+    let wire = to_value(&receipt);
+    assert_eq!(wire["coverage"]["attribution"], json!("complete"));
+    assert!(
+        wire["coverage"].get("usage").is_none(),
+        "the r2 member `usage` is gone (renamed in r3)"
+    );
+    assert!(
+        wire["attempts"][0]["lines"][0]["cost"]
+            .get("micros")
+            .is_none()
+    );
+}
+
 // ------------------------------------------------------------ determinism
 
 /// The same records in any order give the same receipt and the same bytes.
@@ -2501,7 +2603,7 @@ fn orphan_fact_without_operation_stays_an_orphan_line() {
             ..
         }
     ));
-    assert_eq!(receipt.coverage.usage, AttributionCoverage::Partial);
+    assert_eq!(receipt.coverage.attribution, AttributionCoverage::Partial);
     assert!(!receipt.totals.complete);
 }
 
@@ -2689,7 +2791,7 @@ fn r5_refresh_tracks_each_owner_cut() {
 #[test]
 fn partial_coverage_is_never_complete() {
     let mut receipt = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
-    receipt.coverage.usage = AttributionCoverage::Partial;
+    receipt.coverage.attribution = AttributionCoverage::Partial;
     receipt.totals.complete = false;
     receipt.check().unwrap();
     assert!(!receipt.totals.complete);
