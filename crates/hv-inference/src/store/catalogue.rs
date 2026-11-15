@@ -829,20 +829,40 @@ pub struct ColumnShape {
 }
 
 /// The catalogue a store of `dialect` at writer schema `version` must have.
+///
+/// Column order is part of the pin, per dialect, and each dialect's order is
+/// the one its store really has. A table's spec lists its columns in the
+/// order a rebuilt table has them, which is SQLite's: a SQLite migration that
+/// changes a table's shape rebuilds it. PostgreSQL alters a table in place,
+/// so its columns stand in the order their migrations added them: the spec's
+/// order, sorted stably by `since`. The two orders are the same for every
+/// table but `fact_seq_cursors`, whose 0013 adds `scope_key` and drops
+/// `organization_id` (VIBE-3173): SQLite holds `(scope_key, next_seq)`,
+/// PostgreSQL `(next_seq, scope_key)`. No statement reads a table of this
+/// store by position, so the order has no reader; a member that makes it
+/// matter rebuilds the table in a new migration and never edits an applied
+/// one.
 pub fn expected(dialect: Dialect, version: u64) -> Catalogue {
     let owned = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
     let mut catalogue = Catalogue::default();
     for spec in TABLES.iter().filter(|table| table.since <= version) {
+        let mut columns: Vec<&ColumnSpec> = spec
+            .columns
+            .iter()
+            .filter(|column| {
+                column.since <= version
+                    && !COLUMN_REMOVALS.iter().any(|(table, removed, at)| {
+                        *table == spec.name && column.name == *removed && version >= *at
+                    })
+            })
+            .collect();
+        if dialect == Dialect::Postgres {
+            // Stable: columns one migration added keep the spec's order.
+            columns.sort_by_key(|column| column.since);
+        }
         let shape = TableShape {
-            columns: spec
-                .columns
-                .iter()
-                .filter(|column| {
-                    column.since <= version
-                        && !COLUMN_REMOVALS.iter().any(|(table, removed, at)| {
-                            *table == spec.name && column.name == *removed && version >= *at
-                        })
-                })
+            columns: columns
+                .into_iter()
                 .map(|column| ColumnShape {
                     name: column.name.to_owned(),
                     physical_type: column.logical.physical(dialect).to_owned(),
@@ -1032,6 +1052,63 @@ mod tests {
                     }
                 }
                 assert_eq!(declared, pinned, "{dialect:?} {}", migration.file_name());
+            }
+        }
+    }
+
+    fn column_names(dialect: Dialect, version: u64, table: &str) -> Vec<String> {
+        expected(dialect, version).tables[table]
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect()
+    }
+
+    /// VIBE-3173: the explicit pin of `fact_seq_cursors`' column order, per
+    /// dialect. PostgreSQL's 0013 alters the table in place (the new column
+    /// stands last); SQLite's rebuilds it. Before 0013 the two agree.
+    #[test]
+    fn the_cursor_table_s_column_order_is_pinned_per_dialect() {
+        for dialect in Dialect::ALL {
+            assert_eq!(
+                column_names(dialect, 12, "fact_seq_cursors"),
+                ["organization_id", "next_seq"],
+                "{dialect:?} before 0013"
+            );
+        }
+        assert_eq!(
+            column_names(Dialect::Sqlite, 13, "fact_seq_cursors"),
+            ["scope_key", "next_seq"],
+            "SQLite rebuilds the table in the spec's order"
+        );
+        assert_eq!(
+            column_names(Dialect::Postgres, 13, "fact_seq_cursors"),
+            ["next_seq", "scope_key"],
+            "PostgreSQL adds scope_key in place, after next_seq"
+        );
+    }
+
+    /// The PostgreSQL order (columns in the order their migrations added
+    /// them) is a model of ALTER TABLE, not an exception list: at every
+    /// version it differs from the spec's order for `fact_seq_cursors` from
+    /// 0013 on and for no other table.
+    #[test]
+    fn postgres_column_order_differs_from_sqlite_only_for_the_cursor_table() {
+        for version in 1..=crate::store::migrations::WRITER_SCHEMA {
+            let sqlite = expected(Dialect::Sqlite, version);
+            let postgres = expected(Dialect::Postgres, version);
+            for (name, shape) in &sqlite.tables {
+                let names = |shape: &TableShape| -> Vec<String> {
+                    shape.columns.iter().map(|c| c.name.clone()).collect()
+                };
+                let differs = names(shape) != names(&postgres.tables[name]);
+                assert_eq!(
+                    differs,
+                    name == "fact_seq_cursors" && version >= 13,
+                    "OBSERVED the two dialects' column orders for {name} at version {version} \
+                     differ = {differs}; EXPECTED a difference for fact_seq_cursors from 0013 \
+                     on and nowhere else"
+                );
             }
         }
     }
