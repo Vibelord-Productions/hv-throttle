@@ -1,9 +1,12 @@
 //! Pure GraphLake projector settings and activation builder.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::fact::{AccessDomain, DomainScope};
+use super::feed::wire;
 use super::seal::EngineDeployment;
 use super::vocab::Authority;
 use crate::ident::{Id, Name, Revision};
@@ -38,6 +41,21 @@ pub struct SourceSetting {
     pub store_id: StoreId,
     /// The feed declaration.
     pub feed: FeedSetting,
+}
+
+impl SourceSetting {
+    /// Resolve an owner-socket source path under `run/`.
+    pub fn owner_socket_path(&self) -> Result<&str, String> {
+        let Some(path) = self.feed.path.as_deref() else {
+            return Err(format!(
+                "store {}'s owner_socket feed names no path",
+                self.store_id
+            ));
+        };
+        wire::socket_path(Path::new(""), path)
+            .map(|_| path)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// The graph store declaration.
