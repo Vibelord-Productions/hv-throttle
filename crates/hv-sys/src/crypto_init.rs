@@ -14,14 +14,21 @@
 //! before the first SQLCipher open, and the no-module witness checks that a
 //! planted object is not loaded.
 
-use std::ffi::{c_int, c_void, CString};
+use std::ffi::{c_int, c_void, CStr};
 use std::fmt;
 use std::sync::{Mutex, OnceLock};
 
 const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0x0000_0080;
 
-/// The only provider path accepted by this process-global initialization.
-pub const PROVIDER_SEARCH_PATH: &str = "/dev/null/hypervibe-openssl-modules";
+/// The only provider path accepted by this process-global initialization, as
+/// the C string OpenSSL receives: one literal, so no runtime conversion can
+/// fail and no second copy can drift from what the setter passes.
+const PROVIDER_SEARCH_PATH_C: &CStr = c"/dev/null/hypervibe-openssl-modules";
+/// The same path for Rust readers, derived from the C literal at compile time.
+pub const PROVIDER_SEARCH_PATH: &str = match PROVIDER_SEARCH_PATH_C.to_str() {
+    Ok(path) => path,
+    Err(_) => panic!("the provider search path is UTF-8"),
+};
 
 unsafe extern "C" {
     /// OpenSSL 3 binding absent from openssl-sys 0.9.117.
@@ -84,8 +91,6 @@ pub fn initialised() -> bool {
 }
 
 fn ensure_inner() -> Result<(), CryptoInitRefusal> {
-    let c_path = CString::new(PROVIDER_SEARCH_PATH).expect("provider path has no NUL");
-
     // SAFETY: This is the one process-global initialization call owned by this
     // module. Callers invoke it before any other libcrypto use.
     let initialized = unsafe { OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, std::ptr::null()) };
@@ -97,10 +102,13 @@ fn ensure_inner() -> Result<(), CryptoInitRefusal> {
         });
     }
 
-    // SAFETY: OpenSSL accepts a null context. The path remains alive for the
-    // complete setter call and contains no NUL byte.
+    // SAFETY: OpenSSL accepts a null context. The path is a static C string
+    // literal, so it outlives the call and carries its terminating NUL.
     let set = unsafe {
-        openssl_sys::OSSL_PROVIDER_set_default_search_path(std::ptr::null_mut(), c_path.as_ptr())
+        openssl_sys::OSSL_PROVIDER_set_default_search_path(
+            std::ptr::null_mut(),
+            PROVIDER_SEARCH_PATH_C.as_ptr(),
+        )
     };
     if set != 1 {
         // SAFETY: OpenSSL's error queue belongs to this thread after the failed call.
@@ -124,7 +132,8 @@ mod tests {
         assert!(Path::new(PROVIDER_SEARCH_PATH).is_absolute());
         assert_eq!(
             Path::new(PROVIDER_SEARCH_PATH).parent(),
-            Some(Path::new("/dev/null"))
+            Some(Path::new("/dev/null")),
+            "OBSERVED the provider search path's parent is not /dev/null"
         );
         let metadata = std::fs::metadata("/dev/null").expect("/dev/null");
         assert!(!metadata.is_dir());

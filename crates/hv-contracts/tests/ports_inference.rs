@@ -2687,6 +2687,60 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
 }
 
+/// The custody statement is a closed pair: exactly `mode` and `text`, in one
+/// of the two combinations the daemon writes. Anything else is refused, so a
+/// reader never takes a third member, a crossed pair or a different text for
+/// a custody claim. The scan test `no_value_in_production` keeps the decoder
+/// typed; this test keeps it closed.
+#[test]
+fn account_connect_custody_is_a_closed_pair() {
+    let encrypted =
+        serde_json::json!({"mode":"claude-account","text":"Throttle holds it on this machine"});
+    let decoded: AccountConnectCustody = serde_json::from_value(encrypted.clone()).unwrap();
+    assert_eq!(decoded, AccountConnectCustody::Encrypted);
+    assert_eq!(serde_json::to_value(decoded).unwrap(), encrypted);
+    let recorded = serde_json::json!({"mode":"recorded","text":"recorded"});
+    let decoded: AccountConnectCustody = serde_json::from_value(recorded.clone()).unwrap();
+    assert_eq!(decoded, AccountConnectCustody::Recorded);
+    assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
+    let refused = [
+        (
+            "an unknown third member",
+            serde_json::json!({"mode":"recorded","text":"recorded","extra":1}),
+        ),
+        ("a missing text", serde_json::json!({"mode":"recorded"})),
+        ("a missing mode", serde_json::json!({"text":"recorded"})),
+        ("an empty object", serde_json::json!({})),
+        (
+            "a crossed pair, recorded mode with the claude-account text",
+            serde_json::json!({"mode":"recorded","text":"Throttle holds it on this machine"}),
+        ),
+        (
+            "a crossed pair, claude-account mode with the recorded text",
+            serde_json::json!({"mode":"claude-account","text":"recorded"}),
+        ),
+        (
+            "a wrong text",
+            serde_json::json!({"mode":"claude-account","text":"encrypted"}),
+        ),
+        (
+            "an unknown mode",
+            serde_json::json!({"mode":"vault","text":"recorded"}),
+        ),
+        (
+            "a null text",
+            serde_json::json!({"mode":"recorded","text":null}),
+        ),
+        ("a bare string", serde_json::json!("recorded")),
+    ];
+    for (name, value) in refused {
+        assert!(
+            serde_json::from_value::<AccountConnectCustody>(value).is_err(),
+            "OBSERVED {name} decoded as a custody statement; EXPECTED a refusal"
+        );
+    }
+}
+
 fn bound_decode<T: DeserializeOwned + Debug>(value: serde_json::Value, expected: BoundError) {
     let error = serde_json::from_value::<T>(value).unwrap_err();
     assert_eq!(BoundError::from_message(&error.to_string()), Some(expected));
