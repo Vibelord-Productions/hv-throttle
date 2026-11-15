@@ -416,4 +416,16 @@ mod tests {
         );
         assert!(engine_service_id("installation:0123456789ABCDEf").is_err());
     }
+
+    #[test]
+    fn the_builder_names_the_work_store_control_sqlite() {
+        let settings = projector_settings(
+            "http://127.0.0.1:7171",
+            &deployment(),
+            "installation:0123456789abcdef",
+            "generation-1",
+        )
+        .expect("settings");
+        assert_eq!(settings.sources[0].store_id.as_str(), WORK_STORE_ID);
+    }
 }
