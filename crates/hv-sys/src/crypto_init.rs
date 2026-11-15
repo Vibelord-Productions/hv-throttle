@@ -140,7 +140,10 @@ mod tests {
                 "OBSERVED crypto_init state set before the hv-sys opener"
             );
             ensure().expect("crypto initialization");
-            assert!(initialised(), "initialised after ensure");
+            assert!(
+                initialised(),
+                "OBSERVED missing crypto_init state after the hv-sys opener"
+            );
             return;
         }
         let mut child =
