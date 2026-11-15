@@ -645,7 +645,7 @@ fn method_name_agrees() {
         .filter(|method| !method.is_work_port_method())
         .map(|method| Value::from(method.wire()))
         .collect();
-    assert_eq!(exported.len(), 43);
+    assert_eq!(exported.len(), 44);
     let listed = MethodName::schema()["enum"]
         .as_array()
         .cloned()

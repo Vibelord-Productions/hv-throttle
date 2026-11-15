@@ -17,9 +17,10 @@
 //! holder answers (architecture lock, Rocket! Q3). The `input/acquire`,
 //! `input/release` and `input/transfer` methods are retired, and a frame
 //! naming one is refused as an unknown method. The engine
-//! sends six server requests (`approval/command`, `approval/fileChange`,
-//! `approval/permissions`, `input/request`, `mcp/elicitation`, and
-//! `work/result`, the [`result`] card) and streams the item log as `event`
+//! sends seven server requests (`approval/command`, `approval/fileChange`,
+//! `approval/permissions`, `input/request`, `mcp/elicitation`,
+//! `work/result`, the [`result`] card, and `work/commission`, the commission
+//! card) and streams the item log as `event`
 //! notifications. Every item carries its engine, requested and served model
 //! reference, request class, usage, timing and parent (PRD RKT-RT-7,
 //! section 5B.6). There are eighteen item kinds,
