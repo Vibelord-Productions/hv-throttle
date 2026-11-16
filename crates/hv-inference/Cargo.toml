@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
 description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core), the catalogue producer (the Claude capability table, moved from the root crate, and the ModelControls builder over it) and hv-inference's own store of usage facts and the request-class rollup (paired SQLite/PostgreSQL migrations under one parity test), with the serve path, dispatch and provider modules to follow"
-license = "MIT"
+license-file.workspace = true
 publish = false
 
 [lints]
