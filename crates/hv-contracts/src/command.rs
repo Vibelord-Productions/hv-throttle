@@ -159,6 +159,12 @@ impl Exit {
     pub const FAILURE: Exit = Exit(1);
     /// Command-line syntax error.
     pub const USAGE: Exit = Exit(2);
+    /// The outcome is not known: the act may have been taken. Look before
+    /// doing anything, and do not repeat the act (decision A32's 4).
+    pub const OUTCOME_UNKNOWN: Exit = Exit(4);
+    /// Accepted and not finished yet: it goes on by itself. Wait or look,
+    /// and do not repeat the act (decision A32's 6).
+    pub const NOT_READY: Exit = Exit(6);
     /// The command is registered but nothing in this build serves it.
     pub const UNAVAILABLE: Exit = Exit(69);
 }
