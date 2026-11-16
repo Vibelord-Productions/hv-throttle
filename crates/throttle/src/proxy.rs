@@ -7750,10 +7750,11 @@ fn try_acquire_lane(s: &AppState, account: &crate::config::AccountConfig, lane: 
 ///
 /// An account the request can use is one the route itself counts as an
 /// account (an Anthropic-native provider that holds a credential or a broker
-/// lease: the built-in placeholder is neither), whose bucket for this model
-/// is not cooling and whose window is not used up. An account outside that
-/// set names no time of its own, and is not what the request waits on:
-/// counted, it would make the answer "now".
+/// lease: the built-in placeholder is neither) and that is available for
+/// this model: its bucket is not cooling and its window is not used up (the
+/// availability read covers both). An account outside that set names no time
+/// of its own, and is not what the request waits on: counted, it would make
+/// the answer "now".
 fn native_pacing_wait_ms(
     s: &AppState,
     tried: &HashSet<String>,
@@ -7778,7 +7779,6 @@ fn native_pacing_wait_ms(
                     &a.name,
                     admission_family_for_provider(&a.provider, family),
                 )
-                && !s.state.is_exhausted(&a.name)
         })
         .map(|a| {
             let lane = admission_key(&a.name, admission_family_for_provider(&a.provider, family));
