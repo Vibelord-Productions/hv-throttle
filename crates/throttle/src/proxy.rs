@@ -24397,7 +24397,10 @@ mod tests {
             Some(20.0),
             "OBSERVED the start of an account billed per call in a pool that starts at 60"
         );
-        assert_eq!(pacing::lane_start_rpm(&Provider::AnthropicApi, 600), Some(20.0));
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 600),
+            Some(20.0)
+        );
         assert_eq!(
             pacing::lane_start_rpm(&Provider::AnthropicApi, 20),
             None,
