@@ -710,6 +710,8 @@ pub enum AttemptControl {
 /// is stale, and `not_text`, an edit or a patch whose target is not UTF-8.
 /// `io_failed`, a file operation that failed for a reason other than permission,
 /// a missing path or a directory (Reactor, ops-economics-10).
+/// [`ATTEMPT_CONFLICT`], the hand-over's coded first `Failed` (integration,
+/// 16 November).
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -731,7 +733,15 @@ pub const FAILURE_CODES: &[&str] = &[
     "preimage_mismatch",
     "not_text",
     "io_failed",
+    ATTEMPT_CONFLICT,
 ];
+
+/// The code of the hand-over's coded first `Failed` report
+/// ([`ReportObservation::Status`](crate::ports::execution::handoff::ReportObservation::Status)):
+/// the executor's ledger already holds the attempt id with another spec, and
+/// the delivered spec did not run there. The one source of the word: the
+/// node's claim driver names this constant and no literal of its own.
+pub const ATTEMPT_CONFLICT: &str = "attempt_conflict";
 
 /// Where an attempt is, as Work reports it.
 ///

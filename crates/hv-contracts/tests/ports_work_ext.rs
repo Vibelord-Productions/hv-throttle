@@ -263,12 +263,19 @@ fn fixture_statuses_use_only_the_listed_failure_codes_and_one_settles() {
     unique.dedup();
     assert_eq!(unique.len(), FAILURE_CODES.len());
     // SPEC-TOOLS section 4.4's seventeen, then the E1 failure-code
-    // decision's two, then Reactor's ops-economics-10 decision.
-    assert_eq!(FAILURE_CODES.len(), 20);
+    // decision's two, then Reactor's ops-economics-10 decision, then the
+    // hand-over's coded first `Failed` (VIBE-3212).
+    assert_eq!(FAILURE_CODES.len(), 21);
     assert_eq!(
         &FAILURE_CODES[17..],
-        ["preimage_mismatch", "not_text", "io_failed"]
+        [
+            "preimage_mismatch",
+            "not_text",
+            "io_failed",
+            "attempt_conflict"
+        ]
     );
+    assert_eq!(hv_contracts::ports::work::ATTEMPT_CONFLICT, "attempt_conflict");
 }
 
 #[test]

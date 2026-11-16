@@ -146,6 +146,12 @@ pub struct ClaimResponse {
 #[allow(clippy::large_enum_variant)]
 pub enum ClaimItem {
     /// Deliver the complete spec, including its canonical operation identity.
+    /// A `Dispatch` is delivered again, for the same executor and dispatch
+    /// generation under the current owner epoch, until its custody or its
+    /// refusal is reported, or until a person cancels the attempt. A cancelled
+    /// `Dispatch` is not delivered again; Work asks for it with `Reconcile`. A
+    /// `Taken` for it is still accepted, and the cancel then follows as a
+    /// `Control`. `NotHeld` for it is final: the ledger holds no record of it.
     Dispatch {
         /// Work's attempt identity, bounded as an Id on this boundary.
         #[serde(with = "attempt_id")]
@@ -172,10 +178,14 @@ pub enum ClaimItem {
     /// A ledger that holds the attempt and has no acknowledged `Taken` answers
     /// with `Taken` first, from its own record. A status is never the first
     /// report of a held attempt, and `NotHeld` is never the answer for one.
-    /// Work sends a `Reconcile` only for an attempt whose `Taken` it has
-    /// recorded; an attempt handed over and not taken gets its `Dispatch`
-    /// again, for the same executor and dispatch generation, under the current
-    /// owner epoch.
+    /// Work sends a `Reconcile` for an attempt whose `Taken` it has recorded,
+    /// and for one whose `Dispatch` it delivered and a person then cancelled.
+    /// Any other attempt handed over and not taken gets its `Dispatch` again,
+    /// for the same executor and dispatch generation, under the current owner
+    /// epoch.
+    /// While a reconcile pass is open, Work places every `Reconcile` item
+    /// before any other item and returns no response without one until none
+    /// is owed; the first response without a `Reconcile` item ends the pass.
     Reconcile {
         /// The attempt to reconcile.
         #[serde(with = "attempt_id")]
@@ -193,6 +203,11 @@ pub enum ClaimItem {
 /// A lower sequence is stale and cannot replace the highest accepted report.
 /// The server checks the authoritative fence first, even for duplicates.
 /// Reports retry unchanged until acknowledged; they never trigger an effect.
+/// A report whose fence names an older owner epoch is retried until a
+/// reconcile pass under the current epoch has ended without a `Reconcile` for
+/// its attempt. The node then drops the pending report. Its ledger keeps the
+/// record, and a later `Reconcile` or a repeated `Dispatch` is answered from
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
@@ -227,6 +242,11 @@ pub enum ReportObservation {
     /// acknowledged, so the receiver reads a `Failed` with no accepted `Taken`
     /// as this refusal. Unlike `NotHeld`, it settles the attempt. A repeated
     /// delivery of the same item repeats the same report.
+    /// A first `Failed` report with the code `attempt_conflict` is a different
+    /// refusal: the executor's ledger already holds this attempt id with
+    /// another spec. The delivered spec did not run here, and the ledger keeps
+    /// its record of the other. It settles the attempt, like the refusal
+    /// above.
     Status {
         /// Unsettled work after restart reports Unknown, never a guessed result.
         #[serde(with = "bounded")]
@@ -351,6 +371,12 @@ wire_enum! {
 /// A stale sequence receives the current highest sequence without changing it.
 /// A refusal never accepts the incoming report. If Work has no accepted report
 /// under this fence, `highest_seq` is absent, not zero. Null is refused.
+///
+/// An acknowledgement without a refusal accepts the report it answers only
+/// when `highest_seq` equals that report's sequence. A node sends an attempt's
+/// reports in order, each after the one before is acknowledged, so a higher
+/// `highest_seq` names reports its record never assigned: the node numbers its
+/// pending reports above it and sends them again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportAck {
