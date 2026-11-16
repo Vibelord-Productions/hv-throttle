@@ -1701,6 +1701,13 @@ impl CredentialsStore {
     /// best-effort behavior. A refresh owner cannot: treating malformed or
     /// unreadable durable state as an empty store would let it overwrite a
     /// newer credential after acquiring the cross-process refresh lock.
+    /// One strict read of the active credential store on the caller's
+    /// thread, for a caller that already does its own blocking file work
+    /// under a custody lock. Async callers use [`Self::load_strict_async`].
+    pub fn load_strict() -> Result<Self> {
+        load_credentials_strict(&active_credentials_path())
+    }
+
     pub async fn load_strict_async() -> Result<Self> {
         tokio::task::spawn_blocking(|| load_credentials_strict(&active_credentials_path()))
             .await
