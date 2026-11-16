@@ -158,8 +158,10 @@ pub trait ContextStorePort {
     /// A unit that cannot commit is refused whole, before anything is
     /// written: a store never commits part of a unit and never splits one
     /// into smaller commits. A unit larger than the store takes in one
-    /// commit is refused the same way (the control store port takes at most
-    /// `store.unit_max_writes` records in one).
+    /// commit is refused the same way. The control store port bounds a
+    /// unit's writes, not its records: at most `store.unit_max_writes`,
+    /// one per record and one per other write of the unit, such as the
+    /// index document of a thread whose log is new.
     ///
     /// A store that cannot state whether the unit committed answers
     /// [`StoreError::Unknown`] and keeps the question. The same records
