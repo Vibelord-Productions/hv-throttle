@@ -192,7 +192,8 @@ pub struct Report {
     /// The attempt whose ledger produced the observation.
     #[serde(with = "attempt_id")]
     pub attempt_id: AttemptId,
-    /// The exact fence durably recorded before Taken.
+    /// The exact fence durably recorded before Taken. In a refusal, the fence
+    /// of the delivered item.
     pub fence: ExecutionFence,
     /// A monotonic sequence in 0..=u64::MAX. No arithmetic wraps this value.
     pub seq: u64,
@@ -212,6 +213,13 @@ pub enum ReportObservation {
         isolation: IsolationMechanism,
     },
     /// The ledger holds this attempt with the existing status vocabulary.
+    /// One exception: a `Failed` status sent as the attempt's first report, in
+    /// place of `Taken`, is the executor's refusal of the hand-over. Nothing
+    /// ran and the ledger holds no record. A node that recorded the attempt
+    /// reports `Taken` first and reports nothing later until `Taken` is
+    /// acknowledged, so the receiver reads a `Failed` with no accepted `Taken`
+    /// as this refusal. Unlike `NotHeld`, it settles the attempt. A repeated
+    /// delivery of the same item repeats the same report.
     Status {
         /// Unsettled work after restart reports Unknown, never a guessed result.
         #[serde(with = "bounded")]
