@@ -107,7 +107,8 @@ impl Held {
         if current <= reserved {
             self.open.remove(commission_id);
         } else {
-            self.open.insert(commission_id.to_owned(), current - reserved);
+            self.open
+                .insert(commission_id.to_owned(), current - reserved);
         }
     }
 }
