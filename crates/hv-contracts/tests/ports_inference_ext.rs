@@ -237,7 +237,11 @@ fn run_budget_state_carries_seven_required_members() {
         "OBSERVED the earlier four-member state decoded; EXPECTED it refused: the estimate \
          and the two counts are required"
     );
-    for member in ["estimated_micro_usd", "priced_calls", "unpriced_unheld_calls"] {
+    for member in [
+        "estimated_micro_usd",
+        "priced_calls",
+        "unpriced_unheld_calls",
+    ] {
         let mut missing = full.clone();
         missing.as_object_mut().expect("an object").remove(member);
         assert!(
