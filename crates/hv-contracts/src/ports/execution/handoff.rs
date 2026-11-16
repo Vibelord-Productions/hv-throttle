@@ -169,6 +169,13 @@ pub enum ClaimItem {
         control: AttemptControl,
     },
     /// Ask the ledger for Status or NotHeld, without repeating an effect.
+    /// A ledger that holds the attempt and has no acknowledged `Taken` answers
+    /// with `Taken` first, from its own record. A status is never the first
+    /// report of a held attempt, and `NotHeld` is never the answer for one.
+    /// Work sends a `Reconcile` only for an attempt whose `Taken` it has
+    /// recorded; an attempt handed over and not taken gets its `Dispatch`
+    /// again, for the same executor and dispatch generation, under the current
+    /// owner epoch.
     Reconcile {
         /// The attempt to reconcile.
         #[serde(with = "attempt_id")]
