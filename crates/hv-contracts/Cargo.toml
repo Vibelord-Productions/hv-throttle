@@ -2,7 +2,7 @@
 name = "hv-contracts"
 version.workspace = true
 edition = "2024"
-license = "MIT"
+license-file.workspace = true
 publish = false
 description = "Hypervibe shared contracts: the wire, schema and descriptor types every Hypervibe crate shares. Modules are listed in the crate docs."
 
