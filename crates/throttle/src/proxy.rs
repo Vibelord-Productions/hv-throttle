@@ -21681,7 +21681,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         let reserve =
             native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
         let scope = principal.organization.as_deref().unwrap_or("local");
-        match gate.admit(scope, commission_id.as_str(), budget, reserve) {
+        let pool = native::run_budget::PoolBilling::of(&context);
+        match gate.admit_for(scope, commission_id.as_str(), budget, reserve, pool) {
             Ok(hold) => run_hold = Some(hold),
             Err(refusal) => return native::run_budget::refusal_response(&refusal),
         }
@@ -21742,6 +21743,12 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     if let Some(hold) = team_hold.as_mut() {
         hold.dispatching();
     }
+    // From here a run hold that is dropped with no outcome (the caller hung
+    // up) is kept where an API key can serve: the provider may bill a call
+    // nobody saw end (VIBE-3167).
+    if let Some(hold) = run_hold.as_mut() {
+        hold.dispatching(native::run_budget::PoolBilling::of(&context));
+    }
     let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
@@ -21765,6 +21772,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         if let Some(hold) = team_hold {
             hold.settle(true).await;
         }
+        // Nothing was generated, so nothing is billed: the run's reservation
+        // is released, not kept.
+        if let Some(hold) = run_hold.take() {
+            hold.release();
+        }
         if status == StatusCode::TOO_MANY_REQUESTS {
             claim.release_refused();
             return native::capacity_response(
@@ -21775,6 +21787,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         claim.release();
         return native::failed_response(status, &request, &context);
     }
+    let run_context = context.clone();
     let streamed = native::stream_response(
         response,
         request,
@@ -21793,7 +21806,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         None => streamed,
     };
     match run_hold {
-        Some(hold) => native::run_budget::settle_when_body_ends(streamed, hold),
+        Some(hold) => native::run_budget::settle_when_body_ends(streamed, hold, run_context),
         None => streamed,
     }
 }

@@ -19,7 +19,7 @@ use hv_contracts::ports::inference::{
 };
 use hv_inference::store::fact::RunLedger;
 
-use super::PersonalUsageSink;
+use super::{NativeRouteContext, PersonalUsageSink};
 
 /// The refusal detail for a commission ceiling that would be exceeded.
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
@@ -357,18 +357,42 @@ impl Drop for RunHold {
     }
 }
 
-/// Release `hold` after the response body ends. Dropping the wrapper early
-/// releases it through `RunHold`'s drop path.
-pub fn settle_when_body_ends(response: Response, hold: RunHold) -> Response {
+/// Settle `hold` after the response body ends, by how the call ended
+/// (VIBE-3167). Its usage fact carries an amount: the reservation is
+/// released and the ledger counts the amount. An API key served the call and
+/// its fact carries no amount (an interrupted call, a cache write, a speed
+/// asked), or no fact was written: the reservation is kept. Any other
+/// capacity: released, as before. Dropping the wrapper early (the caller
+/// hung up) goes through `RunHold`'s drop path.
+pub fn settle_when_body_ends(
+    response: Response,
+    hold: RunHold,
+    context: Arc<NativeRouteContext>,
+) -> Response {
     let (parts, body) = response.into_parts();
     let mut data = body.into_data_stream();
     let stream = async_stream::stream! {
         while let Some(chunk) = data.next().await {
             yield chunk;
         }
-        hold.release();
+        match (context.fact_amount(), context.served_on_api_key()) {
+            (Some(true), _) | (_, false) => hold.release(),
+            (Some(false), true) => hold.keep(KeptCall::FactWithoutAmount),
+            (None, true) => hold.keep(KeptCall::NoFact),
+        }
     };
     Response::from_parts(parts, Body::from_stream(stream))
+}
+
+impl PoolBilling {
+    /// The billing of the pool that serves the call of `context`.
+    pub fn of(context: &NativeRouteContext) -> Self {
+        if context.api_key_can_serve() {
+            Self::ApiKeyCanServe
+        } else {
+            Self::SubscriptionOnly
+        }
+    }
 }
 
 fn short(detail: &str) -> ShortText {
@@ -391,7 +415,8 @@ mod tests {
             _identity: &super::super::NativeIdentity,
             _request: &hv_contracts::ports::inference::InferenceRequest,
             _outcome: &hv_contracts::ports::inference::InferenceOutcome,
-        ) {
+        ) -> bool {
+            false
         }
 
         fn record_interrupted(
@@ -401,7 +426,8 @@ mod tests {
             _served_model: Option<&str>,
             _usage: &hv_contracts::ports::inference::Usage,
             _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
-        ) {
+        ) -> bool {
+            false
         }
 
         fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {

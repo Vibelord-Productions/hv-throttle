@@ -712,12 +712,16 @@ pub struct NativeServices {
 /// The one writer seam for personal native-route usage facts.
 pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     /// Persist one completed native call without changing its outcome.
+    /// Returns whether the fact it wrote carries an amount (a settled one or
+    /// a list-price estimate): `false` when it carries none, and when no
+    /// fact was written. A run's budget keeps the call's reservation on
+    /// `false` where an API key served it (VIBE-3167).
     fn record(
         &self,
         identity: &NativeIdentity,
         request: &InferenceRequest,
         outcome: &InferenceOutcome,
-    );
+    ) -> bool;
 
     /// Persist one interrupted native call (the provider's stream ended
     /// before its end): the usage seen so far, unknown where none was seen,
@@ -732,7 +736,7 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         served_model: Option<&str>,
         usage: &Usage,
         capacity: Option<CapacityClass>,
-    );
+    ) -> bool;
 
     /// Read settled and unpriced facts for one commission and scope.
     fn commission_ledger(
@@ -1288,6 +1292,10 @@ pub struct NativeRouteContext {
     attempts: Mutex<Vec<NativeAttempt>>,
     recorded: tokio::sync::Notify,
     reasoning: Mutex<ReasoningState>,
+    /// Whether the call's own usage fact carries an amount, once the stream
+    /// wrote one ([`PersonalUsageSink::record`]); `None` until then, and for
+    /// a call that leaves no fact.
+    fact_amount: Mutex<Option<bool>>,
     /// The call's ingress identity: the serve loop takes its request id, so
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
@@ -1349,8 +1357,34 @@ impl NativeRouteContext {
             attempts: Mutex::new(Vec::new()),
             recorded: tokio::sync::Notify::new(),
             reasoning: Mutex::new(ReasoningState::default()),
+            fact_amount: Mutex::new(None),
             identity,
         }
+    }
+
+    /// Whether an API-key account can serve this call: the pool holds one.
+    pub fn api_key_can_serve(&self) -> bool {
+        !self.api_key_accounts.is_empty()
+    }
+
+    /// Whether the serving attempt recorded so far ran on an API key.
+    pub fn served_on_api_key(&self) -> bool {
+        self.attempts
+            .lock()
+            .iter()
+            .rev()
+            .find(|attempt| attempt.serves())
+            .is_some_and(|attempt| attempt.capacity_class() == CapacityClass::ApiKey)
+    }
+
+    /// Note whether the call's usage fact carries an amount.
+    pub fn note_fact_amount(&self, amount: bool) {
+        *self.fact_amount.lock() = Some(amount);
+    }
+
+    /// What [`Self::note_fact_amount`] noted, if the stream wrote a fact.
+    pub fn fact_amount(&self) -> Option<bool> {
+        *self.fact_amount.lock()
     }
 
     /// The same context, knowing which accounts an API key serves, so an
@@ -2249,10 +2283,12 @@ pub fn stream_response(
                     let identity = context.identity().clone();
                     let request_for_sink = request.clone();
                     let outcome_for_sink = completed.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let amount = tokio::task::spawn_blocking(move || {
                         sink.record(&identity, &request_for_sink, &outcome_for_sink)
                     })
-                    .await;
+                    .await
+                    .unwrap_or(false);
+                    context.note_fact_amount(amount);
                 }
                 InferenceEvent::Completed(completed)
             }
@@ -2269,7 +2305,7 @@ pub fn stream_response(
                         .rev()
                         .find(|attempt| attempt.serves())
                         .map(NativeAttempt::capacity_class);
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let amount = tokio::task::spawn_blocking(move || {
                         sink.record_interrupted(
                             &identity,
                             &request_for_sink,
@@ -2278,7 +2314,9 @@ pub fn stream_response(
                             capacity,
                         )
                     })
-                    .await;
+                    .await
+                    .unwrap_or(false);
+                    context.note_fact_amount(amount);
                 }
                 InferenceEvent::Interrupted
             }
