@@ -11,7 +11,11 @@
 //! The holder fills [`WorkScope::principal`](super::WorkScope::principal)
 //! from the admitted peer before it calls the Work port.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::Visitor;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::eval::Disposition;
 use crate::ident::{Generation, Id, OperationId};
@@ -134,6 +138,52 @@ impl AttemptSpecRequest {
     }
 }
 
+/// The name the three members below are read under: the `value` and the
+/// `error` of a [`WorkReply`], and the `control` of a [`WorkControlRequest`].
+///
+/// `rocket.app/1` reads every enum from a string
+/// (`conversation::rocket_app::strict`). [`AttemptStatus`], [`Lookup`],
+/// [`WorkError`] and [`AttemptControl`] write a variant that holds data as a
+/// one-member object, so the session protocol could not read a finished
+/// status, an admitted lookup, a refusal with its reason or an elicitation
+/// answer (VIBE-3192). The strict view knows this name and reads the enum of
+/// a value so named as a string or as such an object. The bytes on the wire
+/// stay as every holder has written them, and no value is buffered.
+///
+/// The name is private to this crate and reaches one enum, the member's
+/// own. No enum nested inside these members writes a data-holding variant as
+/// an object today; one that did would stay refused. The Work documents take
+/// adjacent tags at 1.1 (VIBE-3082), which ends this.
+pub(crate) const OBJECT_ENUM: &str = "$hv-contracts/work/object-enum";
+
+/// Read one member under [`OBJECT_ENUM`].
+///
+/// Every reader the Work documents meet hands a named value on unchanged
+/// (serde_json's bytes, text and values, and the strict view over them), so
+/// outside `rocket.app/1` the member reads as serde alone reads it.
+pub(crate) fn object_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    deserializer.deserialize_newtype_struct(OBJECT_ENUM, Named(PhantomData))
+}
+
+/// Hands the named value's deserializer on to the member's own type.
+struct Named<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a member of a Work document")
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+        T::deserialize(deserializer)
+    }
+}
+
 macro_rules! request {
     ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,10 +212,17 @@ request!(WorkCommissionViewRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
 });
-request!(WorkControlRequest {
-    attempt: AttemptId,
-    control: AttemptControl,
-});
+
+/// A control for a submitted attempt. `control` is read under the
+/// crate's object-enum name: an elicitation answer is a one-member object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkControlRequest {
+    pub attempt: AttemptId,
+    #[serde(deserialize_with = "object_enum")]
+    pub control: AttemptControl,
+}
+
 request!(WorkStatusRequest { attempt: AttemptId });
 request!(WorkVerdictRequest {
     scope: WorkScopeRequest,
@@ -204,18 +261,25 @@ pub struct WorkspaceEnrollAnswer {
 /// The answer envelope for every Work method. A refusal is carried as the
 /// exact `WorkError`; transport faults are mapped to `Unavailable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "body", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    deny_unknown_fields,
+    bound(deserialize = "T: Deserialize<'de>")
+)]
 pub enum WorkReply<T> {
     /// The Work owner committed or read the value.
     #[serde(rename = "ok")]
     Ok {
-        /// The exact WorkPort answer.
+        /// The exact WorkPort answer, read under the crate's object-enum name.
+        #[serde(deserialize_with = "object_enum")]
         value: T,
     },
     /// The Work owner refused or could not answer.
     #[serde(rename = "error")]
     Error {
-        /// The exact WorkPort refusal.
+        /// The exact WorkPort refusal, read under the crate's object-enum name.
+        #[serde(deserialize_with = "object_enum")]
         error: WorkError,
     },
 }
