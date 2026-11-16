@@ -17,6 +17,9 @@ pub struct RecordedAccountBinding {
     config: Arc<RwLock<Option<Arc<Config>>>>,
     base_config: Arc<std::sync::OnceLock<Arc<Config>>>,
     credentials: Arc<std::sync::OnceLock<LiveCredentials>>,
+    /// An account named before the daemon's state existed (a start that
+    /// serves a stored account, VIBE-3189): installed by [`Self::attach`].
+    at_attach: Arc<std::sync::Mutex<Option<crate::config::AccountConfig>>>,
 }
 
 impl RecordedAccountBinding {
@@ -24,9 +27,53 @@ impl RecordedAccountBinding {
         Self::default()
     }
 
+    /// Bind the daemon's state. An account named for this moment by
+    /// [`Self::install_at_attach`] is installed here, before the first
+    /// request can be served: the state is still being built, so nothing
+    /// else holds the two locks and a failed `try_write` cannot happen in a
+    /// correct composition. It is reported, never passed over in silence.
     pub fn attach(&self, config: Arc<Config>, credentials: LiveCredentials) {
         let _ = self.base_config.set(config);
         let _ = self.credentials.set(credentials);
+        let waiting = self
+            .at_attach
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let (Some(mut account), Some(base_config)) = (waiting, self.base_config.get()) else {
+            return;
+        };
+        resolve_installed_upstream(&mut account);
+        let config = installed_config(base_config, &account);
+        let credential = configured_live_credential(&account);
+        let live = self
+            .credentials
+            .get()
+            .and_then(|live| live.try_write().ok());
+        match (live, self.config.try_write()) {
+            (Some(mut live), Ok(mut slot)) => {
+                if let Some(credential) = credential {
+                    live.insert(account.name.clone(), credential);
+                }
+                *slot = Some(Arc::new(config));
+            }
+            _ => tracing::error!(
+                account = %account.name,
+                reason = "state_locked_at_attach",
+                "stored account not installed at start"
+            ),
+        }
+    }
+
+    /// Name the account a start serves (VIBE-3189): installed when the
+    /// daemon's state attaches, exactly as [`Self::install`] installs a
+    /// connected one. Called before the state exists; a later call replaces
+    /// an earlier one.
+    pub fn install_at_attach(&self, account: crate::config::AccountConfig) {
+        *self
+            .at_attach
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(account);
     }
 
     pub async fn install(&self, mut account: crate::config::AccountConfig) {
@@ -34,11 +81,7 @@ impl RecordedAccountBinding {
             return;
         };
         resolve_installed_upstream(&mut account);
-        let mut config = (**base_config).clone();
-        config
-            .accounts
-            .retain(|entry| entry.name != "setup-placeholder" && entry.name != "recorded");
-        config.accounts.push(account.clone());
+        let config = installed_config(base_config, &account);
         if let Some(credentials) = self.credentials.get() {
             if let Some(credential) = configured_live_credential(&account) {
                 credentials
@@ -53,6 +96,19 @@ impl RecordedAccountBinding {
     pub async fn snapshot(&self) -> Option<Arc<Config>> {
         self.config.read().await.clone()
     }
+}
+
+/// The daemon's configuration with `account` installed: the base
+/// configuration without the setup placeholder and without a recorded
+/// account, plus the account. Each install starts from the base, so the last
+/// installed account is the one served.
+fn installed_config(base: &Config, account: &crate::config::AccountConfig) -> Config {
+    let mut config = base.clone();
+    config
+        .accounts
+        .retain(|entry| entry.name != "setup-placeholder" && entry.name != "recorded");
+    config.accounts.push(account.clone());
+    config
 }
 
 /// An account installed at runtime names its own upstream (VIBE-3155,
