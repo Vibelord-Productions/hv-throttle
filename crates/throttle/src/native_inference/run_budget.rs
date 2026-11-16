@@ -19,7 +19,7 @@ use hv_contracts::ports::inference::{
 };
 use hv_inference::store::fact::RunLedger;
 
-use super::{NativeRouteContext, PersonalUsageSink};
+use super::{NativeRouteContext, PersonalUsageSink, UsageFact};
 
 /// The refusal detail for a commission ceiling that would be exceeded.
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
@@ -48,6 +48,10 @@ pub enum PoolBilling {
     SubscriptionOnly,
     /// An API-key account in the pool can serve the call.
     ApiKeyCanServe,
+    /// A team's call. The team budget settles it and the team path writes
+    /// its fact, so this gate holds its reservation only while the call is
+    /// open and keeps nothing afterwards (the limit is VIBE-3245).
+    TeamSettled,
 }
 
 /// What is known of a kept reservation's call.
@@ -55,8 +59,28 @@ pub enum PoolBilling {
 pub enum KeptCall {
     /// Its usage fact was written and carries no amount.
     FactWithoutAmount,
-    /// No usage fact was written for it (the caller hung up).
+    /// No usage fact was written for it (the caller hung up, or the store
+    /// refused the fact).
     NoFact,
+}
+
+/// What becomes of a call's reservation when its body has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settlement {
+    /// Released: the ledger counts the call, or another authority does.
+    Release,
+    /// Kept against the ceiling while the daemon runs.
+    Keep(KeptCall),
+}
+
+/// The settlement of a call by what the usage sink did with its fact and by
+/// whether an API key served it (VIBE-3167).
+pub fn settlement(fact: Option<UsageFact>, served_on_api_key: bool) -> Settlement {
+    match (fact, served_on_api_key) {
+        (Some(UsageFact::WithAmount), _) | (_, false) => Settlement::Release,
+        (Some(_), true) => Settlement::Keep(KeptCall::FactWithoutAmount),
+        (None, true) => Settlement::Keep(KeptCall::NoFact),
+    }
 }
 
 /// The in-memory authority shared by all local socket connections.
@@ -350,6 +374,14 @@ impl RunHold {
         let reserved = std::mem::take(&mut self.reserved);
         self.gate.keep(&self.commission_id, reserved, call);
     }
+
+    /// Apply the settlement of the call's ended body.
+    pub fn settle(self, settlement: Settlement) {
+        match settlement {
+            Settlement::Release => self.release(),
+            Settlement::Keep(call) => self.keep(call),
+        }
+    }
 }
 
 impl Drop for RunHold {
@@ -363,7 +395,7 @@ impl Drop for RunHold {
                 self.gate
                     .keep(&self.commission_id, reserved, KeptCall::NoFact);
             }
-            Some(PoolBilling::SubscriptionOnly) | None => {
+            Some(PoolBilling::SubscriptionOnly | PoolBilling::TeamSettled) | None => {
                 self.gate.release(&self.commission_id, reserved);
             }
         }
@@ -388,11 +420,7 @@ pub fn settle_when_body_ends(
         while let Some(chunk) = data.next().await {
             yield chunk;
         }
-        match (context.fact_amount(), context.served_on_api_key()) {
-            (Some(true), _) | (_, false) => hold.release(),
-            (Some(false), true) => hold.keep(KeptCall::FactWithoutAmount),
-            (None, true) => hold.keep(KeptCall::NoFact),
-        }
+        hold.settle(settlement(context.usage_fact(), context.served_on_api_key()));
     };
     Response::from_parts(parts, Body::from_stream(stream))
 }
@@ -428,8 +456,8 @@ mod tests {
             _identity: &super::super::NativeIdentity,
             _request: &hv_contracts::ports::inference::InferenceRequest,
             _outcome: &hv_contracts::ports::inference::InferenceOutcome,
-        ) -> bool {
-            false
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
         }
 
         fn record_interrupted(
@@ -439,8 +467,8 @@ mod tests {
             _served_model: Option<&str>,
             _usage: &hv_contracts::ports::inference::Usage,
             _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
-        ) -> bool {
-            false
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
         }
 
         fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
@@ -458,8 +486,8 @@ mod tests {
             _identity: &super::super::NativeIdentity,
             _request: &hv_contracts::ports::inference::InferenceRequest,
             _outcome: &hv_contracts::ports::inference::InferenceOutcome,
-        ) -> bool {
-            false
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
         }
 
         fn record_interrupted(
@@ -469,8 +497,8 @@ mod tests {
             _served_model: Option<&str>,
             _usage: &hv_contracts::ports::inference::Usage,
             _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
-        ) -> bool {
-            false
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
         }
     }
 
@@ -924,5 +952,269 @@ mod tests {
             }
         ));
         assert_eq!(gate.open_reserved("commission"), 0);
+    }
+
+    /// An organization: a team identity's scope.
+    const TEAM: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn open_gate(row: RunLedger) -> Arc<RunBudgetGate> {
+        Arc::new(RunBudgetGate::new(Arc::new(Ledger { row })))
+    }
+
+    /// (open, kept, kept calls with a fact) of the commission.
+    fn held(gate: &RunBudgetGate) -> (u64, u64, u64) {
+        (
+            gate.open_reserved("commission"),
+            gate.kept_reserved("commission"),
+            gate.kept_fact_calls("commission"),
+        )
+    }
+
+    fn figures(gate: &Arc<RunBudgetGate>, scope: &str, pool: PoolBilling) -> RunBudgetState {
+        let refusal = gate
+            .admit_for(scope, "commission", &budget(100), 101, pool)
+            .expect_err("101 never fits a ceiling of 100");
+        let InferenceError::Capacity { run_budget, .. } = refusal else {
+            panic!("OBSERVED another error; EXPECTED a capacity refusal");
+        };
+        run_budget.expect("the figures")
+    }
+
+    fn context(organization: Option<&str>, api_key: bool) -> NativeRouteContext {
+        let identity = super::super::NativeIdentity {
+            operation_id: "018f6b1e-7c3a-7d4e-9f00-0123456789ab".to_owned(),
+            request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
+            request_class: "main".to_owned(),
+            principal: "local:1000".to_owned(),
+            organization: organization.map(str::to_owned),
+            attribution: hv_contracts::ports::inference::Attribution::default(),
+            payload_digest: super::super::payload_digest(b"{}"),
+        };
+        let context = NativeRouteContext::new(
+            super::super::ControlsReceipt::default(),
+            std::collections::HashMap::new(),
+            None,
+            identity,
+        );
+        if api_key {
+            context.with_api_key_accounts(std::collections::HashSet::from(["main".to_owned()]))
+        } else {
+            context
+        }
+    }
+
+    /// rocket-review F1 on VIBE-3167. For a team identity the personal sink
+    /// answers "not this writer's call": the team path writes the fact and
+    /// the team budget settles the call. This gate keeps nothing for it,
+    /// even where an API key served it, and counts no fact of its own.
+    #[test]
+    fn a_team_call_keeps_no_reservation_and_counts_no_fact() {
+        assert_eq!(
+            settlement(Some(UsageFact::NotThisWriter), true),
+            Settlement::Release,
+            "OBSERVED the settlement of a call that is not this writer's, served on an API key; \
+             EXPECTED its reservation released"
+        );
+        let gate = open_gate(RunLedger::default());
+        let mut hold = gate
+            .admit_for(TEAM, "commission", &budget(100), 30, PoolBilling::TeamSettled)
+            .unwrap();
+        hold.dispatching(PoolBilling::TeamSettled);
+        hold.settle(settlement(Some(UsageFact::NotThisWriter), true));
+        assert_eq!(
+            held(&gate),
+            (0, 0, 0),
+            "OBSERVED (open, kept, kept calls with a fact) after a budgeted team call ended; \
+             EXPECTED nothing held and no fact counted: the team budget settles it"
+        );
+    }
+
+    /// rocket-review F1, the second case. A fact the store refused does not
+    /// exist: the reservation is kept, as for any call with no fact, and it
+    /// is not counted among the kept calls that have one.
+    #[test]
+    fn a_fact_the_store_refused_is_kept_as_a_call_with_no_fact() {
+        assert_eq!(
+            settlement(Some(UsageFact::NotWritten), true),
+            Settlement::Keep(KeptCall::NoFact),
+            "OBSERVED the settlement of a call whose fact the store refused; EXPECTED its \
+             reservation kept as a call with no fact"
+        );
+        let gate = open_gate(RunLedger::default());
+        let mut hold = gate
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .unwrap();
+        hold.dispatching(PoolBilling::ApiKeyCanServe);
+        hold.settle(settlement(Some(UsageFact::NotWritten), true));
+        assert_eq!(
+            held(&gate),
+            (0, 30, 0),
+            "OBSERVED (open, kept, kept calls with a fact) after the store refused the fact; \
+             EXPECTED 30 kept and no fact counted"
+        );
+    }
+
+    /// Every answer of the sink with both capacities: nothing is left to a
+    /// catch-all arm.
+    #[test]
+    fn the_settlement_of_every_answer_is_stated() {
+        use KeptCall::{FactWithoutAmount, NoFact};
+        use Settlement::{Keep, Release};
+        use UsageFact::{NotThisWriter, NotWritten, WithAmount, WithoutAmount};
+        for (fact, on_api_key, expected) in [
+            (Some(WithAmount), true, Release),
+            (Some(WithAmount), false, Release),
+            (Some(WithoutAmount), true, Keep(FactWithoutAmount)),
+            (Some(WithoutAmount), false, Release),
+            (Some(NotWritten), true, Keep(NoFact)),
+            (Some(NotWritten), false, Release),
+            (Some(NotThisWriter), true, Release),
+            (Some(NotThisWriter), false, Release),
+            (None, true, Keep(NoFact)),
+            (None, false, Release),
+        ] {
+            assert_eq!(
+                settlement(fact, on_api_key),
+                expected,
+                "OBSERVED the settlement of {fact:?} with served-on-an-API-key {on_api_key}"
+            );
+        }
+    }
+
+    /// The route asks the pool's billing of the context. A team identity is
+    /// team-settled whatever accounts the pool holds, so neither the drop
+    /// path nor the no-price rule treats it as a person's own API key.
+    #[test]
+    fn a_team_identity_is_never_billed_as_an_api_key_pool() {
+        for (organization, api_key, expected) in [
+            (Some(TEAM), true, PoolBilling::TeamSettled),
+            (Some(TEAM), false, PoolBilling::TeamSettled),
+            (None, true, PoolBilling::ApiKeyCanServe),
+            (None, false, PoolBilling::SubscriptionOnly),
+        ] {
+            assert_eq!(
+                PoolBilling::of(&context(organization, api_key)),
+                expected,
+                "OBSERVED the billing of a call with organization {organization:?} on a pool \
+                 where an API key can serve = {api_key}"
+            );
+        }
+    }
+
+    /// A team caller that hangs up after the call was sent leaves nothing
+    /// kept, and a team call with no price follows the budget's own policy.
+    #[test]
+    fn a_team_call_dropped_after_dispatch_keeps_no_reservation() {
+        let gate = open_gate(RunLedger::default());
+        let mut hold = gate
+            .admit_for(TEAM, "commission", &budget(100), 30, PoolBilling::TeamSettled)
+            .unwrap();
+        hold.dispatching(PoolBilling::TeamSettled);
+        drop(hold);
+        assert_eq!(
+            held(&gate),
+            (0, 0, 0),
+            "OBSERVED (open, kept, kept calls with a fact) after a team caller hung up; \
+             EXPECTED nothing held"
+        );
+        let unpriced = gate
+            .admit_for(TEAM, "commission", &budget(100), 0, PoolBilling::TeamSettled)
+            .expect("the allow policy admits a team call with no price");
+        assert_eq!(unpriced.reserved_micros(), 0);
+    }
+
+    /// The condition on the team limit (rocket-review, the coordinator): the
+    /// state never reads as if the ceiling had counted the call. A team call
+    /// that an API key served is written by the team path on the
+    /// subscription basis with no amount (member C's pin in
+    /// `native_inference`), which the run ledger reads as unchecked. The
+    /// state counts it among the calls whose cost is not known, never as
+    /// zero cost, and shows nothing reserved for it.
+    #[test]
+    fn a_team_call_on_an_api_key_shows_as_a_call_whose_cost_is_not_known() {
+        let gate = open_gate(RunLedger {
+            unchecked_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        let mut hold = gate
+            .admit_for(TEAM, "commission", &budget(100), 30, PoolBilling::TeamSettled)
+            .unwrap();
+        hold.dispatching(PoolBilling::TeamSettled);
+        hold.settle(settlement(Some(UsageFact::NotThisWriter), true));
+        assert_eq!(
+            figures(&gate, TEAM, PoolBilling::TeamSettled),
+            RunBudgetState {
+                ceiling_micro_usd: MicroDollars(100),
+                settled_micro_usd: MicroDollars(0),
+                estimated_micro_usd: MicroDollars(0),
+                reserved_micro_usd: MicroDollars(0),
+                unpriced_calls: 1,
+                priced_calls: 0,
+                unpriced_unheld_calls: 0,
+            },
+            "OBSERVED the figures after a team call on an API key; EXPECTED one call whose cost \
+             is not known, none priced, nothing settled, estimated or reserved"
+        );
+    }
+
+    /// integration's note on the contract (VIBE-3167): the reader refuses a
+    /// state with more unheld calls than unpriced calls, so the one producer
+    /// must never build one, or its refusal would lose its figures.
+    #[test]
+    fn every_state_the_gate_builds_decodes() {
+        let ledgers = [
+            RunLedger::default(),
+            RunLedger {
+                settled_micros: 40,
+                estimated_micros: 3,
+                unpriced_calls: 2,
+                unchecked_calls: 1,
+                counted_calls: 4,
+                api_key_unpriced_calls: 2,
+                facts: 7,
+            },
+            RunLedger {
+                unpriced_calls: 1,
+                api_key_unpriced_calls: 1,
+                facts: 1,
+                ..RunLedger::default()
+            },
+            RunLedger {
+                unchecked_calls: 3,
+                facts: 3,
+                ..RunLedger::default()
+            },
+        ];
+        for row in ledgers {
+            let gate = open_gate(row);
+            // More kept calls with a fact than the ledger shows: the count of
+            // unheld calls stops at zero.
+            for _ in 0..3 {
+                let mut hold = gate
+                    .admit_for(
+                        "local",
+                        "commission",
+                        &budget(100),
+                        1,
+                        PoolBilling::ApiKeyCanServe,
+                    )
+                    .unwrap();
+                hold.dispatching(PoolBilling::ApiKeyCanServe);
+                hold.keep(KeptCall::FactWithoutAmount);
+            }
+            let state = figures(&gate, "local", PoolBilling::ApiKeyCanServe);
+            let wire = serde_json::to_string(&state).expect("the state encodes");
+            let decoded: RunBudgetState = serde_json::from_str(&wire).unwrap_or_else(|error| {
+                panic!("OBSERVED a state the gate built that does not decode ({error}): {wire}")
+            });
+            assert_eq!(decoded, state);
+        }
     }
 }
