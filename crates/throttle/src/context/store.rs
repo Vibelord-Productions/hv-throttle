@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::context::alias::{mint_alias, AliasCatalog, AliasMintError};
 use crate::context::custody::{refuse_networked_fs, KeyCustody};
@@ -42,6 +42,12 @@ pub enum StoreError {
     },
     /// The keyfile does not decrypt the database.
     WrongKey,
+    /// The statement that carries the store key failed (VIBE-3229). Nothing
+    /// of the statement or of the library's error is kept, and there is no
+    /// source: the library keeps the whole statement in a prepare error, and
+    /// SQLite's own message can quote the key literal as the token it
+    /// refused.
+    KeyNotApplied,
     /// Key custody refused: symlink, loose mode, malformed keyfile, missing
     /// randomness, or an unsafe store directory.
     Custody(String),
@@ -63,6 +69,7 @@ impl std::fmt::Display for StoreError {
                  the WAL-backed store requires local storage"
             ),
             Self::WrongKey => write!(f, "context store key does not decrypt the database"),
+            Self::KeyNotApplied => write!(f, "context store key could not be applied"),
             Self::Custody(msg) => write!(f, "context key custody refused: {msg}"),
             Self::Io(e) => write!(f, "context store I/O: {e}"),
             Self::Sqlite(e) => write!(f, "context store sqlite: {e}"),
@@ -434,21 +441,47 @@ fn ensure_private_dir(user_dir: &Path) -> Result<(), StoreError> {
 /// literal must be double-quoted: single quotes demote `x'…'` to a
 /// passphrase and SQLCipher would derive a different key.
 fn apply_key(conn: &Connection, custody: &KeyCustody) -> Result<(), StoreError> {
-    let stmt = Zeroizing::new(format!(
-        "PRAGMA key = \"{}\";",
-        custody.pragma_key_value().as_str()
+    const HEAD: &str = "PRAGMA key = \"";
+    const TAIL: &str = "\";";
+    let value = custody.pragma_key_value();
+    // One buffer of the final size: the statement is never copied while it
+    // is built, so the wipe at drop reaches every byte of it this crate
+    // wrote.
+    let mut stmt = Zeroizing::new(String::with_capacity(
+        HEAD.len() + value.len() + TAIL.len(),
     ));
+    stmt.push_str(HEAD);
+    stmt.push_str(&value);
+    stmt.push_str(TAIL);
     run_key_statement(conn, &stmt)
 }
 
-/// Run the one statement that carries the store key.
+/// Run the one statement that carries the store key. Its failure never
+/// leaves this function as the library's error ([`key_statement_error`]).
 fn run_key_statement(conn: &Connection, stmt: &str) -> Result<(), StoreError> {
     conn.execute_batch(stmt).map_err(key_statement_error)
 }
 
-/// What a failure of the key statement becomes.
+/// What a failure of the key statement becomes: one fixed error with no text
+/// and no source (VIBE-3229). The library's error is consumed here. Its
+/// message and its copy of the statement are wiped before they are freed,
+/// best effort, and nothing of it is formatted, logged or kept.
+///
+/// For the pinned rusqlite and SQLCipher a real key statement is read to
+/// fail only with a fixed message and no statement text; this mapping is
+/// what makes that true of our own code whatever the library returns.
 fn key_statement_error(error: rusqlite::Error) -> StoreError {
-    StoreError::Sqlite(error)
+    match error {
+        rusqlite::Error::SqlInputError {
+            mut msg, mut sql, ..
+        } => {
+            msg.zeroize();
+            sql.zeroize();
+        }
+        rusqlite::Error::SqliteFailure(_, Some(mut msg)) => msg.zeroize(),
+        _ => {}
+    }
+    StoreError::KeyNotApplied
 }
 
 /// SQLCipher reports a wrong key only when a read first touches encrypted
