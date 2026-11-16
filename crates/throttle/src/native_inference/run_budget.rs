@@ -1017,7 +1017,13 @@ mod tests {
         );
         let gate = open_gate(RunLedger::default());
         let mut hold = gate
-            .admit_for(TEAM, "commission", &budget(100), 30, PoolBilling::TeamSettled)
+            .admit_for(
+                TEAM,
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::TeamSettled,
+            )
             .unwrap();
         hold.dispatching(PoolBilling::TeamSettled);
         hold.settle(settlement(Some(UsageFact::NotThisWriter), true));
@@ -1113,7 +1119,13 @@ mod tests {
     fn a_team_call_dropped_after_dispatch_keeps_no_reservation() {
         let gate = open_gate(RunLedger::default());
         let mut hold = gate
-            .admit_for(TEAM, "commission", &budget(100), 30, PoolBilling::TeamSettled)
+            .admit_for(
+                TEAM,
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::TeamSettled,
+            )
             .unwrap();
         hold.dispatching(PoolBilling::TeamSettled);
         drop(hold);
@@ -1124,7 +1136,13 @@ mod tests {
              EXPECTED nothing held"
         );
         let unpriced = gate
-            .admit_for(TEAM, "commission", &budget(100), 0, PoolBilling::TeamSettled)
+            .admit_for(
+                TEAM,
+                "commission",
+                &budget(100),
+                0,
+                PoolBilling::TeamSettled,
+            )
             .expect("the allow policy admits a team call with no price");
         assert_eq!(unpriced.reserved_micros(), 0);
     }
@@ -1144,7 +1162,13 @@ mod tests {
             ..RunLedger::default()
         });
         let mut hold = gate
-            .admit_for(TEAM, "commission", &budget(100), 30, PoolBilling::TeamSettled)
+            .admit_for(
+                TEAM,
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::TeamSettled,
+            )
             .unwrap();
         hold.dispatching(PoolBilling::TeamSettled);
         hold.settle(settlement(Some(UsageFact::NotThisWriter), true));
