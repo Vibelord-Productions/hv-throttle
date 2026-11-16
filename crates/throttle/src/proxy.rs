@@ -22,6 +22,7 @@ use crate::config::{Config, CredentialsStore};
 use crate::credential::Credential;
 use crate::forwarder::Forwarder;
 use crate::model_catalog::{resolve_model, CatalogService};
+use crate::native_inference::pacing;
 use crate::plan_health::PlanHealth;
 use crate::pricing::TokenSpendFromUsage;
 use crate::provider::{KimiDeviceIdentity, Provider};
@@ -7692,119 +7693,10 @@ fn park_budget(s: &AppState) -> u64 {
         .max(s.config.server.max_startup_wait_ms)
 }
 
-/// VIBE-3285: the longest the native route (`hv.inference/1`) may wait inside
-/// the serve loop before it answers, in milliseconds. The classic edge parks a
-/// request for the pool's queue wait (90 s by default), because its clients
-/// treat a 429 as an error. A native caller is the engine: it has a typed
-/// capacity refusal with a retry time, keeps the turn and sends the call
-/// again at that time (where a cancel reaches it), and gives up on a call
-/// that is silent for 30 s. So a native request is never parked on an
-/// account's pacing, and every other wait of the loop is cut to this bound.
-/// It is one `subscription_wait_ms` step. The engine's own wait is not yet
-/// shown to a person (VIBE-3295); this bound does not make it visible.
-const NATIVE_HOLD_BOUND_MS: u64 = 250;
-
-/// The start rate, in requests a minute, of the admission lane of an account
-/// that is billed per call (VIBE-3285, coordinator's ruling of 16 November
-/// 2026). A composition may start its pool's lanes higher than the cold
-/// start; such an account does not follow it, because a per-minute rate is
-/// the only thing between a runaway turn and the account's balance until a
-/// call carries a run budget.
-const PER_CALL_START_RPM: u32 = 20;
-
-/// The park budget of one request: [`park_budget`], cut to
-/// [`NATIVE_HOLD_BOUND_MS`] for a native request.
-fn park_budget_for(s: &AppState, native: bool) -> u64 {
-    if native {
-        park_budget(s).min(NATIVE_HOLD_BOUND_MS)
-    } else {
-        park_budget(s)
-    }
-}
-
-/// The rate a lane of `provider` starts at when that is not the pool's own
-/// start: [`PER_CALL_START_RPM`] for an account billed per call (the Claude
-/// API-key provider) in a pool that starts higher.
-fn lane_start_rpm(provider: &Provider, pool_initial_rpm: u32) -> Option<f64> {
-    (matches!(provider, Provider::AnthropicApi) && pool_initial_rpm > PER_CALL_START_RPM)
-        .then_some(f64::from(PER_CALL_START_RPM))
-}
-
-/// Reserve a slot and a rate token on `lane`, the admission lane of
-/// `account`, starting a new lane at [`lane_start_rpm`] when that applies.
-fn try_acquire_lane(s: &AppState, account: &crate::config::AccountConfig, lane: &str) -> bool {
-    match lane_start_rpm(
-        &account.provider,
-        s.pool_controller.config().initial_rpm_per_account,
-    ) {
-        Some(start) => s.admission.try_acquire_from(lane, start),
-        None => s.admission.try_acquire(lane),
-    }
-}
-
-/// VIBE-3285: how long until an account this request can use has room again
-/// by its own pacing, in milliseconds: the soonest, over those accounts, of
-/// the later of its next rate token and its rolling request window. Zero when
-/// neither names a time (a concurrency slot is busy: it frees when a call in
-/// flight ends).
-///
-/// An account the request can use is one the route itself counts as an
-/// account (an Anthropic-native provider that holds a credential or a broker
-/// lease: the built-in placeholder is neither) and that is available for
-/// this model: its bucket is not cooling and its window is not used up (the
-/// availability read covers both). An account outside that set names no time
-/// of its own, and is not what the request waits on: counted, it would make
-/// the answer "now".
-fn native_pacing_wait_ms(
-    s: &AppState,
-    tried: &HashSet<String>,
-    api_lane_name: Option<&str>,
-    family: &str,
-    only: Option<&str>,
-    burst_rpm_limit: u32,
-) -> u64 {
-    s.config
-        .accounts
-        .iter()
-        .filter(|a| {
-            only.is_none_or(|name| a.name == name)
-                && !tried.contains(&a.name)
-                && api_lane_name != Some(a.name.as_str())
-                && crate::native_inference::account_serves_native_route(
-                    &a.provider,
-                    a.credential.is_some(),
-                    a.broker_lease.is_some(),
-                )
-                && s.state.is_available_for_model(
-                    &a.name,
-                    admission_family_for_provider(&a.provider, family),
-                )
-        })
-        .map(|a| {
-            let lane = admission_key(&a.name, admission_family_for_provider(&a.provider, family));
-            let token = s.admission.next_token_in_ms(&lane).unwrap_or(0);
-            let window = s
-                .state
-                .burst_room_in_ms(&a.name, burst_rpm_limit)
-                .unwrap_or(0);
-            token.max(window)
-        })
-        .min()
-        .unwrap_or(0)
-}
-
-/// VIBE-3285: the native route's answer when an account's pacing has no room
-/// for the call now. The typed local refusal with the time to send the call
-/// again, in whole seconds from 1 to 60 (the refusal reaches the native route
-/// as a `Retry-After` header); it raises no pool pressure, because pacing is
-/// not exhaustion.
+/// VIBE-3285: the native route's pacing refusal; see [`crate::native_inference::pacing`].
 fn native_pacing_refusal(s: &AppState, wait_ms: u64) -> ProxyError {
-    honest_429(
-        s,
-        wait_ms.div_ceil(1_000).clamp(1, 60),
-        false,
-        Local429Reason::NativePacing,
-    )
+    let secs = pacing::retry_secs(wait_ms);
+    honest_429(s, secs, false, Local429Reason::NativePacing)
 }
 
 /// An unbound retry may rotate only to a live native subscription. If none
@@ -14241,7 +14133,7 @@ impl Dialect for AnthropicDialect {
             // request-scale budget, not a fail-fast beat. QueueFull/QueueTimeout are
             // genuine overload and surface as an honest 429 + Retry-After.
             // VIBE-3285: a native request is not parked for the queue wait.
-            let park_budget_ms = park_budget_for(&s, native.is_some());
+            let park_budget_ms = pacing::park_budget(park_budget(&s), native.is_some());
             let parking = RequestParking::new(&s, timing.clone(), fairness_key.as_deref())?;
             let parking = if native.is_some() {
                 parking.within(park_budget_ms)
@@ -14847,32 +14739,21 @@ impl Dialect for AnthropicDialect {
                         if is_classifier {
                             return Err(honest_429_fast_fail(&s));
                         }
-                        // VIBE-3285: the native route does not hold a call
-                        // while an account paces (its admission slot or rate
-                        // token, or its rolling request window). The two parks
-                        // below are that hold; a native caller is answered
-                        // here instead, with the time until there is room.
+                        // VIBE-3285: a native caller is answered here, not parked below.
+                        let ask = pacing::Asked {
+                            tried: &tried,
+                            api_lane: overflow_account_name.as_deref(),
+                            family,
+                            only: credit_issuer.as_deref(),
+                            burst_rpm_limit: effective_burst_rpm,
+                        };
                         if native.is_some()
                             && (!saturated.is_empty()
-                                || pacing_gap_exists(
-                                    &s,
-                                    &tried,
-                                    overflow_account_name.as_deref(),
-                                    family,
-                                    credit_issuer.as_deref(),
-                                ))
+                                || pacing_gap_exists(&s, ask.tried, ask.api_lane, family, ask.only))
                         {
-                            return Err(native_pacing_refusal(
-                                &s,
-                                native_pacing_wait_ms(
-                                    &s,
-                                    &tried,
-                                    overflow_account_name.as_deref(),
-                                    family,
-                                    credit_issuer.as_deref(),
-                                    effective_burst_rpm,
-                                ),
-                            ));
+                            let wait_ms =
+                                pacing::wait_ms(&s.config.accounts, &s.state, &s.admission, &ask);
+                            return Err(native_pacing_refusal(&s, wait_ms));
                         }
                         // Admission-saturation: healthy accounts exist but all their AIMD
                         // slots are busy right now. Wait a short beat for a slot to free
@@ -15240,7 +15121,12 @@ impl Dialect for AnthropicDialect {
                 let slot: Option<SlotGuard> = if !is_overflow {
                     if let Some(slot) = preacquired_slot.take() {
                         Some(slot.notifying(s.pool_controller.availability()))
-                    } else if try_acquire_lane(&s, account, &admission_lane) {
+                    } else if pacing::try_acquire_lane(
+                        &s.admission,
+                        &account.provider,
+                        s.pool_controller.config().initial_rpm_per_account,
+                        &admission_lane,
+                    ) {
                         Some(
                             SlotGuard::new(s.admission.clone(), admission_lane.clone())
                                 .notifying(s.pool_controller.availability()),
@@ -15256,8 +15142,7 @@ impl Dialect for AnthropicDialect {
                             .and_then(|fp| s.state.get_sticky(fp))
                             .is_some_and(|bound| bound == account_name);
                         let subscription_wait_ms = s.pool_controller.config().subscription_wait_ms;
-                        // VIBE-3285: a native request is not parked on its
-                        // bound account either; it falls to the refusal above.
+                        // VIBE-3285: nor is a native request parked on its bound account.
                         if sticky_bound
                             && native.is_none()
                             && now_ms() < affinity_yield_deadline_ms
@@ -23105,7 +22990,7 @@ fn codex_lane_available(state: &StateStore, account: &str, model: &str) -> bool 
     }
 }
 
-fn admission_family_for_provider<'a>(provider: &Provider, family: &'a str) -> &'a str {
+pub(crate) fn admission_family_for_provider<'a>(provider: &Provider, family: &'a str) -> &'a str {
     account_wide_admission_family(provider).unwrap_or(family)
 }
 
@@ -23348,7 +23233,7 @@ fn observe_mid_content_cut(response: Response, cut: MidContentCut) -> Response {
 /// account's Fable concurrency/RPM — keying the limiter per family stops one
 /// model's cap from dragging the whole account down to a few RPM (which both
 /// starved healthy Opus/Sonnet capacity and manufactured overflow spill).
-fn admission_key(account: &str, family: &str) -> String {
+pub(crate) fn admission_key(account: &str, family: &str) -> String {
     format!("{account}|{family}")
 }
 
@@ -24436,7 +24321,16 @@ mod tests {
         s.config = Arc::new(config);
         let family = "sonnet";
         let tried = HashSet::new();
-        let named_wait = |s: &AppState| native_pacing_wait_ms(s, &tried, None, family, None, 0);
+        let named_wait = |s: &AppState| {
+            let asked = pacing::Asked {
+                tried: &tried,
+                api_lane: None,
+                family,
+                only: None,
+                burst_rpm_limit: 0,
+            };
+            pacing::wait_ms(&s.config.accounts, &s.state, &s.admission, &asked)
+        };
         assert_eq!(
             named_wait(&s),
             0,
@@ -24499,23 +24393,23 @@ mod tests {
     #[test]
     fn an_account_billed_per_call_keeps_the_cold_start_in_a_pool_that_starts_higher() {
         assert_eq!(
-            lane_start_rpm(&Provider::AnthropicApi, 60),
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 60),
             Some(20.0),
             "OBSERVED the start of an account billed per call in a pool that starts at 60"
         );
-        assert_eq!(lane_start_rpm(&Provider::AnthropicApi, 600), Some(20.0));
+        assert_eq!(pacing::lane_start_rpm(&Provider::AnthropicApi, 600), Some(20.0));
         assert_eq!(
-            lane_start_rpm(&Provider::AnthropicApi, 20),
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 20),
             None,
             "a pool at the cold start needs no other rate"
         );
         assert_eq!(
-            lane_start_rpm(&Provider::AnthropicApi, 10),
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 10),
             None,
             "a pool that starts lower is never raised"
         );
         assert_eq!(
-            lane_start_rpm(&Provider::Anthropic, 60),
+            pacing::lane_start_rpm(&Provider::Anthropic, 60),
             None,
             "a prepaid account starts where its pool does"
         );
@@ -24558,17 +24452,17 @@ mod tests {
             after - before
         );
         assert_eq!(
-            park_budget_for(&s, true),
-            NATIVE_HOLD_BOUND_MS,
+            pacing::park_budget(park_budget(&s), true),
+            pacing::HOLD_BOUND_MS,
             "OBSERVED the park budget of a native request; EXPECTED the native hold bound"
         );
         assert_eq!(
-            park_budget_for(&s, false),
+            pacing::park_budget(park_budget(&s), false),
             park_budget(&s),
             "OBSERVED the park budget of a classic request; EXPECTED the pool's own"
         );
         assert!(
-            NATIVE_HOLD_BOUND_MS <= s.pool_controller.config().subscription_wait_ms,
+            pacing::HOLD_BOUND_MS <= s.pool_controller.config().subscription_wait_ms,
             "the native bound is at most one wait step, so no step fits inside it"
         );
     }
