@@ -223,10 +223,15 @@ impl EvalRun {
     }
 }
 
-/// How a candidate with no disposition yet reads, after a pass or before
-/// any verdict: the one wording [`Outcome::reading`] and
-/// [`Disposition::reading_of`] share.
+/// How a candidate with no disposition yet reads after a pass: the one
+/// wording [`Outcome::reading`], [`Disposition::reading_of`] and
+/// [`Disposition::reading_after`] share.
 pub const AWAITING_ACCEPTANCE: &str = "awaiting acceptance";
+
+/// How a candidate with no disposition reads when its verdict is not a pass
+/// or it has no verdict: nothing waits for the receiver yet. The design
+/// system's `disposition.none` word (tokens/glyphs.json).
+pub const NO_DECISION_YET: &str = "no decision yet";
 
 /// The technical result of one check. The wire spelling is snake case:
 /// `pass`, `fail`, `inconclusive`, `error`.
@@ -447,6 +452,22 @@ impl Disposition {
     /// and reads [`AWAITING_ACCEPTANCE`], the wording a pass reads.
     pub fn reading_of(disposition: Option<&Disposition>) -> &'static str {
         disposition.map_or(AWAITING_ACCEPTANCE, Disposition::reading)
+    }
+
+    /// How a task's disposition reads beside its verdict. A recorded
+    /// disposition reads as itself. With none recorded, only a pass reads
+    /// [`AWAITING_ACCEPTANCE`]; any other verdict, and no verdict, reads
+    /// [`NO_DECISION_YET`]. A surface that has the verdict uses this
+    /// reading; [`Disposition::reading_of`] is the reading after a pass.
+    pub fn reading_after(
+        disposition: Option<&Disposition>,
+        verdict: Option<Outcome>,
+    ) -> &'static str {
+        match (disposition, verdict) {
+            (Some(disposition), _) => disposition.reading(),
+            (None, Some(Outcome::Pass)) => AWAITING_ACCEPTANCE,
+            (None, _) => NO_DECISION_YET,
+        }
     }
 }
 
