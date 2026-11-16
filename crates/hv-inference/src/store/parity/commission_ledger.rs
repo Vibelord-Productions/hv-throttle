@@ -9,7 +9,6 @@
 use super::{at, fact, some, ORG};
 use crate::store::fact::{FactRow, RunLedger};
 use crate::store::sqlite::SqliteStore;
-use crate::store::StoreError;
 
 const COMMISSION: &str = "commission-ledger-1";
 const OTHER_COMMISSION: &str = "commission-ledger-2";
