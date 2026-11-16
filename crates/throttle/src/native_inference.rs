@@ -593,6 +593,19 @@ pub fn serves_native_route(provider: &Provider) -> bool {
     matches!(provider, Provider::Anthropic | Provider::AnthropicApi)
 }
 
+/// The names of the configured accounts an API key serves on the native
+/// route (provider `anthropic-api`). The paid overflow lane's account is one
+/// of them; the serve loop's own `paid` mark tells its attempts apart, and an
+/// attempt is never both.
+pub fn api_key_account_names(config: &crate::config::Config) -> HashSet<String> {
+    config
+        .accounts
+        .iter()
+        .filter(|account| account.provider == Provider::AnthropicApi)
+        .map(|account| account.name.clone())
+        .collect()
+}
+
 /// Whether a configured account can serve the native route: an Anthropic
 /// native provider that holds a credential (a resolved one, the recorded
 /// source's marker included) or a broker lease. The built-in default's
@@ -710,13 +723,15 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     /// before its end): the usage seen so far, unknown where none was seen,
     /// never absent, so a receipt can show a call the provider bills
     /// (VIBE-3092 K6). `served_model` is the model the stream named, when it
-    /// got that far.
+    /// got that far, and `capacity` the capacity that served the call, when
+    /// an attempt got as far as a body (VIBE-3166).
     fn record_interrupted(
         &self,
         identity: &NativeIdentity,
         request: &InferenceRequest,
         served_model: Option<&str>,
         usage: &Usage,
+        capacity: Option<CapacityClass>,
     );
 
     /// Read settled and unpriced facts for one commission and scope.
@@ -821,6 +836,10 @@ pub struct NativeAttempt {
     pub account: String,
     /// Served on the paid lane.
     pub paid: bool,
+    /// Served by an API-key account outside the paid lane (VIBE-3166): the
+    /// provider meters and bills the call, and Throttle settles nothing for
+    /// it. Never set together with `paid`.
+    pub api_key: bool,
     /// The model the attempt recorded.
     pub model: String,
     /// Its HTTP status; 0 when no response head arrived.
@@ -848,6 +867,18 @@ pub struct NativeAttempt {
 }
 
 impl NativeAttempt {
+    /// The capacity that served this attempt, as the port's class: the paid
+    /// overflow lane, an API-key account, or a subscription.
+    pub fn capacity_class(&self) -> CapacityClass {
+        if self.paid {
+            CapacityClass::Overflow
+        } else if self.api_key {
+            CapacityClass::ApiKey
+        } else {
+            CapacityClass::Subscription
+        }
+    }
+
     /// Whether this is the serving attempt's record: a 2xx body the route
     /// read, neither replaced before content nor ended at the header stage.
     pub fn serves(&self) -> bool {
@@ -1252,6 +1283,8 @@ pub struct NativeRouteContext {
     base: ControlsReceipt,
     capability_epoch: Option<u64>,
     before: HashMap<String, (Option<f64>, Option<f64>)>,
+    /// The names of the accounts an API key serves ([`api_key_account_names`]).
+    api_key_accounts: HashSet<String>,
     attempts: Mutex<Vec<NativeAttempt>>,
     recorded: tokio::sync::Notify,
     reasoning: Mutex<ReasoningState>,
@@ -1312,11 +1345,20 @@ impl NativeRouteContext {
             base,
             capability_epoch,
             before,
+            api_key_accounts: HashSet::new(),
             attempts: Mutex::new(Vec::new()),
             recorded: tokio::sync::Notify::new(),
             reasoning: Mutex::new(ReasoningState::default()),
             identity,
         }
+    }
+
+    /// The same context, knowing which accounts an API key serves, so an
+    /// attempt on one of them outside the paid lane is recorded as API-key
+    /// capacity and never as a subscription (VIBE-3166).
+    pub fn with_api_key_accounts(mut self, names: HashSet<String>) -> Self {
+        self.api_key_accounts = names;
+        self
     }
 
     /// Attach the request's held opaque blocks before the serve loop starts.
@@ -1442,6 +1484,7 @@ impl NativeRouteContext {
             upstream_attempt: lineage.upstream_attempt,
             account: log.account.clone(),
             paid: log.paid,
+            api_key: !log.paid && self.api_key_accounts.contains(&log.account),
             model: log.model.clone(),
             status: log.status,
             duration_ms: log.duration_ms,
@@ -1476,6 +1519,7 @@ impl NativeRouteContext {
                 .unwrap_or(u16::MAX),
             account: end.account.to_owned(),
             paid: end.paid,
+            api_key: !end.paid && self.api_key_accounts.contains(end.account),
             model: end.model.to_owned(),
             status: end.status.unwrap_or(0),
             duration_ms: now_ms.saturating_sub(end.started_ms),
@@ -1553,6 +1597,17 @@ pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
             quota_movement: QuotaMovements::default(),
         };
     }
+    if attempt.api_key {
+        // The provider bills an API-key call directly. Throttle settled
+        // nothing for it and it moved no subscription window, so the basis
+        // is unknown, never a subscription and never free (VIBE-3166). The
+        // list-price estimate lives on the call's usage fact.
+        return AttemptCostBasis {
+            basis: CostBasisKind::Unknown,
+            allocated_fee: None,
+            quota_movement: QuotaMovements::default(),
+        };
+    }
     let mut movement = Vec::new();
     for (window, before, after) in [
         (QuotaWindow::FiveHour, attempt.before.0, attempt.after.0),
@@ -1615,11 +1670,7 @@ pub fn attempt_fact(
             model: Name::new(&attempt.model).unwrap_or_else(|_| requested.model.clone()),
             effort: requested.effort.clone(),
         }),
-        capacity_class: Some(if attempt.paid {
-            CapacityClass::Overflow
-        } else {
-            CapacityClass::Subscription
-        }),
+        capacity_class: Some(attempt.capacity_class()),
         terminal_reason: (!served).then(|| terminal_reason(attempt)),
         started_unix_ms: Some(attempt.recorded_ms.saturating_sub(attempt.duration_ms)),
         duration_ms: Some(attempt.duration_ms),
@@ -1713,13 +1764,7 @@ pub fn outcome(
                     "subscription".to_owned()
                 }
             }),
-            capacity_class: serving.map(|attempt| {
-                if attempt.paid {
-                    CapacityClass::Overflow
-                } else {
-                    CapacityClass::Subscription
-                }
-            }),
+            capacity_class: serving.map(NativeAttempt::capacity_class),
             attempts: u32::try_from(attempts.len()).unwrap_or(u32::MAX),
             stripped_betas,
             reasoning_scope: context.reasoning_scope(),
@@ -2219,12 +2264,18 @@ pub fn stream_response(
                     let request_for_sink = request.clone();
                     let served = decoder.served_model().map(str::to_owned);
                     let seen = decoder.usage();
+                    let capacity = attempts
+                        .iter()
+                        .rev()
+                        .find(|attempt| attempt.serves())
+                        .map(NativeAttempt::capacity_class);
                     let _ = tokio::task::spawn_blocking(move || {
                         sink.record_interrupted(
                             &identity,
                             &request_for_sink,
                             served.as_deref(),
                             &seen,
+                            capacity,
                         )
                     })
                     .await;
@@ -2331,6 +2382,7 @@ mod tests {
             upstream_attempt: 1,
             account: "acct-1".to_owned(),
             paid,
+            api_key: false,
             model: "claude-sonnet-4-6".to_owned(),
             status,
             duration_ms: 40,
@@ -2590,6 +2642,121 @@ mod tests {
             true
         ));
         assert!(!account_serves_native_route(&Provider::OpenAI, true, false));
+    }
+
+    /// VIBE-3166: an attempt an API-key account served outside the paid lane
+    /// is API-key capacity on the fact, with an unknown cost basis: never a
+    /// subscription, never paid-and-settled, never free.
+    #[test]
+    fn an_api_key_attempt_is_api_key_capacity_with_an_unknown_cost_basis() {
+        let mut served = attempt(false, 200);
+        served.api_key = true;
+        assert_eq!(served.capacity_class(), CapacityClass::ApiKey);
+        let fact = attempt_fact(&served, 1, &requested(), None);
+        assert_eq!(fact.capacity_class, Some(CapacityClass::ApiKey));
+        assert_eq!(fact.settled_micros, None);
+        let basis = fact.cost_basis.unwrap();
+        assert_eq!(basis.basis, CostBasisKind::Unknown);
+        assert_eq!(basis.allocated_fee, None);
+        assert_eq!(basis.quota_movement, QuotaMovements::default());
+
+        assert_eq!(
+            attempt(true, 200).capacity_class(),
+            CapacityClass::Overflow,
+            "the paid lane stays overflow"
+        );
+        assert_eq!(
+            attempt(false, 200).capacity_class(),
+            CapacityClass::Subscription,
+            "an attempt no API key served stays a subscription"
+        );
+    }
+
+    /// VIBE-3166: on the team server an API-key attempt outside the paid lane
+    /// settles as it did before: no attempt was paid, so the team budget
+    /// burns nothing and the fact is written on the `subscription` basis
+    /// with no amount. It never takes the list-price basis, which the team
+    /// budget and the team usage read as paid overflow. (The API-key class
+    /// and the list estimate reach the personal fact only.)
+    #[test]
+    fn a_team_call_an_api_key_attempt_served_never_takes_the_list_price_basis() {
+        let mut served = attempt(false, 200);
+        served.api_key = true;
+        let observed = team_budget::observed(&served);
+        assert!(
+            !observed.paid && observed.served && observed.settled_micros.is_none(),
+            "OBSERVED {observed:?}; EXPECTED a served attempt that is not paid and settles nothing"
+        );
+        let cost = hv_inference::team_budget::cost_of(&[observed], true);
+        let hold = hv_inference::team_budget::Hold {
+            organization_id: "22222222-2222-4222-8222-222222222222".to_owned(),
+            pool: "overflow".to_owned(),
+            kind: "daily".to_owned(),
+            utc_day: "1970-01-01".to_owned(),
+            reserved_micros: 700,
+            settings_revision: 3,
+        };
+        assert_eq!(
+            cost.burn_micros(&hold),
+            0,
+            "OBSERVED {cost:?}; EXPECTED no burn on the team budget"
+        );
+        let call = team_budget::SettledCall {
+            model: Some("claude-haiku-5-5".to_owned()),
+            ..team_budget::SettledCall::default()
+        };
+        let fact = call
+            .fact(&hold, &cost, "11111111-1111-4111-8111-111111111111", 5)
+            .expect("a fact");
+        assert_eq!(
+            (
+                fact.basis.as_deref(),
+                fact.lane.as_deref(),
+                fact.settled_cost_micros,
+                fact.list_cost_micros,
+            ),
+            (Some("subscription"), Some("subscription"), None, None),
+            "OBSERVED (basis, lane, settled micros, list micros); \
+             EXPECTED the subscription basis and no amount, never the list-price basis"
+        );
+    }
+
+    /// VIBE-3166: the context marks an attempt as API-key capacity only for
+    /// an account it was told an API key serves, and never when the serve
+    /// loop marked the attempt paid.
+    #[test]
+    fn the_context_marks_api_key_attempts_by_account_and_never_on_the_paid_lane() {
+        let context =
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity())
+                .with_api_key_accounts(HashSet::from(["main".to_owned()]));
+        for (account, paid) in [("main", false), ("other", false), ("main", true)] {
+            context.observe_header_stage(
+                &HeaderStageEnd {
+                    request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455",
+                    attempt_ordinal: 0,
+                    account,
+                    paid,
+                    model: "claude-haiku-5-5",
+                    status: Some(529),
+                    timed_out: false,
+                    started_ms: 1,
+                },
+                2,
+            );
+        }
+        let classes: Vec<CapacityClass> = context
+            .attempts()
+            .iter()
+            .map(NativeAttempt::capacity_class)
+            .collect();
+        assert_eq!(
+            classes,
+            vec![
+                CapacityClass::ApiKey,
+                CapacityClass::Subscription,
+                CapacityClass::Overflow
+            ]
+        );
     }
 
     #[test]
