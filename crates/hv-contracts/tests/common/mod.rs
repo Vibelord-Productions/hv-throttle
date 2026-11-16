@@ -82,6 +82,7 @@ pub fn thread() -> Thread {
         title: Some(label("Rocket start")),
         model: Some(model()),
         effort: Some(name("high")),
+        role: None,
         created_at_unix_ms: T0,
         head: Some(item_id(8)),
         active_turn: None,
@@ -99,6 +100,7 @@ pub fn bare_thread() -> Thread {
         title: None,
         model: None,
         effort: None,
+        role: None,
         created_at_unix_ms: T0,
         head: None,
         active_turn: None,
@@ -354,6 +356,7 @@ pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision
         cwd: None,
         worktree: None,
         sandbox: None,
+        withdrawn: None,
         policy: None,
         effect_digest: None,
         always: None,
@@ -1352,6 +1355,7 @@ pub fn exec_lines() -> Vec<ExecLine> {
             generation: Generation(1),
             requested_model: Some(model()),
             wait_bound_s: 600,
+            run: None,
         },
         ExecPayload::Event {
             event: Box::new(Event {
@@ -1502,6 +1506,7 @@ pub fn responses() -> Vec<(String, Response)> {
             capabilities: names(&["threads", "turns", "requests", "events", "pages"]),
             max_body_bytes: BODY_MAX as u64,
             pages: true,
+            schema: None,
         }),
         ResultBody::ThreadStart(ThreadResult {
             thread: bare_thread(),
@@ -1788,7 +1793,7 @@ pub fn fixtures() -> Vec<(String, Message)> {
     all.extend(
         notifications()
             .into_iter()
-            .map(|(n, m)| (n, Message::Notification(m))),
+            .map(|(n, m)| (n, Message::notification(m))),
     );
     all
 }

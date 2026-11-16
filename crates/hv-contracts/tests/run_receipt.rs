@@ -177,6 +177,22 @@ fn each_record_maps_to_exactly_one_cost() {
 }
 
 #[test]
+fn line_cost_mapping_agrees_with_the_join_for_every_usage_state() {
+    let cases = [
+        fact(1, 1, Some(7), None),
+        fact(1, 1, None, Some(8)),
+        fact(1, 1, None, None),
+    ];
+    for record in cases {
+        assert_eq!(
+            hv_contracts::run_receipt::join::line_cost(&record),
+            record.cost(),
+            "the producer mapping and join mapping must agree"
+        );
+    }
+}
+
+#[test]
 fn every_nonterminal_job_keeps_unpriced_cost_unknown_without_inventing_an_error() {
     for state in JobState::ALL {
         if state.is_terminal() {
@@ -314,8 +330,14 @@ fn counted_line(k: u32, tokens: Usage) -> CostLine {
         request_id: Some(id(&format!("req-{k:04}"))),
         fact_seq: Some(u64::from(k)),
         sent: None,
+        sent_at_us: None,
         request_class: None,
         model: None,
+        valuation: None,
+        settlement: None,
+        catalog_revision: None,
+        capacity_basis: None,
+        holder: None,
         tokens,
         cost: settled(1),
     }
@@ -1108,6 +1130,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
     let early = assemble(
         records.clone(),
         UsageRead {
+            usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 5,
             facts: vec![fact(5, 1, Some(100), None)],
         },
@@ -1124,8 +1147,14 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
             request_id: None,
             fact_seq: None,
             sent: Some(SentOutcome::InFlight),
+            sent_at_us: Some(2),
             request_class: None,
             model: None,
+            valuation: None,
+            settlement: None,
+            catalog_revision: None,
+            capacity_basis: None,
+            holder: None,
             tokens: Usage::default(),
             cost: unknown(UnknownReason::PendingFact),
         }
@@ -1137,6 +1166,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
     let later = assemble(
         records.clone(),
         UsageRead {
+            usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 9,
             facts: vec![fact(5, 1, Some(100), None), fact(9, 2, None, Some(40))],
         },
@@ -1160,7 +1190,9 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
 
     // A retry of call 1 with its own request id has no fact yet.
     let mut retried = journal.clone();
-    retried.push(sent(1, Some("req-retry"), SentOutcome::Completed));
+    let mut retry = sent(1, Some("req-retry"), SentOutcome::Completed);
+    retry.started_at_us = 3;
+    retried.push(retry);
     let receipt = assemble(
         records.clone(),
         read(vec![fact(5, 1, Some(100), None)]),
@@ -1189,6 +1221,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
         assemble(
             records.clone(),
             UsageRead {
+                usage_generation: hv_contracts::ident::Generation(0),
                 facts_through: 4,
                 facts: vec![fact(5, 1, Some(100), None)],
             },
@@ -1208,6 +1241,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
                 operation_id: call(2),
                 request_id: Some(id("req-0001")),
                 outcome: SentOutcome::Completed,
+                started_at_us: 2,
             }],
             Vec::new(),
         ),
@@ -1245,8 +1279,8 @@ fn the_largest_receipt_fits_its_bound() {
     let usage: Vec<UsageRecord> = (0..RUN_RECEIPT_LINES_MAX)
         .map(|i| UsageRecord {
             fact_seq: u64::MAX - i as u64,
-            operation_id: call(i as u32),
-            request_id: id(&width("r", i, ID_MAX_BYTES)),
+            operation_id: Some(call(i as u32)),
+            request_id: Some(id(&width("r", i, ID_MAX_BYTES))),
             request_class: Some(RequestClass::SideQuestion),
             model: Some(name(&width("m", i, NAME_MAX_BYTES))),
             tokens: Usage {
@@ -1258,6 +1292,11 @@ fn the_largest_receipt_fits_its_bound() {
             },
             settled_micros: None,
             list_micros: Some(MicroDollars(amount)),
+            valuation: Some(Valuation::ListPrice),
+            settlement: Some(Settlement::Pending),
+            catalog_revision: Some(name("pre-catalog")),
+            capacity_basis: Some(CapacityBasis::Subscription),
+            holder: Some(id("holder")),
         })
         .collect();
     let mut records = run(attempts);
@@ -2311,4 +2350,314 @@ fn a_run_attempt_id_refuses_a_malformed_text() {
         serde_json::from_value::<RunAttemptId>(json!(2)).is_err(),
         "the wire form is a string"
     );
+}
+
+#[test]
+fn usage_evidence_round_trips_strictly() {
+    let evidence = UsageEvidence {
+        usage_generation: hv_contracts::ident::Generation(7),
+        facts_through: 12,
+        facts: Vec::new(),
+        journal: JournalEvidence {
+            state: JournalState::Absent,
+            rows: Vec::new(),
+        },
+        coverage: UsageCoverage {
+            attribution: AttributionCoverage::Complete,
+            hidden_operations: 0,
+        },
+        next: Some(hv_contracts::ident::Opaque::new("next-1").unwrap()),
+    };
+    let bytes = serde_json::to_vec(&evidence).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<UsageEvidence>(&bytes).unwrap(),
+        evidence
+    );
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("extra".into(), json!(true));
+    assert!(serde_json::from_value::<UsageEvidence>(value).is_err());
+    let mut fact_value = serde_json::to_value(fact(1, 1, None, None)).unwrap();
+    fact_value["extra"] = json!(true);
+    assert!(serde_json::from_value::<UsageRecord>(fact_value).is_err());
+    let mut row_value = serde_json::to_value(sent(1, None, SentOutcome::Unknown)).unwrap();
+    row_value["extra"] = json!(true);
+    assert!(serde_json::from_value::<JournalRecord>(row_value).is_err());
+}
+
+#[test]
+fn usage_evidence_pages_share_one_watermark() {
+    let first = UsageEvidence {
+        usage_generation: hv_contracts::ident::Generation(3),
+        facts_through: 18,
+        facts: Vec::new(),
+        journal: JournalEvidence {
+            state: JournalState::Present,
+            rows: Vec::new(),
+        },
+        coverage: UsageCoverage {
+            attribution: AttributionCoverage::Complete,
+            hidden_operations: 0,
+        },
+        next: Some(hv_contracts::ident::Opaque::new("cursor-2").unwrap()),
+    };
+    let second = UsageEvidence {
+        usage_generation: first.usage_generation,
+        facts_through: first.facts_through,
+        next: None,
+        ..first.clone()
+    };
+    let cursor = hv_contracts::run_receipt::UsageEvidenceCursor::from_page(&first).unwrap();
+    cursor.check_page(&second).unwrap();
+    let mut changed = second.clone();
+    changed.facts_through += 1;
+    assert!(cursor.check_page(&changed).is_err());
+    changed = second.clone();
+    changed.usage_generation.0 += 1;
+    assert!(cursor.check_page(&changed).is_err());
+    changed = second;
+    changed.facts.push(fact(19, 1, Some(1), None));
+    assert!(matches!(
+        cursor.check_page(&changed),
+        Err(ReceiptError::FactAboveWatermark { .. })
+    ));
+}
+
+#[test]
+fn orphan_fact_without_operation_stays_an_orphan_line() {
+    let mut orphan = fact(1, 1, Some(4), None);
+    orphan.operation_id = None;
+    orphan.request_id = None;
+    let receipt = join(run(vec![attempt(1, &[])]), vec![orphan], Vec::new()).unwrap();
+    assert_eq!(receipt.orphans.len(), 1);
+    assert!(matches!(
+        receipt.orphans[0],
+        CostLine::Inference {
+            operation_id: None,
+            fact_seq: Some(1),
+            ..
+        }
+    ));
+    assert_eq!(receipt.coverage.usage, AttributionCoverage::Partial);
+    assert!(!receipt.totals.complete);
+}
+
+#[test]
+fn unechoed_sends_of_one_operation_stay_separate_pending_lines() {
+    let operation = call(1);
+    let mut attempt = attempt(1, &[]);
+    attempt.operations = vec![operation.clone()];
+    let rows = vec![
+        JournalRecord {
+            operation_id: operation.clone(),
+            request_id: None,
+            started_at_us: 10,
+            outcome: SentOutcome::InFlight,
+        },
+        JournalRecord {
+            operation_id: operation,
+            request_id: None,
+            started_at_us: 20,
+            outcome: SentOutcome::Interrupted,
+        },
+    ];
+    let receipt = assemble(run(vec![attempt]), read(Vec::new()), rows, Vec::new()).unwrap();
+    let lines = &receipt.attempts[0].lines;
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| matches!(
+        line,
+        CostLine::Inference {
+            cost: LineCost::Unknown {
+                reason: UnknownReason::PendingFact
+            },
+            ..
+        }
+    )));
+}
+
+#[test]
+fn journal_row_without_request_claims_one_fact() {
+    let operation = call(1);
+    let mut attempt = attempt(1, &[]);
+    attempt.operations = vec![operation.clone()];
+    let usage_fact = fact(1, 1, Some(9), None);
+    let row = JournalRecord {
+        operation_id: operation,
+        request_id: None,
+        started_at_us: 10,
+        outcome: SentOutcome::Completed,
+    };
+    let receipt = assemble(
+        run(vec![attempt]),
+        read(vec![usage_fact]),
+        vec![row],
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(receipt.attempts[0].lines.len(), 1);
+    assert!(matches!(
+        receipt.attempts[0].lines[0],
+        CostLine::Inference {
+            fact_seq: Some(1),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn malformed_journal_outcome_reads_unknown_never_zero() {
+    let mut attempt = attempt(1, &[]);
+    attempt.operations = vec![call(1)];
+    let row = sent(1, None, SentOutcome::Unknown);
+    let receipt = assemble(run(vec![attempt]), read(Vec::new()), vec![row], Vec::new()).unwrap();
+    let CostLine::Inference { sent, cost, .. } = &receipt.attempts[0].lines[0] else {
+        panic!("inference")
+    };
+    assert_eq!(*sent, Some(SentOutcome::Unknown));
+    assert_eq!(
+        *cost,
+        LineCost::Unknown {
+            reason: UnknownReason::PendingFact
+        }
+    );
+    assert_eq!(cost.amount(), None);
+}
+
+#[test]
+fn listed_operation_without_evidence_stays_unknown() {
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!(matches!(
+        receipt.attempts[0].lines[0].cost(),
+        LineCost::Unknown {
+            reason: UnknownReason::NoUsageFact
+        }
+    ));
+    assert!(!receipt.totals.complete);
+}
+
+#[test]
+fn unrated_job_is_never_zero() {
+    let record = job("job-unrated", JobState::Passed, None, None, None);
+    assert!(matches!(
+        record.cost(),
+        LineCost::Unknown {
+            reason: UnknownReason::NotRated
+        }
+    ));
+    assert_eq!(record.cost().amount(), None);
+}
+
+#[test]
+fn r5_cost_basis_and_coverage_round_trip() {
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![fact(1, 1, None, Some(5))],
+        Vec::new(),
+    );
+    let CostLine::Inference {
+        valuation,
+        settlement,
+        catalog_revision,
+        capacity_basis,
+        holder,
+        ..
+    } = &receipt.attempts[0].lines[0]
+    else {
+        panic!("inference")
+    };
+    assert_eq!(*valuation, Some(Valuation::ListPrice));
+    assert_eq!(*settlement, Some(Settlement::Pending));
+    assert_eq!(
+        catalog_revision.as_ref().map(Name::as_str),
+        Some("pre-catalog")
+    );
+    assert_eq!(*capacity_basis, Some(CapacityBasis::Subscription));
+    assert!(holder.is_some());
+    let bytes = serde_json::to_vec(&receipt).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), receipt);
+    let mut pending = fact(1, 1, None, None);
+    pending.settlement = Some(Settlement::Pending);
+    assert_eq!(pending.cost(), unknown(UnknownReason::PendingSettlement));
+    pending.list_micros = Some(MicroDollars(50));
+    pending.valuation = Some(Valuation::AllocatedFee);
+    assert_eq!(pending.cost(), unknown(UnknownReason::PendingSettlement));
+    pending.settlement = Some(Settlement::Unknown);
+    assert_eq!(pending.cost(), unknown(UnknownReason::NotPriced));
+}
+
+#[test]
+fn r5_refresh_tracks_each_owner_cut() {
+    let first = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
+    let mut later = first.clone();
+    later.work_cut.commit = hv_contracts::ident::Revision(2);
+    assert!(later.supersedes(&first).unwrap());
+    let mut behind = later.clone();
+    behind.work_cut.commit = hv_contracts::ident::Revision(1);
+    assert!(matches!(
+        behind.supersedes(&later),
+        Err(ReceiptError::WorkCutBehind { .. })
+    ));
+    assert!(!first.supersedes(&first).unwrap());
+    let mut changed = first.clone();
+    changed.coverage.journal = JournalState::Unavailable;
+    assert!(changed.supersedes(&first).unwrap());
+    changed = first.clone();
+    changed.verdict = Some(Outcome::Fail);
+    assert!(changed.supersedes(&first).unwrap());
+    changed = first.clone();
+    changed.work_cut.generation.0 += 1;
+    changed.work_cut.commit = hv_contracts::ident::Revision(0);
+    assert!(changed.supersedes(&first).unwrap());
+    assert!(matches!(
+        first.supersedes(&changed),
+        Err(ReceiptError::WorkCutBehind { .. })
+    ));
+    changed.facts_through = 1;
+    assert!(matches!(
+        first.supersedes(&changed),
+        Err(ReceiptError::WatermarkBehind { .. })
+    ));
+}
+
+#[test]
+fn partial_coverage_is_never_complete() {
+    let mut receipt = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
+    receipt.coverage.usage = AttributionCoverage::Partial;
+    receipt.totals.complete = false;
+    receipt.check().unwrap();
+    assert!(!receipt.totals.complete);
+}
+
+#[test]
+fn a_fact_counts_once_whatever_its_settlement() {
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![fact(1, 1, None, Some(5))],
+        Vec::new(),
+    );
+    assert_eq!(receipt.totals.estimated_lines, 1);
+    assert_eq!(receipt.totals.unknown_lines, 0);
+    let settled_receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![fact(1, 1, Some(7), Some(5))],
+        Vec::new(),
+    );
+    assert!(settled_receipt.supersedes(&receipt).unwrap());
+    assert_eq!(settled_receipt.totals.settled_lines, 1);
+    assert_eq!(settled_receipt.totals.estimated_lines, 0);
+    assert_eq!(settled_receipt.lines().count(), 1);
+    assert!(matches!(
+        join(
+            run(vec![calls(attempt(1, &[]), [1])]),
+            vec![fact(1, 1, Some(7), None), fact(1, 1, None, Some(5))],
+            Vec::new()
+        ),
+        Err(ReceiptError::DuplicateFact { fact_seq: 1 })
+    ));
 }

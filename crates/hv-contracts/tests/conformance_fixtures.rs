@@ -912,6 +912,14 @@ fn runtime_facts() -> Built {
         ReplayDisposition::DroppedAccountBound {
             artefact: Opaque::new("art-account").expect("reference"),
         },
+        ReplayDisposition::DroppedScopeChanged {
+            artefact: Opaque::new("art-scope-changed").expect("reference"),
+            artefact_scope: None,
+        },
+        ReplayDisposition::DroppedScopeChanged {
+            artefact: Opaque::new("art-scope-changed-old").expect("reference"),
+            artefact_scope: Some("scope-old".to_owned()),
+        },
         ReplayDisposition::Substituted {
             artefact: Opaque::new("art-substituted").expect("reference"),
             with: hv_contracts::ports::inference::ReplaySubstitute::Neutral,
@@ -1020,7 +1028,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
 fn files_of(events: &[Event], expected: &Expectation) -> [(&'static str, String); 2] {
     let mut lines = String::new();
     for event in events {
-        let message = Message::Notification(Notification::new(event.clone()));
+        let message = Message::notification(Notification::new(event.clone()));
         // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
         let bytes = encode(&message, BODY_MAX).expect("an event encodes");
         lines.push_str(&String::from_utf8(bytes).expect("UTF-8"));

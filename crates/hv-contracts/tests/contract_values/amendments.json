@@ -92,6 +92,42 @@
       "owner": "rocket",
       "authority": "X9 compaction hook class, accepted with plugins (plugins/compaction-hook-x9): a fail-open class whose hooks may Steer at pre-compaction only, with references and counts only and no veto; the port's HookEvent is the one enum and the manifest spelling is an alias table",
       "tracking": "WP-145"
+    },
+    {
+      "add": "messages_too_many",
+      "after": "tool_call_too_large",
+      "authority": "BEY-7619 port bounds, agreed with Rocket! and the coordinator: The request has too many messages.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "BEY-7619",
+      "value": "exec.exit_reasons"
+    },
+    {
+      "add": "tools_too_many",
+      "after": "messages_too_many",
+      "authority": "BEY-7619 port bounds, agreed with Rocket! and the coordinator: The request has too many tools.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "BEY-7619",
+      "value": "exec.exit_reasons"
+    },
+    {
+      "add": "tool_spec_too_large",
+      "after": "tools_too_many",
+      "authority": "BEY-7619 port bounds, agreed with Rocket! and the coordinator: A tool descriptor exceeds its member bounds.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "BEY-7619",
+      "value": "exec.exit_reasons"
+    },
+    {
+      "add": "event_too_large",
+      "after": "tool_spec_too_large",
+      "authority": "BEY-7619 port bounds, agreed with Rocket! and the coordinator: A provider event exceeds its member or line bounds.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "BEY-7619",
+      "value": "exec.exit_reasons"
     }
   ],
   "rocket_app_words": [

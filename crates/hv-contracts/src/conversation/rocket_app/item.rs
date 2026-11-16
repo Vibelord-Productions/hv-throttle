@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::agent::AgentCard;
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
 use super::input::BackgroundOwnerState;
-use super::request::{DecisionKind, OptionRole};
+use super::request::{DecisionKind, OptionRole, WithdrawnCode};
 use super::result::ResultCard;
 use super::telemetry::TokenUsage;
 use super::workflow::{PlanBody, WorkflowStageBody};
@@ -614,6 +614,13 @@ pub struct ApprovalBody {
     /// The resolved isolation mechanism; absent means unreported.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub sandbox: Option<crate::tools::effect::IsolationMechanism>,
+    /// Why recovery withdrew this approval, when the engine generation ended.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub withdrawn: Option<WithdrawnCode>,
     /// The policy rule and its words, when reported.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub policy: Option<ApprovalPolicy>,

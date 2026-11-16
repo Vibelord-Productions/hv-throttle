@@ -1167,6 +1167,7 @@ impl WorkPort for Ledger {
         &mut self,
         scope: &WorkScope,
         commission: &CommissionId,
+        _operation: &OperationId,
         disposition: Disposition,
     ) -> Result<Disposition, WorkError> {
         let broken = self.broken;
@@ -1199,9 +1200,6 @@ impl WorkPort for Ledger {
             decision_expired,
         );
         let admission = match judged {
-            Ok(DispositionAdmission::Repeat) if broken == Some(Broken::Repeat) => {
-                return Err(WorkError::Disposition(DispositionRefusal::AlreadyDecided));
-            }
             Ok(admission) => admission,
             Err(refusal) if broken == Some(Broken::Refusal(refusal)) => {
                 DispositionAdmission::Record
@@ -1533,7 +1531,8 @@ fn record(
     id: &CommissionId,
     disposition: Disposition,
 ) -> Result<Disposition, WorkError> {
-    work.record_disposition(&scope(), id, disposition)
+    let operation = OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000315").expect("operation");
+    work.record_disposition(&scope(), id, &operation, disposition)
 }
 
 /// The current candidate's record of `id`, read from the fixture scope.
@@ -1701,7 +1700,12 @@ fn probe_decision_expired(work: &mut Ledger) -> Result<(), String> {
         };
         same(
             "expiry does not reveal another scope's commission",
-            work.record_disposition(&elsewhere, &id, accepted(CANDIDATE)),
+            work.record_disposition(
+                &elsewhere,
+                &id,
+                &OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000316").unwrap(),
+                accepted(CANDIDATE),
+            ),
             Err(WorkError::NotFound),
         )?;
         let impostor = principal(PrincipalKind::Person, "someone-else", "personal");
@@ -1965,7 +1969,12 @@ fn probe_scope(work: &mut Ledger) -> Result<(), String> {
         )?;
         same(
             "a disposition from another scope",
-            work.record_disposition(&other, &id, accepted(CANDIDATE)),
+            work.record_disposition(
+                &other,
+                &id,
+                &OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000317").unwrap(),
+                accepted(CANDIDATE),
+            ),
             Err(WorkError::NotFound),
         )?;
     }
@@ -2957,6 +2966,31 @@ fn ledger_admission_replays_conflicts_and_preserves_the_prior() {
     assert_eq!(ledger.commissions[&new].revision_of, Some(id));
     assert_eq!(ledger.admissions.len(), 2);
     assert_eq!(ledger.views.len(), 2);
+}
+
+#[test]
+fn disposition_replays_by_operation_id() {
+    let mut work = Ledger::default();
+    let id = work.open("c-op-replay", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    let operation = OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000401").unwrap();
+    let decision = accepted(CANDIDATE);
+    assert_eq!(
+        work.record_disposition(&scope(), &id, &operation, decision.clone()),
+        Ok(decision.clone())
+    );
+    assert_eq!(
+        work.record_disposition(&scope(), &id, &operation, decision.clone()),
+        Ok(decision)
+    );
+    assert_eq!(work.recorded, 1);
+}
+
+#[test]
+fn work_error_job_listed_round_trips() {
+    let error = WorkError::Job(hv_contracts::ports::work::JobRefusal::Listed);
+    let bytes = serde_json::to_vec(&error).unwrap();
+    assert_eq!(serde_json::from_slice::<WorkError>(&bytes).unwrap(), error);
 }
 
 #[test]

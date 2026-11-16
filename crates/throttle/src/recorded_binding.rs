@@ -59,9 +59,12 @@ impl RecordedAccountBinding {
 /// background call (the startup rate-limit prefetch, recovery) would consume
 /// a recorded response before the run that the recording answers.
 pub(crate) fn is_recorded_account(account: &crate::config::AccountConfig) -> bool {
+    // The credential says so: the configured marker, or a connected
+    // recording's replay key (VIBE-3092 K10). The plan type alone never does,
+    // so a real key under a recorded name still refreshes.
     matches!(
         &account.credential,
         Some(crate::credential::Credential::Apikey { key })
-            if key == crate::credential::RECORDED_MARKER
+            if crate::credential::is_recorded_key(key)
     )
 }

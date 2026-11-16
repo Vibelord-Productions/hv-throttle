@@ -60,12 +60,12 @@ pub const EXIT_IO_ERROR: i32 = 74;
 pub const EXIT_CONFIG: i32 = 78;
 
 wire_enum! {
-    /// Why a `rocket exec` run did not succeed: the fourteen words of the
+    /// Why a `rocket exec` run did not succeed: the words of the
     /// contract value `exec.exit_reasons`, the eight keys of
     /// `exec.outcome_exits`, and `cancelled` (`exec.exit_codes.cancelled`),
-    /// spelled exactly as the registry has them. Three of the fourteen,
+    /// spelled exactly as the registry has them. Inference refusals, including
     /// `inference_refused`, `budget_refused` and `tool_call_too_large`, are
-    /// ahead of the bw-tools registry; the drift tests read them from an
+    /// registered through the Hypervibe overlay; the drift tests read them from an
     /// amendments overlay.
     pub enum ExitReason {
         /// An effect's outcome is unknown after reconciliation (PRD section
@@ -91,6 +91,15 @@ wire_enum! {
         /// the inference port does not carry: the stream ended before the
         /// call ran (PRD RKT-OD-38).
         ToolCallTooLarge = "tool_call_too_large",
+        /// The request has too many messages.
+        MessagesTooMany = "messages_too_many",
+        /// The request has too many tools.
+        ToolsTooMany = "tools_too_many",
+        /// A tool descriptor exceeds its member bounds.
+        ToolSpecTooLarge = "tool_spec_too_large",
+        /// A provider event exceeds its member or line bounds.
+        EventTooLarge = "event_too_large",
+
         /// Throttle does not admit this client's class (T9, a typed 403).
         ClientNotAdmitted = "client_not_admitted",
         /// The plan's composition was refused (PRD RKT-UC-18).
@@ -160,6 +169,10 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         | R::BudgetRefused
         | R::InferenceRefused
         | R::ToolCallTooLarge
+        | R::MessagesTooMany
+        | R::ToolsTooMany
+        | R::ToolSpecTooLarge
+        | R::EventTooLarge
         | R::ClientNotAdmitted
         | R::CompositionRefused
         | R::PinnedRouteUnavailable
@@ -211,6 +224,9 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             // would write the same arguments, and no person can widen the
             // line, so it exits 1 at once.
             R::ToolCallTooLarge => EXIT_VALIDATION_FAILED,
+            R::MessagesTooMany | R::ToolsTooMany | R::ToolSpecTooLarge | R::EventTooLarge => {
+                EXIT_VALIDATION_FAILED
+            }
         },
     }
 }
@@ -351,6 +367,13 @@ pub enum ExecPayload {
         /// The effective value of the setting `exec.wait_bound_s`, read at
         /// run time and echoed.
         wait_bound_s: u64,
+        /// The run's commission in Work (S10 ruling A): the id
+        /// `hyper economics cost <run>` takes, under which every model call
+        /// of the run is recorded. Required and nullable, as every rocket.app
+        /// member that may be empty: `null` means the session carries no
+        /// commission (one composed before runs carried one).
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        run: Option<crate::ports::work::CommissionId>,
     },
     /// A durable protocol event. Live deltas appear only when `--stream`
     /// asked for them, without a cursor, as on the socket.

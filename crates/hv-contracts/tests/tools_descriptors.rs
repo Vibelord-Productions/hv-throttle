@@ -388,8 +388,11 @@ fn output_bounds_and_texts_are_the_supplied_ones() {
             descriptor.description,
             format!("Fixture text for {}.", descriptor.name)
         );
-        let spec = descriptor.to_tool_spec();
-        assert_eq!(spec.input_schema, descriptor.input_schema);
+        let spec = descriptor.to_tool_spec().unwrap();
+        assert_eq!(
+            spec.input_schema.as_deref(),
+            descriptor.input_schema.as_deref()
+        );
     }
 }
 

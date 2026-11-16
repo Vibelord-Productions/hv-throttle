@@ -200,6 +200,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -222,6 +236,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -1314,6 +1329,14 @@
                                   "type": "string",
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
+                                },
+                                "withdrawn": {
+                                  "enum": [
+                                    "stale_revision",
+                                    "withdrawn",
+                                    "generation_ended"
+                                  ],
+                                  "type": "string"
                                 },
                                 "worktree": {
                                   "oneOf": [
@@ -5351,6 +5374,14 @@
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
                                 },
+                                "withdrawn": {
+                                  "enum": [
+                                    "stale_revision",
+                                    "withdrawn",
+                                    "generation_ended"
+                                  ],
+                                  "type": "string"
+                                },
                                 "worktree": {
                                   "oneOf": [
                                     {
@@ -9334,6 +9365,14 @@
                                   "type": "string",
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
+                                },
+                                "withdrawn": {
+                                  "enum": [
+                                    "stale_revision",
+                                    "withdrawn",
+                                    "generation_ended"
+                                  ],
+                                  "type": "string"
                                 },
                                 "worktree": {
                                   "oneOf": [
@@ -14879,6 +14918,46 @@
                                 },
                                 "required": [
                                   "dropped_account_bound"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "dropped_scope_changed": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "artefact": {
+                                        "maxLength": 512,
+                                        "minLength": 1,
+                                        "type": "string",
+                                        "x-lanes-alphabet": "token",
+                                        "x-lanes-max-bytes": 512
+                                      },
+                                      "artefact_scope": {
+                                        "oneOf": [
+                                          {
+                                            "maxLength": 64,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "token",
+                                            "x-lanes-max-bytes": 64
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "artefact",
+                                      "artefact_scope"
+                                    ],
+                                    "type": "object"
+                                  }
+                                },
+                                "required": [
+                                  "dropped_scope_changed"
                                 ],
                                 "type": "object"
                               },

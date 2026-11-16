@@ -44,13 +44,13 @@ use super::method::{
     InitializeParams, InitializeResult, InputDispositionView, InputStatusParams, ItemPageParams,
     ItemPageResult, McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams,
     ModelListResult, PageDirection, Params, ResultBody, ReviewScope, ReviewStartParams,
-    SkillsListResult, SubscribeParams, SubscribeResult, ThreadArchiveParams, ThreadForkParams,
-    ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams, ThreadReadParams,
-    ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams, ThreadStartParams,
-    ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult, TurnResult,
-    TurnStartParams, TurnSteerParams, UsageReadParams, WorkflowListParams, WorkflowListResult,
-    WorkflowResult, WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult,
-    WorkflowStartParams, WorkflowStatusParams,
+    SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult, ThreadArchiveParams,
+    ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams,
+    ThreadReadParams, ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams,
+    ThreadStartParams, ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult,
+    TurnResult, TurnStartParams, TurnSteerParams, UsageReadParams, WorkflowListParams,
+    WorkflowListResult, WorkflowResult, WorkflowResumeParams, WorkflowSaveParams,
+    WorkflowSaveResult, WorkflowStartParams, WorkflowStatusParams,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -211,6 +211,7 @@ wire_enum_schemas!(
     super::item::MessageRole,
     super::item::ApprovalKind,
     super::item::ApprovalDecision,
+    super::request::WithdrawnCode,
     super::thread::TurnState,
     super::outcome::Execution,
     super::outcome::Validation,
@@ -518,6 +519,7 @@ impl WireSchema for ApprovalBody {
             required_nullable::<Label>("cwd"),
             required_nullable::<Label>("worktree"),
             required_nullable::<crate::tools::effect::IsolationMechanism>("sandbox"),
+            optional::<super::request::WithdrawnCode>("withdrawn"),
             required_nullable::<super::item::ApprovalPolicy>("policy"),
             required_nullable::<Digest>("effect_digest"),
             required_nullable::<super::item::GrantCeiling>("always"),
@@ -809,6 +811,7 @@ impl WireSchema for Thread {
             required_nullable::<Label>("title"),
             required_nullable::<ModelRef>("model"),
             required_nullable::<Name>("effort"),
+            required_nullable::<Name>("role"),
             required::<u64>("created_at_unix_ms"),
             required_nullable::<ItemId>("head"),
             required_nullable::<TurnId>("active_turn"),
@@ -1348,6 +1351,9 @@ impl WireSchema for InitializeParams {
 
 impl WireSchema for InitializeResult {
     fn schema() -> Value {
+        let mut negotiated_schema = SchemaDigests::schema();
+        negotiated_schema["description"] =
+            Value::from("present only when schema/digests is granted");
         object(vec![
             required::<Name>("protocol"),
             required::<u32>("version"),
@@ -1355,6 +1361,16 @@ impl WireSchema for InitializeResult {
             required::<BoundedVec<Name, LIST_MAX>>("capabilities"),
             required::<u64>("max_body_bytes"),
             required::<bool>("pages"),
+            optional_schema("schema", negotiated_schema),
+        ])
+    }
+}
+
+impl WireSchema for SchemaDigests {
+    fn schema() -> Value {
+        object(vec![
+            required::<Digest>("current"),
+            required::<BoundedVec<Digest, { super::method::SCHEMA_DIGESTS_MAX }>>("accepted"),
         ])
     }
 }
@@ -2232,6 +2248,7 @@ fn exec_payload_schema() -> Value {
                     required::<Generation>("generation"),
                     required_nullable::<ModelRef>("requested_model"),
                     required::<u64>("wait_bound_s"),
+                    required_nullable::<crate::ports::work::CommissionId>("run"),
                 ]),
             ),
             ("event", object(vec![required::<Event>("event")])),
@@ -2343,10 +2360,14 @@ impl WireSchema for ReplayDisposition {
             "dropped_unreadable",
             "dropped_prefix_changed",
             "dropped_account_bound",
+            "dropped_scope_changed",
             "substituted",
             "refused_open_turn",
         ] {
             let mut fields = vec![required::<Opaque>("artefact")];
+            if word == "dropped_scope_changed" {
+                fields.push(required_nullable::<Name>("artefact_scope"));
+            }
             if word == "substituted" {
                 fields.push(required::<ReplaySubstitute>("with"));
             }

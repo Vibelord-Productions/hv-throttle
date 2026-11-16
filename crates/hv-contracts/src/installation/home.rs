@@ -46,6 +46,28 @@ impl fmt::Display for HomeError {
 
 impl std::error::Error for HomeError {}
 
+/// The sentence a command prints when no installation root resolved (Reactor's
+/// ruling, 15 Nov 2026): the resolver's reason, then `so no installation root
+/// can be found`, with no full stop; a command that would change the machine
+/// adds `. Nothing was changed.`. The caller writes the `hyper: ` prefix, as
+/// every site does.
+///
+/// ```
+/// use hv_contracts::installation::home::{no_root_message, HomeError};
+///
+/// assert_eq!(
+///     no_root_message(&HomeError::NoHome, false),
+///     "neither HYPER_HOME nor HOME is set, so no installation root can be found"
+/// );
+/// ```
+pub fn no_root_message(reason: &HomeError, mutating: bool) -> String {
+    if mutating {
+        format!("{reason}, so no installation root can be found. Nothing was changed.")
+    } else {
+        format!("{reason}, so no installation root can be found")
+    }
+}
+
 /// The machine folder, from the values of `HYPER_HOME` and `HOME`.
 ///
 /// `HYPER_HOME` wins when it is set and not empty, and must be absolute.
@@ -91,6 +113,23 @@ pub fn resolve(hyper_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathB
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn the_no_root_sentence_has_one_spelling_for_reads_and_one_for_changes() {
+        assert_eq!(
+            no_root_message(&HomeError::NoHome, false),
+            "neither HYPER_HOME nor HOME is set, so no installation root can be found"
+        );
+        assert_eq!(
+            no_root_message(
+                &HomeError::NotAbsolute {
+                    variable: HYPER_HOME_ENV
+                },
+                true
+            ),
+            "HYPER_HOME is not an absolute path, so no installation root can be found. Nothing was changed."
+        );
+    }
 
     fn os(value: &str) -> Option<&OsStr> {
         Some(OsStr::new(value))

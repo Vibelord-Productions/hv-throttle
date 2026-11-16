@@ -231,6 +231,20 @@ impl WireSchema for Digest {
     }
 }
 
+/// A Work commission id: a token of at most `ID_MAX_BYTES` bytes
+/// (`CommissionId::new`), the wire form of the run id on the exec line.
+impl WireSchema for crate::ports::work::CommissionId {
+    fn schema() -> Value {
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": crate::ident::ID_MAX_BYTES,
+            "x-lanes-max-bytes": crate::ident::ID_MAX_BYTES,
+            "x-lanes-alphabet": ALPHABET_TOKEN
+        })
+    }
+}
+
 impl WireSchema for OperationId {
     fn schema() -> Value {
         json!({

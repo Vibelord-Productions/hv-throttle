@@ -47,6 +47,35 @@
                   "x-lanes-alphabet": "token",
                   "x-lanes-max-bytes": 64
                 },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "present only when schema/digests is granted",
+                  "properties": {
+                    "accepted": {
+                      "items": {
+                        "maxLength": 71,
+                        "minLength": 71,
+                        "type": "string",
+                        "x-lanes-alphabet": "payload-digest",
+                        "x-lanes-max-bytes": 71
+                      },
+                      "maxItems": 8,
+                      "type": "array"
+                    },
+                    "current": {
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "type": "string",
+                      "x-lanes-alphabet": "payload-digest",
+                      "x-lanes-max-bytes": 71
+                    }
+                  },
+                  "required": [
+                    "current",
+                    "accepted"
+                  ],
+                  "type": "object"
+                },
                 "version": {
                   "maximum": 4294967295,
                   "minimum": 0,
@@ -250,6 +279,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -272,6 +315,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -474,6 +518,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -496,6 +554,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -1431,6 +1490,14 @@
                                     "x-lanes-alphabet": "text",
                                     "x-lanes-max-bytes": 256
                                   },
+                                  "withdrawn": {
+                                    "enum": [
+                                      "stale_revision",
+                                      "withdrawn",
+                                      "generation_ended"
+                                    ],
+                                    "type": "string"
+                                  },
                                   "worktree": {
                                     "oneOf": [
                                       {
@@ -4677,6 +4744,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -4699,6 +4780,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -5621,6 +5703,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -5643,6 +5739,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -5902,6 +5999,20 @@
                             "minimum": 0,
                             "type": "integer"
                           },
+                          "role": {
+                            "oneOf": [
+                              {
+                                "maxLength": 64,
+                                "minLength": 1,
+                                "type": "string",
+                                "x-lanes-alphabet": "token",
+                                "x-lanes-max-bytes": 64
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "title": {
                             "oneOf": [
                               {
@@ -5924,6 +6035,7 @@
                           "title",
                           "model",
                           "effort",
+                          "role",
                           "created_at_unix_ms",
                           "head",
                           "active_turn",
@@ -6141,6 +6253,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -6163,6 +6289,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -7098,6 +7225,14 @@
                                     "x-lanes-alphabet": "text",
                                     "x-lanes-max-bytes": 256
                                   },
+                                  "withdrawn": {
+                                    "enum": [
+                                      "stale_revision",
+                                      "withdrawn",
+                                      "generation_ended"
+                                    ],
+                                    "type": "string"
+                                  },
                                   "worktree": {
                                     "oneOf": [
                                       {
@@ -10344,6 +10479,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -10366,6 +10515,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -10570,6 +10720,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -10592,6 +10756,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
