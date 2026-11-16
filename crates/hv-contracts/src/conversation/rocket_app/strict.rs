@@ -12,7 +12,13 @@
 //!    the schema then accept the same documents.
 //!
 //! It never builds a dynamic JSON value: every value still decodes straight
-//! into its typed form.
+//! into its typed form. One exception, until the Work documents take adjacent
+//! tags at 1.1 (VIBE-3082): `ports::work::wire` reads the `value` and `error`
+//! members of a Work reply and the `control` member of `work/control`
+//! through a buffered value, because their enums write a variant that holds
+//! data as a one-member object, which the enum rule below refuses. Inside
+//! those three members a struct written as an array and a value-free variant
+//! written as a one-member object are not refused; every other rule holds.
 //!
 //! One limit: when an adjacently tagged object lists its `body` before its
 //! tag, serde buffers the body and decodes it after reading the tag, outside

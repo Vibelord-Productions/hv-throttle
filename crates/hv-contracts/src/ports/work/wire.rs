@@ -11,7 +11,11 @@
 //! The holder fills [`WorkScope::principal`](super::WorkScope::principal)
 //! from the admitted peer before it calls the Work port.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::eval::Disposition;
 use crate::ident::{Generation, Id, OperationId};
@@ -134,6 +138,110 @@ impl AttemptSpecRequest {
     }
 }
 
+/// Read one member through a buffered value and decode it with its own
+/// type afterwards.
+///
+/// `rocket.app/1` reads every enum from a string
+/// (`conversation::rocket_app::strict`). [`AttemptStatus`], [`Lookup`],
+/// [`WorkError`] and [`AttemptControl`] write a variant that holds data as a
+/// one-member object, so the session protocol could not read a finished
+/// status, an admitted lookup, a refusal with its reason or an elicitation
+/// answer (VIBE-3192). The bytes on the wire stay as every holder has
+/// written them; only this read changes.
+///
+/// The member's own type still refuses an unknown member, a missing member,
+/// an unknown variant and a value over its bound, and [`Buffer`] refuses a
+/// duplicated member. The buffer holds no more than the frame the codec
+/// already bounded. Two shapes the strict view refuses are read inside
+/// these members, as they are inside a body that precedes its tag: a struct
+/// written as an array, and a value-free variant written as a one-member
+/// object. The Work documents take adjacent tags at 1.1 (VIBE-3082), which
+/// ends this.
+fn buffered<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let Buffer(value) = Buffer::deserialize(deserializer)?;
+    T::deserialize(value).map_err(de::Error::custom)
+}
+
+/// A JSON value as it was read, with a duplicated member refused the way
+/// the typed decode refuses one.
+struct Buffer(Value);
+
+impl<'de> Deserialize<'de> for Buffer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(BufferVisitor)
+    }
+}
+
+struct BufferVisitor;
+
+impl<'de> Visitor<'de> for BufferVisitor {
+    type Value = Buffer;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Buffer, E> {
+        Ok(Buffer(Value::Bool(value)))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Buffer, E> {
+        Ok(Buffer(Value::from(value)))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Buffer, E> {
+        Ok(Buffer(Value::from(value)))
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Buffer, E> {
+        Ok(Buffer(Value::from(value)))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Buffer, E> {
+        Ok(Buffer(Value::String(value.to_owned())))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Buffer, E> {
+        Ok(Buffer(Value::String(value)))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Buffer, E> {
+        Ok(Buffer(Value::Null))
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Buffer, E> {
+        Ok(Buffer(Value::Null))
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Buffer, D::Error> {
+        Buffer::deserialize(deserializer)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Buffer, A::Error> {
+        let mut items = Vec::new();
+        while let Some(Buffer(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Buffer(Value::Array(items)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Buffer, A::Error> {
+        let mut members = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if members.contains_key(&key) {
+                return Err(de::Error::custom(format_args!("duplicate field `{key}`")));
+            }
+            let Buffer(value) = map.next_value()?;
+            members.insert(key, value);
+        }
+        Ok(Buffer(Value::Object(members)))
+    }
+}
+
 macro_rules! request {
     ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,10 +270,17 @@ request!(WorkCommissionViewRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
 });
-request!(WorkControlRequest {
-    attempt: AttemptId,
-    control: AttemptControl,
-});
+
+/// A control for a submitted attempt. `control` is read through a buffered
+/// value: an elicitation answer is a one-member object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkControlRequest {
+    pub attempt: AttemptId,
+    #[serde(deserialize_with = "buffered")]
+    pub control: AttemptControl,
+}
+
 request!(WorkStatusRequest { attempt: AttemptId });
 request!(WorkVerdictRequest {
     scope: WorkScopeRequest,
@@ -204,18 +319,25 @@ pub struct WorkspaceEnrollAnswer {
 /// The answer envelope for every Work method. A refusal is carried as the
 /// exact `WorkError`; transport faults are mapped to `Unavailable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "body", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    deny_unknown_fields,
+    bound(deserialize = "T: DeserializeOwned")
+)]
 pub enum WorkReply<T> {
     /// The Work owner committed or read the value.
     #[serde(rename = "ok")]
     Ok {
-        /// The exact WorkPort answer.
+        /// The exact WorkPort answer, read through a buffered value.
+        #[serde(deserialize_with = "buffered")]
         value: T,
     },
     /// The Work owner refused or could not answer.
     #[serde(rename = "error")]
     Error {
-        /// The exact WorkPort refusal.
+        /// The exact WorkPort refusal, read through a buffered value.
+        #[serde(deserialize_with = "buffered")]
         error: WorkError,
     },
 }
