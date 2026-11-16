@@ -183,6 +183,37 @@ impl AdmissionLimiter {
         entry.try_acquire(max_limit, max_rpm)
     }
 
+    /// [`Self::try_acquire`] for a lane whose first use starts at
+    /// `initial_rpm` instead of the pool's cold start. The lane bounds the
+    /// rate by the ceiling itself at its first use, as it does for every
+    /// lane; a rate under one a minute starts at one. A lane that already
+    /// exists keeps what it has learned: only its creation reads the rate. A composition uses this where the cold start
+    /// was chosen for a pool of accounts and one account is all there is
+    /// (VIBE-3285).
+    pub fn try_acquire_from(&self, account: &str, initial_rpm: f64) -> bool {
+        let (max_limit, max_rpm) = (self.max_limit, self.max_rpm);
+        let initial_limit = self.initial_limit;
+        let start = initial_rpm.max(1.0);
+        let mut map = self.inner.lock();
+        let entry = map
+            .entry(account.to_owned())
+            .or_insert_with(|| LaneRow::new(initial_limit, start));
+        entry.try_acquire(max_limit, max_rpm)
+    }
+
+    /// How long until the lane holds one RPM token again, in milliseconds.
+    /// `None` when it holds one now, or was never used. Writes nothing: the
+    /// refill is computed from the stored timestamps, as the probe does.
+    pub fn next_token_in_ms(&self, account: &str) -> Option<u64> {
+        let (max_limit, max_rpm) = (self.max_limit, self.max_rpm);
+        let map = self.inner.lock();
+        let view = map.get(account)?.probe(max_limit, max_rpm);
+        if view.rpm_tokens >= 1.0 || view.rpm <= 0.0 {
+            return None;
+        }
+        Some(((1.0 - view.rpm_tokens) * 60_000.0 / view.rpm).ceil() as u64)
+    }
+
     pub fn release(&self, account: &str) {
         if let Some(entry) = self.inner.lock().get_mut(account) {
             entry.release();
@@ -340,6 +371,124 @@ impl AdmissionLimiter {
 
 #[cfg(test)]
 mod tests {
+    /// VIBE-3285: the cold start (20 a minute, three at once) was chosen for
+    /// a pool of accounts. A lane may start at another rate: its burst and
+    /// its refill then follow that rate, and the ceiling still bounds it.
+    #[test]
+    fn a_lane_can_start_at_a_given_rate_and_keeps_the_ceiling() {
+        let limiter = AdmissionLimiter::with_limits(16, 16, 20, 60);
+        let at_once = |key: &str, rpm: f64| {
+            (0..12)
+                .filter(|_| {
+                    let got = limiter.try_acquire_from(key, rpm);
+                    if got {
+                        limiter.release(key);
+                    }
+                    got
+                })
+                .count()
+        };
+        assert_eq!(
+            at_once("at-the-ceiling", 60.0),
+            6,
+            "OBSERVED the requests a lane started at 60 a minute lets through at once; EXPECTED six"
+        );
+        assert_eq!(
+            at_once("over-the-ceiling", 6000.0),
+            6,
+            "OBSERVED the burst of a lane started above the ceiling; EXPECTED the ceiling's six"
+        );
+        assert_eq!(
+            at_once("cold", 20.0),
+            3,
+            "OBSERVED the burst of a lane started at the cold rate; EXPECTED three"
+        );
+        let cold = (0..12)
+            .filter(|_| limiter.try_acquire("pool-default"))
+            .count();
+        assert_eq!(cold, 3, "the pool's own cold start is unchanged");
+        // A rate under one a minute starts at one: the lane refills, slowly,
+        // and says when. A lane at zero would never refill.
+        while limiter.try_acquire_from("no-rate", 0.0) {}
+        let wait = limiter.next_token_in_ms("no-rate");
+        assert!(
+            wait.is_some_and(|ms| (1..=60_000).contains(&ms)),
+            "OBSERVED {wait:?} to the next token of a lane started at a rate of zero; EXPECTED \
+             a time within a minute: the start rate has a floor of one a minute"
+        );
+    }
+
+    /// An existing lane keeps what it learned: the start rate is read only
+    /// when the lane is created.
+    #[test]
+    fn a_start_rate_does_not_restart_a_lane_that_exists() {
+        let limiter = AdmissionLimiter::with_limits(16, 16, 20, 60);
+        for _ in 0..3 {
+            assert!(limiter.try_acquire("a"));
+        }
+        assert!(
+            !limiter.try_acquire_from("a", 60.0),
+            "OBSERVED a spent lane refilled by a start rate; EXPECTED it to stay spent"
+        );
+    }
+
+    /// The wait a refused caller is told: the time to the next token, from
+    /// the lane's own rate. Nothing is written by reading it.
+    #[test]
+    fn the_time_to_the_next_token_follows_the_lanes_rate() {
+        let limiter = AdmissionLimiter::with_limits(16, 16, 20, 60);
+        assert_eq!(limiter.next_token_in_ms("never-used"), None);
+        assert!(limiter.try_acquire_from("fast", 60.0));
+        assert_eq!(
+            limiter.next_token_in_ms("fast"),
+            None,
+            "a lane with tokens left has nothing to wait for"
+        );
+        while limiter.try_acquire_from("fast", 60.0) {}
+        let fast = limiter
+            .next_token_in_ms("fast")
+            .expect("a spent lane waits");
+        assert!(
+            (1..=1_000).contains(&fast),
+            "OBSERVED {fast} ms to the next token at 60 a minute; EXPECTED at most a second"
+        );
+        while limiter.try_acquire("slow") {}
+        let slow = limiter
+            .next_token_in_ms("slow")
+            .expect("a spent lane waits");
+        assert!(
+            (1_001..=3_000).contains(&slow),
+            "OBSERVED {slow} ms to the next token at 20 a minute; EXPECTED up to three seconds"
+        );
+        let before = limiter.learned();
+        let _ = limiter.next_token_in_ms("slow");
+        assert_eq!(limiter.learned(), before, "the read writes nothing");
+    }
+
+    /// VIBE-3285, the coordinator's condition: a lane started at its ceiling
+    /// is still cut by a provider's rate-limit answer, at once.
+    #[test]
+    fn a_provider_rate_limit_cuts_a_lane_started_at_its_ceiling() {
+        let limiter = AdmissionLimiter::with_limits(16, 16, 20, 60);
+        assert!(limiter.try_acquire_from("a", 60.0));
+        limiter.release("a");
+        limiter.on_burst_429("a");
+        let (_, rpm) = limiter.learned()["a"];
+        assert!(
+            (rpm - 60.0 * MD_FACTOR).abs() < 0.5,
+            "OBSERVED {rpm} a minute after a provider rate limit on a lane at 60; EXPECTED {}",
+            60.0 * MD_FACTOR
+        );
+        let at_once = (0..12)
+            .filter(|_| limiter.try_acquire_from("a", 60.0))
+            .count();
+        assert!(
+            at_once <= 1,
+            "OBSERVED {at_once} requests let through at once right after the cut; EXPECTED at \
+             most one: the burst is taken away with the rate"
+        );
+    }
+
     #[test]
     fn paid_concurrency_recovers_by_time_without_rpm_or_traffic() {
         let limiter = super::ConcurrencyLimiter::new(16);

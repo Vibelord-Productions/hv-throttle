@@ -3595,6 +3595,43 @@ impl StateStore {
             .push_back(now_ms);
     }
 
+    /// How long until `name` has made fewer than `limit` requests in the
+    /// rolling minute, in milliseconds: the time until enough of its oldest
+    /// requests leave the window. `None` when it is under the limit now, when
+    /// `limit` is zero (the rule is off), or when the wall clock cannot be
+    /// read. Writes nothing (VIBE-3285: the wait a refused caller is told).
+    pub fn burst_room_in_ms(&self, name: &str, limit: u32) -> Option<u64> {
+        Self::burst_room_in_ms_at(
+            self.inner.lock().burst_windows.get(name)?,
+            limit,
+            wall_millis_at(SystemTime::now()),
+        )
+    }
+
+    fn burst_room_in_ms_at(
+        deque: &VecDeque<u64>,
+        limit: u32,
+        sampled_now_ms: Option<u64>,
+    ) -> Option<u64> {
+        const WINDOW_MS: u64 = 60_000;
+        let now_ms = sampled_now_ms.filter(|&now_ms| now_ms != u64::MAX)?;
+        let limit = usize::try_from(limit).ok().filter(|&limit| limit > 0)?;
+        let cutoff = now_ms.saturating_sub(WINDOW_MS);
+        let live: Vec<u64> = deque.iter().copied().filter(|&at| at >= cutoff).collect();
+        if live.len() < limit {
+            return None;
+        }
+        // There is room once the count is `limit - 1`: when the request
+        // `limit` places from the newest has left the window.
+        let leaving = live[live.len() - limit];
+        Some(
+            leaving
+                .saturating_add(WINDOW_MS)
+                .saturating_sub(now_ms)
+                .max(1),
+        )
+    }
+
     /// Count requests in the last `window_ms` for an account.
     fn burst_count_inner_at(
         deque: &mut VecDeque<u64>,
@@ -13308,6 +13345,39 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// VIBE-3285: the wait told to a caller refused on the rolling window is
+    /// the time until the window has room, from the stored timestamps.
+    #[test]
+    fn burst_room_is_the_time_until_the_window_has_room() {
+        let now = 1_800_000_100_000_u64;
+        let at = |seconds_ago: u64| now - seconds_ago * 1_000;
+        // Ten requests in the last 50 s: at a limit of 10 the oldest must
+        // leave, 10 s from now.
+        let ten: VecDeque<u64> = (0..10).map(|i| at(50 - i * 5)).collect();
+        assert_eq!(
+            StateStore::burst_room_in_ms_at(&ten, 10, Some(now)),
+            Some(10_000)
+        );
+        // Under the limit: nothing to wait for.
+        assert_eq!(StateStore::burst_room_in_ms_at(&ten, 11, Some(now)), None);
+        // Twelve live requests at a limit of 10: the third oldest must leave.
+        let twelve: VecDeque<u64> = (0..12).map(|i| at(55 - i * 4)).collect();
+        assert_eq!(
+            StateStore::burst_room_in_ms_at(&twelve, 10, Some(now)),
+            Some(60_000 - 47_000)
+        );
+        // Entries older than the window do not count.
+        let stale: VecDeque<u64> = (0..10).map(|i| at(120 + i)).collect();
+        assert_eq!(StateStore::burst_room_in_ms_at(&stale, 10, Some(now)), None);
+        // The rule off, or no trustworthy clock: no wait is named.
+        assert_eq!(StateStore::burst_room_in_ms_at(&ten, 0, Some(now)), None);
+        assert_eq!(StateStore::burst_room_in_ms_at(&ten, 10, None), None);
+        assert_eq!(
+            StateStore::burst_room_in_ms_at(&ten, 10, Some(u64::MAX)),
+            None
+        );
     }
 
     #[test]
