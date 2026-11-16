@@ -112,11 +112,15 @@ fn assert_ledger(adapter: &str, ledger: RunLedger) {
 fn parity_sqlite_commission_ledger_sums_estimates_and_keeps_the_classes_apart() {
     let mut store = SqliteStore::open_in_memory().expect("an in-memory store");
     store.migrate().expect("the chain applies");
-    store.insert_facts(&facts()).expect("the commission's facts");
+    store
+        .insert_facts(&facts())
+        .expect("the commission's facts");
     store.insert_facts(&other_scope()).expect("the other scope");
     assert_ledger(
         "SQLite",
-        store.commission_ledger(ORG, COMMISSION).expect("the ledger"),
+        store
+            .commission_ledger(ORG, COMMISSION)
+            .expect("the ledger"),
     );
 }
 
