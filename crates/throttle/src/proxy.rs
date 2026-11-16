@@ -7696,10 +7696,12 @@ fn park_budget(s: &AppState) -> u64 {
 /// the serve loop before it answers, in milliseconds. The classic edge parks a
 /// request for the pool's queue wait (90 s by default), because its clients
 /// treat a 429 as an error. A native caller is the engine: it has a typed
-/// capacity refusal with a retry time, waits on it where a person can see and
-/// interrupt it, and gives up on a call that is silent for 30 s. So a native
-/// request is never parked on an account's pacing, and every other wait of
-/// the loop is cut to this bound. It is one `subscription_wait_ms` step.
+/// capacity refusal with a retry time, keeps the turn and sends the call
+/// again at that time (where a cancel reaches it), and gives up on a call
+/// that is silent for 30 s. So a native request is never parked on an
+/// account's pacing, and every other wait of the loop is cut to this bound.
+/// It is one `subscription_wait_ms` step. The engine's own wait is not yet
+/// shown to a person (VIBE-3295); this bound does not make it visible.
 const NATIVE_HOLD_BOUND_MS: u64 = 250;
 
 /// The start rate, in requests a minute, of the admission lane of an account
@@ -24393,7 +24395,11 @@ mod tests {
     /// follow it. Every other account starts where its pool does.
     #[test]
     fn an_account_billed_per_call_keeps_the_cold_start_in_a_pool_that_starts_higher() {
-        assert_eq!(lane_start_rpm(&Provider::AnthropicApi, 60), Some(20.0));
+        assert_eq!(
+            lane_start_rpm(&Provider::AnthropicApi, 60),
+            Some(20.0),
+            "OBSERVED the start of an account billed per call in a pool that starts at 60"
+        );
         assert_eq!(lane_start_rpm(&Provider::AnthropicApi, 600), Some(20.0));
         assert_eq!(
             lane_start_rpm(&Provider::AnthropicApi, 20),
@@ -24448,8 +24454,16 @@ mod tests {
             "OBSERVED the native_pacing counter grow by {}; EXPECTED one per refusal",
             after - before
         );
-        assert_eq!(park_budget_for(&s, true), NATIVE_HOLD_BOUND_MS);
-        assert_eq!(park_budget_for(&s, false), park_budget(&s));
+        assert_eq!(
+            park_budget_for(&s, true),
+            NATIVE_HOLD_BOUND_MS,
+            "OBSERVED the park budget of a native request; EXPECTED the native hold bound"
+        );
+        assert_eq!(
+            park_budget_for(&s, false),
+            park_budget(&s),
+            "OBSERVED the park budget of a classic request; EXPECTED the pool's own"
+        );
         assert!(
             NATIVE_HOLD_BOUND_MS <= s.pool_controller.config().subscription_wait_ms,
             "the native bound is at most one wait step, so no step fits inside it"
