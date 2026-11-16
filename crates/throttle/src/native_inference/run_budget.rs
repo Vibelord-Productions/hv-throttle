@@ -466,18 +466,32 @@ mod tests {
             row: RunLedger::default(),
         })));
         let mut first = gate
-            .admit_for("local", "commission", &budget(100), 60, PoolBilling::ApiKeyCanServe)
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                60,
+                PoolBilling::ApiKeyCanServe,
+            )
             .expect("the first call fits");
         first.dispatching(PoolBilling::ApiKeyCanServe);
         first.keep(KeptCall::FactWithoutAmount);
         assert_eq!(
-            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (
+                gate.open_reserved("commission"),
+                gate.kept_reserved("commission")
+            ),
             (0, 60),
             "OBSERVED (open, kept) after an API-key call ended with no amount; EXPECTED its 60 \
              kept and nothing open"
         );
-        let second =
-            gate.admit_for("local", "commission", &budget(100), 60, PoolBilling::ApiKeyCanServe);
+        let second = gate.admit_for(
+            "local",
+            "commission",
+            &budget(100),
+            60,
+            PoolBilling::ApiKeyCanServe,
+        );
         let Err(refusal) = second else {
             panic!(
                 "OBSERVED a second 60 admitted under a ceiling of 100 after the first call ended \
@@ -504,32 +518,59 @@ mod tests {
             row: RunLedger::default(),
         })));
         let not_sent = gate
-            .admit_for("local", "commission", &budget(100), 30, PoolBilling::ApiKeyCanServe)
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
             .unwrap();
         drop(not_sent);
         assert_eq!(
-            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (
+                gate.open_reserved("commission"),
+                gate.kept_reserved("commission")
+            ),
             (0, 0),
             "OBSERVED (open, kept) after a hold dropped before dispatch; EXPECTED both zero"
         );
         let mut subscription = gate
-            .admit_for("local", "commission", &budget(100), 30, PoolBilling::SubscriptionOnly)
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::SubscriptionOnly,
+            )
             .unwrap();
         subscription.dispatching(PoolBilling::SubscriptionOnly);
         drop(subscription);
         assert_eq!(
-            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (
+                gate.open_reserved("commission"),
+                gate.kept_reserved("commission")
+            ),
             (0, 0),
             "OBSERVED (open, kept) after a dropped call on a subscription-only pool; EXPECTED \
              both zero"
         );
         let mut billed = gate
-            .admit_for("local", "commission", &budget(100), 30, PoolBilling::ApiKeyCanServe)
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
             .unwrap();
         billed.dispatching(PoolBilling::ApiKeyCanServe);
         drop(billed);
         assert_eq!(
-            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (
+                gate.open_reserved("commission"),
+                gate.kept_reserved("commission")
+            ),
             (0, 30),
             "OBSERVED (open, kept) after a dispatched call was dropped where an API key can \
              serve; EXPECTED its 30 kept"
@@ -544,12 +585,21 @@ mod tests {
             row: RunLedger::default(),
         })));
         let mut hold = gate
-            .admit_for("local", "commission", &budget(100), 30, PoolBilling::ApiKeyCanServe)
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
             .unwrap();
         hold.dispatching(PoolBilling::ApiKeyCanServe);
         hold.release();
         assert_eq!(
-            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (
+                gate.open_reserved("commission"),
+                gate.kept_reserved("commission")
+            ),
             (0, 0)
         );
     }
@@ -566,12 +616,24 @@ mod tests {
         let allow = budget(100);
         assert_eq!(allow.unpriced, RunUnpriced::Allow);
         assert!(
-            gate.admit_for("local", "commission", &allow, 0, PoolBilling::SubscriptionOnly)
-                .is_ok(),
+            gate.admit_for(
+                "local",
+                "commission",
+                &allow,
+                0,
+                PoolBilling::SubscriptionOnly
+            )
+            .is_ok(),
             "OBSERVED a refusal for a model with no price on a subscription-only pool under \
              `allow`; EXPECTED the word to decide"
         );
-        let billed = gate.admit_for("local", "commission", &allow, 0, PoolBilling::ApiKeyCanServe);
+        let billed = gate.admit_for(
+            "local",
+            "commission",
+            &allow,
+            0,
+            PoolBilling::ApiKeyCanServe,
+        );
         let Err(refusal) = billed else {
             panic!(
                 "OBSERVED a model with no price admitted under `allow` where an API key can \
