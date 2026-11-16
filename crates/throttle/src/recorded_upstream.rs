@@ -368,6 +368,110 @@ mod tests {
         assert!(server.consumed());
     }
 
+    /// A recording with one long response: the golden's first text delta
+    /// repeated until the recording has at least `bytes` bytes.
+    fn long_recording(bytes: usize) -> Vec<u8> {
+        let golden =
+            std::str::from_utf8(include_bytes!("../tests/golden/in_anthropic_stream.sse")).unwrap();
+        let delta = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n";
+        let after = golden.find(delta).expect("the golden's first text delta") + delta.len();
+        let mut text = String::with_capacity(bytes + golden.len() + delta.len());
+        text.push_str(&golden[..after]);
+        while text.len() + golden.len() - after < bytes {
+            text.push_str(delta);
+        }
+        text.push_str(&golden[after..]);
+        text.into_bytes()
+    }
+
+    /// One keyed request over a plain connection: the request body is sent
+    /// while nothing of the answer is read yet, and the answer is read only
+    /// after `read_after`. Returns the answer's body bytes and how the read
+    /// ended.
+    async fn slow_reader_request(
+        server: &RecordedUpstream,
+        request_body: usize,
+        read_after: std::time::Duration,
+    ) -> (Vec<u8>, String) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let address = server.url().trim_start_matches("http://").to_owned();
+        let stream = tokio::net::TcpStream::connect(&address).await.unwrap();
+        let (mut read_half, mut write_half) = stream.into_split();
+        let head = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: {address}\r\nx-api-key: {}\r\ncontent-type: application/json\r\ncontent-length: {request_body}\r\nconnection: close\r\n\r\n",
+            server.key()
+        );
+        let writer = tokio::spawn(async move {
+            // A listener that closes early ends this write with an error;
+            // the test reads the answer either way.
+            let _ = write_half.write_all(head.as_bytes()).await;
+            let _ = write_half.write_all(&vec![b'x'; request_body]).await;
+            let _ = write_half.flush().await;
+            write_half
+        });
+        tokio::time::sleep(read_after).await;
+        let mut answer = Vec::new();
+        let mut buffer = vec![0_u8; 64 * 1024];
+        let ended = loop {
+            match read_half.read(&mut buffer).await {
+                Ok(0) => break "end of stream".to_owned(),
+                Ok(read) => answer.extend_from_slice(&buffer[..read]),
+                Err(error) => break format!("{:?}", error.kind()),
+            }
+        };
+        let _ = writer.await;
+        let body_at = answer
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map_or(answer.len(), |at| at + 4);
+        (answer[body_at..].to_vec(), ended)
+    }
+
+    // VIBE-3350 (perf-lab, 16 November): a recorded response of 218 KB was
+    // cut at 96 KiB in two of three deliveries, while smaller ones arrived.
+    // The listener answered as soon as it had the request's head. With the
+    // request's body still unread in its socket, its close became a reset,
+    // and a reset throws away the part of the answer not yet sent.
+    #[tokio::test]
+    async fn a_long_response_arrives_whole_when_the_request_carries_a_large_body() {
+        let recording = long_recording(256 * 1024);
+        for round in 0..3 {
+            let server = RecordedUpstream::start(recording.clone()).await.unwrap();
+            let (body, ended) = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                slow_reader_request(&server, 512 * 1024, std::time::Duration::from_millis(300)),
+            )
+            .await
+            .expect("the request ends within 60 seconds");
+            assert!(
+                body == recording,
+                "OBSERVED {} of {} bytes of the recorded response in round {round} (the read ended with {ended}); EXPECTED the whole response",
+                body.len(),
+                recording.len()
+            );
+        }
+    }
+
+    // The control beside it: the same long response with a request body of
+    // two bytes arrives whole, so the response's size alone cuts nothing.
+    #[tokio::test]
+    async fn a_long_response_arrives_whole_for_a_small_request() {
+        let recording = long_recording(256 * 1024);
+        let server = RecordedUpstream::start(recording.clone()).await.unwrap();
+        let (body, ended) = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            slow_reader_request(&server, 2, std::time::Duration::from_millis(300)),
+        )
+        .await
+        .expect("the request ends within 60 seconds");
+        assert!(
+            body == recording,
+            "OBSERVED {} of {} bytes of the recorded response (the read ended with {ended}); EXPECTED the whole response",
+            body.len(),
+            recording.len()
+        );
+    }
+
     /// The daemon's own forwarder presents the credential as a bearer token
     /// (prepare_native strips `x-api-key`): the bearer form is the key.
     #[tokio::test]
