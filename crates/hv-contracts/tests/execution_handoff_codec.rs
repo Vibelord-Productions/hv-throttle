@@ -81,6 +81,9 @@ fn report_documents_round_trip_for_each_observation() {
                 code: None,
             },
         },
+        ReportObservation::Status {
+            status: AttemptStatus::Unknown,
+        },
         ReportObservation::NotHeld {},
         ReportObservation::ControlResult {
             result: ControlResult::Accepted,
