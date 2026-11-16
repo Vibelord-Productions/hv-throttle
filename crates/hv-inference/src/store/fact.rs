@@ -330,6 +330,45 @@ pub struct RunLedger {
     pub facts: u64,
 }
 
+impl RunLedger {
+    /// The ledger of the seven figures one adapter read, in the order of
+    /// the struct's members. A figure that is below zero or does not fit is
+    /// a refusal that names the figure and quotes no value: a sum that
+    /// cannot be stated is never read as zero (VIBE-3167). No column
+    /// constraint forbids a cost below zero, so a sum can be one.
+    pub(crate) fn from_sums(sums: [i64; 7]) -> Result<Self, StoreError> {
+        const NAMES: [&str; 7] = [
+            "settled sum",
+            "estimated sum",
+            "unpriced count",
+            "unchecked count",
+            "counted count",
+            "API-key unpriced count",
+            "fact count",
+        ];
+        let mut figures = [0u64; 7];
+        for (index, sum) in sums.into_iter().enumerate() {
+            figures[index] = u64::try_from(sum).map_err(|_| {
+                StoreError::Backend(format!(
+                    "the run ledger's {} is below zero or out of range",
+                    NAMES[index]
+                ))
+            })?;
+        }
+        let [settled_micros, estimated_micros, unpriced_calls, unchecked_calls, counted_calls, api_key_unpriced_calls, facts] =
+            figures;
+        Ok(Self {
+            settled_micros,
+            estimated_micros,
+            unpriced_calls,
+            unchecked_calls,
+            counted_calls,
+            api_key_unpriced_calls,
+            facts,
+        })
+    }
+}
+
 /// Refuse, before any statement, a uuid column that is not a canonical
 /// lower-case uuid: PostgreSQL would refuse it as a type error and SQLite by
 /// an unnamed shape CHECK, so both adapters refuse it here, the same way.

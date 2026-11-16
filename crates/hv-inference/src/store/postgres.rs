@@ -312,23 +312,12 @@ impl PgStore {
             )
             .await
             .map_err(map_err)?;
-        let count = |index: usize| -> u64 {
-            row.get::<_, Option<i64>>(index)
-                .unwrap_or_default()
-                .try_into()
-                .unwrap_or_default()
-        };
-        let ledger = RunLedger {
-            settled_micros: count(0),
-            estimated_micros: count(1),
-            unpriced_calls: count(2),
-            unchecked_calls: count(3),
-            counted_calls: count(4),
-            api_key_unpriced_calls: count(5),
-            facts: count(6),
-        };
+        let mut sums = [0i64; 7];
+        for (index, sum) in sums.iter_mut().enumerate() {
+            *sum = row.get::<_, Option<i64>>(index).unwrap_or_default();
+        }
         tx.commit().await.map_err(map_err)?;
-        Ok(ledger)
+        RunLedger::from_sums(sums)
     }
 
     /// The six tokenomics columns of one fact, by organization and id.

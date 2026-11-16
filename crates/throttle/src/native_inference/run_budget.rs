@@ -77,9 +77,14 @@ pub enum Settlement {
 /// whether an API key served it (VIBE-3167).
 pub fn settlement(fact: Option<UsageFact>, served_on_api_key: bool) -> Settlement {
     match (fact, served_on_api_key) {
-        (Some(UsageFact::WithAmount), _) | (_, false) => Settlement::Release,
-        (Some(_), true) => Settlement::Keep(KeptCall::FactWithoutAmount),
-        (None, true) => Settlement::Keep(KeptCall::NoFact),
+        // The ledger counts the amount; or the call is a team's, which the
+        // team budget settles; or no API key served it.
+        (Some(UsageFact::WithAmount | UsageFact::NotThisWriter), _) | (_, false) => {
+            Settlement::Release
+        }
+        (Some(UsageFact::WithoutAmount), true) => Settlement::Keep(KeptCall::FactWithoutAmount),
+        // No fact exists: the store refused it, or the stream never asked.
+        (Some(UsageFact::NotWritten) | None, true) => Settlement::Keep(KeptCall::NoFact),
     }
 }
 
@@ -244,6 +249,7 @@ impl RunBudgetGate {
             gate: self.clone(),
             commission_id: commission_id.to_owned(),
             reserved: reserve_micros,
+            pool,
             dispatched: None,
         })
     }
@@ -339,6 +345,8 @@ pub struct RunHold {
     gate: Arc<RunBudgetGate>,
     commission_id: String,
     reserved: u64,
+    /// The billing the call was admitted under.
+    pool: PoolBilling,
     dispatched: Option<PoolBilling>,
 }
 
@@ -375,11 +383,13 @@ impl RunHold {
         self.gate.keep(&self.commission_id, reserved, call);
     }
 
-    /// Apply the settlement of the call's ended body.
+    /// Apply the settlement of the call's ended body. A team's call is
+    /// released whatever the sink answered: the team budget settles it, and
+    /// the interrupted-call writer leaves a personal fact for any identity.
     pub fn settle(self, settlement: Settlement) {
-        match settlement {
-            Settlement::Release => self.release(),
-            Settlement::Keep(call) => self.keep(call),
+        match (self.pool, settlement) {
+            (PoolBilling::TeamSettled, _) | (_, Settlement::Release) => self.release(),
+            (_, Settlement::Keep(call)) => self.keep(call),
         }
     }
 }
@@ -428,7 +438,9 @@ pub fn settle_when_body_ends(
 impl PoolBilling {
     /// The billing of the pool that serves the call of `context`.
     pub fn of(context: &NativeRouteContext) -> Self {
-        if context.api_key_can_serve() {
+        if context.identity().organization.is_some() {
+            Self::TeamSettled
+        } else if context.api_key_can_serve() {
             Self::ApiKeyCanServe
         } else {
             Self::SubscriptionOnly

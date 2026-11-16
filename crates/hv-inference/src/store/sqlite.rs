@@ -502,25 +502,15 @@ impl SqliteStore {
                   WHERE scope_key = ?1 AND commission_id = ?2",
                 params![scope, commission_id],
                 |row| {
-                    let count = |index: usize| -> rusqlite::Result<u64> {
-                        Ok(row
-                            .get::<_, Option<i64>>(index)?
-                            .unwrap_or_default()
-                            .try_into()
-                            .unwrap_or_default())
-                    };
-                    Ok(RunLedger {
-                        settled_micros: count(0)?,
-                        estimated_micros: count(1)?,
-                        unpriced_calls: count(2)?,
-                        unchecked_calls: count(3)?,
-                        counted_calls: count(4)?,
-                        api_key_unpriced_calls: count(5)?,
-                        facts: count(6)?,
-                    })
+                    let mut sums = [0i64; 7];
+                    for (index, sum) in sums.iter_mut().enumerate() {
+                        *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+                    }
+                    Ok(sums)
                 },
             )
             .map_err(map_err)
+            .and_then(RunLedger::from_sums)
     }
 
     /// Fold one organization's UTC day into `hv_inference_request_class_daily`
