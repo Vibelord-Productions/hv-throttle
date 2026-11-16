@@ -7,7 +7,10 @@
 //! ([`NativeAdmission`], from the connection's peer credentials). [`serve`]
 //! asks that decision for every accepted connection **before reading any
 //! byte of it**: a refused peer gets one typed `403 native_peer_not_admitted`
-//! response and the connection closes. An admitted connection is served as
+//! response and the connection closes. The account route has a second,
+//! stricter decision ([`NativeAdmission::account_connect`]); it is asked
+//! when a connection first asks for that route, never at accept. An
+//! admitted connection is served as
 //! HTTP with a [`NativeConnection`] extension on every request, through a
 //! gate that passes only `POST` [`NATIVE_ROUTE_PATH`](super::NATIVE_ROUTE_PATH)
 //! and `GET` [`CATALOG_PATH`](super::CATALOG_PATH) under the
@@ -41,7 +44,11 @@ pub const USAGE_JOURNAL_PATH: &str = "/hv.inference/1/usage/journal";
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
 pub trait NativeAdmission: Send + Sync + 'static {
-    /// Optional account authority, created once per admitted connection.
+    /// Optional account authority for the connection of `peer`: asked once,
+    /// when the connection first asks for the account route, on a blocking
+    /// thread. It may read the peer's whole executable, so [`serve`] never
+    /// calls it on the accept loop, where it would hold every other
+    /// connection (VIBE-3227).
     fn account_connect(&self, _peer: OwnedFd) -> Option<Arc<dyn AccountConnectSession>> {
         None
     }
@@ -69,11 +76,53 @@ pub trait AccountConnectSession: Send + Sync + 'static {
     >;
 }
 
+/// A connection's account authority, decided when the connection first
+/// asks for the account route and kept for the connection's life.
 #[derive(Clone)]
-struct AccountSession(Arc<dyn AccountConnectSession>);
+struct AccountDoor {
+    admission: Arc<dyn NativeAdmission>,
+    /// The connection's own socket, until the decision takes it.
+    peer: Arc<std::sync::Mutex<Option<OwnedFd>>>,
+    session: Arc<tokio::sync::OnceCell<Option<Arc<dyn AccountConnectSession>>>>,
+}
+
+impl AccountDoor {
+    fn new(admission: Arc<dyn NativeAdmission>, peer: Option<OwnedFd>) -> Self {
+        Self {
+            admission,
+            peer: Arc::new(std::sync::Mutex::new(peer)),
+            session: Arc::new(tokio::sync::OnceCell::new()),
+        }
+    }
+
+    /// The connection's session, decided on the first call; `None` when the
+    /// peer is not admitted to the account route. The decision runs on a
+    /// blocking thread: it may read a whole executable.
+    async fn session(&self) -> Option<Arc<dyn AccountConnectSession>> {
+        self.session
+            .get_or_init(|| async {
+                let peer = self
+                    .peer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()?;
+                let admission = self.admission.clone();
+                tokio::task::spawn_blocking(move || admission.account_connect(peer))
+                    .await
+                    .ok()
+                    .flatten()
+            })
+            .await
+            .clone()
+    }
+}
 
 async fn account_connect(request: Request) -> Response {
-    let Some(session) = request.extensions().get::<AccountSession>().cloned() else {
+    let session = match request.extensions().get::<AccountDoor>().cloned() {
+        Some(door) => door.session().await,
+        None => None,
+    };
+    let Some(session) = session else {
         return refusal_response(
             NativeRefusal::PeerNotAdmitted,
             None,
@@ -114,7 +163,7 @@ async fn account_connect(request: Request) -> Response {
                 )
             }
         };
-    let response = session.0.handle(message).await;
+    let response = session.handle(message).await;
     let status = match &response {
         hv_contracts::ports::inference::AccountConnectResponse::Refused(row) => {
             NativeRefusal::Inference(row.code).status()
@@ -355,16 +404,19 @@ pub async fn serve(
                         continue;
                     }
                 };
-                let account = stream.as_fd().try_clone_to_owned().ok()
-                    .and_then(|peer| admission.account_connect(peer));
-                let app = gated.clone().layer(axum::Extension(NativeConnection {
-                    principal,
-                    services: services.clone(),
-                }));
-                let app = match account {
-                    Some(account) => app.layer(axum::Extension(AccountSession(account))),
-                    None => app,
-                };
+                // The account decision waits for the connection's first
+                // account request: nothing on this loop reads a peer's file.
+                let door = AccountDoor::new(
+                    admission.clone(),
+                    stream.as_fd().try_clone_to_owned().ok(),
+                );
+                let app = gated
+                    .clone()
+                    .layer(axum::Extension(NativeConnection {
+                        principal,
+                        services: services.clone(),
+                    }))
+                    .layer(axum::Extension(door));
                 let shutdown = shutdown.clone();
                 connections.spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(stream);
