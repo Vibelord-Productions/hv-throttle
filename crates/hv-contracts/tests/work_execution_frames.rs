@@ -15,6 +15,7 @@
 
 use hv_contracts::conversation::rocket_app::{self as app, Message, Request, Response};
 use hv_contracts::ident::{BoundedVec, Generation, Limit, Opaque};
+use hv_contracts::model::WireEnum;
 use hv_contracts::ports::execution::ExecutorId;
 use hv_contracts::ports::execution::handoff::{
     CLAIM_ITEMS_MAX, ClaimItem, ClaimRefusal, ClaimRefusalCode, ClaimRequest, ClaimResponse,
