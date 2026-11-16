@@ -177,12 +177,9 @@ impl RunBudgetGate {
                 scope: CapacityScope::Person,
                 retry_after_ms: None,
                 detail: short(&format!("{REFUSED_DETAIL}: {detail}")),
-                run_budget: Some(RunBudgetState {
-                    ceiling_micro_usd: budget.ceiling_micro_usd,
-                    settled_micro_usd: MicroDollars(0),
-                    reserved_micro_usd: MicroDollars(0),
-                    unpriced_calls: 0,
-                }),
+                // No figures: the ledger could not be read, and an unknown
+                // figure is never written as zero.
+                run_budget: None,
             })?;
 
         let mut held = self
@@ -198,7 +195,7 @@ impl RunBudgetGate {
                 scope: CapacityScope::Person,
                 retry_after_ms: None,
                 detail: short(UNPRICED_DETAIL),
-                run_budget: Some(self.state(budget, &ledger, reserved)),
+                run_budget: Some(Self::state(budget, &ledger, &held, commission_id)),
             });
         }
         let total = ledger
@@ -212,7 +209,7 @@ impl RunBudgetGate {
                 scope: CapacityScope::Person,
                 retry_after_ms: None,
                 detail: short(REFUSED_DETAIL),
-                run_budget: Some(self.state(budget, &ledger, reserved)),
+                run_budget: Some(Self::state(budget, &ledger, &held, commission_id)),
             });
         }
         if reserve_micros > 0 {
@@ -263,12 +260,26 @@ impl RunBudgetGate {
         }
     }
 
-    fn state(&self, budget: &RunBudget, ledger: &RunLedger, reserved: u64) -> RunBudgetState {
+    fn state(
+        budget: &RunBudget,
+        ledger: &RunLedger,
+        held: &Held,
+        commission_id: &str,
+    ) -> RunBudgetState {
+        let kept_fact_calls = held
+            .kept
+            .get(commission_id)
+            .map_or(0, |kept| kept.fact_calls);
         RunBudgetState {
             ceiling_micro_usd: budget.ceiling_micro_usd,
             settled_micro_usd: MicroDollars(ledger.settled_micros),
-            reserved_micro_usd: MicroDollars(reserved),
+            estimated_micro_usd: MicroDollars(ledger.estimated_micros),
+            reserved_micro_usd: MicroDollars(held.reserved(commission_id)),
             unpriced_calls: ledger.unpriced_calls.saturating_add(ledger.unchecked_calls),
+            counted_calls: ledger.counted_calls,
+            // The API-key facts with no amount, less the ones whose
+            // reservation this daemon still keeps.
+            unreserved_calls: ledger.api_key_unpriced_calls.saturating_sub(kept_fact_calls),
         }
     }
 
@@ -822,6 +833,65 @@ mod tests {
         };
         assert_eq!(refused_detail(&refusal), UNPRICED_DETAIL);
         assert_eq!(gate.open_reserved("commission"), 0);
+    }
+
+    /// The figures of a refusal (VIBE-3167): the estimate beside the settled
+    /// amount, the calls the two sums count, the kept reservation in the
+    /// reserved figure, and the API-key calls with no amount whose
+    /// reservation is not held now. A daemon that kept one of two such calls
+    /// says one is not held; a daemon started afterwards holds none and says
+    /// two.
+    #[test]
+    fn the_state_counts_calls_and_says_which_reservations_are_not_held() {
+        let ledger = Arc::new(Ledger {
+            row: RunLedger {
+                settled_micros: 40,
+                estimated_micros: 3,
+                unpriced_calls: 2,
+                unchecked_calls: 1,
+                counted_calls: 4,
+                api_key_unpriced_calls: 2,
+                facts: 7,
+            },
+        });
+        let figures = |gate: &Arc<RunBudgetGate>| -> RunBudgetState {
+            let refusal = gate
+                .admit_for("local", "commission", &budget(100), 60, PoolBilling::ApiKeyCanServe)
+                .expect_err("60 more does not fit");
+            let InferenceError::Capacity { run_budget, .. } = refusal else {
+                panic!("OBSERVED another error; EXPECTED a capacity refusal");
+            };
+            run_budget.expect("the figures")
+        };
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut kept = gate
+            .admit_for("local", "commission", &budget(100), 50, PoolBilling::ApiKeyCanServe)
+            .expect("50 fits beside 43");
+        kept.dispatching(PoolBilling::ApiKeyCanServe);
+        kept.keep(KeptCall::FactWithoutAmount);
+        assert_eq!(
+            figures(&gate),
+            RunBudgetState {
+                ceiling_micro_usd: MicroDollars(100),
+                settled_micro_usd: MicroDollars(40),
+                estimated_micro_usd: MicroDollars(3),
+                reserved_micro_usd: MicroDollars(50),
+                unpriced_calls: 3,
+                counted_calls: 4,
+                unreserved_calls: 1,
+            },
+            "OBSERVED the figures of a daemon that keeps one of two API-key calls with no \
+             amount; EXPECTED the estimate apart from the settled amount, 50 reserved, one call \
+             not held"
+        );
+        let restarted = Arc::new(RunBudgetGate::new(ledger));
+        let after = figures(&restarted);
+        assert_eq!(
+            (after.reserved_micro_usd, after.unreserved_calls),
+            (MicroDollars(0), 2),
+            "OBSERVED (reserved, not held) after a restart; EXPECTED nothing reserved and both \
+             API-key calls with no amount said to be not held"
+        );
     }
 
     #[test]

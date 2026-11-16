@@ -183,8 +183,11 @@ fn commission_budget_capacity_words_and_state_round_trip() {
         run_budget: Some(RunBudgetState {
             ceiling_micro_usd: MicroDollars(100),
             settled_micro_usd: MicroDollars(40),
+            estimated_micro_usd: MicroDollars(3),
             reserved_micro_usd: MicroDollars(60),
             unpriced_calls: 2,
+            counted_calls: 4,
+            unreserved_calls: 1,
         }),
     };
     let json = serde_json::to_string(&error).expect("encode");

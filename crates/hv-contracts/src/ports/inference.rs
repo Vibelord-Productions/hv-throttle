@@ -367,17 +367,43 @@ wire_enum! {
 }
 
 /// The figures attached to a commission-budget capacity refusal.
+///
+/// A call of the commission counts in exactly one of `settled_micro_usd` (it
+/// has a settled amount), `estimated_micro_usd` (no settled amount, a
+/// list-price estimate) or `unpriced_calls` (neither). What counts against
+/// the ceiling is `settled_micro_usd + estimated_micro_usd +
+/// reserved_micro_usd`; the three are never added where a person reads them,
+/// because an estimate is not a settled figure. While `unpriced_calls` is not
+/// zero the three together are a lower bound of what the run cost.
+///
+/// Every member is required (VIBE-3167): an absent money figure would read
+/// as zero to one reader and as unknown to another. A refusal whose figures
+/// are not known carries no state at all.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunBudgetState {
     /// The sealed ceiling.
     pub ceiling_micro_usd: MicroDollars,
-    /// Settled priced facts for this commission and scope.
+    /// The settled amounts of this commission and scope.
     pub settled_micro_usd: MicroDollars,
-    /// In-memory reservations still open for this commission.
+    /// The list-price estimates of calls with no settled amount: calls a
+    /// provider bills and Throttle does not settle (a person's own API key,
+    /// a paid call whose settlement is pending). Never a settled figure;
+    /// zero when there is none.
+    pub estimated_micro_usd: MicroDollars,
+    /// Reservations still held for this commission: calls in flight, and
+    /// calls that ended with no amount where an API key could serve them,
+    /// each at the worst-case list price of its request. Held in memory: a
+    /// daemon restart forgets them.
     pub reserved_micro_usd: MicroDollars,
     /// Calls whose price is not known.
     pub unpriced_calls: u64,
+    /// The calls counted into `settled_micro_usd` and `estimated_micro_usd`.
+    pub counted_calls: u64,
+    /// Of `unpriced_calls`: calls an API key served that ended with no
+    /// amount and whose reservation is not held now (the daemon restarted
+    /// since). The ceiling does not count them.
+    pub unreserved_calls: u64,
 }
 
 fn deserialize_positive_micro_dollars<'de, D>(deserializer: D) -> Result<MicroDollars, D::Error>
