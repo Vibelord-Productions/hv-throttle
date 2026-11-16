@@ -590,40 +590,67 @@ mod tests {
         );
     }
 
+    /// One request on a new connection, made from outside the server's
+    /// runtime: a blocking socket with its own wall-clock bound, so an answer
+    /// or its absence is seen whatever the server's threads are doing.
+    /// `None` when no whole answer arrived within `bound`.
+    fn exchange_outside(
+        path: &std::path::Path,
+        request: &str,
+        bound: std::time::Duration,
+    ) -> Option<String> {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+        stream.set_read_timeout(Some(bound)).ok()?;
+        stream.set_write_timeout(Some(bound)).ok()?;
+        stream.write_all(request.as_bytes()).ok()?;
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).ok()?;
+        Some(String::from_utf8_lossy(&answer).into_owned())
+    }
+
     /// VIBE-3227. Identifying a peer reads its whole executable the first
     /// time the file is seen. While one peer is being identified, another
     /// connection is accepted and served: the identification never runs on
-    /// the accept loop, nor on a thread that serves requests. The runtime
-    /// has one worker, so a decision made on either would hold the second
-    /// connection here.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn a_connection_is_served_while_another_peers_identity_is_being_read() {
+    /// the accept loop, nor on a thread that serves requests.
+    ///
+    /// The server's runtime has one worker, so a decision made on either
+    /// would hold the second connection. The test's own waits are wall-clock
+    /// waits on this thread and on a plain thread, outside that runtime: a
+    /// decision that blocks the one worker also stops the runtime's timers,
+    /// and a test that waited on them would never end instead of failing.
+    #[test]
+    fn a_connection_is_served_while_another_peers_identity_is_being_read() {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let hold: Hold = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        // Declared after the runtime, so it is dropped before it: a failing
+        // assertion lets the held decision go, and the runtime can stop.
         let let_go = LetGo(hold.clone());
-        let (_dir, path, shutdown) = start_with(Arc::new(Watched {
+        let (_dir, path, shutdown) = runtime.block_on(start_with(Arc::new(Watched {
             asked: asked.clone(),
             hold,
             session: None,
-        }))
-        .await;
-        let first = tokio::spawn({
-            let path = path.clone();
-            async move { exchange(&path, &account_request(true)).await }
-        });
+        })));
         let bound = std::time::Duration::from_secs(10);
-        let began = tokio::time::timeout(bound, async {
-            while asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await;
-        assert!(
-            began.is_ok(),
-            "OBSERVED no account decision within 10 s of an account request; EXPECTED the first \
-             peer's identification to begin"
-        );
-        let Ok(second) = tokio::time::timeout(bound, exchange(&path, CATALOG_REQUEST)).await else {
+        let first = std::thread::spawn({
+            let path = path.clone();
+            move || exchange_outside(&path, &account_request(true), bound * 3)
+        });
+        let began = std::time::Instant::now();
+        while asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(
+                began.elapsed() < bound,
+                "OBSERVED no account decision within 10 s of an account request; EXPECTED the \
+                 first peer's identification to begin"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let Some(second) = exchange_outside(&path, CATALOG_REQUEST, bound) else {
             panic!(
                 "OBSERVED no answer within 10 s to a second connection's catalogue read while a \
                  first peer's identification was held open; EXPECTED it served: identifying one \
@@ -640,10 +667,10 @@ mod tests {
              it still waiting"
         );
         drop(let_go);
-        let first = tokio::time::timeout(bound, first)
-            .await
-            .expect("the first peer is answered once its identification ends")
-            .unwrap();
+        let first = first
+            .join()
+            .unwrap()
+            .expect("the first peer is answered once its identification ends");
         assert_not_the_installed_hyper(&first);
         shutdown.cancel();
     }
