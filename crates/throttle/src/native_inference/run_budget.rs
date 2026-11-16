@@ -1125,6 +1125,37 @@ mod tests {
         }
     }
 
+    /// The interrupted-call writer leaves a personal fact for any identity,
+    /// so a team's call can come back as "a fact with no amount". A hold that
+    /// was admitted as team-settled is released whatever the sink answered.
+    #[test]
+    fn a_team_settled_hold_is_released_whatever_the_sink_answered() {
+        for answer in [
+            Some(UsageFact::WithoutAmount),
+            Some(UsageFact::NotWritten),
+            None,
+        ] {
+            let gate = open_gate(RunLedger::default());
+            let mut hold = gate
+                .admit_for(
+                    TEAM,
+                    "commission",
+                    &budget(100),
+                    30,
+                    PoolBilling::TeamSettled,
+                )
+                .unwrap();
+            hold.dispatching(PoolBilling::TeamSettled);
+            hold.settle(settlement(answer, true));
+            assert_eq!(
+                held(&gate),
+                (0, 0, 0),
+                "OBSERVED (open, kept, kept calls with a fact) after a team-settled hold was \
+                 settled with the answer {answer:?} on an API key; EXPECTED nothing held"
+            );
+        }
+    }
+
     /// A team caller that hangs up after the call was sent leaves nothing
     /// kept, and a team call with no price follows the budget's own policy.
     #[test]
