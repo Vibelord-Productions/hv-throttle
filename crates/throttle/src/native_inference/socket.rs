@@ -593,8 +593,10 @@ mod tests {
     /// VIBE-3227. Identifying a peer reads its whole executable the first
     /// time the file is seen. While one peer is being identified, another
     /// connection is accepted and served: the identification never runs on
-    /// the accept loop.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// the accept loop, nor on a thread that serves requests. The runtime
+    /// has one worker, so a decision made on either would hold the second
+    /// connection here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn a_connection_is_served_while_another_peers_identity_is_being_read() {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let hold: Hold = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
