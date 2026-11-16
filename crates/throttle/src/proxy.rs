@@ -7742,11 +7742,18 @@ fn try_acquire_lane(s: &AppState, account: &crate::config::AccountConfig, lane: 
     }
 }
 
-/// VIBE-3285: how long until an account this request may use has room again
+/// VIBE-3285: how long until an account this request can use has room again
 /// by its own pacing, in milliseconds: the soonest, over those accounts, of
 /// the later of its next rate token and its rolling request window. Zero when
 /// neither names a time (a concurrency slot is busy: it frees when a call in
 /// flight ends).
+///
+/// An account the request can use is one the route itself counts as an
+/// account (an Anthropic-native provider that holds a credential or a broker
+/// lease: the built-in placeholder is neither), whose bucket for this model
+/// is not cooling and whose window is not used up. An account outside that
+/// set names no time of its own, and is not what the request waits on:
+/// counted, it would make the answer "now".
 fn native_pacing_wait_ms(
     s: &AppState,
     tried: &HashSet<String>,
@@ -7762,6 +7769,16 @@ fn native_pacing_wait_ms(
             only.is_none_or(|name| a.name == name)
                 && !tried.contains(&a.name)
                 && api_lane_name != Some(a.name.as_str())
+                && crate::native_inference::account_serves_native_route(
+                    &a.provider,
+                    a.credential.is_some(),
+                    a.broker_lease.is_some(),
+                )
+                && s.state.is_available_for_model(
+                    &a.name,
+                    admission_family_for_provider(&a.provider, family),
+                )
+                && !s.state.is_exhausted(&a.name)
         })
         .map(|a| {
             let lane = admission_key(&a.name, admission_family_for_provider(&a.provider, family));
