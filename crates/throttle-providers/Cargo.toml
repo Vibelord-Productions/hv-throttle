@@ -4,7 +4,7 @@ version = "0.6.0"
 edition = "2021"
 authors = ["Beyond Work"]
 description = "OAuth/device flows and credential store for throttle providers"
-license = "MIT"
+license-file.workspace = true
 publish = false
 
 [lints]
