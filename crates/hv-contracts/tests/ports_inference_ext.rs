@@ -186,8 +186,8 @@ fn commission_budget_capacity_words_and_state_round_trip() {
             estimated_micro_usd: MicroDollars(3),
             reserved_micro_usd: MicroDollars(60),
             unpriced_calls: 2,
-            counted_calls: 4,
-            unreserved_calls: 1,
+            priced_calls: 4,
+            unpriced_unheld_calls: 1,
         }),
     };
     let json = serde_json::to_string(&error).expect("encode");
@@ -211,8 +211,8 @@ fn run_budget_state_carries_seven_required_members() {
         "estimated_micro_usd": 3,
         "reserved_micro_usd": 50,
         "unpriced_calls": 2,
-        "counted_calls": 4,
-        "unreserved_calls": 1,
+        "priced_calls": 4,
+        "unpriced_unheld_calls": 1,
     });
     let decoded = serde_json::from_value::<RunBudgetState>(full.clone());
     assert!(
@@ -237,7 +237,7 @@ fn run_budget_state_carries_seven_required_members() {
         "OBSERVED the earlier four-member state decoded; EXPECTED it refused: the estimate \
          and the two counts are required"
     );
-    for member in ["estimated_micro_usd", "counted_calls", "unreserved_calls"] {
+    for member in ["estimated_micro_usd", "priced_calls", "unpriced_unheld_calls"] {
         let mut missing = full.clone();
         missing.as_object_mut().expect("an object").remove(member);
         assert!(

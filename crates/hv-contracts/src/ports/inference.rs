@@ -398,12 +398,14 @@ pub struct RunBudgetState {
     pub reserved_micro_usd: MicroDollars,
     /// Calls whose price is not known.
     pub unpriced_calls: u64,
-    /// The calls counted into `settled_micro_usd` and `estimated_micro_usd`.
-    pub counted_calls: u64,
+    /// The calls counted in `settled_micro_usd` and `estimated_micro_usd`:
+    /// every call with a settled amount or an estimate.
+    pub priced_calls: u64,
     /// Of `unpriced_calls`: calls an API key served that ended with no
-    /// amount and whose reservation is not held now (the daemon restarted
-    /// since). The ceiling does not count them.
-    pub unreserved_calls: u64,
+    /// amount and whose reservation is not held now (reservations live in
+    /// memory, and the daemon restarted since). Never more than
+    /// `unpriced_calls`. The ceiling does not count them.
+    pub unpriced_unheld_calls: u64,
 }
 
 fn deserialize_positive_micro_dollars<'de, D>(deserializer: D) -> Result<MicroDollars, D::Error>

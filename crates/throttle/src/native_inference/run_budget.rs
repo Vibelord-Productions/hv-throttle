@@ -276,10 +276,10 @@ impl RunBudgetGate {
             estimated_micro_usd: MicroDollars(ledger.estimated_micros),
             reserved_micro_usd: MicroDollars(held.reserved(commission_id)),
             unpriced_calls: ledger.unpriced_calls.saturating_add(ledger.unchecked_calls),
-            counted_calls: ledger.counted_calls,
+            priced_calls: ledger.counted_calls,
             // The API-key facts with no amount, less the ones whose
             // reservation this daemon still keeps.
-            unreserved_calls: ledger
+            unpriced_unheld_calls: ledger
                 .api_key_unpriced_calls
                 .saturating_sub(kept_fact_calls),
         }
@@ -891,8 +891,8 @@ mod tests {
                 estimated_micro_usd: MicroDollars(3),
                 reserved_micro_usd: MicroDollars(50),
                 unpriced_calls: 3,
-                counted_calls: 4,
-                unreserved_calls: 1,
+                priced_calls: 4,
+                unpriced_unheld_calls: 1,
             },
             "OBSERVED the figures of a daemon that keeps one of two API-key calls with no \
              amount; EXPECTED the estimate apart from the settled amount, 50 reserved, one call \
@@ -901,7 +901,7 @@ mod tests {
         let restarted = Arc::new(RunBudgetGate::new(ledger));
         let after = figures(&restarted);
         assert_eq!(
-            (after.reserved_micro_usd, after.unreserved_calls),
+            (after.reserved_micro_usd, after.unpriced_unheld_calls),
             (MicroDollars(0), 2),
             "OBSERVED (reserved, not held) after a restart; EXPECTED nothing reserved and both \
              API-key calls with no amount said to be not held"
