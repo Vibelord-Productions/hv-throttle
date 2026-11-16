@@ -234,6 +234,42 @@ fn record_private_config_parent_sync(path: &Path) {
 #[inline]
 fn record_private_config_parent_sync(_path: &Path) {}
 
+/// Create every missing ancestor of `directory` owner-only (0700). A directory
+/// that already exists keeps its mode: the installer owns the modes of what it
+/// made (I7); this creates only what the store itself adds, so a store that
+/// appears after every boot leaves no group- or world-listable directory
+/// behind it (S12 C48.1).
+#[cfg(unix)]
+fn create_private_directory_chain(directory: &Path, purpose: &str) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut missing: Vec<&Path> = Vec::new();
+    let mut cursor = Some(directory);
+    while let Some(candidate) = cursor {
+        if candidate.exists() {
+            break;
+        }
+        missing.push(candidate);
+        cursor = candidate
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+    }
+    for candidate in missing.into_iter().rev() {
+        match std::fs::DirBuilder::new().mode(0o700).create(candidate) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "failed to create {purpose} directory {}",
+                        candidate.display()
+                    )
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Create the private state's parent and make every ancestor entry durable
 /// before a lock or canonical file inside it may be reported as committed.
 ///
@@ -260,12 +296,7 @@ fn create_private_file_parent_durably(path: &Path, purpose: &str) -> Result<()> 
                 .with_context(|| format!("failed to resolve {purpose} parent directory"))?
                 .join(parent)
         };
-        std::fs::create_dir_all(&absolute_parent).with_context(|| {
-            format!(
-                "failed to create {purpose} directory {}",
-                absolute_parent.display()
-            )
-        })?;
+        create_private_directory_chain(&absolute_parent, purpose)?;
         #[cfg(test)]
         if std::env::var_os("THROTTLE_DEF388_EXIT_AFTER_CONFIG_PARENT_CREATE").is_some() {
             // Detector-only abrupt exit at the real visible-mkdir / pre-fsync
