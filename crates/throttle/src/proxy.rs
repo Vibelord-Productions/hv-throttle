@@ -7692,6 +7692,105 @@ fn park_budget(s: &AppState) -> u64 {
         .max(s.config.server.max_startup_wait_ms)
 }
 
+/// VIBE-3285: the longest the native route (`hv.inference/1`) may wait inside
+/// the serve loop before it answers, in milliseconds. The classic edge parks a
+/// request for the pool's queue wait (90 s by default), because its clients
+/// treat a 429 as an error. A native caller is the engine: it has a typed
+/// capacity refusal with a retry time, waits on it where a person can see and
+/// interrupt it, and gives up on a call that is silent for 30 s. So a native
+/// request is never parked on an account's pacing, and every other wait of
+/// the loop is cut to this bound. It is one `subscription_wait_ms` step.
+const NATIVE_HOLD_BOUND_MS: u64 = 250;
+
+/// The start rate, in requests a minute, of the admission lane of an account
+/// that is billed per call (VIBE-3285, coordinator's ruling of 16 November
+/// 2026). A composition may start its pool's lanes higher than the cold
+/// start; such an account does not follow it, because a per-minute rate is
+/// the only thing between a runaway turn and the account's balance until a
+/// call carries a run budget.
+const PER_CALL_START_RPM: u32 = 20;
+
+/// The park budget of one request: [`park_budget`], cut to
+/// [`NATIVE_HOLD_BOUND_MS`] for a native request.
+fn park_budget_for(s: &AppState, native: bool) -> u64 {
+    if native {
+        park_budget(s).min(NATIVE_HOLD_BOUND_MS)
+    } else {
+        park_budget(s)
+    }
+}
+
+/// The rate a lane of `provider` starts at when that is not the pool's own
+/// start: [`PER_CALL_START_RPM`] for an account billed per call (the Claude
+/// API-key provider) in a pool that starts higher.
+fn lane_start_rpm(provider: &Provider, pool_initial_rpm: u32) -> Option<f64> {
+    (matches!(provider, Provider::AnthropicApi) && pool_initial_rpm > PER_CALL_START_RPM)
+        .then_some(f64::from(PER_CALL_START_RPM))
+}
+
+/// Reserve a slot and a rate token on `lane`, the admission lane of
+/// `account`, starting a new lane at [`lane_start_rpm`] when that applies.
+fn try_acquire_lane(s: &AppState, account: &crate::config::AccountConfig, lane: &str) -> bool {
+    match lane_start_rpm(
+        &account.provider,
+        s.pool_controller.config().initial_rpm_per_account,
+    ) {
+        Some(start) => s.admission.try_acquire_from(lane, start),
+        None => s.admission.try_acquire(lane),
+    }
+}
+
+/// VIBE-3285: how long until an account this request may use has room again
+/// by its own pacing, in milliseconds: the soonest, over those accounts, of
+/// the later of its next rate token and its rolling request window. Zero when
+/// neither names a time (a concurrency slot is busy: it frees when a call in
+/// flight ends).
+fn native_pacing_wait_ms(
+    s: &AppState,
+    tried: &HashSet<String>,
+    api_lane_name: Option<&str>,
+    family: &str,
+    only: Option<&str>,
+    burst_rpm_limit: u32,
+) -> u64 {
+    s.config
+        .accounts
+        .iter()
+        .filter(|a| {
+            only.is_none_or(|name| a.name == name)
+                && !tried.contains(&a.name)
+                && api_lane_name != Some(a.name.as_str())
+        })
+        .map(|a| {
+            let lane = admission_key(
+                &a.name,
+                admission_family_for_provider(&a.provider, family),
+            );
+            let token = s.admission.next_token_in_ms(&lane).unwrap_or(0);
+            let window = s
+                .state
+                .burst_room_in_ms(&a.name, burst_rpm_limit)
+                .unwrap_or(0);
+            token.max(window)
+        })
+        .min()
+        .unwrap_or(0)
+}
+
+/// VIBE-3285: the native route's answer when an account's pacing has no room
+/// for the call now. The typed local refusal with the time to send the call
+/// again, in whole seconds from 1 to 60 (the refusal reaches the native route
+/// as a `Retry-After` header); it raises no pool pressure, because pacing is
+/// not exhaustion.
+fn native_pacing_refusal(s: &AppState, wait_ms: u64) -> ProxyError {
+    honest_429(
+        s,
+        wait_ms.div_ceil(1_000).clamp(1, 60),
+        false,
+        Local429Reason::NativePacing,
+    )
+}
+
 /// An unbound retry may rotate only to a live native subscription. If none
 /// remains, price the failed account's recovery instead of excluding the last
 /// usable account and manufacturing pool exhaustion.
@@ -7819,6 +7918,12 @@ impl RequestParking {
             timing,
             fairness_key: fairness_key.map(str::to_owned),
         })
+    }
+    /// Cut the wait to `budget_ms` from now. It is never lengthened.
+    fn within(mut self, budget_ms: u64) -> Self {
+        let bound = tokio::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+        self.deadline = self.deadline.min(bound);
+        self
     }
     fn remaining(&self) -> std::time::Duration {
         self.deadline
@@ -14119,8 +14224,14 @@ impl Dialect for AnthropicDialect {
             // Park (don't bounce): the wait budget is the pool's queue_wait_ms — a
             // request-scale budget, not a fail-fast beat. QueueFull/QueueTimeout are
             // genuine overload and surface as an honest 429 + Retry-After.
-            let park_budget_ms = park_budget(&s);
+            // VIBE-3285: a native request is not parked for the queue wait.
+            let park_budget_ms = park_budget_for(&s, native.is_some());
             let parking = RequestParking::new(&s, timing.clone(), fairness_key.as_deref())?;
+            let parking = if native.is_some() {
+                parking.within(park_budget_ms)
+            } else {
+                parking
+            };
             let wait_deadline_ms = checked_wall_deadline_ms(checked_wall_now_ms()?, park_budget_ms)
                 .ok_or(ProxyError::InvalidClock)?;
             // Containment accounting (Task 7): one client request intent.
@@ -14720,6 +14831,33 @@ impl Dialect for AnthropicDialect {
                         if is_classifier {
                             return Err(honest_429_fast_fail(&s));
                         }
+                        // VIBE-3285: the native route does not hold a call
+                        // while an account paces (its admission slot or rate
+                        // token, or its rolling request window). The two parks
+                        // below are that hold; a native caller is answered
+                        // here instead, with the time until there is room.
+                        if native.is_some()
+                            && (!saturated.is_empty()
+                                || pacing_gap_exists(
+                                    &s,
+                                    &tried,
+                                    overflow_account_name.as_deref(),
+                                    family,
+                                    credit_issuer.as_deref(),
+                                ))
+                        {
+                            return Err(native_pacing_refusal(
+                                &s,
+                                native_pacing_wait_ms(
+                                    &s,
+                                    &tried,
+                                    overflow_account_name.as_deref(),
+                                    family,
+                                    credit_issuer.as_deref(),
+                                    effective_burst_rpm,
+                                ),
+                            ));
+                        }
                         // Admission-saturation: healthy accounts exist but all their AIMD
                         // slots are busy right now. Wait a short beat for a slot to free
                         // (not a full cooldown), then reconsider them. This is the pacing
@@ -15086,7 +15224,7 @@ impl Dialect for AnthropicDialect {
                 let slot: Option<SlotGuard> = if !is_overflow {
                     if let Some(slot) = preacquired_slot.take() {
                         Some(slot.notifying(s.pool_controller.availability()))
-                    } else if s.admission.try_acquire(&admission_lane) {
+                    } else if try_acquire_lane(&s, account, &admission_lane) {
                         Some(
                             SlotGuard::new(s.admission.clone(), admission_lane.clone())
                                 .notifying(s.pool_controller.availability()),
@@ -15102,7 +15240,10 @@ impl Dialect for AnthropicDialect {
                             .and_then(|fp| s.state.get_sticky(fp))
                             .is_some_and(|bound| bound == account_name);
                         let subscription_wait_ms = s.pool_controller.config().subscription_wait_ms;
+                        // VIBE-3285: a native request is not parked on its
+                        // bound account either; it falls to the refusal above.
                         if sticky_bound
+                            && native.is_none()
                             && now_ms() < affinity_yield_deadline_ms
                             && parking.fits(subscription_wait_ms)
                             && checked_wait_fits_before_deadline(
@@ -24248,6 +24389,74 @@ mod tests {
                 ..Default::default()
             });
         state
+    }
+
+    /// VIBE-3285 (coordinator's ruling, 16 November 2026): a pool may start
+    /// its lanes above the cold start; an account billed per call does not
+    /// follow it. Every other account starts where its pool does.
+    #[test]
+    fn an_account_billed_per_call_keeps_the_cold_start_in_a_pool_that_starts_higher() {
+        assert_eq!(lane_start_rpm(&Provider::AnthropicApi, 60), Some(20.0));
+        assert_eq!(lane_start_rpm(&Provider::AnthropicApi, 600), Some(20.0));
+        assert_eq!(
+            lane_start_rpm(&Provider::AnthropicApi, 20),
+            None,
+            "a pool at the cold start needs no other rate"
+        );
+        assert_eq!(
+            lane_start_rpm(&Provider::AnthropicApi, 10),
+            None,
+            "a pool that starts lower is never raised"
+        );
+        assert_eq!(
+            lane_start_rpm(&Provider::Anthropic, 60),
+            None,
+            "a prepaid account starts where its pool does"
+        );
+    }
+
+    /// VIBE-3285: the native pacing refusal names whole seconds from 1 to 60,
+    /// records its own typed reason, and is the capacity refusal the native
+    /// route turns into its typed answer.
+    #[test]
+    fn the_native_pacing_refusal_names_whole_seconds_and_its_own_reason() {
+        let s = parking_test_state();
+        let before = crate::refusal_taxonomy::local_429_reason_snapshot(&s.pool_name)
+            [Local429Reason::NativePacing.index()];
+        let cases = [
+            (0_u64, 1_u64),
+            (1, 1),
+            (1_000, 1),
+            (1_001, 2),
+            (2_500, 3),
+            (59_001, 60),
+            (600_000, 60),
+        ];
+        for (wait_ms, seconds) in cases {
+            match native_pacing_refusal(&s, wait_ms) {
+                ProxyError::AllAccountsUnavailable(Some(named)) => assert_eq!(
+                    named, seconds,
+                    "OBSERVED the seconds named for a wait of {wait_ms} ms"
+                ),
+                _ => panic!(
+                    "OBSERVED another refusal for a wait of {wait_ms} ms; EXPECTED the \
+                     capacity refusal with a retry time"
+                ),
+            }
+        }
+        let after = crate::refusal_taxonomy::local_429_reason_snapshot(&s.pool_name)
+            [Local429Reason::NativePacing.index()];
+        assert!(
+            after - before >= cases.len() as u64,
+            "OBSERVED the native_pacing counter grow by {}; EXPECTED one per refusal",
+            after - before
+        );
+        assert_eq!(park_budget_for(&s, true), NATIVE_HOLD_BOUND_MS);
+        assert_eq!(park_budget_for(&s, false), park_budget(&s));
+        assert!(
+            NATIVE_HOLD_BOUND_MS <= s.pool_controller.config().subscription_wait_ms,
+            "the native bound is at most one wait step, so no step fits inside it"
+        );
     }
 
     #[tokio::test(start_paused = true)]
