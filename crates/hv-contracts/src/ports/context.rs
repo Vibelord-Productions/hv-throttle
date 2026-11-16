@@ -153,7 +153,15 @@ pub trait ContextStorePort {
     /// records of one thread keep the order they have in `records`. The
     /// store assigns each record's `seq` and returns them in the order
     /// given. The engine appends a turn's opening this way, so a log never
-    /// holds part of one. A unit holds at least one record.
+    /// holds part of one.
+    ///
+    /// A unit holds at least one record. An empty unit is a caller's
+    /// mistake, not a state of the store: it is refused
+    /// [`StoreError::Unavailable`] with nothing written, and it is never
+    /// retried, because the same call can only be refused again. This
+    /// error type has no class of its own for a malformed call;
+    /// `Unavailable` is its one class for a call that wrote nothing and
+    /// lost no race.
     ///
     /// A unit that cannot commit is refused whole, before anything is
     /// written: a store never commits part of a unit and never splits one
@@ -169,6 +177,32 @@ pub trait ContextStorePort {
     /// written a second time: their `seq`s when it committed, a refusal
     /// that wrote nothing when it did not.
     fn append_unit(&mut self, records: Vec<StoreRecord>) -> Result<Vec<u64>, StoreError>;
+
+    /// How many records one unit may hold when it appends to exactly
+    /// `threads`. A unit of at most that many records, appended to exactly
+    /// those threads, is not refused for its size by
+    /// [`ContextStorePort::append_unit`]; it may still be refused for any
+    /// other reason. The answer is a floor: at least this many fit.
+    ///
+    /// A store bounds a unit's writes and adds writes of its own: one for
+    /// each listed thread whose log does not exist yet. A thread listed
+    /// twice counts once. The store answers from what it already holds and
+    /// reads nothing, so the call cannot fail: a thread it cannot tell is
+    /// new or not counts as new, the worst case.
+    ///
+    /// Zero means that no record fits a unit on those threads. A caller
+    /// that sizes a unit by this answer then adds nothing optional to it:
+    /// the engine absorbs no waiting lane message into such an opening.
+    /// This method judges no unit. A unit that must hold more than the
+    /// store takes, such as a turn's opening whose own records pass the
+    /// bound, is handed to `append_unit` and refused there, whole and by
+    /// the name of the bound, once for that call; nothing hands it over
+    /// again. No bound is judged when a store is built: only the code that
+    /// makes a unit knows its size.
+    ///
+    /// A store with no bound answers [`usize::MAX`], which reads "no
+    /// bound": no implementor invents a number.
+    fn unit_room(&self, threads: &[&str]) -> usize;
 
     /// At most `limit` records of `thread` after `after` (from the first
     /// when `None`). `thread` may be [`SESSION_THREAD`]: the session-level
