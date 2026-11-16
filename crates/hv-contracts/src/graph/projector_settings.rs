@@ -428,4 +428,45 @@ mod tests {
         .expect("settings");
         assert_eq!(settings.sources[0].store_id.as_str(), WORK_STORE_ID);
     }
+
+    /// VIBE-3208: the document names a source only when this release serves
+    /// its feed. Reactor's fact feed (`run/reactor-facts.sock`) is not built
+    /// yet; a source nothing serves makes every idle projector cycle read
+    /// `degraded` in a healthy home.
+    #[test]
+    fn the_builder_names_only_sources_this_release_serves() {
+        let settings = projector_settings(
+            "http://127.0.0.1:7171",
+            &deployment(),
+            "installation:0123456789abcdef",
+            "generation-1",
+        )
+        .expect("settings");
+        let sources: Vec<_> = settings
+            .sources
+            .iter()
+            .map(|source| {
+                (
+                    source.authority,
+                    source.store_id.as_str().to_owned(),
+                    source.feed.kind,
+                )
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [(
+                Authority::Service,
+                WORK_STORE_ID.to_owned(),
+                FeedKind::HvAgentOutbox
+            )]
+        );
+        assert!(
+            settings
+                .sources
+                .iter()
+                .all(|source| source.feed.kind != FeedKind::OwnerSocket),
+            "an owner-socket source is named before its socket is served"
+        );
+    }
 }
