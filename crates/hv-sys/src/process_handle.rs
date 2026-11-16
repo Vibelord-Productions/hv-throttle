@@ -25,6 +25,13 @@ pub struct ProcessHandle {
 }
 
 impl ProcessHandle {
+    /// Adopt a kernel-bound handle obtained elsewhere, such as the peer handle
+    /// of a local socket (`peer_process::peer_pidfd`). The handle already names
+    /// one process incarnation; nothing is read from a numeric pid.
+    pub fn from_pidfd(fd: OwnedFd) -> Self {
+        Self { fd }
+    }
+
     /// Pin the process currently named by `pid`. ESRCH means it is gone.
     ///
     /// A pidfd opened from a numeric pid is never peer identity (L24 A06): it
@@ -67,6 +74,11 @@ impl ProcessHandle {
             ));
         }
         Ok(ticks)
+    }
+
+    /// Read the numeric pid currently named by this kernel-bound handle.
+    pub fn pid(&self) -> io::Result<u32> {
+        self.fdinfo_pid()
     }
 
     /// This incarnation's start as Unix time in milliseconds: the boot time
@@ -514,5 +526,28 @@ mod tests {
         control.0.wait().expect("reap control");
         assert!(session_members(0).is_err());
         assert!(session_members(1).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_peer_handle_reads_the_peers_start_time() {
+        use std::os::fd::AsRawFd as _;
+        let (one, _two) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let pidfd = match crate::peer_process::peer_pidfd(one.as_raw_fd()) {
+            Ok(pidfd) => pidfd,
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::ENOPROTOOPT));
+                return;
+            }
+        };
+        let peer = ProcessHandle::from_pidfd(pidfd);
+        assert_eq!(peer.pid().expect("peer pid"), std::process::id());
+        assert_eq!(
+            peer.start_ticks().expect("peer start ticks"),
+            ProcessHandle::open(std::process::id())
+                .expect("own pidfd")
+                .start_ticks()
+                .expect("own start ticks")
+        );
     }
 }
