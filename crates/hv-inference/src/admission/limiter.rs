@@ -184,15 +184,16 @@ impl AdmissionLimiter {
     }
 
     /// [`Self::try_acquire`] for a lane whose first use starts at
-    /// `initial_rpm` (clamped to the ceiling) instead of the pool's cold
-    /// start. A lane that already exists keeps what it has learned: only its
-    /// creation reads the rate. A composition uses this where the cold start
+    /// `initial_rpm` instead of the pool's cold start. The lane bounds the
+    /// rate by the ceiling itself at its first use, as it does for every
+    /// lane; a rate under one a minute starts at one. A lane that already
+    /// exists keeps what it has learned: only its creation reads the rate. A composition uses this where the cold start
     /// was chosen for a pool of accounts and one account is all there is
     /// (VIBE-3285).
     pub fn try_acquire_from(&self, account: &str, initial_rpm: f64) -> bool {
         let (max_limit, max_rpm) = (self.max_limit, self.max_rpm);
         let initial_limit = self.initial_limit;
-        let start = initial_rpm.clamp(1.0, max_rpm);
+        let start = initial_rpm.max(1.0);
         let mut map = self.inner.lock();
         let entry = map
             .entry(account.to_owned())
@@ -406,6 +407,15 @@ mod tests {
             .filter(|_| limiter.try_acquire("pool-default"))
             .count();
         assert_eq!(cold, 3, "the pool's own cold start is unchanged");
+        // A rate under one a minute starts at one: the lane refills, slowly,
+        // and says when. A lane at zero would never refill.
+        while limiter.try_acquire_from("no-rate", 0.0) {}
+        let wait = limiter.next_token_in_ms("no-rate");
+        assert!(
+            wait.is_some_and(|ms| (1..=60_000).contains(&ms)),
+            "OBSERVED {wait:?} to the next token of a lane started at a rate of zero; EXPECTED \
+             a time within a minute: the start rate has a floor of one a minute"
+        );
     }
 
     /// An existing lane keeps what it learned: the start rate is read only
