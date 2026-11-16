@@ -279,7 +279,9 @@ impl RunBudgetGate {
             counted_calls: ledger.counted_calls,
             // The API-key facts with no amount, less the ones whose
             // reservation this daemon still keeps.
-            unreserved_calls: ledger.api_key_unpriced_calls.saturating_sub(kept_fact_calls),
+            unreserved_calls: ledger
+                .api_key_unpriced_calls
+                .saturating_sub(kept_fact_calls),
         }
     }
 
@@ -856,7 +858,13 @@ mod tests {
         });
         let figures = |gate: &Arc<RunBudgetGate>| -> RunBudgetState {
             let refusal = gate
-                .admit_for("local", "commission", &budget(100), 60, PoolBilling::ApiKeyCanServe)
+                .admit_for(
+                    "local",
+                    "commission",
+                    &budget(100),
+                    60,
+                    PoolBilling::ApiKeyCanServe,
+                )
                 .expect_err("60 more does not fit");
             let InferenceError::Capacity { run_budget, .. } = refusal else {
                 panic!("OBSERVED another error; EXPECTED a capacity refusal");
@@ -865,7 +873,13 @@ mod tests {
         };
         let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
         let mut kept = gate
-            .admit_for("local", "commission", &budget(100), 50, PoolBilling::ApiKeyCanServe)
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                50,
+                PoolBilling::ApiKeyCanServe,
+            )
             .expect("50 fits beside 43");
         kept.dispatching(PoolBilling::ApiKeyCanServe);
         kept.keep(KeptCall::FactWithoutAmount);
