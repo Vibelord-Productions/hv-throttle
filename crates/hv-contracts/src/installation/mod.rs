@@ -9,6 +9,9 @@
 //! ([`ActivationReceipt`]), the doctor report ([`DoctorReport`], `doctor/1`)
 //! and what `hyper setup` reports ([`SetupOutcome`]). The owner migration
 //! contract (`hypervibe.migration/1`, installer gate 3) is in [`migration`].
+//! The service's bootstrap record (`hypervibe.service-bootstrap/1`), which
+//! server setup writes and the service and the inference migration read, is
+//! in [`service_bootstrap`].
 //!
 //! Sources: `docs/operations/setup-and-profiles.md`,
 //! `docs/operations/installation-experience.md` and the examples under
@@ -49,6 +52,7 @@ use sha2::{Digest as _, Sha256};
 pub mod enrollment;
 pub mod home;
 pub mod migration;
+pub mod service_bootstrap;
 pub mod version;
 
 use migration::MigrationResultKind;
