@@ -38,6 +38,7 @@ exports_files(
         "eval.rs",
         "exec.rs",
         "execution_handoff.rs",
+        "execution_handoff_codec.rs",
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
@@ -707,6 +708,26 @@ hv_integration_test(
         "fixtures/execution_handoff/responses.json",
         "fixtures/execution_handoff/spec.json",
     ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "execution_handoff_codec",
+    package = "crates/hv-contracts",
+    crate_name = "execution_handoff_codec",
+    crate_root = "execution_handoff_codec.rs",
+    srcs = ["execution_handoff_codec.rs"],
+    compile_data = ["fixtures/execution_handoff/spec.json"],
     features = [
         "conformance",
         "conv-rocket-app",
