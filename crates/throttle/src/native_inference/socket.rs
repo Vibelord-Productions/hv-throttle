@@ -7,7 +7,10 @@
 //! ([`NativeAdmission`], from the connection's peer credentials). [`serve`]
 //! asks that decision for every accepted connection **before reading any
 //! byte of it**: a refused peer gets one typed `403 native_peer_not_admitted`
-//! response and the connection closes. An admitted connection is served as
+//! response and the connection closes. The account route has a second,
+//! stricter decision ([`NativeAdmission::account_connect`]); it is asked
+//! when a connection first asks for that route, never at accept. An
+//! admitted connection is served as
 //! HTTP with a [`NativeConnection`] extension on every request, through a
 //! gate that passes only `POST` [`NATIVE_ROUTE_PATH`](super::NATIVE_ROUTE_PATH)
 //! and `GET` [`CATALOG_PATH`](super::CATALOG_PATH) under the
@@ -41,7 +44,11 @@ pub const USAGE_JOURNAL_PATH: &str = "/hv.inference/1/usage/journal";
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
 pub trait NativeAdmission: Send + Sync + 'static {
-    /// Optional account authority, created once per admitted connection.
+    /// Optional account authority for the connection of `peer`: asked once,
+    /// when the connection first asks for the account route, on a blocking
+    /// thread. It may read the peer's whole executable, so [`serve`] never
+    /// calls it on the accept loop, where it would hold every other
+    /// connection (VIBE-3227).
     fn account_connect(&self, _peer: OwnedFd) -> Option<Arc<dyn AccountConnectSession>> {
         None
     }
@@ -69,11 +76,53 @@ pub trait AccountConnectSession: Send + Sync + 'static {
     >;
 }
 
+/// A connection's account authority, decided when the connection first
+/// asks for the account route and kept for the connection's life.
 #[derive(Clone)]
-struct AccountSession(Arc<dyn AccountConnectSession>);
+struct AccountDoor {
+    admission: Arc<dyn NativeAdmission>,
+    /// The connection's own socket, until the decision takes it.
+    peer: Arc<std::sync::Mutex<Option<OwnedFd>>>,
+    session: Arc<tokio::sync::OnceCell<Option<Arc<dyn AccountConnectSession>>>>,
+}
+
+impl AccountDoor {
+    fn new(admission: Arc<dyn NativeAdmission>, peer: Option<OwnedFd>) -> Self {
+        Self {
+            admission,
+            peer: Arc::new(std::sync::Mutex::new(peer)),
+            session: Arc::new(tokio::sync::OnceCell::new()),
+        }
+    }
+
+    /// The connection's session, decided on the first call; `None` when the
+    /// peer is not admitted to the account route. The decision runs on a
+    /// blocking thread: it may read a whole executable.
+    async fn session(&self) -> Option<Arc<dyn AccountConnectSession>> {
+        self.session
+            .get_or_init(|| async {
+                let peer = self
+                    .peer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()?;
+                let admission = self.admission.clone();
+                tokio::task::spawn_blocking(move || admission.account_connect(peer))
+                    .await
+                    .ok()
+                    .flatten()
+            })
+            .await
+            .clone()
+    }
+}
 
 async fn account_connect(request: Request) -> Response {
-    let Some(session) = request.extensions().get::<AccountSession>().cloned() else {
+    let session = match request.extensions().get::<AccountDoor>().cloned() {
+        Some(door) => door.session().await,
+        None => None,
+    };
+    let Some(session) = session else {
         return refusal_response(
             NativeRefusal::PeerNotAdmitted,
             None,
@@ -114,7 +163,7 @@ async fn account_connect(request: Request) -> Response {
                 )
             }
         };
-    let response = session.0.handle(message).await;
+    let response = session.handle(message).await;
     let status = match &response {
         hv_contracts::ports::inference::AccountConnectResponse::Refused(row) => {
             NativeRefusal::Inference(row.code).status()
@@ -355,16 +404,19 @@ pub async fn serve(
                         continue;
                     }
                 };
-                let account = stream.as_fd().try_clone_to_owned().ok()
-                    .and_then(|peer| admission.account_connect(peer));
-                let app = gated.clone().layer(axum::Extension(NativeConnection {
-                    principal,
-                    services: services.clone(),
-                }));
-                let app = match account {
-                    Some(account) => app.layer(axum::Extension(AccountSession(account))),
-                    None => app,
-                };
+                // The account decision waits for the connection's first
+                // account request: nothing on this loop reads a peer's file.
+                let door = AccountDoor::new(
+                    admission.clone(),
+                    stream.as_fd().try_clone_to_owned().ok(),
+                );
+                let app = gated
+                    .clone()
+                    .layer(axum::Extension(NativeConnection {
+                        principal,
+                        services: services.clone(),
+                    }))
+                    .layer(axum::Extension(door));
                 let shutdown = shutdown.clone();
                 connections.spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(stream);
@@ -425,6 +477,12 @@ mod tests {
     }
 
     async fn start(admission: Fixed) -> (tempfile::TempDir, std::path::PathBuf, CancellationToken) {
+        start_with(Arc::new(admission)).await
+    }
+
+    async fn start_with(
+        admission: Arc<dyn NativeAdmission>,
+    ) -> (tempfile::TempDir, std::path::PathBuf, CancellationToken) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -439,11 +497,245 @@ mod tests {
         tokio::spawn(serve(
             listener,
             app,
-            Arc::new(admission),
+            admission,
             Arc::new(NativeServices::default()),
             shutdown.clone(),
         ));
         (dir, path, shutdown)
+    }
+
+    const CATALOG_REQUEST: &str = "GET /hv.inference/1/catalog HTTP/1.1\r\nhost: hv\r\naccept: application/vnd.hypervibe.inference.v1+json\r\nconnection: close\r\n\r\n";
+    const INFER_REQUEST: &str = "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    const NOT_INSTALLED_HYPER: &str = "account connect requires the daemon owner's installed hyper";
+
+    /// One account message; the last one on a connection closes it.
+    fn account_request(last: bool) -> String {
+        let body = r#"{"start_recording":{"recording":"/recordings/first_run.sse"}}"#;
+        let close = if last { "connection: close\r\n" } else { "" };
+        format!(
+            "POST /hv.inference/1/account/connect HTTP/1.1\r\nhost: hv\r\naccept: application/vnd.hypervibe.inference.v1+json\r\ncontent-type: application/vnd.hypervibe.inference.v1+json\r\ncontent-length: {}\r\n{close}\r\n{body}",
+            body.len()
+        )
+    }
+
+    type Hold = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+    /// An admission that admits every peer to the socket. Its account
+    /// decision is counted, waits while `hold` is set (the stand-in for
+    /// reading a peer's whole executable), and then answers `session`.
+    struct Watched {
+        asked: Arc<std::sync::atomic::AtomicUsize>,
+        hold: Hold,
+        session: Option<Arc<dyn AccountConnectSession>>,
+    }
+
+    impl NativeAdmission for Watched {
+        fn account_connect(&self, _peer: OwnedFd) -> Option<Arc<dyn AccountConnectSession>> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (held, changed) = &*self.hold;
+            let mut held = held.lock().unwrap();
+            while *held {
+                held = changed.wait(held).unwrap();
+            }
+            self.session.clone()
+        }
+
+        fn admit(&self, _peer: RawFd) -> Result<NativePrincipal, String> {
+            Ok(NativePrincipal::local_person(1000))
+        }
+    }
+
+    /// Lets a held account decision go when dropped, so a failing test
+    /// leaves no thread waiting.
+    struct LetGo(Hold);
+
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            *self.0 .0.lock().unwrap() = false;
+            self.0 .1.notify_all();
+        }
+    }
+
+    /// A session that counts the messages it handles.
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl AccountConnectSession for Counting {
+        fn handle(
+            &self,
+            _message: hv_contracts::ports::inference::AccountConnectMessage,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = hv_contracts::ports::inference::AccountConnectResponse,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                hv_contracts::ports::inference::AccountConnectResponse::Confirmed(
+                    hv_contracts::ident::OperationId::from_fields(1_800_000_000_000, 7, 11),
+                )
+            })
+        }
+    }
+
+    fn assert_not_the_installed_hyper(answered: &str) {
+        assert!(
+            answered.starts_with("HTTP/1.1 403")
+                && answered.contains("native_peer_not_admitted")
+                && answered.contains(NOT_INSTALLED_HYPER),
+            "OBSERVED {answered:?}; EXPECTED the account route refused as before: 403, \
+             native_peer_not_admitted, the installed-hyper sentence"
+        );
+    }
+
+    /// One request on a new connection, made from outside the server's
+    /// runtime: a blocking socket with its own wall-clock bound, so an answer
+    /// or its absence is seen whatever the server's threads are doing.
+    /// `None` when no whole answer arrived within `bound`.
+    fn exchange_outside(
+        path: &std::path::Path,
+        request: &str,
+        bound: std::time::Duration,
+    ) -> Option<String> {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+        stream.set_read_timeout(Some(bound)).ok()?;
+        stream.set_write_timeout(Some(bound)).ok()?;
+        stream.write_all(request.as_bytes()).ok()?;
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).ok()?;
+        Some(String::from_utf8_lossy(&answer).into_owned())
+    }
+
+    /// VIBE-3227. Identifying a peer reads its whole executable the first
+    /// time the file is seen. While one peer is being identified, another
+    /// connection is accepted and served: the identification never runs on
+    /// the accept loop, nor on a thread that serves requests.
+    ///
+    /// The server's runtime has one worker, so a decision made on either
+    /// would hold the second connection. The test's own waits are wall-clock
+    /// waits on this thread and on a plain thread, outside that runtime: a
+    /// decision that blocks the one worker also stops the runtime's timers,
+    /// and a test that waited on them would never end instead of failing.
+    #[test]
+    fn a_connection_is_served_while_another_peers_identity_is_being_read() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hold: Hold = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        // Declared after the runtime, so it is dropped before it: a failing
+        // assertion lets the held decision go, and the runtime can stop.
+        let let_go = LetGo(hold.clone());
+        let (_dir, path, shutdown) = runtime.block_on(start_with(Arc::new(Watched {
+            asked: asked.clone(),
+            hold,
+            session: None,
+        })));
+        let bound = std::time::Duration::from_secs(10);
+        let first = std::thread::spawn({
+            let path = path.clone();
+            move || exchange_outside(&path, &account_request(true), bound * 3)
+        });
+        let began = std::time::Instant::now();
+        while asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(
+                began.elapsed() < bound,
+                "OBSERVED no account decision within 10 s of an account request; EXPECTED the \
+                 first peer's identification to begin"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let Some(second) = exchange_outside(&path, CATALOG_REQUEST, bound) else {
+            panic!(
+                "OBSERVED no answer within 10 s to a second connection's catalogue read while a \
+                 first peer's identification was held open; EXPECTED it served: identifying one \
+                 peer holds no other connection"
+            );
+        };
+        assert!(
+            second.starts_with("HTTP/1.1 200") && second.ends_with("catalogue"),
+            "{second}"
+        );
+        assert!(
+            !first.is_finished(),
+            "OBSERVED the first peer answered while its identification was held open; EXPECTED \
+             it still waiting"
+        );
+        drop(let_go);
+        let first = first
+            .join()
+            .unwrap()
+            .expect("the first peer is answered once its identification ends");
+        assert_not_the_installed_hyper(&first);
+        shutdown.cancel();
+    }
+
+    /// VIBE-3227. Only the account route identifies its peer: a connection
+    /// that reads the catalogue or sends an inference call is never
+    /// identified, and one that asks for the account route is identified
+    /// once and refused as before when it is not the installed hyper.
+    #[tokio::test]
+    async fn a_peer_that_never_asks_for_the_account_route_is_never_identified() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (_dir, path, shutdown) = start_with(Arc::new(Watched {
+            asked: asked.clone(),
+            hold: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+            session: None,
+        }))
+        .await;
+        let catalog = exchange(&path, CATALOG_REQUEST).await;
+        assert!(catalog.starts_with("HTTP/1.1 200"), "{catalog}");
+        let inferred = exchange(&path, INFER_REQUEST).await;
+        assert!(inferred.starts_with("HTTP/1.1 200"), "{inferred}");
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "OBSERVED account decisions after a catalogue read and an inference call on two \
+             connections; EXPECTED none: only the account route identifies its peer"
+        );
+        assert_not_the_installed_hyper(&exchange(&path, &account_request(true)).await);
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "OBSERVED account decisions after one account request; EXPECTED exactly one"
+        );
+        shutdown.cancel();
+    }
+
+    /// The account authority is made once for a connection: two messages on
+    /// one connection reach the same session, after one identification.
+    #[tokio::test]
+    async fn the_account_session_is_made_once_for_a_connection() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (_dir, path, shutdown) = start_with(Arc::new(Watched {
+            asked: asked.clone(),
+            hold: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+            session: Some(Arc::new(Counting(handled.clone()))),
+        }))
+        .await;
+        let both = format!("{}{}", account_request(false), account_request(true));
+        let answered = exchange(&path, &both).await;
+        assert_eq!(
+            answered.matches("HTTP/1.1 200").count(),
+            2,
+            "OBSERVED {answered:?}; EXPECTED both account messages answered"
+        );
+        assert_eq!(
+            (
+                asked.load(std::sync::atomic::Ordering::SeqCst),
+                handled.load(std::sync::atomic::Ordering::SeqCst)
+            ),
+            (1, 2),
+            "OBSERVED (account decisions, messages handled) for two messages on one \
+             connection; EXPECTED one decision and both messages at the same session"
+        );
+        shutdown.cancel();
     }
 
     #[tokio::test]
