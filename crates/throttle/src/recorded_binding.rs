@@ -46,7 +46,10 @@ impl RecordedAccountBinding {
         resolve_installed_upstream(&mut account);
         let config = installed_config(base_config, &account);
         let credential = configured_live_credential(&account);
-        let live = self.credentials.get().and_then(|live| live.try_write().ok());
+        let live = self
+            .credentials
+            .get()
+            .and_then(|live| live.try_write().ok());
         match (live, self.config.try_write()) {
             (Some(mut live), Ok(mut slot)) => {
                 if let Some(credential) = credential {
