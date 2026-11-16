@@ -96,6 +96,25 @@ fn lock_owner(env: &DaemonEnv) -> Option<u32> {
     u32::try_from(probe.l_pid).ok()
 }
 
+/// Where a spawned daemon's stderr goes: beside its configuration file,
+/// outside its data and home folders, so no assertion over those sees it.
+fn daemon_stderr(env: &DaemonEnv) -> PathBuf {
+    env.config.with_extension("stderr")
+}
+
+/// The last lines of a spawned daemon's stderr, for a failure message.
+fn daemon_stderr_tail(env: &DaemonEnv) -> String {
+    let text = String::from_utf8_lossy(&std::fs::read(daemon_stderr(env)).unwrap_or_default())
+        .into_owned();
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(20)..].join("\n");
+    if tail.is_empty() {
+        "(nothing)".to_owned()
+    } else {
+        tail
+    }
+}
+
 fn spawn_daemon(env: &DaemonEnv) -> (Child, u32) {
     let child = Command::new(throttle_bin())
         .args([
@@ -110,7 +129,7 @@ fn spawn_daemon(env: &DaemonEnv) -> (Child, u32) {
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(daemon_stderr(env)).expect("the daemon's stderr file"))
         .spawn()
         .expect("spawn daemon");
     let mut child = child;
@@ -122,12 +141,28 @@ fn spawn_daemon(env: &DaemonEnv) -> (Child, u32) {
                 return (child, pid);
             }
         }
+        // VIBE-3304: a daemon that has exited will never write the file.
+        // Say so at once, with its status and what it said, in place of
+        // waiting out the bound beside a dead process.
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!(
+                "daemon exited ({status}) before it wrote its pid file at {}; its stderr \
+                 ended with:\n{}",
+                pf.display(),
+                daemon_stderr_tail(env)
+            );
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     // Reap on the failure path too — no zombie escapes this function.
     let _ = child.kill();
     let _ = child.wait();
-    panic!("daemon never wrote its pid file at {}", pf.display());
+    panic!(
+        "daemon was still running after 20 seconds and never wrote its pid file at {}; its \
+         stderr ended with:\n{}",
+        pf.display(),
+        daemon_stderr_tail(env)
+    );
 }
 
 /// Child-handle liveness is the only authoritative probe here: the daemons
