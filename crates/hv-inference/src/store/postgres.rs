@@ -289,11 +289,22 @@ impl PgStore {
         let tx = self.org_transaction(organization_id).await?;
         let row = tx
             .query_one(
-                "SELECT coalesce(sum(settled_cost_micros), 0),
+                "SELECT coalesce(sum(settled_cost_micros), 0)::bigint,
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0)::bigint,
                         sum(CASE WHEN settled_cost_micros IS NULL
-                                  AND coalesce(basis, '') <> 'subscription' THEN 1 ELSE 0 END),
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
                         sum(CASE WHEN settled_cost_micros IS NULL
                                   AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
                         count(*)
                    FROM hv_inference.usage_facts
                   WHERE scope_key = $1 AND commission_id = $2",
@@ -301,20 +312,20 @@ impl PgStore {
             )
             .await
             .map_err(map_err)?;
+        let count = |index: usize| -> u64 {
+            row.get::<_, Option<i64>>(index)
+                .unwrap_or_default()
+                .try_into()
+                .unwrap_or_default()
+        };
         let ledger = RunLedger {
-            settled_micros: row.get::<_, i64>(0).try_into().unwrap_or_default(),
-            unpriced_calls: row
-                .get::<_, Option<i64>>(1)
-                .unwrap_or_default()
-                .try_into()
-                .unwrap_or_default(),
-            unchecked_calls: row
-                .get::<_, Option<i64>>(2)
-                .unwrap_or_default()
-                .try_into()
-                .unwrap_or_default(),
-            facts: row.get::<_, i64>(3).try_into().unwrap_or_default(),
-            ..RunLedger::default()
+            settled_micros: count(0),
+            estimated_micros: count(1),
+            unpriced_calls: count(2),
+            unchecked_calls: count(3),
+            counted_calls: count(4),
+            api_key_unpriced_calls: count(5),
+            facts: count(6),
         };
         tx.commit().await.map_err(map_err)?;
         Ok(ledger)

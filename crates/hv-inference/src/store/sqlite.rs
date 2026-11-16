@@ -482,29 +482,41 @@ impl SqliteStore {
         self.conn
             .query_row(
                 "SELECT coalesce(sum(settled_cost_micros), 0),
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0),
                         sum(CASE WHEN settled_cost_micros IS NULL
-                                  AND coalesce(basis, '') <> 'subscription' THEN 1 ELSE 0 END),
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
                         sum(CASE WHEN settled_cost_micros IS NULL
                                   AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
                         count(*)
                    FROM hv_inference_usage_facts
                   WHERE scope_key = ?1 AND commission_id = ?2",
                 params![scope, commission_id],
                 |row| {
+                    let count = |index: usize| -> rusqlite::Result<u64> {
+                        Ok(row
+                            .get::<_, Option<i64>>(index)?
+                            .unwrap_or_default()
+                            .try_into()
+                            .unwrap_or_default())
+                    };
                     Ok(RunLedger {
-                        settled_micros: row.get::<_, i64>(0)?.try_into().unwrap_or_default(),
-                        unpriced_calls: row
-                            .get::<_, Option<i64>>(1)?
-                            .unwrap_or_default()
-                            .try_into()
-                            .unwrap_or_default(),
-                        unchecked_calls: row
-                            .get::<_, Option<i64>>(2)?
-                            .unwrap_or_default()
-                            .try_into()
-                            .unwrap_or_default(),
-                        facts: row.get::<_, i64>(3)?.try_into().unwrap_or_default(),
-                        ..RunLedger::default()
+                        settled_micros: count(0)?,
+                        estimated_micros: count(1)?,
+                        unpriced_calls: count(2)?,
+                        unchecked_calls: count(3)?,
+                        counted_calls: count(4)?,
+                        api_key_unpriced_calls: count(5)?,
+                        facts: count(6)?,
                     })
                 },
             )
