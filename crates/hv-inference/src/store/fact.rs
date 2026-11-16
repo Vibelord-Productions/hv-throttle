@@ -306,7 +306,10 @@ impl FactRow {
 /// list cost); unchecked (no settled amount, the subscription basis). A
 /// subscription fact's list cost is the list-price equivalent of a call the
 /// subscription covered, never an estimate of a billed call, so it is in no
-/// sum here.
+/// sum here. A fact with an unknown basis (none stated) is treated as
+/// billed: with a list cost it is estimated and counted, without one it is
+/// unpriced. That is the direction a budget needs: it counts, it does not
+/// hide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunLedger {
     /// Sum of facts with a settled micro-dollar value.
@@ -321,7 +324,7 @@ pub struct RunLedger {
     /// Settled and estimated facts: the calls the two sums count.
     pub counted_calls: u64,
     /// The unpriced calls an API key served: billed by the provider with no
-    /// amount known here.
+    /// amount known here. A subset of `unpriced_calls`, never added to it.
     pub api_key_unpriced_calls: u64,
     /// Number of matching facts.
     pub facts: u64,

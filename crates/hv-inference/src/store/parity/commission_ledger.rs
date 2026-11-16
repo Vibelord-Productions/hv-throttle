@@ -29,8 +29,8 @@ fn billed(row: &mut FactRow, capacity: &str, list: i64) {
     row.list_cost_micros = Some(list);
 }
 
-/// The six classes under `COMMISSION` in `ORG`, then one settled and one
-/// estimated fact under another commission.
+/// Seven facts under `COMMISSION` in `ORG`, one for every class and case,
+/// then one settled and one estimated fact under another commission.
 fn facts() -> Vec<FactRow> {
     vec![
         // Settled: its list cost is not counted a second time.
@@ -62,6 +62,13 @@ fn facts() -> Vec<FactRow> {
             row.capacity_class = some("subscription");
             row.list_cost_micros = Some(777);
         }),
+        // Estimated: no basis stated, a list cost. An unknown basis is
+        // treated as billed, so the call counts.
+        row(9211, COMMISSION, |row| {
+            row.lane = some("paid");
+            row.capacity_class = some("overflow");
+            row.list_cost_micros = Some(11);
+        }),
         row(9207, OTHER_COMMISSION, |row| {
             billed(row, "overflow", 4);
             row.settled_cost_micros = Some(900);
@@ -88,12 +95,12 @@ fn other_scope() -> Vec<FactRow> {
 fn expected() -> RunLedger {
     RunLedger {
         settled_micros: 40,
-        estimated_micros: 126,
+        estimated_micros: 137,
         unpriced_calls: 2,
         unchecked_calls: 1,
-        counted_calls: 3,
+        counted_calls: 4,
         api_key_unpriced_calls: 1,
-        facts: 6,
+        facts: 7,
     }
 }
 
@@ -101,10 +108,11 @@ fn assert_ledger(adapter: &str, ledger: RunLedger) {
     assert_eq!(
         ledger,
         expected(),
-        "OBSERVED the {adapter} run ledger of {COMMISSION}; EXPECTED 40 settled, 126 estimated \
-         (123 pending paid and 3 on an API key; never the settled row's list cost, the \
-         subscription row's 777, another commission or another scope), two unpriced calls of \
-         which one on an API key, one unchecked subscription call, three counted calls, six facts"
+        "OBSERVED the {adapter} run ledger of {COMMISSION}; EXPECTED 40 settled, 137 estimated \
+         (123 pending paid, 3 on an API key and 11 with no basis stated; never the settled \
+         row's list cost, the subscription row's 777, another commission or another scope), \
+         two unpriced calls of which one on an API key, one unchecked subscription call, four \
+         counted calls, seven facts"
     );
 }
 
