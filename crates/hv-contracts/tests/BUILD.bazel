@@ -103,6 +103,7 @@ exports_files(
         "run_receipt_fixtures/mod.rs",
         "schema_drift.rs",
         "schema_subset.rs",
+        "service_bootstrap.rs",
         "session_pages.rs",
         "settings.rs",
         "store_durability.rs",
@@ -3087,6 +3088,57 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         "//crates/hv-contracts:schema/device-grants/device_grants.schema.json",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "service_bootstrap",
+    package = "crates/hv-contracts",
+    crate_name = "service_bootstrap",
+    crate_root = "service_bootstrap.rs",
+    srcs = ["service_bootstrap.rs"],
+    compile_data = [
+        "//:docs/operations/examples/service-bootstrap-personal.json.example",
+        "//:docs/operations/examples/service-bootstrap.json.example",
+        "fixtures/installation/service_bootstrap/setup-written.json",
+    ],
+    features = [
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//:docs/operations/examples/service-bootstrap-personal.json.example",
+        "//:docs/operations/examples/service-bootstrap.json.example",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "service_bootstrap__hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "service_bootstrap",
+    crate_root = "service_bootstrap.rs",
+    srcs = ["service_bootstrap.rs"],
+    compile_data = [
+        "//:docs/operations/examples/service-bootstrap-personal.json.example",
+        "//:docs/operations/examples/service-bootstrap.json.example",
+        "fixtures/installation/service_bootstrap/setup-written.json",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    data = [
+        "//:docs/operations/examples/service-bootstrap-personal.json.example",
+        "//:docs/operations/examples/service-bootstrap.json.example",
+        "//crates/hv-contracts:package_files",
         ":all_files",
     ],
     size = "medium",
