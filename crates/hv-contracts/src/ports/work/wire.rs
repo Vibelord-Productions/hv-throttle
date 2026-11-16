@@ -157,6 +157,11 @@ impl AttemptSpecRequest {
 /// written as an array, and a value-free variant written as a one-member
 /// object. The Work documents take adjacent tags at 1.1 (VIBE-3082), which
 /// ends this.
+///
+/// No crate of the workspace turns on serde_json's `arbitrary_precision`.
+/// If one ever does, every number in these members reaches the buffer as a
+/// tagged object, and the completed-status pin, which carries an exit code
+/// and a duration, goes red: that is the alarm it is there to raise.
 fn buffered<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
