@@ -24,6 +24,13 @@ use tokio::net::TcpListener;
 pub const MAX_RECORDING_BYTES: usize = 1_048_576;
 /// Maximum persisted account-record size in bytes (HV-TRR-02 registry row).
 pub const MAX_ACCOUNT_RECORD_BYTES: usize = 4_096;
+/// How much of a request's body the replay listener reads before it answers
+/// anyway: twice the native route's request bound, which is more than any
+/// request this daemon forwards.
+const REQUEST_BODY_READ_MAX_BYTES: usize = 2 * crate::native_inference::REQUEST_MAX_BYTES;
+/// How long the replay listener reads a request's body before it answers
+/// anyway.
+const REQUEST_BODY_READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A daemon-owned replay server for one validated Anthropic Messages SSE file.
 pub struct RecordedUpstream {
@@ -111,6 +118,22 @@ impl RecordedUpstream {
                             ))
                             .expect("recorded 404");
                     }
+                    // Read the request's body to its end before answering
+                    // (VIBE-3350). A listener that answers with the body
+                    // unread closes with a reset, and a reset throws away
+                    // the part of a long answer that is not yet sent. A
+                    // request whose body breaks off consumes no response.
+                    if !request_body_read(request.into_body()).await {
+                        return Response::builder()
+                            .status(StatusCode::BAD_REQUEST)
+                            .header("content-type", "application/json")
+                            .header("x-throttle-refusal", "recorded_request_incomplete")
+                            .body(Body::from(
+                                br#"{"refusal":"recorded_request_incomplete","detail":"the request's body did not arrive whole"}"#
+                                    .as_slice(),
+                            ))
+                            .expect("recorded 400");
+                    }
                     // Claim the next response; a claim past the end stays
                     // past the end, so exhaustion is permanent.
                     let claimed = served
@@ -172,6 +195,30 @@ impl Drop for RecordedUpstream {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// Read a request's body to its end and keep none of it. `true` when the
+/// body ended, or when the bound or the time ran out (the listener then
+/// answers as it did before); `false` when the body broke off.
+async fn request_body_read(body: Body) -> bool {
+    use futures_util::StreamExt as _;
+    let mut chunks = body.into_data_stream();
+    let read = async {
+        let mut total = 0_usize;
+        while let Some(chunk) = chunks.next().await {
+            let Ok(chunk) = chunk else {
+                return false;
+            };
+            total = total.saturating_add(chunk.len());
+            if total > REQUEST_BODY_READ_MAX_BYTES {
+                break;
+            }
+        }
+        true
+    };
+    tokio::time::timeout(REQUEST_BODY_READ_WITHIN, read)
+        .await
+        .unwrap_or(true)
 }
 
 /// Extract the model named by the first Anthropic `message_start` event.
