@@ -2218,26 +2218,55 @@ fn the_verdict_display_follows_the_glyph_tokens() {
 #[test]
 fn the_disposition_display_follows_the_glyph_tokens() {
     let tokens = glyph_tokens();
-    assert_eq!(
-        parts(disposition_shown(Some(&accepted()))),
-        token_shown(&tokens, "disposition", "accepted")
-    );
-    for category in RejectCategory::ALL {
+    let verdicts = [
+        None,
+        Some(Outcome::Pass),
+        Some(Outcome::Fail),
+        Some(Outcome::Inconclusive),
+        Some(Outcome::Error),
+    ];
+    // A recorded disposition shows as itself, whatever the verdict.
+    for verdict in verdicts {
         assert_eq!(
-            parts(disposition_shown(Some(&rejected(category, None)))),
-            token_shown(&tokens, "disposition", "rejected"),
-            "{category}"
+            parts(disposition_shown(Some(&accepted()), verdict)),
+            token_shown(&tokens, "disposition", "accepted"),
+            "{verdict:?}"
         );
+        for category in RejectCategory::ALL {
+            assert_eq!(
+                parts(disposition_shown(Some(&rejected(category, None)), verdict)),
+                token_shown(&tokens, "disposition", "rejected"),
+                "{category} {verdict:?}"
+            );
+        }
     }
-    let awaiting = disposition_shown(None);
+    // With none recorded, only a pass waits for the receiver.
+    let awaiting = disposition_shown(None, Some(Outcome::Pass));
     assert_eq!(
         parts(awaiting),
         token_shown(&tokens, "disposition", "awaiting")
     );
     assert_eq!(awaiting.word, "awaiting acceptance");
+    // Any other verdict, and no verdict, shows `none`: "no decision yet".
+    for verdict in [
+        None,
+        Some(Outcome::Fail),
+        Some(Outcome::Inconclusive),
+        Some(Outcome::Error),
+    ] {
+        let none = disposition_shown(None, verdict);
+        assert_eq!(
+            parts(none),
+            token_shown(&tokens, "disposition", "none"),
+            "{verdict:?}"
+        );
+        assert_eq!(none.word, "no decision yet", "{verdict:?}");
+    }
+    // Every disposition token is one this display can show, and no other
+    // token is in the set: a fifth one fails here until it has a reading.
     assert_eq!(
         token_keys(&tokens, "disposition"),
-        ["accepted", "awaiting", "rejected"]
+        ["accepted", "awaiting", "none", "rejected"]
     );
 }
 

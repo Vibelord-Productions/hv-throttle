@@ -207,8 +207,19 @@ impl KeyCustody {
     /// The raw-key SQLCipher literal `x'<64 hex>'`. Callers must embed it in
     /// a double-quoted `PRAGMA key = "..."` statement: single quotes would
     /// demote it to a passphrase and derive a different key.
+    ///
+    /// The hex is written into one buffer of the final size, so no copy of
+    /// it is made and left unwiped while the value is built (VIBE-3229).
     pub fn pragma_key_value(&self) -> Zeroizing<String> {
-        Zeroizing::new(format!("x'{}'", hex::encode(self.key)))
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut value = Zeroizing::new(String::with_capacity(2 + KEY_LEN * 2 + 1));
+        value.push_str("x'");
+        for byte in &self.key {
+            value.push(char::from(HEX[usize::from(byte >> 4)]));
+            value.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        value.push('\'');
+        value
     }
 }
 
@@ -288,6 +299,19 @@ mod tests {
         let raw = std::fs::read(dir.join("context.key")).expect("read keyfile");
         assert_eq!(raw.len(), KEYFILE_LEN);
         assert_eq!(raw[KEYFILE_LEN - 1], b'\n');
+        // The value is the keyfile's own hex inside the raw-key literal, and
+        // it was built in the one buffer reserved for it.
+        assert!(
+            value.as_bytes()[2..value.len() - 1] == raw[..KEYFILE_LEN - 1],
+            "OBSERVED a key literal whose hex is not the keyfile's; EXPECTED the same digits \
+             in the same order"
+        );
+        assert_eq!(
+            value.capacity(),
+            value.len(),
+            "OBSERVED a key literal built in a buffer of another size; EXPECTED the one \
+             buffer reserved for it, never grown"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
