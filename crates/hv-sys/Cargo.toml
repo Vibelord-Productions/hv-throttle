@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
 description = "Hypervibe OS-primitive leaf: scrubbed child commands, child pre-exec primitives, process-group signals, process-state hardening, clocks, poll and wake, and private local sockets (no domain policy or workspace dependency)"
-license = "MIT"
+license-file.workspace = true
 publish = false
 
 [lints]
