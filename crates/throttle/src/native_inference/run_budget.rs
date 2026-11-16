@@ -435,6 +435,59 @@ mod tests {
         }
     }
 
+    /// A usage sink whose ledger cannot be read (the trait's default).
+    #[derive(Debug)]
+    struct NoLedger;
+
+    impl PersonalUsageSink for NoLedger {
+        fn record(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> bool {
+            false
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
+        ) -> bool {
+            false
+        }
+    }
+
+    /// When the ledger cannot be read, the call is refused and the refusal
+    /// carries no figures: nothing is known, and an unknown figure is never
+    /// written as zero (VIBE-3167).
+    #[test]
+    fn a_ledger_that_cannot_be_read_refuses_with_no_figures() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(NoLedger)));
+        let refusal = gate
+            .admit("local", "commission", &budget(100), 10)
+            .expect_err("no ledger, no admission");
+        let InferenceError::Capacity {
+            cause,
+            detail,
+            run_budget,
+            ..
+        } = refusal
+        else {
+            panic!("OBSERVED another error; EXPECTED a capacity refusal");
+        };
+        assert_eq!(cause, CapacityCause::CommissionBudget);
+        assert!(detail.as_str().starts_with(REFUSED_DETAIL));
+        assert_eq!(
+            run_budget, None,
+            "OBSERVED figures on a refusal whose ledger could not be read; EXPECTED none: \
+             zeros would say nothing was spent"
+        );
+    }
+
     fn budget(ceiling: u64) -> RunBudget {
         RunBudget {
             ceiling_micro_usd: MicroDollars(ceiling),
