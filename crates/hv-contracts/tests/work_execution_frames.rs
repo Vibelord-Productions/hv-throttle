@@ -18,8 +18,8 @@ use hv_contracts::ident::{BoundedVec, Generation, Limit, Opaque};
 use hv_contracts::ports::execution::ExecutorId;
 use hv_contracts::ports::execution::handoff::{
     CLAIM_ITEMS_MAX, ClaimItem, ClaimRefusal, ClaimRefusalCode, ClaimRequest, ClaimResponse,
-    ClaimWait, ControlResult, ExecutionFence, Report, ReportAck, ReportObservation,
-    ReportRefusal, STRING_MAX_BYTES,
+    ClaimWait, ControlResult, ExecutionFence, Report, ReportAck, ReportObservation, ReportRefusal,
+    STRING_MAX_BYTES,
 };
 use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::ports::work::wire::{
@@ -488,7 +488,12 @@ fn every_document_the_hop_refuses_is_refused_inside_its_frame() {
     let counts: Vec<(&str, usize)> = counts.into_iter().collect();
     assert_eq!(
         counts,
-        [("ack", 15), ("report", 59), ("request", 13), ("response", 53)],
+        [
+            ("ack", 15),
+            ("report", 59),
+            ("request", 13),
+            ("response", 53)
+        ],
         "OBSERVED {counts:?}; EXPECTED the hop's 140 cases, each in the frame of its message"
     );
 }
