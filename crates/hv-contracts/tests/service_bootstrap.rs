@@ -265,7 +265,13 @@ fn the_envelope_reads_a_just_me_record_and_only_marks_its_block() {
     assert_eq!(envelope.credentials, None);
 
     // Whatever the block holds, it is only marked.
-    for block in [json!({}), json!([1, 2]), json!("text"), json!(7), json!(false)] {
+    for block in [
+        json!({}),
+        json!([1, 2]),
+        json!("text"),
+        json!(7),
+        json!(false),
+    ] {
         let mut document = value(PERSONAL_EXAMPLE);
         document["personal_installation"] = block.clone();
         let envelope: Envelope =
@@ -318,7 +324,10 @@ fn text_that_is_not_json_is_unparsable() {
 #[test]
 fn a_credential_id_is_a_plain_file_name() {
     for id in ["hv-db-app", "a", "A.b_c-9", &"x".repeat(64)] {
-        assert!(is_credential_id(id), "OBSERVED {id:?} refused; EXPECTED an id");
+        assert!(
+            is_credential_id(id),
+            "OBSERVED {id:?} refused; EXPECTED an id"
+        );
     }
     for id in [
         "",
