@@ -447,9 +447,7 @@ fn apply_key(conn: &Connection, custody: &KeyCustody) -> Result<(), StoreError> 
     // One buffer of the final size: the statement is never copied while it
     // is built, so the wipe at drop reaches every byte of it this crate
     // wrote.
-    let mut stmt = Zeroizing::new(String::with_capacity(
-        HEAD.len() + value.len() + TAIL.len(),
-    ));
+    let mut stmt = Zeroizing::new(String::with_capacity(HEAD.len() + value.len() + TAIL.len()));
     stmt.push_str(HEAD);
     stmt.push_str(&value);
     stmt.push_str(TAIL);
