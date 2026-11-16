@@ -69,10 +69,47 @@ impl std::fmt::Debug for RunBudgetMount {
     }
 }
 
-/// Per-daemon open reservations keyed by commission id.
+/// Per-daemon reservations keyed by commission id.
 pub struct RunBudgetGate {
     usage: Arc<dyn PersonalUsageSink>,
-    open: Mutex<HashMap<String, u64>>,
+    held: Mutex<Held>,
+}
+
+/// Both kinds of reservation behind one lock, so a call moving from open to
+/// kept is never seen in neither.
+#[derive(Default)]
+struct Held {
+    /// Calls in flight.
+    open: HashMap<String, u64>,
+    /// Calls that ended with no amount where an API key can serve
+    /// (VIBE-3167): counted against the ceiling while the daemon runs.
+    kept: HashMap<String, Kept>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Kept {
+    micros: u64,
+    /// The kept calls whose usage fact was written (with no amount).
+    fact_calls: u64,
+}
+
+impl Held {
+    fn reserved(&self, commission_id: &str) -> u64 {
+        self.open
+            .get(commission_id)
+            .copied()
+            .unwrap_or_default()
+            .saturating_add(self.kept.get(commission_id).map_or(0, |kept| kept.micros))
+    }
+
+    fn close(&mut self, commission_id: &str, reserved: u64) {
+        let current = self.open.get(commission_id).copied().unwrap_or_default();
+        if current <= reserved {
+            self.open.remove(commission_id);
+        } else {
+            self.open.insert(commission_id.to_owned(), current - reserved);
+        }
+    }
 }
 
 impl std::fmt::Debug for RunBudgetGate {
@@ -86,18 +123,50 @@ impl RunBudgetGate {
     pub fn new(usage: Arc<dyn PersonalUsageSink>) -> Self {
         Self {
             usage,
-            open: Mutex::new(HashMap::new()),
+            held: Mutex::new(Held::default()),
         }
     }
 
-    /// Admit a request after the existing route and team checks. `reserve` is
-    /// the catalogue's worst-case list price; zero means an unchecked route.
+    /// [`Self::admit_for`] on a pool where nothing is billed per call.
     pub fn admit(
         self: &Arc<Self>,
         scope: &str,
         commission_id: &str,
         budget: &RunBudget,
         reserve_micros: u64,
+    ) -> Result<RunHold, InferenceError> {
+        self.admit_for(
+            scope,
+            commission_id,
+            budget,
+            reserve_micros,
+            PoolBilling::SubscriptionOnly,
+        )
+    }
+
+    /// Admit a request after the existing route and team checks. `reserve` is
+    /// the catalogue's worst-case list price; zero means a model with no
+    /// price.
+    ///
+    /// What counts against the ceiling (VIBE-3167): the settled amounts, the
+    /// list-price estimates of calls with no settled amount, every
+    /// reservation still held (calls in flight, and calls that ended with no
+    /// amount where an API key can serve), and this call's reserve. The
+    /// ceiling is approximate by design: an estimate is the list price of
+    /// the call's own counts, not the provider's invoice, and a kept
+    /// reservation is a worst case. It errs toward refusing early.
+    ///
+    /// A model with no price is refused before anything is sent when the
+    /// commission says `refuse`, or when an API-key account can serve the
+    /// call whatever the commission says: a billed call must never count as
+    /// zero.
+    pub fn admit_for(
+        self: &Arc<Self>,
+        scope: &str,
+        commission_id: &str,
+        budget: &RunBudget,
+        reserve_micros: u64,
+        pool: PoolBilling,
     ) -> Result<RunHold, InferenceError> {
         let ledger = self
             .usage
@@ -115,23 +184,25 @@ impl RunBudgetGate {
                 }),
             })?;
 
-        if reserve_micros == 0 && budget.unpriced == RunUnpriced::Refuse {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let reserved = held.reserved(commission_id);
+        let no_price_refused = reserve_micros == 0
+            && (budget.unpriced == RunUnpriced::Refuse || pool == PoolBilling::ApiKeyCanServe);
+        if no_price_refused {
             return Err(InferenceError::Capacity {
                 cause: CapacityCause::CommissionBudget,
                 scope: CapacityScope::Person,
                 retry_after_ms: None,
                 detail: short(UNPRICED_DETAIL),
-                run_budget: Some(self.state(budget, &ledger, 0)),
+                run_budget: Some(self.state(budget, &ledger, reserved)),
             });
         }
-
-        let mut open = self
-            .open
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let reserved = open.get(commission_id).copied().unwrap_or_default();
         let total = ledger
             .settled_micros
+            .saturating_add(ledger.estimated_micros)
             .saturating_add(reserved)
             .saturating_add(reserve_micros);
         if total > budget.ceiling_micro_usd.0 {
@@ -144,33 +215,51 @@ impl RunBudgetGate {
             });
         }
         if reserve_micros > 0 {
-            open.insert(
-                commission_id.to_owned(),
-                reserved.saturating_add(reserve_micros),
-            );
+            let open = held.open.entry(commission_id.to_owned()).or_default();
+            *open = open.saturating_add(reserve_micros);
         }
         Ok(RunHold {
             gate: self.clone(),
             commission_id: commission_id.to_owned(),
             reserved: reserve_micros,
+            dispatched: None,
         })
     }
 
-    /// [`Self::admit`] for a pool whose billing is known.
-    pub fn admit_for(
-        self: &Arc<Self>,
-        scope: &str,
-        commission_id: &str,
-        budget: &RunBudget,
-        reserve_micros: u64,
-        _pool: PoolBilling,
-    ) -> Result<RunHold, InferenceError> {
-        self.admit(scope, commission_id, budget, reserve_micros)
+    /// The reservations kept for calls that ended with no amount.
+    pub fn kept_reserved(&self, commission_id: &str) -> u64 {
+        self.held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .kept
+            .get(commission_id)
+            .map_or(0, |kept| kept.micros)
     }
 
-    /// The reservations kept for calls that ended with no amount.
-    pub fn kept_reserved(&self, _commission_id: &str) -> u64 {
-        0
+    /// The kept calls of a commission whose usage fact was written.
+    pub fn kept_fact_calls(&self, commission_id: &str) -> u64 {
+        self.held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .kept
+            .get(commission_id)
+            .map_or(0, |kept| kept.fact_calls)
+    }
+
+    fn keep(&self, commission_id: &str, reserved: u64, call: KeptCall) {
+        if reserved == 0 {
+            return;
+        }
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.close(commission_id, reserved);
+        let kept = held.kept.entry(commission_id.to_owned()).or_default();
+        kept.micros = kept.micros.saturating_add(reserved);
+        if call == KeptCall::FactWithoutAmount {
+            kept.fact_calls = kept.fact_calls.saturating_add(1);
+        }
     }
 
     fn state(&self, budget: &RunBudget, ledger: &RunLedger, reserved: u64) -> RunBudgetState {
@@ -186,34 +275,33 @@ impl RunBudgetGate {
         if reserved == 0 {
             return;
         }
-        let mut open = self
-            .open
+        self.held
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let current = open.get(commission_id).copied().unwrap_or_default();
-        if current <= reserved {
-            open.remove(commission_id);
-        } else {
-            open.insert(commission_id.to_owned(), current - reserved);
-        }
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .close(commission_id, reserved);
     }
 
     /// The currently open reservation for tests and receipt diagnostics.
     pub fn open_reserved(&self, commission_id: &str) -> u64 {
-        self.open
+        self.held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .open
             .get(commission_id)
             .copied()
             .unwrap_or_default()
     }
 }
 
-/// One open reservation. Dropping it releases the reservation.
+/// One open reservation. Dropped before the call was sent, or on a pool where
+/// nothing is billed per call, it releases the reservation. Dropped after the
+/// call was sent where an API key can serve (the caller hung up and no
+/// outcome is known), it keeps it.
 pub struct RunHold {
     gate: Arc<RunBudgetGate>,
     commission_id: String,
     reserved: u64,
+    dispatched: Option<PoolBilling>,
 }
 
 impl std::fmt::Debug for RunHold {
@@ -238,20 +326,32 @@ impl RunHold {
     }
 
     /// The call is being sent to a provider on a pool with this billing.
-    pub fn dispatching(&mut self, _pool: PoolBilling) {}
+    pub fn dispatching(&mut self, pool: PoolBilling) {
+        self.dispatched = Some(pool);
+    }
 
     /// The call ended with no amount on an API key: its reservation stays
-    /// counted against the ceiling.
-    pub fn keep(self, _call: KeptCall) {
-        self.release();
+    /// counted against the ceiling while the daemon runs.
+    pub fn keep(mut self, call: KeptCall) {
+        let reserved = std::mem::take(&mut self.reserved);
+        self.gate.keep(&self.commission_id, reserved, call);
     }
 }
 
 impl Drop for RunHold {
     fn drop(&mut self) {
-        if self.reserved > 0 {
-            self.gate.release(&self.commission_id, self.reserved);
-            self.reserved = 0;
+        if self.reserved == 0 {
+            return;
+        }
+        let reserved = std::mem::take(&mut self.reserved);
+        match self.dispatched {
+            Some(PoolBilling::ApiKeyCanServe) => {
+                self.gate
+                    .keep(&self.commission_id, reserved, KeptCall::NoFact);
+            }
+            Some(PoolBilling::SubscriptionOnly) | None => {
+                self.gate.release(&self.commission_id, reserved);
+            }
         }
     }
 }
