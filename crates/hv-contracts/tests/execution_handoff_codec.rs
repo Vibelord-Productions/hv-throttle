@@ -2,17 +2,17 @@
 
 use hv_contracts::conversation::rocket_app::codec::{decode_document, encode_document};
 use hv_contracts::ident::{BoundedVec, Generation, Limit, Opaque};
+use hv_contracts::ports::execution::ExecutorId;
 use hv_contracts::ports::execution::handoff::{
     ClaimItem, ClaimRefusal, ClaimRefusalCode, ClaimRequest, ClaimResponse, ClaimWait,
     ControlResult, ExecutionFence, Report, ReportAck, ReportObservation, ReportRefusal,
 };
-use hv_contracts::ports::execution::ExecutorId;
 use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::ports::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
 use hv_contracts::tools::effect::IsolationMechanism;
 use hv_contracts::tools::result::ElicitationAnswer;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 const BODY_MAX: usize = 256 * 1024;
 
@@ -96,7 +96,10 @@ fn report_documents_round_trip_for_each_observation() {
         },
     ];
     for (seq, observation) in observations.into_iter().enumerate() {
-        round_trip(&report(u64::try_from(seq).expect("the sequence fits"), observation));
+        round_trip(&report(
+            u64::try_from(seq).expect("the sequence fits"),
+            observation,
+        ));
     }
 }
 
@@ -111,8 +114,7 @@ fn claim_request_documents_round_trip_with_and_without_a_cursor() {
     };
     let encoded = encode_document(&without_cursor, BODY_MAX).expect("the request encodes");
     assert_eq!(
-        encoded,
-        br#"{"executor_id":"codec-ledger","owner_epoch":1,"max_attempts":2,"wait_ms":0}"#,
+        encoded, br#"{"executor_id":"codec-ledger","owner_epoch":1,"max_attempts":2,"wait_ms":0}"#,
         "OBSERVED encoded claim request; EXPECTED the exact compact bytes",
     );
     round_trip(&without_cursor);
