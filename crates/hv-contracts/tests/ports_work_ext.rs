@@ -275,7 +275,10 @@ fn fixture_statuses_use_only_the_listed_failure_codes_and_one_settles() {
             "attempt_conflict"
         ]
     );
-    assert_eq!(hv_contracts::ports::work::ATTEMPT_CONFLICT, "attempt_conflict");
+    assert_eq!(
+        hv_contracts::ports::work::ATTEMPT_CONFLICT,
+        "attempt_conflict"
+    );
 }
 
 #[test]
