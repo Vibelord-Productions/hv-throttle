@@ -194,6 +194,62 @@ fn commission_budget_capacity_words_and_state_round_trip() {
     assert_eq!(decoded, error);
 }
 
+/// VIBE-3167: the budget state keeps what was settled, what is estimated and
+/// what has no price apart, and says how many calls its sums count and how
+/// many unpriced API-key calls have no reservation held now. Every member is
+/// required: an absent money figure would read as zero to one reader and as
+/// unknown to another. The type has shipped in no generation, so the earlier
+/// four-member form is refused, not read with defaults.
+#[test]
+fn run_budget_state_carries_seven_required_members() {
+    let full = json!({
+        "ceiling_micro_usd": 100,
+        "settled_micro_usd": 40,
+        "estimated_micro_usd": 3,
+        "reserved_micro_usd": 50,
+        "unpriced_calls": 2,
+        "counted_calls": 4,
+        "unreserved_calls": 1,
+    });
+    let decoded = serde_json::from_value::<RunBudgetState>(full.clone());
+    assert!(
+        decoded.is_ok(),
+        "OBSERVED {:?} for the seven-member state; EXPECTED it decoded",
+        decoded.as_ref().err()
+    );
+    assert_eq!(
+        serde_json::to_value(decoded.unwrap()).expect("encode"),
+        full,
+        "OBSERVED another encoding of the seven-member state; EXPECTED the same members back"
+    );
+
+    let earlier = json!({
+        "ceiling_micro_usd": 100,
+        "settled_micro_usd": 40,
+        "reserved_micro_usd": 60,
+        "unpriced_calls": 2,
+    });
+    assert!(
+        serde_json::from_value::<RunBudgetState>(earlier).is_err(),
+        "OBSERVED the earlier four-member state decoded; EXPECTED it refused: the estimate \
+         and the two counts are required"
+    );
+    for member in ["estimated_micro_usd", "counted_calls", "unreserved_calls"] {
+        let mut missing = full.clone();
+        missing.as_object_mut().expect("an object").remove(member);
+        assert!(
+            serde_json::from_value::<RunBudgetState>(missing).is_err(),
+            "OBSERVED a state without `{member}` decoded; EXPECTED it refused"
+        );
+    }
+    let mut unknown = full;
+    unknown["unexpected"] = json!(true);
+    assert!(
+        serde_json::from_value::<RunBudgetState>(unknown).is_err(),
+        "OBSERVED a state with an unknown member decoded; EXPECTED it refused"
+    );
+}
+
 #[test]
 fn old_messages_still_decode() {
     let request = json!({
