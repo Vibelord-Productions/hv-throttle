@@ -314,6 +314,7 @@ impl PgStore {
                 .try_into()
                 .unwrap_or_default(),
             facts: row.get::<_, i64>(3).try_into().unwrap_or_default(),
+            ..RunLedger::default()
         };
         tx.commit().await.map_err(map_err)?;
         Ok(ledger)

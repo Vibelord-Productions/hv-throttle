@@ -504,6 +504,7 @@ impl SqliteStore {
                             .try_into()
                             .unwrap_or_default(),
                         facts: row.get::<_, i64>(3)?.try_into().unwrap_or_default(),
+                        ..RunLedger::default()
                     })
                 },
             )
@@ -1543,17 +1544,18 @@ mod tests {
             RunLedger {
                 settled_micros: 40,
                 unpriced_calls: 1,
-                unchecked_calls: 0,
+                counted_calls: 1,
                 facts: 2,
+                ..RunLedger::default()
             }
         );
         assert_eq!(
             store.commission_ledger(ORG, commission).expect("ledger"),
             RunLedger {
                 settled_micros: 900,
-                unpriced_calls: 0,
-                unchecked_calls: 0,
+                counted_calls: 1,
                 facts: 1,
+                ..RunLedger::default()
             }
         );
     }

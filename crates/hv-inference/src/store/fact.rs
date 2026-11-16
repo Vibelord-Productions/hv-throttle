@@ -298,14 +298,31 @@ impl FactRow {
 }
 
 /// The durable facts folded for one commission and counting scope.
+///
+/// A fact counts in exactly one class (VIBE-3167): settled (it has a settled
+/// amount); estimated (no settled amount, not on the subscription basis, a
+/// list cost: a call that is or will be billed, counted at its list-price
+/// estimate); unpriced (no settled amount, not on the subscription basis, no
+/// list cost); unchecked (no settled amount, the subscription basis). A
+/// subscription fact's list cost is the list-price equivalent of a call the
+/// subscription covered, never an estimate of a billed call, so it is in no
+/// sum here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunLedger {
     /// Sum of facts with a settled micro-dollar value.
     pub settled_micros: u64,
-    /// Paid or otherwise unpriced calls with no settled value.
+    /// Sum of the list cost of estimated facts.
+    pub estimated_micros: u64,
+    /// Paid or otherwise unpriced calls with no settled value and no list
+    /// cost.
     pub unpriced_calls: u64,
     /// Subscription or recorded calls whose money cannot be checked here.
     pub unchecked_calls: u64,
+    /// Settled and estimated facts: the calls the two sums count.
+    pub counted_calls: u64,
+    /// The unpriced calls an API key served: billed by the provider with no
+    /// amount known here.
+    pub api_key_unpriced_calls: u64,
     /// Number of matching facts.
     pub facts: u64,
 }
