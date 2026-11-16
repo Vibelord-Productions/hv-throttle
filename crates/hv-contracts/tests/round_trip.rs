@@ -171,8 +171,8 @@ fn fixtures_cover_every_method_result_and_event() {
     assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        56,
-        "36 client methods, 7 server requests, 1 notification, 12 Work port methods"
+        58,
+        "36 client methods, 7 server requests, 1 notification, 14 Work port methods"
     );
     assert_eq!(
         MethodName::ALL
@@ -235,8 +235,8 @@ fn the_work_port_methods_are_bound_but_not_exported() {
         .collect();
     assert_eq!(
         port.len(),
-        12,
-        "OBSERVED {port:?}; EXPECTED the twelve Work port methods"
+        14,
+        "OBSERVED {port:?}; EXPECTED the fourteen Work port methods"
     );
     for method in port {
         assert!(
@@ -715,6 +715,9 @@ fn every_added_method_is_a_named_capability() {
         (CAPABILITY_AGENTS, "agent/"),
         (CAPABILITY_WORKFLOWS, "workflow/"),
         (CAPABILITY_MODELS, "model/"),
+        // The two execution hand-over methods have a word of their own;
+        // the longer prefix is matched first.
+        (CAPABILITY_WORK_EXECUTION, "work/execution_"),
         (CAPABILITY_WORK, "work/"),
     ];
     let extensions = [
@@ -742,9 +745,9 @@ fn every_added_method_is_a_named_capability() {
             assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    // Twenty-six before the Work socket family; twelve more with `work/*`
-    // (eleven) and `workspace/enroll` (its own word).
-    assert_eq!(added, 38);
+    // Twenty-six before the Work socket family; fourteen more with `work/*`
+    // (eleven), `work/execution` (two) and `workspace/enroll` (its own word).
+    assert_eq!(added, 40);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(

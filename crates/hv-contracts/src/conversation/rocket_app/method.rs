@@ -47,6 +47,12 @@ pub const CAPABILITY_MODELS: &str = "model/*";
 pub const CAPABILITY_EXTENSIONS: &str = "extensions/*";
 /// The capability word that grants every `work/*` method.
 pub const CAPABILITY_WORK: &str = "work/*";
+/// The capability word of the two execution hand-over methods,
+/// `work/execution_claim` and `work/execution_report`. It is a word of its
+/// own: a caller that reports can state that an attempt was taken or
+/// completed, and a caller that claims receives whole attempt specs, which
+/// submitting and controlling work under `work/*` does not include.
+pub const CAPABILITY_WORK_EXECUTION: &str = "work/execution";
 /// The capability word that grants the current and accepted schema digests.
 pub const CAPABILITY_SCHEMA_DIGESTS: &str = "schema/digests";
 
@@ -158,6 +164,12 @@ wire_enum! {
         WorkRecordInference = "work/record_inference",
         /// Begin the next commission run attempt.
         WorkBeginRunAttempt = "work/begin_run_attempt",
+        /// A session's executor claims its attempts from the holder (the
+        /// hop's claim, `ports::execution::handoff`).
+        WorkExecutionClaim = "work/execution_claim",
+        /// A session's executor reports on an attempt to the holder (the
+        /// hop's report).
+        WorkExecutionReport = "work/execution_report",
         /// Enroll a workspace record through the holder's workspace store.
         WorkspaceEnroll = "workspace/enroll",
         /// List skills (client; capability `extensions/*`).
@@ -199,7 +211,8 @@ impl MethodName {
     /// except that one word grants a whole family: `agent/*`, `workflow/*`,
     /// `model/*`, `work/*` for the Work socket methods (J11, option B), and
     /// `extensions/*` for skills, MCP status and hooks. `workspace/enroll`
-    /// is its own word: one method, no family.
+    /// is its own word: one method, no family. The two execution hand-over
+    /// methods share `work/execution` and are not granted by `work/*`.
     pub fn capability(self) -> Option<&'static str> {
         match self {
             MethodName::Initialize
@@ -241,6 +254,9 @@ impl MethodName {
             | MethodName::WorkRecordDisposition
             | MethodName::WorkRecordInference
             | MethodName::WorkBeginRunAttempt => Some(CAPABILITY_WORK),
+            MethodName::WorkExecutionClaim | MethodName::WorkExecutionReport => {
+                Some(CAPABILITY_WORK_EXECUTION)
+            }
             MethodName::WorkspaceEnroll => Some(self.wire()),
             MethodName::AgentSpawn
             | MethodName::AgentSend
@@ -281,6 +297,8 @@ impl MethodName {
                 | MethodName::WorkRecordDisposition
                 | MethodName::WorkRecordInference
                 | MethodName::WorkBeginRunAttempt
+                | MethodName::WorkExecutionClaim
+                | MethodName::WorkExecutionReport
                 | MethodName::WorkspaceEnroll
         )
     }
@@ -469,6 +487,12 @@ pub enum Params {
     /// `work/begin_run_attempt`.
     #[serde(rename = "work/begin_run_attempt")]
     WorkBeginRunAttempt(crate::ports::work::wire::WorkBeginRunAttemptRequest),
+    /// `work/execution_claim`.
+    #[serde(rename = "work/execution_claim")]
+    WorkExecutionClaim(crate::ports::work::wire::WorkExecutionClaimRequest),
+    /// `work/execution_report`.
+    #[serde(rename = "work/execution_report")]
+    WorkExecutionReport(Box<crate::ports::work::wire::WorkExecutionReportRequest>),
     /// `workspace/enroll`.
     #[serde(rename = "workspace/enroll")]
     WorkspaceEnroll(crate::ports::work::wire::WorkspaceEnrollRequest),
@@ -520,6 +544,8 @@ impl Params {
                 | Self::WorkRecordDisposition(_)
                 | Self::WorkRecordInference(_)
                 | Self::WorkBeginRunAttempt(_)
+                | Self::WorkExecutionClaim(_)
+                | Self::WorkExecutionReport(_)
                 | Self::WorkspaceEnroll(_)
         )
     }
@@ -571,6 +597,8 @@ impl Params {
             Params::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
             Params::WorkRecordInference(_) => MethodName::WorkRecordInference,
             Params::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
+            Params::WorkExecutionClaim(_) => MethodName::WorkExecutionClaim,
+            Params::WorkExecutionReport(_) => MethodName::WorkExecutionReport,
             Params::WorkspaceEnroll(_) => MethodName::WorkspaceEnroll,
             Params::SkillsList(_) => MethodName::SkillsList,
             Params::McpStatus(_) => MethodName::McpStatus,
@@ -755,6 +783,12 @@ pub enum ResultBody {
     /// `work/begin_run_attempt`.
     #[serde(rename = "work/begin_run_attempt")]
     WorkBeginRunAttempt(crate::ports::work::wire::WorkBeginRunAttemptReply),
+    /// `work/execution_claim`.
+    #[serde(rename = "work/execution_claim")]
+    WorkExecutionClaim(crate::ports::work::wire::WorkExecutionClaimReply),
+    /// `work/execution_report`.
+    #[serde(rename = "work/execution_report")]
+    WorkExecutionReport(crate::ports::work::wire::WorkExecutionReportReply),
     /// `workspace/enroll`.
     #[serde(rename = "workspace/enroll")]
     WorkspaceEnroll(crate::ports::work::wire::WorkspaceEnrollReply),
@@ -838,6 +872,8 @@ impl ResultBody {
             ResultBody::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
             ResultBody::WorkRecordInference(_) => MethodName::WorkRecordInference,
             ResultBody::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
+            ResultBody::WorkExecutionClaim(_) => MethodName::WorkExecutionClaim,
+            ResultBody::WorkExecutionReport(_) => MethodName::WorkExecutionReport,
             ResultBody::WorkspaceEnroll(_) => MethodName::WorkspaceEnroll,
             ResultBody::SkillsList(_) => MethodName::SkillsList,
             ResultBody::McpStatus(_) => MethodName::McpStatus,

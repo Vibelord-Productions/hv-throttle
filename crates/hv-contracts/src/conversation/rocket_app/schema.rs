@@ -1393,6 +1393,8 @@ fn params_schema(method: MethodName) -> Option<Value> {
         | MethodName::WorkRecordDisposition
         | MethodName::WorkRecordInference
         | MethodName::WorkBeginRunAttempt
+        | MethodName::WorkExecutionClaim
+        | MethodName::WorkExecutionReport
         | MethodName::WorkspaceEnroll => return None,
         MethodName::SkillsList | MethodName::McpStatus | MethodName::HooksList => {
             ThreadScopeParams::schema()
@@ -1452,6 +1454,8 @@ fn result_schema(method: MethodName) -> Option<Value> {
         | MethodName::WorkRecordDisposition
         | MethodName::WorkRecordInference
         | MethodName::WorkBeginRunAttempt
+        | MethodName::WorkExecutionClaim
+        | MethodName::WorkExecutionReport
         | MethodName::WorkspaceEnroll => return None,
         MethodName::SkillsList => SkillsListResult::schema(),
         MethodName::McpStatus => McpStatusResult::schema(),
