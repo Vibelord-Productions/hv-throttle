@@ -1177,17 +1177,20 @@ pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
     Shown { word, glyph, ascii }
 }
 
-/// A disposition as a surface shows it: the word is the disposition's own
-/// reading ([`Disposition::reading_of`]), so no disposition shows "awaiting
-/// acceptance".
-pub fn disposition_shown(disposition: Option<&Disposition>) -> Shown {
-    let (glyph, ascii) = match disposition {
-        Some(Disposition::Accepted { .. }) => ("\u{2713}", "+"),
-        Some(Disposition::Rejected { .. }) => ("\u{d7}", "x"),
-        None => ("\u{2026}", "~"),
+/// A disposition as a surface shows it beside its verdict: the word is
+/// [`Disposition::reading_after`]. With no disposition recorded, a pass
+/// shows "awaiting acceptance"; any other verdict, and no verdict, shows "no
+/// decision yet" (the design system's `disposition.none`). A run that
+/// produced no result has no disposition line, which is not this reading.
+pub fn disposition_shown(disposition: Option<&Disposition>, verdict: Option<Outcome>) -> Shown {
+    let (glyph, ascii) = match (disposition, verdict) {
+        (Some(Disposition::Accepted { .. }), _) => ("\u{2713}", "+"),
+        (Some(Disposition::Rejected { .. }), _) => ("\u{d7}", "x"),
+        (None, Some(Outcome::Pass)) => ("\u{2026}", "~"),
+        (None, _) => ("\u{b7}", "."),
     };
     Shown {
-        word: Disposition::reading_of(disposition),
+        word: Disposition::reading_after(disposition, verdict),
         glyph,
         ascii,
     }
