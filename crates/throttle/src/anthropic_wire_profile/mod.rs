@@ -50,6 +50,11 @@ struct FormatterJob {
 struct FormatterPool {
     permits: Arc<Semaphore>,
     sender: mpsc::Sender<FormatterJob>,
+    /// How many threads this pool started. Compiled for tests only (the
+    /// thread-count test is a Unix test): it reads this to know when every
+    /// thread has named itself.
+    #[cfg(all(test, unix))]
+    size: usize,
 }
 
 impl FormatterPool {
@@ -75,6 +80,8 @@ impl FormatterPool {
         Ok(Self {
             permits: Arc::new(Semaphore::new(size)),
             sender,
+            #[cfg(all(test, unix))]
+            size,
         })
     }
 }
@@ -545,7 +552,30 @@ mod tests {
     async fn formatter_pool_thread_count_is_constant_across_one_thousand_attempts() {
         let (_, _, result) = reference_attempt(RECORDED_CORPUS[0], "/v1/messages").await;
         result.unwrap();
+        // The pool is built once, by the first eligible attempt of the
+        // process. A new thread sets its own kernel name when it first runs,
+        // so right after the pool is built some of its threads can still
+        // carry the parent's name (seen as before=10, 12 and 14 against
+        // after=16 on loaded workers, VIBE-2820). Wait, bounded, until every
+        // thread has named itself: only then is the count taken before the
+        // attempts the pool's own. The wait is on the OS clock, outside the
+        // runtime's timers.
+        let size = match super::FORMAT_POOL.get() {
+            Some(Ok(pool)) => pool.size,
+            _ => panic!("the first attempt did not build the formatter pool"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while named_thread_count("claude-wire-profile") < size
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let before = named_thread_count("claude-wire-profile");
+        assert_eq!(
+            before, size,
+            "OBSERVED {before} threads named for the formatter pool 30 seconds after it was \
+             built; EXPECTED the {size} it started"
+        );
         for _ in 0..1_000 {
             let (_, _, result) = reference_attempt(RECORDED_CORPUS[1], "/v1/messages").await;
             result.unwrap();
