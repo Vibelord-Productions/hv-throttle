@@ -24390,6 +24390,92 @@ mod tests {
         state
     }
 
+    /// VIBE-3285: the time a native pacing refusal names is the time of an
+    /// account the request can use. The daemon's built-in placeholder stays
+    /// in the account list beside the connected account: it holds no
+    /// credential, was never used and names no time, and it is not what the
+    /// request waits on. Counted, it made every refusal say "one second",
+    /// whatever the connected account's own time was. The same holds for an
+    /// account whose bucket for this model cools and for one whose window
+    /// is used up: neither is what the request waits on.
+    #[test]
+    fn the_native_pacing_wait_is_the_time_of_an_account_the_request_can_use() {
+        let (_, mut s) = status_cache_app();
+        let with_key = |name: &str, key: &str| {
+            let mut entry = account(name, Provider::Anthropic);
+            entry.credential = Some(Credential::Apikey { key: key.into() });
+            entry
+        };
+        let connected = with_key("recorded", "a-test-key");
+        let cooling = with_key("claude/cooling", "a-second-test-key");
+        let used_up = with_key("claude/used-up", "a-third-test-key");
+        let mut config = (*s.config).clone();
+        config.accounts = vec![
+            account("claude/setup-placeholder", Provider::Anthropic),
+            connected.clone(),
+            cooling.clone(),
+            used_up.clone(),
+        ];
+        s.config = Arc::new(config);
+        let family = "sonnet";
+        let tried = HashSet::new();
+        let named_wait = |s: &AppState| native_pacing_wait_ms(s, &tried, None, family, None, 0);
+        assert_eq!(
+            named_wait(&s),
+            0,
+            "OBSERVED a wait before any account was used; EXPECTED none: an account the \
+             request can use has room"
+        );
+
+        // Two of the three accounts with a credential leave: one cools for
+        // this model, one has used up its window.
+        set_provider_429_cooldown(&s.state, &cooling, family, 600_000);
+        s.state.update_rate_limits(
+            &used_up.name,
+            RateLimitInfo {
+                status_5h: Some("exhausted".to_owned()),
+                reset_5h: Some(now_ms() / 1_000 + 3_600),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !s.state.is_available_for_model(&cooling.name, family),
+            "the cooling account must read as cooling for this test to say anything"
+        );
+        assert!(
+            s.state.is_exhausted(&used_up.name),
+            "the used-up account must read as used up for this test to say anything"
+        );
+        // The connected account spends its rate tokens, one call after the
+        // other, each slot returned.
+        let lane = admission_key(
+            &connected.name,
+            admission_family_for_provider(&connected.provider, family),
+        );
+        let mut served = 0;
+        while s.admission.try_acquire(&lane) {
+            s.admission.release(&lane);
+            served += 1;
+            assert!(served < 1_000, "the lane never ran out of rate tokens");
+        }
+        let before = s
+            .admission
+            .next_token_in_ms(&lane)
+            .expect("a lane out of tokens names the time to its next one");
+        let named = named_wait(&s);
+        let after = s
+            .admission
+            .next_token_in_ms(&lane)
+            .expect("the lane is still out of tokens");
+        assert!(
+            after >= 1 && (after..=before).contains(&named),
+            "OBSERVED a wait of {named} ms named while the connected account's next token was \
+             between {after} and {before} ms away, after {served} calls; EXPECTED the connected \
+             account's own time: the placeholder, the cooling account and the used-up account \
+             are not what the request waits on"
+        );
+    }
+
     /// VIBE-3285 (coordinator's ruling, 16 November 2026): a pool may start
     /// its lanes above the cold start; an account billed per call does not
     /// follow it. Every other account starts where its pool does.
