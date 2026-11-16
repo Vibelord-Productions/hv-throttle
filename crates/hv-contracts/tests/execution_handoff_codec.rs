@@ -82,6 +82,12 @@ fn report_documents_round_trip_for_each_observation() {
             },
         },
         ReportObservation::Status {
+            status: AttemptStatus::Failed {
+                reason: "the attempt id belongs to another spec".to_owned(),
+                code: Some(hv_contracts::ports::work::ATTEMPT_CONFLICT.to_owned()),
+            },
+        },
+        ReportObservation::Status {
             status: AttemptStatus::Unknown,
         },
         ReportObservation::NotHeld {},
