@@ -62,7 +62,9 @@
 //!   trust policy, installation policy, local installation, bootstrap
 //!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
 //!   the owner migration contract (`hypervibe.migration/1`, installer
-//!   gate 3) in [`installation::migration`];
+//!   gate 3) in [`installation::migration`], and the service's bootstrap
+//!   record (`hypervibe.service-bootstrap/1`) in
+//!   [`installation::service_bootstrap`];
 //! * [`run_receipt`], the run receipt `hypervibe.run-receipt/1`: one
 //!   commissioned run's full cost, joined from the service store,
 //!   hv-inference's usage store and Reactor's job receipts by a pure
