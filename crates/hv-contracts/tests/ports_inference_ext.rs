@@ -245,6 +245,20 @@ fn run_budget_state_carries_seven_required_members() {
             "OBSERVED a state without `{member}` decoded; EXPECTED it refused"
         );
     }
+    // The unheld calls are a part of the unpriced calls, never more.
+    let mut more_unheld = full.clone();
+    more_unheld["unpriced_unheld_calls"] = json!(3);
+    assert!(
+        serde_json::from_value::<RunBudgetState>(more_unheld).is_err(),
+        "OBSERVED a state with 3 unheld calls among 2 unpriced calls decoded; EXPECTED it \
+         refused: the unheld calls are a part of the unpriced calls"
+    );
+    let mut all_unheld = full.clone();
+    all_unheld["unpriced_unheld_calls"] = json!(2);
+    assert!(
+        serde_json::from_value::<RunBudgetState>(all_unheld).is_ok(),
+        "OBSERVED a state whose unpriced calls are all unheld refused; EXPECTED it decoded"
+    );
     let mut unknown = full;
     unknown["unexpected"] = json!(true);
     assert!(
