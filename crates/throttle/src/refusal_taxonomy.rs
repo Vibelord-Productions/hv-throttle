@@ -54,10 +54,16 @@ pub(crate) enum Local429Reason {
     /// committed paid ceiling, rendered as `budget_exhausted`. Run policy, not
     /// provider evidence.
     LanesBindingWait,
+    /// VIBE-3285: the native route answers at once when an account's own
+    /// pacing has no room for the call (its admission slot or rate token, or
+    /// its rolling request window), instead of holding the request in
+    /// silence. A local wait with the time to send the call again: not
+    /// provider evidence, and not pool exhaustion.
+    NativePacing,
 }
 
 impl Local429Reason {
-    pub(crate) const ALL: [Local429Reason; 14] = [
+    pub(crate) const ALL: [Local429Reason; 15] = [
         Local429Reason::ProviderExhausted,
         Local429Reason::AllCooling,
         Local429Reason::AdmissionSaturatedSweepEmpty,
@@ -72,6 +78,7 @@ impl Local429Reason {
         Local429Reason::ClassifierFastFail,
         Local429Reason::ClientRateLimit,
         Local429Reason::LanesBindingWait,
+        Local429Reason::NativePacing,
     ];
 
     /// Width of every per-pool counter array. Growing the vocabulary grows
@@ -95,6 +102,7 @@ impl Local429Reason {
             Local429Reason::ClassifierFastFail => "classifier_fast_fail",
             Local429Reason::ClientRateLimit => "client_rate_limit",
             Local429Reason::LanesBindingWait => "lanes_binding_wait",
+            Local429Reason::NativePacing => "native_pacing",
         }
     }
 
@@ -1091,6 +1099,7 @@ mod tests {
             "classifier_fast_fail",
             "client_rate_limit",
             "lanes_binding_wait",
+            "native_pacing",
         ];
         assert_eq!(Local429Reason::ALL.len(), Local429Reason::COUNT);
         assert_eq!(Local429Reason::COUNT, expected.len());
