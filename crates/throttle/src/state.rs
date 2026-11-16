@@ -13356,7 +13356,10 @@ mod tests {
         // Ten requests in the last 50 s: at a limit of 10 the oldest must
         // leave, 10 s from now.
         let ten: VecDeque<u64> = (0..10).map(|i| at(50 - i * 5)).collect();
-        assert_eq!(StateStore::burst_room_in_ms_at(&ten, 10, Some(now)), Some(10_000));
+        assert_eq!(
+            StateStore::burst_room_in_ms_at(&ten, 10, Some(now)),
+            Some(10_000)
+        );
         // Under the limit: nothing to wait for.
         assert_eq!(StateStore::burst_room_in_ms_at(&ten, 11, Some(now)), None);
         // Twelve live requests at a limit of 10: the third oldest must leave.
@@ -13371,7 +13374,10 @@ mod tests {
         // The rule off, or no trustworthy clock: no wait is named.
         assert_eq!(StateStore::burst_room_in_ms_at(&ten, 0, Some(now)), None);
         assert_eq!(StateStore::burst_room_in_ms_at(&ten, 10, None), None);
-        assert_eq!(StateStore::burst_room_in_ms_at(&ten, 10, Some(u64::MAX)), None);
+        assert_eq!(
+            StateStore::burst_room_in_ms_at(&ten, 10, Some(u64::MAX)),
+            None
+        );
     }
 
     #[test]

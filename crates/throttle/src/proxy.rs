@@ -7762,10 +7762,7 @@ fn native_pacing_wait_ms(
                 && api_lane_name != Some(a.name.as_str())
         })
         .map(|a| {
-            let lane = admission_key(
-                &a.name,
-                admission_family_for_provider(&a.provider, family),
-            );
+            let lane = admission_key(&a.name, admission_family_for_provider(&a.provider, family));
             let token = s.admission.next_token_in_ms(&lane).unwrap_or(0);
             let window = s
                 .state

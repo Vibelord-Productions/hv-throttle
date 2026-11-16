@@ -402,7 +402,9 @@ mod tests {
             3,
             "OBSERVED the burst of a lane started at the cold rate; EXPECTED three"
         );
-        let cold = (0..12).filter(|_| limiter.try_acquire("pool-default")).count();
+        let cold = (0..12)
+            .filter(|_| limiter.try_acquire("pool-default"))
+            .count();
         assert_eq!(cold, 3, "the pool's own cold start is unchanged");
     }
 
@@ -433,13 +435,17 @@ mod tests {
             "a lane with tokens left has nothing to wait for"
         );
         while limiter.try_acquire_from("fast", 60.0) {}
-        let fast = limiter.next_token_in_ms("fast").expect("a spent lane waits");
+        let fast = limiter
+            .next_token_in_ms("fast")
+            .expect("a spent lane waits");
         assert!(
             (1..=1_000).contains(&fast),
             "OBSERVED {fast} ms to the next token at 60 a minute; EXPECTED at most a second"
         );
         while limiter.try_acquire("slow") {}
-        let slow = limiter.next_token_in_ms("slow").expect("a spent lane waits");
+        let slow = limiter
+            .next_token_in_ms("slow")
+            .expect("a spent lane waits");
         assert!(
             (1_001..=3_000).contains(&slow),
             "OBSERVED {slow} ms to the next token at 20 a minute; EXPECTED up to three seconds"
