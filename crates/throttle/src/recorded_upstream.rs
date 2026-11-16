@@ -126,10 +126,8 @@ impl RecordedUpstream {
                     if !request_body_read(request.into_body()).await {
                         return Response::builder()
                             .status(StatusCode::BAD_REQUEST)
-                            .header("content-type", "application/json")
-                            .header("x-throttle-refusal", "recorded_request_incomplete")
                             .body(Body::from(
-                                br#"{"refusal":"recorded_request_incomplete","detail":"the request's body did not arrive whole"}"#
+                                br#"{"error":{"type":"invalid_request_error","message":"recorded request incomplete"}}"#
                                     .as_slice(),
                             ))
                             .expect("recorded 400");
