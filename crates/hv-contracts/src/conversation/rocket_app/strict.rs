@@ -12,13 +12,17 @@
 //!    the schema then accept the same documents.
 //!
 //! It never builds a dynamic JSON value: every value still decodes straight
-//! into its typed form. One exception, until the Work documents take adjacent
-//! tags at 1.1 (VIBE-3082): `ports::work::wire` reads the `value` and `error`
-//! members of a Work reply and the `control` member of `work/control`
-//! through a buffered value, because their enums write a variant that holds
-//! data as a one-member object, which the enum rule below refuses. Inside
-//! those three members a struct written as an array and a value-free variant
-//! written as a one-member object are not refused; every other rule holds.
+//! into its typed form.
+//!
+//! One exception to the enum rule of point 2, until the Work documents take
+//! adjacent tags at 1.1 (VIBE-3082). `ports::work::wire` names three members:
+//! the `value` and the `error` of a Work reply and the `control` of
+//! `work/control`. The enum such a member holds is read as a string, or as a
+//! one-member object whose member is a variant that holds data; the content
+//! goes on through this view. The name reaches that one enum. An enum nested
+//! deeper, a value-free variant written as an object, a struct written as an
+//! array, a duplicated member and an object with no member or more than one
+//! stay refused.
 //!
 //! One limit: when an adjacently tagged object lists its `body` before its
 //! tag, serde buffers the body and decodes it after reading the tag, outside
@@ -31,8 +35,11 @@ use std::cell::RefCell;
 use std::fmt;
 
 use serde::de::{
-    self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, Unexpected, Visitor,
+    self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, Unexpected,
+    VariantAccess, Visitor,
 };
+
+use crate::ports::work::wire::OBJECT_ENUM;
 
 /// Where a value sits in the document, as a linked list on the stack.
 pub(crate) enum Chain<'a> {
@@ -111,12 +118,20 @@ pub(crate) struct Strict<'a, D> {
     de: D,
     chain: &'a Chain<'a>,
     track: &'a Track,
+    /// Whether this value was named [`OBJECT_ENUM`]: its own enum may be a
+    /// one-member object. Never set for a value nested inside it.
+    object_enum: bool,
 }
 
 impl<'a, D> Strict<'a, D> {
     /// The strict view of `de` at `chain`.
     pub(crate) fn new(de: D, chain: &'a Chain<'a>, track: &'a Track) -> Self {
-        Strict { de, chain, track }
+        Strict {
+            de,
+            chain,
+            track,
+            object_enum: false,
+        }
     }
 }
 
@@ -190,9 +205,21 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
         visitor: V,
     ) -> Result<V::Value, D::Error> {
         let (chain, track) = (self.chain, self.track);
-        self.de
-            .deserialize_newtype_struct(name, Wrap::new(visitor, chain, track, Shape::Any))
-            .inspect_err(|_| track.record(chain, None))
+        let read = if name == OBJECT_ENUM {
+            // A named member of the Work documents: the value itself is read
+            // by this view, with its own enum allowed the object form.
+            let named = Strict {
+                de: self.de,
+                chain,
+                track,
+                object_enum: true,
+            };
+            visitor.visit_newtype_struct(named)
+        } else {
+            let wrapped = Wrap::new(visitor, chain, track, Shape::Any);
+            self.de.deserialize_newtype_struct(name, wrapped)
+        };
+        read.inspect_err(|_| track.record(chain, None))
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(
@@ -236,7 +263,8 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
 
     /// An enum on this wire is always a string: a unit variant or an
     /// adjacent tag. It is read with `deserialize_str`, so the object form
-    /// serde would also accept is refused as a type error.
+    /// serde would also accept is refused as a type error. The one exception
+    /// is the enum of a value named [`OBJECT_ENUM`], read by [`StrOrObject`].
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         _name: &'static str,
@@ -244,9 +272,17 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
         visitor: V,
     ) -> Result<V::Value, D::Error> {
         let (chain, track) = (self.chain, self.track);
-        self.de
-            .deserialize_str(EnumFromStr { visitor })
-            .inspect_err(|_| track.record(chain, None))
+        let read = if self.object_enum {
+            let either = StrOrObject {
+                visitor,
+                chain,
+                track,
+            };
+            self.de.deserialize_any(either)
+        } else {
+            self.de.deserialize_str(EnumFromStr { visitor })
+        };
+        read.inspect_err(|_| track.record(chain, None))
     }
 
     fn is_human_readable(&self) -> bool {
@@ -269,6 +305,158 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for EnumFromStr<V> {
     fn visit_str<E: de::Error>(self, value: &str) -> Result<V::Value, E> {
         self.visitor
             .visit_enum(de::value::StrDeserializer::<'_, E>::new(value))
+    }
+}
+
+/// What an enum written as an object must hold: one member, its variant.
+const NO_MEMBER: &str = "an enum written as an object holds one member and this one holds none";
+const SECOND_MEMBER: &str = "an enum written as an object holds one member and this one holds more";
+/// A variant without data keeps its one spelling on this wire.
+const VALUE_FREE: &str = "a variant without data is written as a string";
+
+/// Reads the enum of a value named [`OBJECT_ENUM`]: its string spelling, or
+/// a one-member object whose member is a variant that holds data.
+struct StrOrObject<'a, V> {
+    visitor: V,
+    chain: &'a Chain<'a>,
+    track: &'a Track,
+}
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for StrOrObject<'_, V> {
+    type Value = V::Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.visitor.expecting(f)
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<V::Value, E> {
+        self.visitor
+            .visit_enum(de::value::StrDeserializer::<'_, E>::new(value))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
+        self.visitor.visit_enum(ObjectEnum {
+            map,
+            chain: self.chain,
+            track: self.track,
+        })
+    }
+}
+
+/// The object form of an enum: the one member's name is the variant.
+struct ObjectEnum<'a, A> {
+    map: A,
+    chain: &'a Chain<'a>,
+    track: &'a Track,
+}
+
+impl<'de, 'a, A: MapAccess<'de>> EnumAccess<'de> for ObjectEnum<'a, A> {
+    type Error = A::Error;
+    type Variant = ObjectVariant<'a, A>;
+
+    fn variant_seed<S: DeserializeSeed<'de>>(
+        mut self,
+        seed: S,
+    ) -> Result<(S::Value, Self::Variant), A::Error> {
+        let mut name = None;
+        let named = self.map.next_key_seed(KeySeed {
+            seed,
+            key: &mut name,
+        })?;
+        let variant = match named {
+            Some(variant) => variant,
+            None => return Err(de::Error::custom(NO_MEMBER)),
+        };
+        let content = ObjectVariant {
+            map: self.map,
+            chain: self.chain,
+            track: self.track,
+            name: name.unwrap_or_default(),
+        };
+        Ok((variant, content))
+    }
+}
+
+/// The one member's value, read through the strict view at the variant's
+/// place; the object must end after it.
+struct ObjectVariant<'a, A> {
+    map: A,
+    chain: &'a Chain<'a>,
+    track: &'a Track,
+    name: String,
+}
+
+impl<A> ObjectVariant<'_, A> {
+    fn content<'de, S>(mut self, seed: S) -> Result<S::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+        S: DeserializeSeed<'de>,
+    {
+        let chain = Chain::Key {
+            parent: self.chain,
+            key: &self.name,
+        };
+        let value = self.map.next_value_seed(Seed {
+            seed,
+            chain: &chain,
+            track: self.track,
+        })?;
+        match self.map.next_key::<String>()? {
+            None => Ok(value),
+            Some(_) => Err(de::Error::custom(SECOND_MEMBER)),
+        }
+    }
+}
+
+impl<'de, A: MapAccess<'de>> VariantAccess<'de> for ObjectVariant<'_, A> {
+    type Error = A::Error;
+
+    fn unit_variant(self) -> Result<(), A::Error> {
+        Err(de::Error::custom(VALUE_FREE))
+    }
+
+    fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, A::Error> {
+        self.content(seed)
+    }
+
+    fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, A::Error> {
+        self.content(TupleContent { len, visitor })
+    }
+
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, A::Error> {
+        self.content(StructContent { fields, visitor })
+    }
+}
+
+/// Reads a tuple variant's content as the tuple it is.
+struct TupleContent<V> {
+    len: usize,
+    visitor: V,
+}
+
+impl<'de, V: Visitor<'de>> DeserializeSeed<'de> for TupleContent<V> {
+    type Value = V::Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<V::Value, D::Error> {
+        de.deserialize_tuple(self.len, self.visitor)
+    }
+}
+
+/// Reads a struct variant's content as the struct it is.
+struct StructContent<V> {
+    fields: &'static [&'static str],
+    visitor: V,
+}
+
+impl<'de, V: Visitor<'de>> DeserializeSeed<'de> for StructContent<V> {
+    type Value = V::Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<V::Value, D::Error> {
+        de.deserialize_struct("", self.fields, self.visitor)
     }
 }
 

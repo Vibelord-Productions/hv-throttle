@@ -100,8 +100,9 @@ mod tests {
 
     // VIBE-3192. A variant that holds data is written as a one-member
     // object (`{"failed":{...}}`), and `rocket.app/1` reads an enum from a
-    // string. The pins below write each such form with the holder's writer
-    // and read it with the routed session's reader, both unchanged.
+    // string. Three members of the Work documents are therefore read under a
+    // name the strict view knows (`ports::work::wire`). The pins below write
+    // each form with the protocol's writer and read it with its reader.
 
     const BOUND: usize = 64 * 1024;
     const VALUE: &str = "/result/body/body/value";
@@ -297,44 +298,45 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_member_inside_a_buffered_value_is_refused_by_name() {
+    fn an_unknown_member_inside_a_named_member_is_refused_by_name() {
         let text = written(&status(failed()));
         let error = decode_edited(&text, r#""code":null"#, r#""code":null,"extra":true"#);
         assert_eq!(
             error,
             app::codec::DecodeError::UnknownField {
-                pointer: VALUE.to_owned(),
+                pointer: format!("{VALUE}/failed"),
                 field: "extra".to_owned(),
             }
         );
     }
 
     #[test]
-    fn a_missing_member_inside_a_buffered_value_is_refused_by_name() {
+    fn a_missing_member_inside_a_named_member_is_refused_by_name() {
         let text = written(&status(failed()));
         let error = decode_edited(&text, r#""reason":"context_mismatch","#, "");
         assert_eq!(
             error,
             app::codec::DecodeError::MissingField {
-                pointer: VALUE.to_owned(),
+                pointer: format!("{VALUE}/failed"),
                 field: "reason".to_owned(),
             }
         );
     }
 
     #[test]
-    fn a_value_over_its_bound_inside_a_buffered_value_is_refused() {
+    fn a_value_over_its_bound_inside_a_named_member_is_refused() {
         let text = written(&lookup(admitted()));
         let long = format!(r#""lease_id":"{}""#, "a".repeat(129));
         let error = decode_edited(&text, r#""lease_id":null"#, &long);
+        let place = format!("{VALUE}/admitted/receipt/lease_id");
         assert!(
-            matches!(&error, app::codec::DecodeError::Bound { pointer, .. } if pointer == VALUE),
-            "OBSERVED {error:?}; EXPECTED the lease id refused by its 128-byte bound at {VALUE}"
+            matches!(&error, app::codec::DecodeError::Bound { pointer, .. } if *pointer == place),
+            "OBSERVED {error:?}; EXPECTED the lease id refused by its 128-byte bound at {place}"
         );
     }
 
     #[test]
-    fn an_unknown_variant_inside_a_buffered_value_is_refused() {
+    fn an_unknown_variant_of_a_named_member_is_refused_by_name() {
         let text = written(&status(failed()));
         let error = decode_edited(&text, r#"{"failed":{"#, r#"{"exploded":{"#);
         assert_eq!(
@@ -347,11 +349,9 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicated_member_inside_a_buffered_value_is_refused() {
+    fn a_duplicated_member_inside_a_named_member_is_refused() {
         let text = written(&status(failed()));
         let error = decode_edited(&text, r#""code":null"#, r#""code":null,"code":null"#);
-        // The buffer is filled inside the strict view, so its own refusal
-        // names the object that holds the duplicate.
         assert_eq!(
             error,
             app::codec::DecodeError::Invalid {
@@ -361,10 +361,100 @@ mod tests {
         );
     }
 
-    /// The frame's bound is checked before any member is read, so the
-    /// buffered value is never larger than a frame the codec accepts.
+    // The object form is for a variant that holds data, and for nothing
+    // else. The four pins below are the shapes it must not admit.
+
     #[test]
-    fn a_frame_over_the_bound_is_refused_before_a_member_is_buffered() {
+    fn a_value_free_variant_written_as_an_object_is_refused_in_a_named_member() {
+        let text = written(&status(work::AttemptStatus::Running));
+        let object = r#""value":{"running":null}"#;
+        let error = decode_edited(&text, r#""value":"running""#, object);
+        assert_eq!(
+            error,
+            app::codec::DecodeError::Invalid {
+                pointer: VALUE.to_owned(),
+                message: "a variant without data is written as a string".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_struct_written_as_an_array_is_refused_in_a_named_member() {
+        let text = written(&status(failed()));
+        let object = r#"{"reason":"context_mismatch","code":null}"#;
+        let error = decode_edited(&text, object, r#"["context_mismatch",null]"#);
+        let (pointer, message) = match &error {
+            app::codec::DecodeError::Invalid { pointer, message } => (pointer, message),
+            other => panic!("OBSERVED {other:?}; EXPECTED an invalid-value refusal"),
+        };
+        assert_eq!(*pointer, format!("{VALUE}/failed"));
+        assert!(
+            message.starts_with("invalid type: sequence"),
+            "OBSERVED {message}; EXPECTED the array refused where a struct is read"
+        );
+    }
+
+    #[test]
+    fn an_enum_object_with_a_second_member_is_refused() {
+        let text = written(&status(failed()));
+        let second = r#""code":null},"running":null}"#;
+        let error = decode_edited(&text, r#""code":null}}"#, second);
+        let message = "an enum written as an object holds one member and this one holds more";
+        assert_eq!(
+            error,
+            app::codec::DecodeError::Invalid {
+                pointer: VALUE.to_owned(),
+                message: message.to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_enum_object_with_no_member_is_refused() {
+        let text = written(&status(work::AttemptStatus::Running));
+        let error = decode_edited(&text, r#""value":"running""#, r#""value":{}"#);
+        let message = "an enum written as an object holds one member and this one holds none";
+        assert_eq!(
+            error,
+            app::codec::DecodeError::Invalid {
+                pointer: VALUE.to_owned(),
+                message: message.to_owned(),
+            }
+        );
+    }
+
+    /// The name reaches the member's own enum. An enum nested inside a named
+    /// member is read by the enum rule, like every other enum of this wire.
+    #[test]
+    fn the_name_reaches_the_members_own_enum_and_no_enum_nested_inside_it() {
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Inner {
+            status: work::AttemptStatus,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Outer {
+            #[serde(deserialize_with = "crate::ports::work::wire::object_enum")]
+            member: Inner,
+        }
+        let plain = br#"{"member":{"status":"running"}}"#;
+        let read: Outer = app::codec::decode_document(plain, BOUND).expect("the string form");
+        assert_eq!(read.member.status, work::AttemptStatus::Running);
+        let nested = br#"{"member":{"status":{"failed":{"reason":"r","code":null}}}}"#;
+        let error = app::codec::decode_document::<Outer>(nested, BOUND).expect_err("refused");
+        assert_eq!(
+            error,
+            app::codec::DecodeError::Invalid {
+                pointer: "/member/status".to_owned(),
+                message: "invalid type: map, expected enum AttemptStatus".to_owned(),
+            }
+        );
+    }
+
+    /// The frame's bound is checked before any member is read.
+    #[test]
+    fn a_frame_over_the_bound_is_refused_before_any_member_is_read() {
         let mut value = completed();
         if let work::AttemptStatus::Completed { output, .. } = &mut value {
             *output = "x".repeat(4096);
