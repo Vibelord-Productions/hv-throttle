@@ -45,6 +45,11 @@
 //! `getpeereid(3)` on macOS (uid and gid; no pid). Other platforms answer
 //! [`std::io::ErrorKind::Unsupported`], so an owner that admits by peer
 //! credentials fails closed there.
+//!
+//! [`peer_closed`] asks whether a connection's other end has gone: one
+//! `recv(2)` that peeks at one byte and never waits. It takes nothing off
+//! the socket and changes nothing about it, so an owner may ask from one
+//! thread while another is blocked reading the same connection.
 
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
@@ -322,6 +327,57 @@ pub fn peer_cred_fd(fd: RawFd) -> io::Result<PeerCred> {
             io::ErrorKind::Unsupported,
             "peer credentials are not read on this platform",
         ))
+    }
+}
+
+/// Whether the next read on `stream` would return end of file.
+///
+/// `true` means exactly that: the peer has closed the connection, or has
+/// shut down its writing half, and nothing is waiting to be read. With a
+/// byte waiting the answer is `false`, even when the peer has already
+/// closed behind that byte. That is the safe side for a caller that
+/// releases what a connection holds once its peer has gone: the connection
+/// counts as open until its own reader has taken what the peer sent first.
+///
+/// The question is one `recv(2)` of one byte into a local buffer with
+/// `MSG_PEEK | MSG_DONTWAIT`, on the descriptor borrowed from `stream`. It
+/// takes nothing off the socket, sets no socket option and leaves the
+/// blocking mode alone, so it may be asked while another handle to the same
+/// socket is blocked in a read, and that read still gets what arrives next.
+///
+/// A call that would have to wait answers `false`: nothing is waiting and
+/// the peer is still there. A call a signal interrupted is made again. A
+/// reset connection (`ECONNRESET`) answers `true`: on a local stream socket
+/// a peer that closes while bytes this side sent lie unread on its side
+/// shows here as a reset, and the connection has ended either way. The
+/// kernel reports a pending reset once, so after this answer the
+/// connection's own reader may read end of file where it would have read
+/// the reset. Every other error is returned.
+pub fn peer_closed(stream: &UnixStream) -> io::Result<bool> {
+    let mut byte = 0u8;
+    loop {
+        // SAFETY: `byte` is a live one-byte local and the length passed is 1,
+        // so recv writes at most that byte. MSG_PEEK leaves the socket's
+        // queue as it is and MSG_DONTWAIT applies to this call alone. The
+        // descriptor is borrowed from `stream`, never closed.
+        let n = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                std::ptr::addr_of_mut!(byte).cast::<libc::c_void>(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if n >= 0 {
+            return Ok(n == 0);
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => return Ok(false),
+            io::ErrorKind::ConnectionReset => return Ok(true),
+            _ => return Err(error),
+        }
     }
 }
 
@@ -716,5 +772,182 @@ mod tests {
     fn a_path_without_a_parent_is_refused() {
         let error = bind(Path::new("s.sock")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// The bound of every wait in the `peer_closed` tests: a read of a byte
+    /// that should be there, and the word of the thread that reads.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A connected pair whose reads give up after [`WAIT`]. The bound is the
+    /// tests' own: `peer_closed` sets nothing on a socket.
+    fn pair() -> (UnixStream, UnixStream) {
+        let (near, far) = UnixStream::pair().unwrap();
+        near.set_read_timeout(Some(WAIT)).unwrap();
+        far.set_read_timeout(Some(WAIT)).unwrap();
+        (near, far)
+    }
+
+    /// `peer_closed`'s answer with an error as its kind, so two answers
+    /// compare.
+    fn asked(stream: &UnixStream) -> Result<bool, io::ErrorKind> {
+        peer_closed(stream).map_err(|error| error.kind())
+    }
+
+    #[test]
+    fn peer_closed_is_false_for_an_open_connection_with_nothing_waiting() {
+        let (near, _far) = pair();
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} for an open, idle connection; EXPECTED Ok(false)"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_false_with_a_byte_waiting_and_takes_nothing_off_the_socket() {
+        let (mut near, mut far) = pair();
+        far.write_all(b"x").unwrap();
+        // Asked twice: the first ask left the byte where it was.
+        for ask in 1..=2 {
+            let answer = asked(&near);
+            assert_eq!(
+                answer,
+                Ok(false),
+                "OBSERVED {answer:?} at ask {ask} with a byte waiting and the peer open; EXPECTED Ok(false)"
+            );
+        }
+        let mut got = [0u8; 1];
+        near.read_exact(&mut got).unwrap();
+        assert_eq!(
+            &got, b"x",
+            "OBSERVED {got:?} read after the asks; EXPECTED the byte the peer wrote"
+        );
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} once the byte was read, the peer still open; EXPECTED Ok(false)"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_false_while_a_closed_peers_byte_waits_and_true_once_it_is_read() {
+        let (mut near, mut far) = pair();
+        far.write_all(b"x").unwrap();
+        drop(far);
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} with the peer closed behind one unread byte; EXPECTED Ok(false): the next read returns that byte"
+        );
+        let mut got = [0u8; 1];
+        near.read_exact(&mut got).unwrap();
+        assert_eq!(
+            &got, b"x",
+            "OBSERVED {got:?} read after the ask; EXPECTED the byte the peer wrote"
+        );
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} once the closed peer's byte was read; EXPECTED Ok(true)"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_true_once_the_peer_is_dropped() {
+        let (mut near, far) = pair();
+        drop(far);
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} with the peer dropped and nothing waiting; EXPECTED Ok(true)"
+        );
+        // What the answer says: the next read is the end of file.
+        let mut got = [0u8; 1];
+        let read = near.read(&mut got).map_err(|error| error.kind());
+        assert_eq!(
+            read,
+            Ok(0),
+            "OBSERVED {read:?} from the read after the ask; EXPECTED end of file"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_true_when_the_peer_shut_down_its_writing_half_only() {
+        let (near, far) = pair();
+        far.shutdown(std::net::Shutdown::Write).unwrap();
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} with the peer's writing half shut down and nothing waiting; EXPECTED Ok(true)"
+        );
+        drop(far);
+    }
+
+    #[test]
+    fn peer_closed_is_true_when_the_peer_closed_with_this_sides_bytes_unread() {
+        let (mut near, far) = pair();
+        near.write_all(b"never read").unwrap();
+        // The peer closes with those bytes unread on its side, which a local
+        // stream socket shows this side as a reset where the platform does.
+        drop(far);
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} with the peer closed and this side's bytes unread on its side; EXPECTED Ok(true), for a reset as for an end of file"
+        );
+        // The connection's own read ends it, as an end of file or as the
+        // reset.
+        let mut got = [0u8; 1];
+        let read = near.read(&mut got).map_err(|error| error.kind());
+        assert!(
+            matches!(read, Ok(0) | Err(io::ErrorKind::ConnectionReset)),
+            "OBSERVED {read:?} from the read after the ask; EXPECTED end of file or the reset"
+        );
+    }
+
+    #[test]
+    fn peer_closed_answers_beside_a_blocked_read_which_still_gets_the_next_byte() {
+        let (near, mut far) = pair();
+        let mut reader = near.try_clone().unwrap();
+        let (entering, entered) = std::sync::mpsc::channel();
+        let (said, read) = std::sync::mpsc::channel();
+        let blocked = std::thread::spawn(move || {
+            let mut got = [0u8; 1];
+            let _ = entering.send(());
+            let byte = reader.read_exact(&mut got).map(|()| got[0]);
+            let _ = said.send(byte.map_err(|error| error.kind()));
+        });
+        entered
+            .recv_timeout(WAIT)
+            .expect("the reading thread started");
+        // The other handle is in its read now, or about to enter it. Either
+        // way nothing waits on the socket and the peer is there.
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} asked beside a handle that reads the same socket; EXPECTED Ok(false)"
+        );
+        far.write_all(b"y").unwrap();
+        let got = read.recv_timeout(WAIT);
+        assert_eq!(
+            got,
+            Ok(Ok(b'y')),
+            "OBSERVED {got:?} from the read on the other handle; EXPECTED the byte the peer wrote after the ask"
+        );
+        blocked.join().unwrap();
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} once the other handle had read the byte; EXPECTED Ok(false)"
+        );
     }
 }
