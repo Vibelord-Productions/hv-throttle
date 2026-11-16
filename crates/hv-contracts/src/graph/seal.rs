@@ -42,6 +42,10 @@
 //! reads: a reader compares the purge generation and authorization revision
 //! it reads at with the seal's and restarts or refuses on a difference. An
 //! old seal never certifies that its source versions are still visible.
+//!
+//! A seal may be renewed: the same coverage verified again at a later read
+//! token, with no fact read and nothing committed. A renewal is a new seal
+//! with its own digest; the seal it renews stays as it was.
 
 use core::cmp::Ordering;
 
