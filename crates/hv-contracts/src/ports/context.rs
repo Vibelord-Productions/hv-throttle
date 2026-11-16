@@ -8,7 +8,9 @@
 //! durable. On the control store port ([`crate::ports::store`]) the adapter
 //! is `hv_engine::context_log::StoreContextLog`: one stream per thread, each
 //! append a compare-and-set on the thread's head, which is the single-writer
-//! fence ([`StoreError::Conflict`]).
+//! fence ([`StoreError::Conflict`]). Records that must be in the log together
+//! or not at all, of one thread or of several, are appended as one unit
+//! ([`ContextStorePort::append_unit`]).
 //!
 //! The port is feature-free, so a record's payload is bounded bytes. The
 //! engine encodes each durable `rocket.app/1` event with the body codec
@@ -144,6 +146,27 @@ pub trait ContextStorePort {
     /// and answers a lost race [`StoreError::Conflict`]; a store that cannot
     /// state whether an append committed answers [`StoreError::Unknown`].
     fn append(&mut self, record: StoreRecord) -> Result<u64, StoreError>;
+
+    /// Append `records` as one unit that commits all or nothing: every
+    /// record, each after the last record of its own thread, or none of
+    /// them. The records may belong to more than one thread, and the
+    /// records of one thread keep the order they have in `records`. The
+    /// store assigns each record's `seq` and returns them in the order
+    /// given. The engine appends a turn's opening this way, so a log never
+    /// holds part of one. A unit holds at least one record.
+    ///
+    /// A unit that cannot commit is refused whole, before anything is
+    /// written: a store never commits part of a unit and never splits one
+    /// into smaller commits. A unit larger than the store takes in one
+    /// commit is refused the same way (the control store port takes at most
+    /// `store.unit_max_writes` records in one).
+    ///
+    /// A store that cannot state whether the unit committed answers
+    /// [`StoreError::Unknown`] and keeps the question. The same records
+    /// handed again are answered from what the first call did and are never
+    /// written a second time: their `seq`s when it committed, a refusal
+    /// that wrote nothing when it did not.
+    fn append_unit(&mut self, records: Vec<StoreRecord>) -> Result<Vec<u64>, StoreError>;
 
     /// At most `limit` records of `thread` after `after` (from the first
     /// when `None`). `thread` may be [`SESSION_THREAD`]: the session-level
