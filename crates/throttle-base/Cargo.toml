@@ -4,7 +4,7 @@ version = "0.6.0"
 edition = "2021"
 authors = ["Beyond Work"]
 description = "Leaf primitives shared across throttle crates: app identity, path helpers, client-token derivation, routing strategy, injectable clock time-source, and website route constants (one workspace dependency: the hv-sys OS-primitive leaf)"
-license = "MIT"
+license-file.workspace = true
 publish = false
 
 [lints]

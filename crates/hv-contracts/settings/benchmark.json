@@ -116,13 +116,6 @@
       "release": "v1"
     },
     {
-      "id": "accept.daily_driver",
-      "target": "3 consecutive working days per milestone driver",
-      "requirement": "PRD section 1 criterion 1; plan M2-M4",
-      "kind": "acceptance",
-      "release": "wave2"
-    },
-    {
       "id": "accept.composition_snapshot",
       "target": "one recorded snapshot at 88% of the Claude pool's 7-day window",
       "requirement": "PRD section 1 criterion 3; RKT-UC-4",
