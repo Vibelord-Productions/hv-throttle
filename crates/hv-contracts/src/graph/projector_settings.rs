@@ -256,28 +256,22 @@ pub fn projector_settings(
             id: install,
         },
         deployment,
-        sources: vec![
-            SourceSetting {
-                authority: Authority::Service,
-                store_id: StoreId::new(WORK_STORE_ID)
-                    .map_err(|error| SettingsError::Malformed(error.to_string()))?,
-                feed: FeedSetting {
-                    kind: FeedKind::HvAgentOutbox,
-                    address: None,
-                    path: None,
-                },
+        // One source: the Work store, read through `hv-agent outbox`. A
+        // source is named only from the release that serves its feed.
+        // Reactor's fact feed (store `reactor-facts`, an owner socket at
+        // `run/reactor-facts.sock`) is not built yet (VIBE-2491); the member
+        // that builds it adds its source here, with that store id and path.
+        // A source nothing serves degrades every idle cycle (VIBE-3208).
+        sources: vec![SourceSetting {
+            authority: Authority::Service,
+            store_id: StoreId::new(WORK_STORE_ID)
+                .map_err(|error| SettingsError::Malformed(error.to_string()))?,
+            feed: FeedSetting {
+                kind: FeedKind::HvAgentOutbox,
+                address: None,
+                path: None,
             },
-            SourceSetting {
-                authority: Authority::Reactor,
-                store_id: StoreId::new("reactor-facts")
-                    .map_err(|error| SettingsError::Malformed(error.to_string()))?,
-                feed: FeedSetting {
-                    kind: FeedKind::OwnerSocket,
-                    address: None,
-                    path: Some("run/reactor-facts.sock".to_owned()),
-                },
-            },
-        ],
+        }],
         providers: None,
         store: Some(StoreSetting::GraphLake {
             base_url: base_url.into(),
