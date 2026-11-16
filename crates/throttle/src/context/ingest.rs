@@ -240,6 +240,7 @@ fn store_refusal_label(error: &StoreError) -> &'static str {
     match error {
         StoreError::NetworkedFilesystem { .. } => "NetworkedFilesystem",
         StoreError::WrongKey => "WrongKey",
+        StoreError::KeyNotApplied => "KeyNotApplied",
         StoreError::Custody(_) => "Custody",
         StoreError::Io(_) => "Io",
         StoreError::Sqlite(_) => "Sqlite",
