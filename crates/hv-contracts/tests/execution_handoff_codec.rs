@@ -9,6 +9,7 @@ use hv_contracts::ports::execution::handoff::{
 };
 use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::ports::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
+use hv_contracts::ports::work::ATTEMPT_CONFLICT;
 use hv_contracts::tools::effect::IsolationMechanism;
 use hv_contracts::tools::result::ElicitationAnswer;
 use serde::Serialize;
@@ -79,6 +80,12 @@ fn report_documents_round_trip_for_each_observation() {
             status: AttemptStatus::Failed {
                 reason: "sandbox_unavailable".to_owned(),
                 code: None,
+            },
+        },
+        ReportObservation::Status {
+            status: AttemptStatus::Failed {
+                reason: "the attempt id belongs to another spec".to_owned(),
+                code: Some(ATTEMPT_CONFLICT.to_owned()),
             },
         },
         ReportObservation::Status {
