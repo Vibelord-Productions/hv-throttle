@@ -38,6 +38,27 @@ pub fn refusal_response(error: &InferenceError) -> Response {
     response
 }
 
+/// Whether an account that is billed per call can serve a budgeted call
+/// (VIBE-3167). On a pool that holds an API-key account the provider bills
+/// what Throttle does not settle, so a call with no price cannot be counted
+/// and a call that ends with no amount keeps its reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolBilling {
+    /// Only subscription accounts: nothing is billed per call.
+    SubscriptionOnly,
+    /// An API-key account in the pool can serve the call.
+    ApiKeyCanServe,
+}
+
+/// What is known of a kept reservation's call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptCall {
+    /// Its usage fact was written and carries no amount.
+    FactWithoutAmount,
+    /// No usage fact was written for it (the caller hung up).
+    NoFact,
+}
+
 /// The in-memory authority shared by all local socket connections.
 #[derive(Clone)]
 pub struct RunBudgetMount(pub Arc<RunBudgetGate>);
@@ -135,6 +156,23 @@ impl RunBudgetGate {
         })
     }
 
+    /// [`Self::admit`] for a pool whose billing is known.
+    pub fn admit_for(
+        self: &Arc<Self>,
+        scope: &str,
+        commission_id: &str,
+        budget: &RunBudget,
+        reserve_micros: u64,
+        _pool: PoolBilling,
+    ) -> Result<RunHold, InferenceError> {
+        self.admit(scope, commission_id, budget, reserve_micros)
+    }
+
+    /// The reservations kept for calls that ended with no amount.
+    pub fn kept_reserved(&self, _commission_id: &str) -> u64 {
+        0
+    }
+
     fn state(&self, budget: &RunBudget, ledger: &RunLedger, reserved: u64) -> RunBudgetState {
         RunBudgetState {
             ceiling_micro_usd: budget.ceiling_micro_usd,
@@ -197,6 +235,15 @@ impl RunHold {
     /// The reservation amount.
     pub fn reserved_micros(&self) -> u64 {
         self.reserved
+    }
+
+    /// The call is being sent to a provider on a pool with this billing.
+    pub fn dispatching(&mut self, _pool: PoolBilling) {}
+
+    /// The call ended with no amount on an API key: its reservation stays
+    /// counted against the ceiling.
+    pub fn keep(self, _call: KeptCall) {
+        self.release();
     }
 }
 
@@ -373,6 +420,166 @@ mod tests {
         assert_eq!(state.settled_micro_usd, MicroDollars(90));
         assert_eq!(state.reserved_micro_usd, MicroDollars(0));
         assert_eq!(state.unpriced_calls, 5);
+    }
+
+    fn refused_detail(error: &InferenceError) -> String {
+        match error {
+            InferenceError::Capacity { detail, .. } => detail.as_str().to_owned(),
+            other => panic!("OBSERVED {other:?}; EXPECTED a capacity refusal"),
+        }
+    }
+
+    /// VIBE-3167: a call with no settled amount and a list-price estimate
+    /// counts against the ceiling at its estimate.
+    #[test]
+    fn list_price_estimates_count_against_the_ceiling() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger {
+                settled_micros: 40,
+                estimated_micros: 50,
+                counted_calls: 2,
+                ..RunLedger::default()
+            },
+        })));
+        let at_the_ceiling = gate.admit("local", "commission", &budget(100), 10);
+        assert!(
+            at_the_ceiling.is_ok(),
+            "OBSERVED a refusal at 40 settled, 50 estimated and 10 to reserve under a ceiling \
+             of 100; EXPECTED the boundary admitted"
+        );
+        drop(at_the_ceiling);
+        let over = gate.admit("local", "commission", &budget(100), 11);
+        assert!(
+            over.is_err(),
+            "OBSERVED a call admitted with 40 settled, 50 estimated and 11 to reserve under a \
+             ceiling of 100; EXPECTED the estimates counted and the call refused"
+        );
+        assert_eq!(refused_detail(&over.unwrap_err()), REFUSED_DETAIL);
+    }
+
+    /// VIBE-3167, the coordinator's red: a run of API-key calls that each
+    /// end with no amount (interrupted, a cache write, a speed asked) must
+    /// not pass its ceiling. Each call's reservation stays counted.
+    #[test]
+    fn a_run_of_calls_that_end_with_no_amount_does_not_pass_its_ceiling() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
+        let mut first = gate
+            .admit_for("local", "commission", &budget(100), 60, PoolBilling::ApiKeyCanServe)
+            .expect("the first call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        first.keep(KeptCall::FactWithoutAmount);
+        assert_eq!(
+            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (0, 60),
+            "OBSERVED (open, kept) after an API-key call ended with no amount; EXPECTED its 60 \
+             kept and nothing open"
+        );
+        let second =
+            gate.admit_for("local", "commission", &budget(100), 60, PoolBilling::ApiKeyCanServe);
+        let Err(refusal) = second else {
+            panic!(
+                "OBSERVED a second 60 admitted under a ceiling of 100 after the first call ended \
+                 with no amount; EXPECTED it refused: the first call's reservation is kept"
+            );
+        };
+        assert_eq!(refused_detail(&refusal), REFUSED_DETAIL);
+        let InferenceError::Capacity { run_budget, .. } = refusal else {
+            unreachable!()
+        };
+        assert_eq!(
+            run_budget.expect("the figures").reserved_micro_usd,
+            MicroDollars(60),
+            "OBSERVED the reserved figure at the refusal; EXPECTED the kept 60"
+        );
+    }
+
+    /// A caller that hangs up after the call was sent leaves no outcome. On
+    /// a pool where an API key can serve, the reservation is kept; on a
+    /// subscription-only pool, and before anything was sent, it is released.
+    #[test]
+    fn a_dispatched_call_that_is_dropped_keeps_its_reservation_where_an_api_key_can_serve() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
+        let not_sent = gate
+            .admit_for("local", "commission", &budget(100), 30, PoolBilling::ApiKeyCanServe)
+            .unwrap();
+        drop(not_sent);
+        assert_eq!(
+            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (0, 0),
+            "OBSERVED (open, kept) after a hold dropped before dispatch; EXPECTED both zero"
+        );
+        let mut subscription = gate
+            .admit_for("local", "commission", &budget(100), 30, PoolBilling::SubscriptionOnly)
+            .unwrap();
+        subscription.dispatching(PoolBilling::SubscriptionOnly);
+        drop(subscription);
+        assert_eq!(
+            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (0, 0),
+            "OBSERVED (open, kept) after a dropped call on a subscription-only pool; EXPECTED \
+             both zero"
+        );
+        let mut billed = gate
+            .admit_for("local", "commission", &budget(100), 30, PoolBilling::ApiKeyCanServe)
+            .unwrap();
+        billed.dispatching(PoolBilling::ApiKeyCanServe);
+        drop(billed);
+        assert_eq!(
+            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (0, 30),
+            "OBSERVED (open, kept) after a dispatched call was dropped where an API key can \
+             serve; EXPECTED its 30 kept"
+        );
+    }
+
+    /// A call whose fact carries an amount, or that was answered without a
+    /// stream, frees its reservation: the ledger counts the amount instead.
+    #[test]
+    fn a_released_call_frees_its_reservation() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
+        let mut hold = gate
+            .admit_for("local", "commission", &budget(100), 30, PoolBilling::ApiKeyCanServe)
+            .unwrap();
+        hold.dispatching(PoolBilling::ApiKeyCanServe);
+        hold.release();
+        assert_eq!(
+            (gate.open_reserved("commission"), gate.kept_reserved("commission")),
+            (0, 0)
+        );
+    }
+
+    /// VIBE-3167: a model with no price is refused before anything is sent
+    /// where an API-key account can serve the call, whatever the
+    /// commission's `unpriced` word says. On a subscription-only pool the
+    /// word decides, as before.
+    #[test]
+    fn a_model_with_no_price_is_refused_where_an_api_key_can_serve() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
+        let allow = budget(100);
+        assert_eq!(allow.unpriced, RunUnpriced::Allow);
+        assert!(
+            gate.admit_for("local", "commission", &allow, 0, PoolBilling::SubscriptionOnly)
+                .is_ok(),
+            "OBSERVED a refusal for a model with no price on a subscription-only pool under \
+             `allow`; EXPECTED the word to decide"
+        );
+        let billed = gate.admit_for("local", "commission", &allow, 0, PoolBilling::ApiKeyCanServe);
+        let Err(refusal) = billed else {
+            panic!(
+                "OBSERVED a model with no price admitted under `allow` where an API key can \
+                 serve; EXPECTED it refused before anything is sent"
+            );
+        };
+        assert_eq!(refused_detail(&refusal), UNPRICED_DETAIL);
+        assert_eq!(gate.open_reserved("commission"), 0);
     }
 
     #[test]
