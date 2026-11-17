@@ -2118,17 +2118,18 @@ fn a_rework_is_a_new_commission_and_the_rejection_stands() {
 /// closed set of three distinct short texts, each admitted by the field
 /// rules beside no verdict and refused beside a pass.
 #[test]
-fn the_verification_ends_are_three_distinct_words_the_field_rules_admit_beside_no_verdict() {
+fn the_verification_ends_are_four_distinct_words_the_field_rules_admit_beside_no_verdict() {
     use hv_contracts::ports::work::{
         VERIFICATION_CANCELLED, VERIFICATION_ENDS, VERIFICATION_FAILED,
-        VERIFICATION_WITHOUT_VERDICT,
+        VERIFICATION_VERDICT_REFUSED, VERIFICATION_WITHOUT_VERDICT,
     };
     assert_eq!(
         VERIFICATION_ENDS,
         [
             VERIFICATION_FAILED,
             VERIFICATION_CANCELLED,
-            VERIFICATION_WITHOUT_VERDICT
+            VERIFICATION_WITHOUT_VERDICT,
+            VERIFICATION_VERDICT_REFUSED
         ]
     );
     assert_eq!(
@@ -2136,7 +2137,8 @@ fn the_verification_ends_are_three_distinct_words_the_field_rules_admit_beside_n
         [
             "verification_failed",
             "verification_cancelled",
-            "verification_without_verdict"
+            "verification_without_verdict",
+            "verification_verdict_refused"
         ]
     );
     for word in VERIFICATION_ENDS {
