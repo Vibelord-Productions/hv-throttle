@@ -331,10 +331,40 @@ impl PgStore {
         organization_id: &str,
         session_id: &str,
     ) -> Result<RunLedger, StoreError> {
-        let _ = (organization_id, session_id);
-        // Tests first: not built. An empty ledger for every question is the
-        // fault the cases are written against.
-        Ok(RunLedger::default())
+        require_uuid("organization", organization_id)?;
+        require_uuid("session", session_id)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let row = tx
+            .query_one(
+                "SELECT coalesce(sum(settled_cost_micros), 0)::bigint,
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0)::bigint,
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                        count(*)
+                   FROM hv_inference.usage_facts
+                  WHERE scope_key = $1 AND session_id = $2::text::uuid",
+                &[&organization_id, &session_id],
+            )
+            .await
+            .map_err(map_err)?;
+        let mut sums = [0i64; 7];
+        for (index, sum) in sums.iter_mut().enumerate() {
+            *sum = row.get::<_, Option<i64>>(index).unwrap_or_default();
+        }
+        tx.commit().await.map_err(map_err)?;
+        RunLedger::from_sums(sums)
     }
 
     /// The six tokenomics columns of one fact, by organization and id.

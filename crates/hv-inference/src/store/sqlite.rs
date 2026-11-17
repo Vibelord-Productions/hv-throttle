@@ -521,10 +521,40 @@ impl SqliteStore {
     /// statement: SQLite compares the column as text, so it would find no row
     /// and read as a ledger of zero, and a bound that reads zero never binds.
     pub fn session_ledger(&self, scope: &str, session_id: &str) -> Result<RunLedger, StoreError> {
-        let _ = (scope, session_id);
-        // Tests first: not built. An empty ledger for every question is the
-        // fault the cases are written against.
-        Ok(RunLedger::default())
+        let scope = valid_scope(scope)?;
+        require_uuid("session", session_id)?;
+        self.conn
+            .query_row(
+                "SELECT coalesce(sum(settled_cost_micros), 0),
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                        count(*)
+                   FROM hv_inference_usage_facts
+                  WHERE scope_key = ?1 AND session_id = ?2",
+                params![scope, session_id],
+                |row| {
+                    let mut sums = [0i64; 7];
+                    for (index, sum) in sums.iter_mut().enumerate() {
+                        *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+                    }
+                    Ok(sums)
+                },
+            )
+            .map_err(map_err)
+            .and_then(RunLedger::from_sums)
     }
 
     /// Fold one organization's UTC day into `hv_inference_request_class_daily`
