@@ -3186,3 +3186,48 @@ mod connect_refusal_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod lease_debug_tests {
+    use super::CredentialLease;
+
+    /// A lease formatted for a log line or a panic message shows no part of
+    /// its token (VIBE-3382).
+    #[test]
+    fn a_formatted_credential_lease_shows_no_part_of_its_token() {
+        let token = "glk-PLANTED-3382-z9Qw7Lm2Xc";
+        let lease = CredentialLease {
+            schema: "hv.inference.credential.lease/1".to_owned(),
+            lease_id: "lease-01".to_owned(),
+            token: token.to_owned(),
+            issued_at: 11,
+            expires_at: 22,
+            renew_after: 33,
+        };
+        let granted: Result<CredentialLease, ()> = Ok(lease.clone());
+        for shown in [
+            format!("{lease:?}"),
+            format!("{lease:#?}"),
+            format!("{granted:?}"),
+        ] {
+            for start in 0..=token.len() - 6 {
+                let part = &token[start..start + 6];
+                assert!(
+                    !shown.contains(part),
+                    "OBSERVED {part:?} of the token in the formatted lease; EXPECTED no six \
+                     characters of it"
+                );
+            }
+            for kept in ["lease-01", "11", "22", "33"] {
+                assert!(
+                    shown.contains(kept),
+                    "OBSERVED {shown:?}; EXPECTED the lease's other fields readable, {kept:?} \
+                     among them"
+                );
+            }
+        }
+        // The wire form is unchanged: the token crosses in the answer's body.
+        let wire = serde_json::to_string(&lease).expect("a lease encodes");
+        assert!(wire.contains(token));
+    }
+}
