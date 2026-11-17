@@ -818,7 +818,10 @@ mod tests {
         let plan = plan(&request, &env(), Some(&entry), &mut |_, _| Ok(None)).unwrap();
         assert_eq!(plan.effort, Some(Effort::High));
         // The effort, and the output limit every admitted request names.
-        assert_eq!(plan.forwarded, vec![Control::Effort, Control::MaxOutputTokens]);
+        assert_eq!(
+            plan.forwarded,
+            vec![Control::Effort, Control::MaxOutputTokens]
+        );
         let rendered = super::super::render::render(&request, &plan).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&rendered.body).unwrap();
         assert_eq!(body["output_config"]["effort"], "high");
@@ -846,7 +849,10 @@ mod tests {
         options.model = model("claude", "claude-opus-4-8");
         let plan = run(&options, &[]).0.unwrap();
         // The output limit every admitted request names, and the option.
-        assert_eq!(plan.forwarded, vec![Control::MaxOutputTokens, Control::FamilyOptions]);
+        assert_eq!(
+            plan.forwarded,
+            vec![Control::MaxOutputTokens, Control::FamilyOptions]
+        );
         options.controls.family_options =
             BoundedVec::new(vec![(name("speed"), OptionScalar::Name(name("slow")))]).unwrap();
         assert_eq!(
