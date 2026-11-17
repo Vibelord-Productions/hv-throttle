@@ -723,6 +723,28 @@ mod tests {
         assert_eq!(plan.upstream_model.as_deref(), Some("claude-sonnet-4-6"));
     }
 
+    /// VIBE-3433: the Anthropic Messages wire requires an output limit, and
+    /// Throttle fills in nothing a request leaves unset. A request that names
+    /// none is refused before dispatch with the typed row and a closed
+    /// detail word; the same request with a limit is admitted and forwards
+    /// it.
+    #[test]
+    fn native_inference_validator_refuses_a_request_with_no_output_limit() {
+        let plain = request(vec![text(PromptRole::User, "go")]);
+        let refused = run(&plain, &[])
+            .0
+            .expect_err("a request with no output limit is not dispatched");
+        assert_eq!(refused.refusal, InferenceRefusal::RequestInvalid);
+        assert_eq!(refused.control, Some(Control::MaxOutputTokens));
+        assert_eq!(refused.detail, "output_limit_required");
+        let mut limited = plain.clone();
+        limited.controls.max_output_tokens = Some(4096);
+        let plan = run(&limited, &[])
+            .0
+            .expect("a request with an output limit is admitted");
+        assert!(plan.forwarded.contains(&Control::MaxOutputTokens));
+    }
+
     #[test]
     fn native_inference_validator_strips_a_control_the_catalogue_cannot_cite() {
         // Opus 4.8's ladder is uncited: effort is stripped, never guessed.
