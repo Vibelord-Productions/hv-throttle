@@ -1013,6 +1013,30 @@ impl fmt::Display for CommissionId {
     }
 }
 
+/// The verification of the candidate ended failed: the executor refused the
+/// hand-over or reported a failure. One of [`VERIFICATION_ENDS`].
+pub const VERIFICATION_FAILED: &str = "verification_failed";
+
+/// The verification of the candidate was cancelled. One of
+/// [`VERIFICATION_ENDS`].
+pub const VERIFICATION_CANCELLED: &str = "verification_cancelled";
+
+/// The verification of the candidate completed and its result carried no
+/// verdict. One of [`VERIFICATION_ENDS`].
+pub const VERIFICATION_WITHOUT_VERDICT: &str = "verification_without_verdict";
+
+/// How a verification can end without a verdict: the words Work's verdict
+/// read carries in [`CandidateVerdict::unverified_reason`], beside no
+/// verdict, once the candidate's verification attempt has settled
+/// (VIBE-3357). A closed set of Work's own, in this order. A surface prints
+/// from these constants and holds no literal of its own. The executor's
+/// sentence is never one of them.
+pub const VERIFICATION_ENDS: &[&str] = &[
+    VERIFICATION_FAILED,
+    VERIFICATION_CANCELLED,
+    VERIFICATION_WITHOUT_VERDICT,
+];
+
 /// What Work holds for a commission's current candidate: the verdict on it
 /// and the receiver's disposition of it ([`WorkPort::verdict`]; E1b, agreed
 /// with hypervibe-service). The field rules, which
@@ -1026,6 +1050,9 @@ impl fmt::Display for CommissionId {
 /// - When a verdict is present, `verdict.candidate == candidate`.
 /// - `unverified_reason` is present only when `verdict` is `None` or its
 ///   outcome is [`Outcome::Inconclusive`].
+///   Beside no verdict, Work's read carries a sealed reason for a candidate
+///   it recorded as unverifiable, or one of [`VERIFICATION_ENDS`] when the
+///   candidate's verification attempt has ended without a verdict.
 /// - `disposition: None` reads "awaiting acceptance"
 ///   ([`Disposition::reading_of`]). A present disposition names this
 ///   candidate, and an `Accepted` one stands only on a `pass`.
