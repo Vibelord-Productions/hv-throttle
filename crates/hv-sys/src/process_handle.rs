@@ -189,6 +189,37 @@ impl ProcessHandle {
         self.signal(libc::SIGTERM)
     }
 
+    /// Send SIGCONT to this incarnation: a process a stop signal stopped
+    /// runs again and acts on whatever it was sent while it was stopped. A
+    /// process that runs is not changed by it. ESRCH is an already-ended
+    /// process.
+    pub fn resume(&self) -> io::Result<()> {
+        self.signal(libc::SIGCONT)
+    }
+
+    /// Whether the kernel shows this incarnation stopped by a signal: the
+    /// state letter of its `/proc/<pid>/stat` is `T`. A process a debugger
+    /// holds at a stop of its own (`t`) is not one. The pidfd is rechecked
+    /// after the read, as for the start time, so a reused pid cannot lend
+    /// its letter.
+    pub fn stopped_by_signal(&self) -> io::Result<bool> {
+        let pid = self.fdinfo_pid()?;
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        // The command name is in parentheses and may hold spaces and
+        // parentheses; the state letter is the first field after the last.
+        let stopped = stat
+            .rsplit_once(')')
+            .and_then(|(_, after)| after.split_whitespace().next())
+            == Some("T");
+        if self.fdinfo_pid()? != pid {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the pidfd's pid changed while reading its state",
+            ));
+        }
+        Ok(stopped)
+    }
+
     fn signal(&self, signal: libc::c_int) -> io::Result<()> {
         // SAFETY: pidfd_send_signal acts on the held kernel handle and the
         // null siginfo pointer selects the ordinary signal form.
