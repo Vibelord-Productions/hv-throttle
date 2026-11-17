@@ -336,6 +336,10 @@ impl RunLedger {
     /// a refusal that names the figure and quotes no value: a sum that
     /// cannot be stated is never read as zero (VIBE-3167). No column
     /// constraint forbids a cost below zero, so a sum can be one.
+    ///
+    /// Only the adapters call it, so it is compiled where one is: the root
+    /// `throttle` crate links this crate with neither adapter feature.
+    #[cfg(any(test, feature = "sqlite", feature = "pg"))]
     pub(crate) fn from_sums(sums: [i64; 7]) -> Result<Self, StoreError> {
         const NAMES: [&str; 7] = [
             "settled sum",
