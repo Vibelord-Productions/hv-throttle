@@ -31,6 +31,17 @@ const REQUEST_BODY_READ_MAX_BYTES: usize = 2 * crate::native_inference::REQUEST_
 /// How long the replay listener reads a request's body before it answers
 /// anyway.
 const REQUEST_BODY_READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+/// The comment text that marks a line of a recording as the replay
+/// listener's own. Any comment line whose text begins with it must be a
+/// directive the listener knows, or the recording is invalid: a typing error
+/// is never a silent "no directive".
+const DIRECTIVE_WORD: &str = "hv-replay";
+/// The one directive: hold this response's head for the stated
+/// milliseconds. It is a whole line of a response's `message_start` block,
+/// `: hv-replay head-delay-ms=<digits>`.
+const HEAD_DELAY_DIRECTIVE: &str = ": hv-replay head-delay-ms=";
+/// The longest a response's head may be held, in milliseconds.
+pub const HEAD_DELAY_MAX_MS: u64 = 60_000;
 
 /// A daemon-owned replay server for one validated Anthropic Messages SSE file.
 pub struct RecordedUpstream {
@@ -44,6 +55,8 @@ pub struct RecordedUpstream {
     served: Arc<AtomicUsize>,
     responses: usize,
     task: tokio::task::JoinHandle<()>,
+    /// Cancelled when the listener stops, so a held head is not waited out.
+    stopped: tokio_util::sync::CancellationToken,
 }
 
 impl RecordedUpstream {
@@ -68,6 +81,13 @@ impl RecordedUpstream {
             .map(<[u8]>::to_vec)
             .collect();
         let count = responses.len();
+        // Each response's head delay, read before anything is bound: a
+        // recording with a line the listener does not know starts nothing.
+        let delays: Vec<Option<std::time::Duration>> = responses
+            .iter()
+            .map(|response| head_delay(response))
+            .collect::<Result<_, _>>()
+            .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?;
         let listener = listener?;
         let addr = listener.local_addr()?;
         let url = format!("http://{addr}");
@@ -78,12 +98,17 @@ impl RecordedUpstream {
         );
         let key_for_task = key.clone();
         let responses = Arc::new(responses);
+        let delays = Arc::new(delays);
         let served = Arc::new(AtomicUsize::new(0));
         let served_for_task = Arc::clone(&served);
+        let stopped = tokio_util::sync::CancellationToken::new();
+        let stopped_for_task = stopped.clone();
         let task = tokio::spawn(async move {
             let app = axum::Router::new().fallback(move |request: Request| {
                 let responses = Arc::clone(&responses);
+                let delays = Arc::clone(&delays);
                 let served = Arc::clone(&served_for_task);
+                let stopped = stopped_for_task.clone();
                 let key = key_for_task.clone();
                 async move {
                     // The key first: an unkeyed request learns nothing and
@@ -150,6 +175,27 @@ impl RecordedUpstream {
                             ))
                             .expect("recorded exhausted response");
                     };
+                    // The response is claimed; its head may be held on
+                    // request. The wait is this request's alone (the claim
+                    // above is one atomic step and nothing is held across
+                    // the wait), and it ends at once when the listener
+                    // stops: the response stays consumed and is not sent.
+                    if let Some(delay) = delays[index] {
+                        tokio::select! {
+                            () = tokio::time::sleep(delay) => {}
+                            () = stopped.cancelled() => {
+                                return Response::builder()
+                                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                                    .header("content-type", "application/json")
+                                    .header("x-throttle-refusal", "recorded_listener_stopped")
+                                    .body(Body::from(
+                                        br#"{"refusal":"recorded_listener_stopped","detail":"the replay listener stopped while this response was held"}"#
+                                            .as_slice(),
+                                    ))
+                                    .expect("recorded stopped response");
+                            }
+                        }
+                    }
                     Response::builder()
                         .status(StatusCode::OK)
                         .header("content-type", "text/event-stream")
@@ -165,6 +211,7 @@ impl RecordedUpstream {
             served,
             responses: count,
             task,
+            stopped,
         })
     }
 
@@ -191,8 +238,60 @@ impl RecordedUpstream {
 
 impl Drop for RecordedUpstream {
     fn drop(&mut self) {
+        // The held heads first: their requests run on tasks of the server's
+        // own, which the abort of the accepting task does not reach.
+        self.stopped.cancel();
         self.task.abort();
     }
+}
+
+/// The head delay one response asks for.
+///
+/// A response's first block is its `message_start` block, with any comment
+/// lines that stand before `event: message_start` without a blank line (a
+/// recording's own head comments, for the first response). A line of that
+/// block that is exactly `: hv-replay head-delay-ms=<digits>`, with a value
+/// from 1 to [`HEAD_DELAY_MAX_MS`], is the directive; a response carries at
+/// most one. Any other comment line whose text begins `hv-replay`, in any
+/// block, and a directive outside the first block, make the recording
+/// invalid.
+fn head_delay(response: &[u8]) -> Result<Option<std::time::Duration>, &'static str> {
+    let text = std::str::from_utf8(response).map_err(|_| "recording_invalid")?;
+    let first_block_end = sse_blocks(text)
+        .first()
+        .map_or(0, |(_, end, _)| *end);
+    let mut delay = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let Some(comment) = line.strip_prefix(':') else {
+            continue;
+        };
+        if !comment.trim_start().starts_with(DIRECTIVE_WORD) {
+            continue;
+        }
+        // The line is the listener's: it is the one known form, once, in
+        // the first block, or the recording is invalid.
+        let value = line
+            .strip_prefix(HEAD_DELAY_DIRECTIVE)
+            .ok_or("recording_invalid")?;
+        if start >= first_block_end || delay.is_some() {
+            return Err("recording_invalid");
+        }
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("recording_invalid");
+        }
+        let millis = value
+            .parse::<u64>()
+            .ok()
+            .filter(|millis| (1..=HEAD_DELAY_MAX_MS).contains(millis))
+            .ok_or("recording_invalid")?;
+        delay = Some(std::time::Duration::from_millis(millis));
+    }
+    Ok(delay)
 }
 
 /// Read a request's body to its end and keep none of it. `true` when the
@@ -374,7 +473,8 @@ pub fn validate_anthropic_sse(bytes: &[u8]) -> Result<(), &'static str> {
         && events.first() == Some(&"message_start")
         && events.last() == Some(&"message_stop")
         && recording_model(bytes).is_some()
-        && split_responses(bytes).is_ok()
+        && split_responses(bytes)
+            .is_ok_and(|responses| responses.iter().all(|response| head_delay(response).is_ok()))
     {
         Ok(())
     } else {
