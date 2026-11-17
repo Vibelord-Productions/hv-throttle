@@ -548,7 +548,10 @@ fn context_tree() -> Built {
 }
 
 /// C8: an artifact whose save failed keeps its exit status, and usage whose
-/// cache-write count is unknown shows as unknown, never as zero.
+/// cache-write count is unknown shows as unknown, never as zero. The stream
+/// also holds the kit's one `turn_waiting` event, live-only like the usage
+/// snapshot before it: it adds no item, and the turn's next event ends what
+/// a view shows of it.
 fn artifacts_usage() -> Built {
     let tool = item(5, ItemStatus::Completed, common::tool());
     let artifact = item(23, ItemStatus::Failed, common::artifact());
@@ -563,6 +566,7 @@ fn artifacts_usage() -> Built {
             ..common::usage_report()
         },
     });
+    stream.live(EventPayload::TurnWaiting(common::turn_waiting()));
     let expected = expectation(
         "artifacts_usage",
         &[ConformanceLeg::C8],
@@ -1223,7 +1227,9 @@ fn the_checked_in_streams_match_the_builders() {
 fn live_only(payload: &EventPayload) -> bool {
     matches!(
         payload,
-        EventPayload::ItemDelta { .. } | EventPayload::UsageUpdated { .. }
+        EventPayload::ItemDelta { .. }
+            | EventPayload::UsageUpdated { .. }
+            | EventPayload::TurnWaiting(_)
     )
 }
 
@@ -1379,6 +1385,43 @@ fn the_kit_rules_catch_a_planted_stream() {
             .iter()
             .any(|problem| problem.starts_with("streaming_resume: expected items")),
         "{problems:?}"
+    );
+}
+
+/// `turn_waiting` is in the hand list of live-only kinds, the kit holds one
+/// such event with no cursor, and the kit's rules refuse it with a cursor.
+#[test]
+fn turn_waiting_is_live_only_in_the_kit() {
+    assert!(live_only(&EventPayload::TurnWaiting(common::turn_waiting())));
+    let (mut events, expected) = artifacts_usage();
+    let places: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event.payload, EventPayload::TurnWaiting(_)))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(places.len(), 1, "one turn_waiting event in the kit's stream");
+    let at = places[0];
+    assert_eq!(events[at].cursor, None, "a live-only event has no cursor");
+    assert!(
+        stream_problems("artifacts_usage", &events, &expected).is_empty(),
+        "the stream keeps the kit's rules as built"
+    );
+    // The same line in every other stream: none carries the kind.
+    let elsewhere = streams()
+        .into_iter()
+        .filter(|(name, _, _)| *name != "artifacts_usage")
+        .flat_map(|(_, events, _)| events)
+        .filter(|event| matches!(event.payload, EventPayload::TurnWaiting(_)))
+        .count();
+    assert_eq!(elsewhere, 0, "the kit holds the kind in one stream only");
+    // A journalled turn_waiting (a cursor minted for it) is caught.
+    events[at].cursor = Some(cursor(99));
+    let problems = stream_problems("artifacts_usage", &events, &expected);
+    let wanted = format!("artifacts_usage: live event {at} has a cursor");
+    assert!(
+        problems.iter().any(|problem| *problem == wanted),
+        "missed {wanted}: {problems:?}"
     );
 }
 

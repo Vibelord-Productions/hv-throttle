@@ -168,7 +168,7 @@ fn fixtures_cover_every_method_result_and_event() {
         .filter(|method| *method != MethodName::Event && !method.is_work_port_method())
         .collect();
     assert_eq!(ItemKind::ALL.len(), 19, "nineteen item kinds");
-    assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
+    assert_eq!(event_kinds.len(), 17, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
         58,
@@ -674,6 +674,177 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
         request.check(),
         Err(DecisionError::FallbackApproves("allow_always".to_owned()))
     );
+}
+
+/// The exact bytes of the `turn_waiting` fixture's notification: the frame,
+/// a null cursor, and the body's five members in their order.
+const TURN_WAITING_LINE: &str = r#"{"jsonrpc":"2.0","method":"event","params":{"cursor":null,"generation":1,"thread":"t-1","payload":{"kind":"turn_waiting","body":{"turn":"turn-1","cause":"concurrency","scope":"team","retry_in_ms":4000,"gives_up_in_ms":280000}}}}"#;
+
+/// The body of the `turn_waiting` notification `bytes` decode to.
+fn turn_waiting_of(bytes: &[u8]) -> Result<TurnWaiting, DecodeError> {
+    let notification = decode_notification(bytes, BODY_MAX)?;
+    assert_eq!(notification.params.cursor, None, "a live-only event");
+    match notification.params.payload {
+        EventPayload::TurnWaiting(body) => Ok(body),
+        other => panic!("not a turn_waiting event: {other:?}"),
+    }
+}
+
+#[test]
+fn turn_waiting_round_trips_with_exactly_its_members_in_order() {
+    let event = Event {
+        cursor: None,
+        generation: Generation(1),
+        thread: common::thread_id(),
+        payload: EventPayload::TurnWaiting(common::turn_waiting()),
+    };
+    let message = Message::notification(Notification::new(event.clone()));
+    let bytes = encode(&message, BODY_MAX).expect("encode");
+    assert_eq!(
+        String::from_utf8(bytes.clone()).expect("UTF-8"),
+        TURN_WAITING_LINE
+    );
+    assert_eq!(
+        common::fixture_json("notification turn_waiting #16"),
+        TURN_WAITING_LINE,
+        "the fixture list ends with this event"
+    );
+    let back = decode_notification(&bytes, BODY_MAX).expect("decode");
+    assert_eq!(back.params, event);
+    assert_eq!(
+        turn_waiting_of(TURN_WAITING_LINE.as_bytes()).expect("decode"),
+        common::turn_waiting()
+    );
+    // The largest duration is on the wire as it is.
+    let largest = common::mutate(
+        TURN_WAITING_LINE,
+        r#""retry_in_ms":4000,"gives_up_in_ms":280000"#,
+        r#""retry_in_ms":4294967295,"gives_up_in_ms":4294967295"#,
+    );
+    let body = turn_waiting_of(&largest).expect("the maximum decodes");
+    assert_eq!((body.retry_in_ms, body.gives_up_in_ms), (u32::MAX, u32::MAX));
+    let zero = common::mutate(
+        TURN_WAITING_LINE,
+        r#""retry_in_ms":4000,"gives_up_in_ms":280000"#,
+        r#""retry_in_ms":0,"gives_up_in_ms":0"#,
+    );
+    let body = turn_waiting_of(&zero).expect("zero decodes");
+    assert_eq!((body.retry_in_ms, body.gives_up_in_ms), (0, 0));
+}
+
+#[test]
+fn turn_waiting_refuses_a_missing_null_extra_oversized_or_malformed_member() {
+    const MEMBERS: [(&str, &str); 5] = [
+        ("turn", r#""turn":"turn-1","#),
+        ("cause", r#""cause":"concurrency","#),
+        ("scope", r#""scope":"team","#),
+        ("retry_in_ms", r#""retry_in_ms":4000,"#),
+        ("gives_up_in_ms", r#","gives_up_in_ms":280000"#),
+    ];
+    // A member missing.
+    for (member, text) in MEMBERS {
+        let bytes = common::mutate(TURN_WAITING_LINE, text, "");
+        match turn_waiting_of(&bytes) {
+            Err(DecodeError::MissingField { field, .. }) => assert_eq!(field, member),
+            other => panic!("{member} missing: {other:?}"),
+        }
+    }
+    // A member null: every member is on the wire with a value.
+    for (member, from) in [
+        ("turn", r#""turn":"turn-1""#),
+        ("cause", r#""cause":"concurrency""#),
+        ("scope", r#""scope":"team""#),
+        ("retry_in_ms", r#""retry_in_ms":4000"#),
+        ("gives_up_in_ms", r#""gives_up_in_ms":280000"#),
+    ] {
+        let bytes = common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":null"#));
+        assert!(turn_waiting_of(&bytes).is_err(), "{member}: null decoded");
+    }
+    // A member the body does not have: no count of tries, no clock time.
+    for extra in ["tries", "attempt", "retry_at_unix_ms", "deadline_unix_ms"] {
+        let bytes = common::mutate(
+            TURN_WAITING_LINE,
+            r#""gives_up_in_ms":280000"#,
+            &format!(r#""gives_up_in_ms":280000,"{extra}":3"#),
+        );
+        match turn_waiting_of(&bytes) {
+            Err(DecodeError::UnknownField { field, .. }) => assert_eq!(field, extra),
+            other => panic!("{extra}: {other:?}"),
+        }
+    }
+    // A duration outside 0 to 4,294,967,295, or not an integer.
+    for (member, from) in [
+        ("retry_in_ms", r#""retry_in_ms":4000"#),
+        ("gives_up_in_ms", r#""gives_up_in_ms":280000"#),
+    ] {
+        for refused in ["4294967296", "-1", "4000.5", r#""4000""#] {
+            let bytes =
+                common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":{refused}"#));
+            assert!(
+                turn_waiting_of(&bytes).is_err(),
+                "{member}: {refused} decoded"
+            );
+        }
+    }
+    // A cause or scope outside the registered-word pattern or its length.
+    let long = "a".repeat(65);
+    for (member, from) in [
+        ("cause", r#""cause":"concurrency""#),
+        ("scope", r#""scope":"team""#),
+    ] {
+        for word in [
+            "Pool",
+            "0pool",
+            "_pool",
+            "pool-wide",
+            "pool.wide",
+            "",
+            long.as_str(),
+        ] {
+            let bytes =
+                common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":"{word}""#));
+            match turn_waiting_of(&bytes) {
+                Err(DecodeError::Bound { .. }) => {}
+                other => panic!("{member} {word:?}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// The reader is open: a well-formed word no list registers decodes, and is
+/// written back as it came.
+#[test]
+fn turn_waiting_accepts_an_unregistered_well_formed_cause_and_scope() {
+    let widest = "w".repeat(64);
+    for (cause, scope) in [
+        ("provider_window", "workspace"),
+        ("a", "a0__"),
+        (widest.as_str(), widest.as_str()),
+    ] {
+        assert!(!TURN_WAITING_CAUSES.contains(&cause), "{cause} is registered");
+        let line = String::from_utf8(common::mutate(
+            TURN_WAITING_LINE,
+            r#""cause":"concurrency","scope":"team""#,
+            &format!(r#""cause":"{cause}","scope":"{scope}""#),
+        ))
+        .expect("UTF-8");
+        let body = turn_waiting_of(line.as_bytes())
+            .unwrap_or_else(|error| panic!("{cause} {scope}: {error}"));
+        assert_eq!(body.cause.as_str(), cause);
+        assert_eq!(body.scope.as_str(), scope);
+        let event = Event {
+            cursor: None,
+            generation: Generation(1),
+            thread: common::thread_id(),
+            payload: EventPayload::TurnWaiting(body),
+        };
+        let written = encode(
+            &Message::notification(Notification::new(event)),
+            BODY_MAX,
+        )
+        .expect("encode");
+        assert_eq!(String::from_utf8(written).expect("UTF-8"), line);
+    }
 }
 
 /// Lowercase ASCII words of letters and digits, joined by single

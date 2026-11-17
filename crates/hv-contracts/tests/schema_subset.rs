@@ -580,6 +580,170 @@ fn the_subset_refuses_invalid_registered_reason_schemas() {
     }
 }
 
+/// `turn_waiting`'s `cause` and `scope` take the registered-word form of the
+/// error reason, with the lengths of a name: the registered words are an
+/// annotation, the reader stays open to any word of the pattern, and a
+/// malformed word is refused by the schema and by the decoder alike. The
+/// body's five members are all required and none admits null.
+#[test]
+fn the_turn_waiting_words_keep_unknown_words_open_and_refuse_malformed_words() {
+    use hv_contracts::ports::inference::{CapacityCause, CapacityScope};
+
+    let body_schema = TurnWaiting::schema();
+    let mut violations = Vec::new();
+    subset_violations(&body_schema, "turn_waiting", &mut violations);
+    assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        body_schema["required"],
+        serde_json::json!(["turn", "cause", "scope", "retry_in_ms", "gives_up_in_ms"])
+    );
+    let properties = body_schema["properties"].as_object().expect("properties");
+    assert_eq!(properties.len(), 5, "{properties:?}");
+    for (member, member_schema) in properties {
+        assert!(!admits_null(member_schema), "{member} admits null");
+    }
+    for member in ["retry_in_ms", "gives_up_in_ms"] {
+        assert_eq!(
+            properties[member],
+            serde_json::json!({ "type": "integer", "minimum": 0, "maximum": 4_294_967_295_u64 }),
+            "{member}"
+        );
+    }
+
+    // The registered words: the port's waiting causes and its scope words.
+    let cause = &properties["cause"];
+    let scope = &properties["scope"];
+    assert_eq!(TURN_WAITING_CAUSES, ["pool", "concurrency"]);
+    assert_eq!(
+        TURN_WAITING_CAUSES,
+        [CapacityCause::Pool.wire(), CapacityCause::Concurrency.wire()]
+    );
+    for budget in [CapacityCause::Budget, CapacityCause::CommissionBudget] {
+        assert!(
+            !TURN_WAITING_CAUSES.contains(&budget.wire()),
+            "{budget} does not wait"
+        );
+    }
+    assert_eq!(
+        cause["x-hv-registered"],
+        serde_json::json!(TURN_WAITING_CAUSES)
+    );
+    assert_eq!(wires::<CapacityScope>(), ["team", "person"]);
+    assert_eq!(
+        scope["x-hv-registered"],
+        serde_json::json!(wires::<CapacityScope>())
+    );
+    let widest = "w".repeat(64);
+    let too_long = "w".repeat(65);
+    for (member, word_schema) in [("cause", cause), ("scope", scope)] {
+        assert_eq!(word_schema["type"], "string", "{member}");
+        assert_eq!(word_schema["pattern"], REASON_PATTERN, "{member}");
+        assert_eq!(word_schema["pattern"], REGISTERED_WORD_PATTERN, "{member}");
+        assert_eq!(word_schema["minLength"], 1, "{member}");
+        assert_eq!(word_schema["maxLength"], 64, "{member}");
+        assert!(
+            word_schema.get("enum").is_none(),
+            "{member} is a closed enum"
+        );
+        let words = word_schema["x-hv-registered"].as_array().expect("words");
+        // The generated Swift reader keeps `unknown` for a word it does not
+        // know, so that word is never registered.
+        assert!(
+            !words.iter().any(|word| word == "unknown"),
+            "{member} registers `unknown`"
+        );
+        for word in words {
+            assert!(valid(word_schema, word), "{member} {word}");
+        }
+        for word in ["a", "a0__", "provider_window", widest.as_str()] {
+            assert!(valid(word_schema, &Value::from(word)), "{member} {word}");
+        }
+        for word in [
+            "",
+            "A",
+            "0a",
+            "_a",
+            "a-b",
+            "a\n",
+            "aé",
+            too_long.as_str(),
+        ] {
+            assert!(
+                !valid(word_schema, &Value::from(word)),
+                "{member} {word:?}"
+            );
+        }
+    }
+
+    // The whole frame: the fixture validates, and what the decoder refuses
+    // the schema refuses.
+    let notification = document("rpc_notification");
+    let (_, message) = common::fixtures()
+        .into_iter()
+        .find(|(name, _)| name == "notification turn_waiting #16")
+        .expect("the turn_waiting fixture");
+    let frame = serde_json::to_value(&message).expect("value");
+    assert!(valid(&notification, &frame));
+    let body = "/params/payload/body";
+    let mut mutations: Vec<(String, Value)> = Vec::new();
+    for member in ["turn", "cause", "scope", "retry_in_ms", "gives_up_in_ms"] {
+        mutations.push((format!("{body}/{member}"), Value::Null));
+    }
+    for member in ["cause", "scope"] {
+        for word in ["Pool", "pool-wide", ""] {
+            mutations.push((format!("{body}/{member}"), Value::from(word)));
+        }
+        mutations.push((format!("{body}/{member}"), Value::from("w".repeat(65))));
+    }
+    for member in ["retry_in_ms", "gives_up_in_ms"] {
+        mutations.push((format!("{body}/{member}"), Value::from(4_294_967_296_u64)));
+        mutations.push((format!("{body}/{member}"), Value::from(-1)));
+        mutations.push((format!("{body}/{member}"), Value::from("4000")));
+    }
+    for (pointer, replacement) in mutations {
+        let mut mutated = frame.clone();
+        *mutated.pointer_mut(&pointer).expect("pointer") = replacement.clone();
+        assert!(
+            !valid(&notification, &mutated),
+            "{pointer} = {replacement} accepted"
+        );
+        let bytes = serde_json::to_vec(&mutated).expect("bytes");
+        assert!(
+            codec::decode(&bytes, common::BODY_MAX).is_err(),
+            "{pointer} = {replacement} decoded"
+        );
+    }
+    for member in ["turn", "cause", "scope", "retry_in_ms", "gives_up_in_ms"] {
+        let mut missing = frame.clone();
+        missing
+            .pointer_mut(body)
+            .and_then(Value::as_object_mut)
+            .expect("body")
+            .remove(member);
+        assert!(!valid(&notification, &missing), "{member} missing accepted");
+        let bytes = serde_json::to_vec(&missing).expect("bytes");
+        assert!(
+            codec::decode(&bytes, common::BODY_MAX).is_err(),
+            "{member} missing decoded"
+        );
+    }
+    let mut extra = frame.clone();
+    extra["params"]["payload"]["body"]["tries"] = Value::from(3);
+    assert!(!valid(&notification, &extra), "a count of tries accepted");
+    let bytes = serde_json::to_vec(&extra).expect("bytes");
+    assert!(
+        codec::decode(&bytes, common::BODY_MAX).is_err(),
+        "a count of tries decoded"
+    );
+    // An unregistered, well-formed word passes both.
+    let mut open = frame;
+    open["params"]["payload"]["body"]["cause"] = Value::from("provider_window");
+    open["params"]["payload"]["body"]["scope"] = Value::from("workspace");
+    assert!(valid(&notification, &open));
+    let bytes = serde_json::to_vec(&open).expect("bytes");
+    assert!(codec::decode(&bytes, common::BODY_MAX).is_ok());
+}
+
 fn wire_enum_agrees<E>()
 where
     E: WireEnum + WireSchema + Serialize + DeserializeOwned + Debug,
