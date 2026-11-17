@@ -425,6 +425,49 @@ fn outcome_success_needs_every_axis_clean() {
     }
 }
 
+/// The word of a turn that ended because its engine could no longer run
+/// commands (`execution_holder_gone`) is one constant of the conversation
+/// contract. A failed item carries it as its error code, and a turn's end
+/// carries it as its reason. Both members are open names, so the word adds
+/// no member. This pins its text and that both carry it through a round trip.
+#[test]
+fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry() {
+    assert_eq!(EXECUTION_HOLDER_GONE, "execution_holder_gone");
+    let error = ErrorBody {
+        unresolved: None,
+        inference_refusal: None,
+        effect_change: None,
+        code: common::name(EXECUTION_HOLDER_GONE),
+        message: common::short("this session can no longer run commands"),
+    };
+    let json = serde_json::to_string(&error).expect("encode the error");
+    assert!(
+        json.contains(r#""code":"execution_holder_gone""#),
+        "{json}"
+    );
+    let back: ErrorBody = serde_json::from_str(&json).expect("decode the error");
+    assert_eq!(back, error);
+    for (execution, effects) in [
+        (Execution::Failed, Effects::Settled),
+        (Execution::Interrupted, Effects::Unresolved),
+    ] {
+        let outcome = TurnOutcome {
+            execution,
+            effects,
+            reason: Some(common::name(EXECUTION_HOLDER_GONE)),
+            ..common::success()
+        };
+        assert!(!outcome.is_success(), "{outcome:?}");
+        let json = serde_json::to_string(&outcome).expect("encode the outcome");
+        assert!(
+            json.contains(r#""reason":"execution_holder_gone""#),
+            "{json}"
+        );
+        let back: TurnOutcome = serde_json::from_str(&json).expect("decode the outcome");
+        assert_eq!(back, outcome);
+    }
+}
+
 #[test]
 fn registration_row_names_the_export_and_its_digest() {
     let row = registration::registration(BODY_MAX as u64);
