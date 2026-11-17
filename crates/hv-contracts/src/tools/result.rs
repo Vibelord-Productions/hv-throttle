@@ -153,13 +153,14 @@ pub enum StructuredResult {
     Grep {
         /// The matches in the typed head: a prefix, in the text's order, of
         /// the matches the text shows.
-        /// It holds at most 64 (the hand-over's list bound,
-        /// [`crate::ident::LIST_MAX`]), and fewer when the whole status would
-        /// otherwise pass what a store's record or a hand-over report
-        /// carries: the executor then drops entries from the end of this
-        /// list before it shortens the text. The text is not shortened by
-        /// that, `truncated` is not set by it, and `total` still counts
-        /// every one.
+        /// In an attempt's status it holds at most 64 (the hand-over's list
+        /// bound, [`crate::ident::LIST_MAX`]), and fewer when the whole
+        /// status would otherwise pass what a store's record or a hand-over
+        /// report carries: the executor then drops entries from the end of
+        /// this list before it shortens the text. The text is not shortened
+        /// by that, `truncated` is not set by it, and `total` still counts
+        /// every one. A capability outcome's list is not held to that
+        /// bound: it has one entry for each match its text shows.
         matches: Vec<GrepMatch>,
         /// Every match, including those cut.
         total: u64,
@@ -168,13 +169,14 @@ pub enum StructuredResult {
     Glob {
         /// The paths in the typed head: a prefix, in the text's order, of the
         /// paths the text shows.
-        /// It holds at most 64 (the hand-over's list bound,
-        /// [`crate::ident::LIST_MAX`]), and fewer when the whole status would
-        /// otherwise pass what a store's record or a hand-over report
-        /// carries: the executor then drops entries from the end of this
-        /// list before it shortens the text. The text is not shortened by
-        /// that, `truncated` is not set by it, and `total` still counts
-        /// every one.
+        /// In an attempt's status it holds at most 64 (the hand-over's list
+        /// bound, [`crate::ident::LIST_MAX`]), and fewer when the whole
+        /// status would otherwise pass what a store's record or a hand-over
+        /// report carries: the executor then drops entries from the end of
+        /// this list before it shortens the text. The text is not shortened
+        /// by that, `truncated` is not set by it, and `total` still counts
+        /// every one. A capability outcome's list is not held to that
+        /// bound: it has one entry for each path its text shows.
         paths: Vec<String>,
         /// Every match, including those cut.
         total: u64,
@@ -183,13 +185,14 @@ pub enum StructuredResult {
     Ls {
         /// The entries in the typed head: a prefix, in the text's order, of
         /// the entries the text shows.
-        /// It holds at most 64 (the hand-over's list bound,
-        /// [`crate::ident::LIST_MAX`]), and fewer when the whole status would
-        /// otherwise pass what a store's record or a hand-over report
-        /// carries: the executor then drops entries from the end of this
-        /// list before it shortens the text. The text is not shortened by
-        /// that, `truncated` is not set by it, and `total` still counts
-        /// every one.
+        /// In an attempt's status it holds at most 64 (the hand-over's list
+        /// bound, [`crate::ident::LIST_MAX`]), and fewer when the whole
+        /// status would otherwise pass what a store's record or a hand-over
+        /// report carries: the executor then drops entries from the end of
+        /// this list before it shortens the text. The text is not shortened
+        /// by that, `truncated` is not set by it, and `total` still counts
+        /// every one. A capability outcome's list is not held to that
+        /// bound: it has one entry for each entry its text shows.
         entries: Vec<LsEntry>,
         /// Every entry, including those cut.
         total: u64,
