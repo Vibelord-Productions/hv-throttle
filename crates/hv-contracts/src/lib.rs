@@ -40,6 +40,9 @@
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets), and [`ident::SqlIdent`], the
 //!   one reviewed SQL identifier helper (decision L25.6 (b), BEY-7873);
+//! * [`registry`], the pure capability registry snapshot and projection
+//!   contract used by package, skill, tool and completion listings (A46,
+//!   PLG-FR-20 and PLG-FR-41);
 //! * [`identity`], the [`identity::PrincipalRef`] that names a person,
 //!   device, machine or lane agent acting inside one organization, as the
 //!   service's `identity` module records it, the [`identity::GrantSubject`]
@@ -147,6 +150,7 @@ pub mod operations;
 pub mod package;
 pub mod ports;
 pub mod refusal;
+pub mod registry;
 pub mod run_receipt;
 pub mod schema;
 pub mod settings;
