@@ -122,7 +122,8 @@ Proposing a candidate records its verification attempt and hands it to no
 executor. `WorkPort::offer_verification` offers that attempt to the calling
 session's executor, which the host names, and answers a `VerificationOffer`:
 `taken`, `in_flight` (another executor has it) or `settled`. It refuses
-another candidate than the current one with `candidate_mismatch` and an
+another candidate than the current one with `candidate_mismatch`, an
+executor the holder has no route to with `executor_not_registered`, and an
 executor that did not take the attempt with `verification_not_taken`; that
 attempt stays recorded. While the attempt is not settled the verdict read's
 unverified reason is one of `VERIFICATION_PENDING` (`verification_recorded`,
