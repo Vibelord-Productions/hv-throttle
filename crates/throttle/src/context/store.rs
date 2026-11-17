@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use hv_sys::crypto_init::ensure;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::context::alias::{mint_alias, AliasCatalog, AliasMintError};
 use crate::context::custody::{refuse_networked_fs, KeyCustody};
@@ -43,6 +43,12 @@ pub enum StoreError {
     },
     /// The keyfile does not decrypt the database.
     WrongKey,
+    /// The statement that carries the store key failed (VIBE-3229). Nothing
+    /// of the statement or of the library's error is kept, and there is no
+    /// source: the library keeps the whole statement in a prepare error, and
+    /// SQLite's own message can quote the key literal as the token it
+    /// refused.
+    KeyNotApplied,
     /// Key custody refused: symlink, loose mode, malformed keyfile, missing
     /// randomness, or an unsafe store directory.
     Custody(String),
@@ -64,6 +70,7 @@ impl std::fmt::Display for StoreError {
                  the WAL-backed store requires local storage"
             ),
             Self::WrongKey => write!(f, "context store key does not decrypt the database"),
+            Self::KeyNotApplied => write!(f, "context store key could not be applied"),
             Self::Custody(msg) => write!(f, "context key custody refused: {msg}"),
             Self::Io(e) => write!(f, "context store I/O: {e}"),
             Self::Sqlite(e) => write!(f, "context store sqlite: {e}"),
@@ -437,12 +444,45 @@ fn ensure_private_dir(user_dir: &Path) -> Result<(), StoreError> {
 /// literal must be double-quoted: single quotes demote `x'…'` to a
 /// passphrase and SQLCipher would derive a different key.
 fn apply_key(conn: &Connection, custody: &KeyCustody) -> Result<(), StoreError> {
-    let stmt = Zeroizing::new(format!(
-        "PRAGMA key = \"{}\";",
-        custody.pragma_key_value().as_str()
-    ));
-    conn.execute_batch(&stmt)?;
-    Ok(())
+    const HEAD: &str = "PRAGMA key = \"";
+    const TAIL: &str = "\";";
+    let value = custody.pragma_key_value();
+    // One buffer of the final size: the statement is never copied while it
+    // is built, so the wipe at drop reaches every byte of it this crate
+    // wrote.
+    let mut stmt = Zeroizing::new(String::with_capacity(HEAD.len() + value.len() + TAIL.len()));
+    stmt.push_str(HEAD);
+    stmt.push_str(&value);
+    stmt.push_str(TAIL);
+    run_key_statement(conn, &stmt)
+}
+
+/// Run the one statement that carries the store key. Its failure never
+/// leaves this function as the library's error ([`key_statement_error`]).
+fn run_key_statement(conn: &Connection, stmt: &str) -> Result<(), StoreError> {
+    conn.execute_batch(stmt).map_err(key_statement_error)
+}
+
+/// What a failure of the key statement becomes: one fixed error with no text
+/// and no source (VIBE-3229). The library's error is consumed here. Its
+/// message and its copy of the statement are wiped before they are freed,
+/// best effort, and nothing of it is formatted, logged or kept.
+///
+/// For the pinned rusqlite and SQLCipher a real key statement is read to
+/// fail only with a fixed message and no statement text; this mapping is
+/// what makes that true of our own code whatever the library returns.
+fn key_statement_error(error: rusqlite::Error) -> StoreError {
+    match error {
+        rusqlite::Error::SqlInputError {
+            mut msg, mut sql, ..
+        } => {
+            msg.zeroize();
+            sql.zeroize();
+        }
+        rusqlite::Error::SqliteFailure(_, Some(mut msg)) => msg.zeroize(),
+        _ => {}
+    }
+    StoreError::KeyNotApplied
 }
 
 /// SQLCipher reports a wrong key only when a read first touches encrypted
@@ -1003,6 +1043,99 @@ mod tests {
     fn count(store: &ContextStore, sql: &str) -> i64 {
         let guard = store.write.lock();
         guard.query_row(sql, [], |r| r.get(0)).expect("count query")
+    }
+
+    /// A key no store uses, in the shape `pragma_key_value` gives.
+    const PLANTED_KEY_HEX: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// Every text a caller can get out of an error: its display, its debug
+    /// form, and both forms of every error in its source chain.
+    fn every_text_of(error: &StoreError) -> String {
+        let mut text = format!("{error}\n{error:?}");
+        let mut source = std::error::Error::source(error);
+        while let Some(inner) = source {
+            text.push_str(&format!("\n{inner}\n{inner:?}"));
+            source = inner.source();
+        }
+        text
+    }
+
+    /// No eight consecutive characters of the planted key, and no statement
+    /// text, in any text of `error`. The message never prints the text it
+    /// searched: it may hold the key.
+    fn assert_carries_no_key(case: &str, error: &StoreError) {
+        let text = every_text_of(error);
+        for start in 0..=PLANTED_KEY_HEX.len() - 8 {
+            assert!(
+                !text.contains(&PLANTED_KEY_HEX[start..start + 8]),
+                "OBSERVED part of the store key's hex in an error of the key statement \
+                 ({case}); EXPECTED no text of the statement or of the library in it"
+            );
+        }
+        assert!(
+            !text.contains("PRAGMA"),
+            "OBSERVED statement text in an error of the key statement ({case})"
+        );
+        assert_eq!(
+            format!("{error}"),
+            "context store key could not be applied",
+            "OBSERVED another sentence for a failed key statement ({case}); EXPECTED the one \
+             fixed sentence"
+        );
+    }
+
+    /// VIBE-3229: the statement that carries the store key must never reach
+    /// an error a caller prints or logs. The library keeps the whole
+    /// statement in a prepare error (`SqlInputError`), and SQLite's own
+    /// message can quote the key literal as the token it refused. Both are
+    /// handed to the mapping as values, and both are produced for real by a
+    /// key statement planted to fail at prepare.
+    #[test]
+    fn a_failed_key_statement_never_carries_the_key_in_its_error() {
+        let statement = format!("PRAGMA key = \"x'{PLANTED_KEY_HEX}'\";");
+
+        let keeps_the_statement = rusqlite::Error::SqlInputError {
+            error: rusqlite::ffi::Error::new(1),
+            msg: "near \"this\": syntax error".to_owned(),
+            sql: statement.clone(),
+            offset: 80,
+        };
+        assert_carries_no_key(
+            "a prepare error that keeps the statement",
+            &key_statement_error(keeps_the_statement),
+        );
+
+        let quotes_the_token = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(1),
+            Some(format!("unrecognized token: \"x'{PLANTED_KEY_HEX}'")),
+        );
+        assert_carries_no_key(
+            "a message that quotes the key literal",
+            &key_statement_error(quotes_the_token),
+        );
+
+        let conn = Connection::open_in_memory().expect("a connection");
+        let followed_by_text = format!("PRAGMA key = \"x'{PLANTED_KEY_HEX}'\" this cannot be;");
+        let error = run_key_statement(&conn, &followed_by_text)
+            .expect_err("a key statement followed by text does not prepare");
+        assert_carries_no_key("a real prepare failure after the literal", &error);
+
+        let never_closed = format!("PRAGMA key = \"x'{PLANTED_KEY_HEX}'");
+        let error = run_key_statement(&conn, &never_closed)
+            .expect_err("a key statement whose string is never closed does not prepare");
+        assert_carries_no_key("a real prepare failure inside the literal", &error);
+    }
+
+    /// The real key statement still opens a store: the mapping changes what
+    /// a failure says, not what a success does.
+    #[test]
+    fn the_key_statement_of_a_real_custody_is_applied() {
+        let dir = test_dir("keyok");
+        let custody = KeyCustody::load_or_create(&dir).expect("custody");
+        let conn = Connection::open(dir.join("context.sqlite")).expect("a connection");
+        apply_key(&conn, &custody).expect("the key statement of a real custody");
+        probe_key(&conn).expect("the key reads the store");
     }
 
     #[test]

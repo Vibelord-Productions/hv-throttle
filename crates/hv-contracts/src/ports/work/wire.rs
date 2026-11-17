@@ -1,6 +1,9 @@
 //! The Work socket documents: one request and one reply per
-//! [`WorkPort`](super::WorkPort) method, plus `workspace/enroll`, as the
-//! serving session's socket carries them (D1 = option B, J13 row 16). This
+//! [`WorkPort`](super::WorkPort) method, plus `workspace/enroll` and the two
+//! execution hand-over calls (`work/execution_claim` and
+//! `work/execution_report`, which carry the hop's documents of
+//! `ports::execution::handoff` unchanged), as the serving session's socket
+//! carries them (D1 = option B, J13 row 16). This
 //! module is feature-free: hv-node and hypervibe-service (B2.3) consume the
 //! documents from here, and `rocket.app/1` binds them to its method table
 //! behind `conv-rocket-app` (`conversation::rocket_app::work`), which is the
@@ -20,6 +23,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::eval::Disposition;
 use crate::ident::{Generation, Id, OperationId};
 use crate::ports::capability::DescriptorRef;
+use crate::ports::execution::handoff::{
+    ClaimRefusal, ClaimRequest, ClaimResponse, Report, ReportAck,
+};
 use crate::ports::identity::NativeSessionId;
 use crate::ports::work::{
     AttemptControl, AttemptId, AttemptPayload, AttemptSpec, AttemptStatus, CandidateRef,
@@ -151,9 +157,13 @@ impl AttemptSpecRequest {
 /// stay as every holder has written them, and no value is buffered.
 ///
 /// The name is private to this crate and reaches one enum, the member's
-/// own. No enum nested inside these members writes a data-holding variant as
-/// an object today; one that did would stay refused. The Work documents take
-/// adjacent tags at 1.1 (VIBE-3082), which ends this.
+/// own. An enum nested inside these members that the strict view reads stays
+/// refused in the object form. The claim answer ([`ClaimAnswer`]) and the hop
+/// documents it carries are objects tagged by `kind` in the object itself;
+/// serde reads the content of such an object after its tag, outside the
+/// strict view (the second limit that module names), so the status and the
+/// control inside a claim item or a report read as the hop writes them. The
+/// Work documents take adjacent tags at 1.1 (VIBE-3082), which ends this.
 pub(crate) const OBJECT_ENUM: &str = "$hv-contracts/work/object-enum";
 
 /// Read one member under [`OBJECT_ENUM`].
@@ -244,9 +254,33 @@ request!(WorkBeginRunAttemptRequest {
     commission: CommissionId,
     operation: OperationId,
 });
+request!(WorkExecutionClaimRequest {
+    request: ClaimRequest
+});
+request!(WorkExecutionReportRequest { report: Report });
 request!(WorkspaceEnrollRequest {
     enrollment: WorkspaceEnrollment,
 });
+
+/// What the holder answers `work/execution_claim`: the hop contract's
+/// response or its refusal. The hop's transport "carries one or the other"
+/// (`ports::execution::handoff`); on this socket `kind` says which. Both
+/// documents are the hop's own, unchanged. A holder whose store cannot answer
+/// now sends neither: the reply is the envelope's `unavailable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClaimAnswer {
+    /// The claim was served.
+    Claimed {
+        /// The hop's claim response.
+        response: ClaimResponse,
+    },
+    /// The claim was refused.
+    Refused {
+        /// The hop's claim refusal.
+        refusal: ClaimRefusal,
+    },
+}
 
 /// The result of an idempotent workspace enrollment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +340,8 @@ pub type WorkVerdictReply = WorkReply<Option<CandidateVerdict>>;
 pub type WorkRecordDispositionReply = WorkReply<Disposition>;
 pub type WorkRecordInferenceReply = WorkReply<()>;
 pub type WorkBeginRunAttemptReply = WorkReply<()>;
+pub type WorkExecutionClaimReply = WorkReply<ClaimAnswer>;
+pub type WorkExecutionReportReply = WorkReply<ReportAck>;
 pub type WorkspaceEnrollReply = WorkReply<WorkspaceEnrollAnswer>;
 
 /// The wire-level request family. This is useful to the holder before it
@@ -335,6 +371,10 @@ pub enum WorkRequest {
     RecordInference(WorkRecordInferenceRequest),
     #[serde(rename = "work/begin_run_attempt")]
     BeginRunAttempt(WorkBeginRunAttemptRequest),
+    #[serde(rename = "work/execution_claim")]
+    ExecutionClaim(WorkExecutionClaimRequest),
+    #[serde(rename = "work/execution_report")]
+    ExecutionReport(Box<WorkExecutionReportRequest>),
     #[serde(rename = "workspace/enroll")]
     WorkspaceEnroll(WorkspaceEnrollRequest),
 }

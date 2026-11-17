@@ -30,6 +30,15 @@
 //! still enforced there, but an error inside such a body names the tagged
 //! object rather than the member, and a struct written as an array is not
 //! refused inside it. Every encoder in this crate writes the tag first.
+//!
+//! A second limit, of the same kind: an object that carries its tag as one of
+//! its own members (`#[serde(tag = "kind")]` with no `content`; the Work
+//! documents' states and kinds, and the hop documents inside
+//! `work/execution_claim` and `work/execution_report`) is always buffered by
+//! serde and decoded after the tag is read, outside this view. Bounds,
+//! alphabets, required members and unknown members are still enforced there;
+//! an error inside names the tagged object, and the enum and array rules of
+//! point 2 do not reach inside it.
 
 use std::cell::RefCell;
 use std::fmt;

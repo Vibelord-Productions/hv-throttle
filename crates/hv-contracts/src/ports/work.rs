@@ -710,6 +710,8 @@ pub enum AttemptControl {
 /// is stale, and `not_text`, an edit or a patch whose target is not UTF-8.
 /// `io_failed`, a file operation that failed for a reason other than permission,
 /// a missing path or a directory (Reactor, ops-economics-10).
+/// [`ATTEMPT_CONFLICT`], the hand-over's coded first `Failed` (integration,
+/// 16 November).
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -731,7 +733,15 @@ pub const FAILURE_CODES: &[&str] = &[
     "preimage_mismatch",
     "not_text",
     "io_failed",
+    ATTEMPT_CONFLICT,
 ];
+
+/// The code of the hand-over's coded first `Failed` report
+/// ([`ReportObservation::Status`](crate::ports::execution::handoff::ReportObservation::Status)):
+/// the executor's ledger already holds the attempt id with another spec, and
+/// the delivered spec did not run there. The one source of the word: the
+/// node's claim driver names this constant and no literal of its own.
+pub const ATTEMPT_CONFLICT: &str = "attempt_conflict";
 
 /// Where an attempt is, as Work reports it.
 ///
@@ -1003,6 +1013,41 @@ impl fmt::Display for CommissionId {
     }
 }
 
+/// The verification of the candidate ended failed: the executor refused the
+/// hand-over or reported a failure, or Work settled it failed itself
+/// because no start was left that would be handed the check: its
+/// hand-overs were spent, or a cancel was asked for one its executor no
+/// longer held (VIBE-3375). One of [`VERIFICATION_ENDS`].
+pub const VERIFICATION_FAILED: &str = "verification_failed";
+
+/// The verification of the candidate was cancelled. One of
+/// [`VERIFICATION_ENDS`].
+pub const VERIFICATION_CANCELLED: &str = "verification_cancelled";
+
+/// The verification of the candidate completed and its result carried no
+/// verdict. One of [`VERIFICATION_ENDS`].
+pub const VERIFICATION_WITHOUT_VERDICT: &str = "verification_without_verdict";
+
+/// The verification of the candidate completed with a verdict that Work
+/// refused to record (VIBE-3366): the result is kept on the attempt and is
+/// never a verdict on the candidate. The cause is returned once, to the
+/// call that met the refusal, and is not stored. One of
+/// [`VERIFICATION_ENDS`].
+pub const VERIFICATION_VERDICT_REFUSED: &str = "verification_verdict_refused";
+
+/// How a verification can end without a verdict: the words Work's verdict
+/// read carries in [`CandidateVerdict::unverified_reason`], beside no
+/// verdict, once the candidate's verification attempt has settled
+/// (VIBE-3357, VIBE-3366). A closed set of Work's own, in this order. A
+/// surface prints from these constants and holds no literal of its own. The
+/// executor's sentence is never one of them.
+pub const VERIFICATION_ENDS: &[&str] = &[
+    VERIFICATION_FAILED,
+    VERIFICATION_CANCELLED,
+    VERIFICATION_WITHOUT_VERDICT,
+    VERIFICATION_VERDICT_REFUSED,
+];
+
 /// What Work holds for a commission's current candidate: the verdict on it
 /// and the receiver's disposition of it ([`WorkPort::verdict`]; E1b, agreed
 /// with hypervibe-service). The field rules, which
@@ -1016,6 +1061,9 @@ impl fmt::Display for CommissionId {
 /// - When a verdict is present, `verdict.candidate == candidate`.
 /// - `unverified_reason` is present only when `verdict` is `None` or its
 ///   outcome is [`Outcome::Inconclusive`].
+///   Beside no verdict, Work's read carries a sealed reason for a candidate
+///   it recorded as unverifiable, or one of [`VERIFICATION_ENDS`] when the
+///   candidate's verification attempt has ended without a verdict.
 /// - `disposition: None` reads "awaiting acceptance"
 ///   ([`Disposition::reading_of`]). A present disposition names this
 ///   candidate, and an `Accepted` one stands only on a `pass`.

@@ -38,6 +38,7 @@ exports_files(
         "eval.rs",
         "exec.rs",
         "execution_handoff.rs",
+        "execution_handoff_codec.rs",
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
@@ -110,6 +111,7 @@ exports_files(
         "run_receipt_fixtures/mod.rs",
         "schema_drift.rs",
         "schema_subset.rs",
+        "service_bootstrap.rs",
         "session_pages.rs",
         "settings.rs",
         "settings_value_labels.rs",
@@ -122,6 +124,7 @@ exports_files(
         "tools_secret.rs",
         "web_module_parity.rs",
         "wire_a43_vectors.rs",
+        "work_execution_frames.rs",
         "workspace_enrollment.rs",
         "wp15.rs",
     ],
@@ -708,6 +711,26 @@ hv_integration_test(
         "fixtures/execution_handoff/responses.json",
         "fixtures/execution_handoff/spec.json",
     ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "execution_handoff_codec",
+    package = "crates/hv-contracts",
+    crate_name = "execution_handoff_codec",
+    crate_root = "execution_handoff_codec.rs",
+    srcs = ["execution_handoff_codec.rs"],
+    compile_data = ["fixtures/execution_handoff/spec.json"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -1773,6 +1796,32 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "service_bootstrap",
+    package = "crates/hv-contracts",
+    crate_name = "service_bootstrap",
+    crate_root = "service_bootstrap.rs",
+    srcs = ["service_bootstrap.rs"],
+    compile_data = [
+        "//:docs/operations/examples/service-bootstrap-personal.json.example",
+        "//:docs/operations/examples/service-bootstrap.json.example",
+        "fixtures/installation/service_bootstrap/setup-written.json",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//:docs/operations/examples/service-bootstrap-personal.json.example",
+        "//:docs/operations/examples/service-bootstrap.json.example",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "session_pages",
     package = "crates/hv-contracts",
     crate_name = "session_pages",
@@ -2042,6 +2091,30 @@ hv_integration_test(
     crate_root = "wire_a43_vectors.rs",
     srcs = ["wire_a43_vectors.rs"],
     compile_data = ["//:docs/contracts/wire/a43-vectors.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "work_execution_frames",
+    package = "crates/hv-contracts",
+    crate_name = "work_execution_frames",
+    crate_root = "work_execution_frames.rs",
+    srcs = ["work_execution_frames.rs"],
+    compile_data = [
+        "fixtures/execution_handoff/claim_refusal_refusals.json",
+        "fixtures/execution_handoff/refusals.json",
+        "fixtures/execution_handoff/spec.json",
+    ],
     features = [
         "conformance",
         "conv-rocket-app",

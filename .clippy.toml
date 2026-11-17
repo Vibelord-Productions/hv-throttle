@@ -4,5 +4,9 @@
 # remains compatible with proc-macro-generated style allowances.
 disallowed-methods = [
   "std::process::Command::new",
-  "tokio::process::Command::new",
+  # tokio's process part is compiled only where a crate asks for it. Where it
+  # is not, this path names nothing, and clippy would print a configuration
+  # warning in every such log. `allow-invalid` keeps the entry quiet there; it
+  # still refuses the call wherever the function exists.
+  { path = "tokio::process::Command::new", allow-invalid = true },
 ]

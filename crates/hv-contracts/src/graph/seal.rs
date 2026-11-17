@@ -9,11 +9,14 @@
 //!   coverage reaches, how it was reached and how complete it is
 //!   ([`Watermark`]): a complete snapshot (`snapshot_complete`) is told
 //!   apart from a tail read through a cursor (`tail_through`). A quiet
-//!   source is sealed with a checkpoint-only commit, so its entry still
-//!   names its cursor. Each entry also lists the record families whose
-//!   source records the store reported lost (`feed.gap.recorded`): a lost
-//!   family stays listed for good, through later snapshots and
-//!   incarnations, and its readers report it `source_records_lost`
+//!   source is never read as empty: its entry still names the cursor of its
+//!   last sealed cut. A snapshot writes a checkpoint for every provider of
+//!   the store; a tail cut writes only the providers it touches, and one
+//!   that touches none is sealed with no engine commit. Each entry also
+//!   lists the record families whose source records the store reported
+//!   lost (`feed.gap.recorded`): a lost family stays listed for good,
+//!   through later snapshots and incarnations, and its readers report it
+//!   `source_records_lost`
 //!   ([`crate::graph::read::SourceCoverage::of_watermark`]);
 //! - the **provider and partition content versions** the projection
 //!   committed ([`ContentVersion`]);
@@ -39,6 +42,10 @@
 //! reads: a reader compares the purge generation and authorization revision
 //! it reads at with the seal's and restarts or refuses on a difference. An
 //! old seal never certifies that its source versions are still visible.
+//!
+//! A seal may be renewed: the same coverage verified again at a later read
+//! token, with no fact read and nothing committed. A renewal is a new seal
+//! with its own digest; the seal it renews stays as it was.
 
 use core::cmp::Ordering;
 

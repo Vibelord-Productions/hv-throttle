@@ -171,8 +171,8 @@ fn fixtures_cover_every_method_result_and_event() {
     assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        56,
-        "36 client methods, 7 server requests, 1 notification, 12 Work port methods"
+        58,
+        "36 client methods, 7 server requests, 1 notification, 14 Work port methods"
     );
     assert_eq!(
         MethodName::ALL
@@ -235,8 +235,8 @@ fn the_work_port_methods_are_bound_but_not_exported() {
         .collect();
     assert_eq!(
         port.len(),
-        12,
-        "OBSERVED {port:?}; EXPECTED the twelve Work port methods"
+        14,
+        "OBSERVED {port:?}; EXPECTED the fourteen Work port methods"
     );
     for method in port {
         assert!(
@@ -422,6 +422,46 @@ fn outcome_success_needs_every_axis_clean() {
     ];
     for outcome in dirty {
         assert!(!outcome.is_success(), "{outcome:?}");
+    }
+}
+
+/// The word of a turn that ended because its engine could no longer run
+/// commands (`execution_holder_gone`) is one constant of the conversation
+/// contract. A failed item carries it as its error code, and a turn's end
+/// carries it as its reason. Both members are open names, so the word adds
+/// no member. This pins its text and that both carry it through a round trip.
+#[test]
+fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry() {
+    assert_eq!(EXECUTION_HOLDER_GONE, "execution_holder_gone");
+    let error = ErrorBody {
+        unresolved: None,
+        inference_refusal: None,
+        effect_change: None,
+        code: common::name(EXECUTION_HOLDER_GONE),
+        message: common::short("this session can no longer run commands"),
+    };
+    let json = serde_json::to_string(&error).expect("encode the error");
+    assert!(json.contains(r#""code":"execution_holder_gone""#), "{json}");
+    let back: ErrorBody = serde_json::from_str(&json).expect("decode the error");
+    assert_eq!(back, error);
+    for (execution, effects) in [
+        (Execution::Failed, Effects::Settled),
+        (Execution::Interrupted, Effects::Unresolved),
+    ] {
+        let outcome = TurnOutcome {
+            execution,
+            effects,
+            reason: Some(common::name(EXECUTION_HOLDER_GONE)),
+            ..common::success()
+        };
+        assert!(!outcome.is_success(), "{outcome:?}");
+        let json = serde_json::to_string(&outcome).expect("encode the outcome");
+        assert!(
+            json.contains(r#""reason":"execution_holder_gone""#),
+            "{json}"
+        );
+        let back: TurnOutcome = serde_json::from_str(&json).expect("decode the outcome");
+        assert_eq!(back, outcome);
     }
 }
 
@@ -715,6 +755,9 @@ fn every_added_method_is_a_named_capability() {
         (CAPABILITY_AGENTS, "agent/"),
         (CAPABILITY_WORKFLOWS, "workflow/"),
         (CAPABILITY_MODELS, "model/"),
+        // The two execution hand-over methods have a word of their own;
+        // the longer prefix is matched first.
+        (CAPABILITY_WORK_EXECUTION, "work/execution_"),
         (CAPABILITY_WORK, "work/"),
     ];
     let extensions = [
@@ -742,9 +785,9 @@ fn every_added_method_is_a_named_capability() {
             assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    // Twenty-six before the Work socket family; twelve more with `work/*`
-    // (eleven) and `workspace/enroll` (its own word).
-    assert_eq!(added, 38);
+    // Twenty-six before the Work socket family; fourteen more with `work/*`
+    // (eleven), `work/execution` (two) and `workspace/enroll` (its own word).
+    assert_eq!(added, 40);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(

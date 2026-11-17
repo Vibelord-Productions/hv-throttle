@@ -8,12 +8,17 @@ use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
+use hv_contracts::ports::execution::ExecutorId;
+use hv_contracts::ports::execution::handoff::{
+    ClaimRequest, ClaimWait, ExecutionFence, Report, ReportObservation,
+};
 use hv_contracts::ports::identity::NativeSessionId;
+use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::ports::work::wire::{
     AttemptSpecRequest, WorkAdmitRequest, WorkBeginRunAttemptRequest, WorkCommissionViewRequest,
-    WorkControlRequest, WorkLookupRequest, WorkProposeRequest, WorkRecordDispositionRequest,
-    WorkRecordInferenceRequest, WorkScopeRequest, WorkStatusRequest, WorkSubmitRequest,
-    WorkVerdictRequest, WorkspaceEnrollRequest,
+    WorkControlRequest, WorkExecutionClaimRequest, WorkExecutionReportRequest, WorkLookupRequest,
+    WorkProposeRequest, WorkRecordDispositionRequest, WorkRecordInferenceRequest, WorkScopeRequest,
+    WorkStatusRequest, WorkSubmitRequest, WorkVerdictRequest, WorkspaceEnrollRequest,
 };
 use hv_contracts::ports::work::{
     AcceptanceContract, AttemptControl, AttemptId, CandidateRef, CommissionAdmission, CommissionId,
@@ -1072,8 +1077,34 @@ pub fn work_requests() -> Vec<Params> {
             commission: commission(),
             operation: operation(6),
         }),
+        Params::WorkExecutionClaim(WorkExecutionClaimRequest {
+            request: ClaimRequest {
+                executor_id: executor(),
+                owner_epoch: OwnerEpoch::FIRST,
+                cursor: None,
+                max_attempts: hv_contracts::ident::Limit::new(8).unwrap(),
+                wait_ms: ClaimWait::new(0).unwrap(),
+            },
+        }),
+        Params::WorkExecutionReport(Box::new(WorkExecutionReportRequest {
+            report: Report {
+                attempt_id: AttemptId("attempt-1".to_owned()),
+                fence: ExecutionFence {
+                    owner_epoch: OwnerEpoch::FIRST,
+                    executor_id: executor(),
+                    dispatch_generation: hv_contracts::ident::Generation(1),
+                },
+                seq: 1,
+                observation: ReportObservation::NotHeld {},
+            },
+        })),
         Params::WorkspaceEnroll(WorkspaceEnrollRequest { enrollment }),
     ]
+}
+
+/// The executor ledger id the execution hand-over fixtures name.
+fn executor() -> ExecutorId {
+    ExecutorId::new("session-ledger-1").unwrap()
 }
 
 /// The client methods added after the first cut, one request each.

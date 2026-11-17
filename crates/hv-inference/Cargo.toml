@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
 description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core), the catalogue producer (the Claude capability table, moved from the root crate, and the ModelControls builder over it) and hv-inference's own store of usage facts and the request-class rollup (paired SQLite/PostgreSQL migrations under one parity test), with the serve path, dispatch and provider modules to follow"
-license = "MIT"
+license-file.workspace = true
 publish = false
 
 [lints]
@@ -50,6 +50,15 @@ tokio-postgres = { version = "0.7", optional = true }
 # Only the parity test's PostgreSQL half drives a runtime; the adapter runs
 # on whichever runtime its caller owns.
 tokio = { version = "1", optional = true, default-features = false, features = ["rt"] }
+
+# The OpenSSL that rusqlite's bundled-sqlcipher-vendored-openssl builds into
+# this package's programs and tests loads no object file: `no-dso` builds it
+# without the loader, so no engine or provider comes from a path that a
+# configuration file (OPENSSL_CONF) names. Cargo unifies the feature into the
+# one build of openssl-src. No build script uses this line, and it stays:
+# `node build/cargo-check.mjs --openssl-manifests` requires it.
+[build-dependencies]
+openssl-src = { version = "300.6.1", features = ["no-dso"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }

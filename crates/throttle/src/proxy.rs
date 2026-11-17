@@ -22,6 +22,7 @@ use crate::config::{Config, CredentialsStore};
 use crate::credential::Credential;
 use crate::forwarder::Forwarder;
 use crate::model_catalog::{resolve_model, CatalogService};
+use crate::native_inference::pacing;
 use crate::plan_health::PlanHealth;
 use crate::pricing::TokenSpendFromUsage;
 use crate::provider::{KimiDeviceIdentity, Provider};
@@ -7692,6 +7693,12 @@ fn park_budget(s: &AppState) -> u64 {
         .max(s.config.server.max_startup_wait_ms)
 }
 
+/// VIBE-3285: the native route's pacing refusal; see [`crate::native_inference::pacing`].
+fn native_pacing_refusal(s: &AppState, wait_ms: u64) -> ProxyError {
+    let secs = pacing::retry_secs(wait_ms);
+    honest_429(s, secs, false, Local429Reason::NativePacing)
+}
+
 /// An unbound retry may rotate only to a live native subscription. If none
 /// remains, price the failed account's recovery instead of excluding the last
 /// usable account and manufacturing pool exhaustion.
@@ -7819,6 +7826,12 @@ impl RequestParking {
             timing,
             fairness_key: fairness_key.map(str::to_owned),
         })
+    }
+    /// Cut the wait to `budget_ms` from now. It is never lengthened.
+    fn within(mut self, budget_ms: u64) -> Self {
+        let bound = tokio::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+        self.deadline = self.deadline.min(bound);
+        self
     }
     fn remaining(&self) -> std::time::Duration {
         self.deadline
@@ -14119,8 +14132,14 @@ impl Dialect for AnthropicDialect {
             // Park (don't bounce): the wait budget is the pool's queue_wait_ms — a
             // request-scale budget, not a fail-fast beat. QueueFull/QueueTimeout are
             // genuine overload and surface as an honest 429 + Retry-After.
-            let park_budget_ms = park_budget(&s);
+            // VIBE-3285: a native request is not parked for the queue wait.
+            let park_budget_ms = pacing::park_budget(park_budget(&s), native.is_some());
             let parking = RequestParking::new(&s, timing.clone(), fairness_key.as_deref())?;
+            let parking = if native.is_some() {
+                parking.within(park_budget_ms)
+            } else {
+                parking
+            };
             let wait_deadline_ms = checked_wall_deadline_ms(checked_wall_now_ms()?, park_budget_ms)
                 .ok_or(ProxyError::InvalidClock)?;
             // Containment accounting (Task 7): one client request intent.
@@ -14720,6 +14739,22 @@ impl Dialect for AnthropicDialect {
                         if is_classifier {
                             return Err(honest_429_fast_fail(&s));
                         }
+                        // VIBE-3285: a native caller is answered here, not parked below.
+                        let ask = pacing::Asked {
+                            tried: &tried,
+                            api_lane: overflow_account_name.as_deref(),
+                            family,
+                            only: credit_issuer.as_deref(),
+                            burst_rpm_limit: effective_burst_rpm,
+                        };
+                        if native.is_some()
+                            && (!saturated.is_empty()
+                                || pacing_gap_exists(&s, ask.tried, ask.api_lane, family, ask.only))
+                        {
+                            let wait_ms =
+                                pacing::wait_ms(&s.config.accounts, &s.state, &s.admission, &ask);
+                            return Err(native_pacing_refusal(&s, wait_ms));
+                        }
                         // Admission-saturation: healthy accounts exist but all their AIMD
                         // slots are busy right now. Wait a short beat for a slot to free
                         // (not a full cooldown), then reconsider them. This is the pacing
@@ -15086,7 +15121,12 @@ impl Dialect for AnthropicDialect {
                 let slot: Option<SlotGuard> = if !is_overflow {
                     if let Some(slot) = preacquired_slot.take() {
                         Some(slot.notifying(s.pool_controller.availability()))
-                    } else if s.admission.try_acquire(&admission_lane) {
+                    } else if pacing::try_acquire_lane(
+                        &s.admission,
+                        &account.provider,
+                        s.pool_controller.config().initial_rpm_per_account,
+                        &admission_lane,
+                    ) {
                         Some(
                             SlotGuard::new(s.admission.clone(), admission_lane.clone())
                                 .notifying(s.pool_controller.availability()),
@@ -15102,7 +15142,9 @@ impl Dialect for AnthropicDialect {
                             .and_then(|fp| s.state.get_sticky(fp))
                             .is_some_and(|bound| bound == account_name);
                         let subscription_wait_ms = s.pool_controller.config().subscription_wait_ms;
+                        // VIBE-3285: nor is a native request parked on its bound account.
                         if sticky_bound
+                            && native.is_none()
                             && now_ms() < affinity_yield_deadline_ms
                             && parking.fits(subscription_wait_ms)
                             && checked_wait_fits_before_deadline(
@@ -23003,7 +23045,7 @@ fn codex_lane_available(state: &StateStore, account: &str, model: &str) -> bool 
     }
 }
 
-fn admission_family_for_provider<'a>(provider: &Provider, family: &'a str) -> &'a str {
+pub(crate) fn admission_family_for_provider<'a>(provider: &Provider, family: &'a str) -> &'a str {
     account_wide_admission_family(provider).unwrap_or(family)
 }
 
@@ -23246,7 +23288,7 @@ fn observe_mid_content_cut(response: Response, cut: MidContentCut) -> Response {
 /// account's Fable concurrency/RPM — keying the limiter per family stops one
 /// model's cap from dragging the whole account down to a few RPM (which both
 /// starved healthy Opus/Sonnet capacity and manufactured overflow spill).
-fn admission_key(account: &str, family: &str) -> String {
+pub(crate) fn admission_key(account: &str, family: &str) -> String {
     format!("{account}|{family}")
 }
 
@@ -24303,6 +24345,184 @@ mod tests {
                 ..Default::default()
             });
         state
+    }
+
+    /// VIBE-3285: the time a native pacing refusal names is the time of an
+    /// account the request can use. The daemon's built-in placeholder stays
+    /// in the account list beside the connected account: it holds no
+    /// credential, was never used and names no time, and it is not what the
+    /// request waits on. Counted, it made every refusal say "one second",
+    /// whatever the connected account's own time was. The same holds for an
+    /// account whose bucket for this model cools and for one whose window
+    /// is used up: neither is what the request waits on.
+    #[test]
+    fn the_native_pacing_wait_is_the_time_of_an_account_the_request_can_use() {
+        let (_, mut s) = status_cache_app();
+        let with_key = |name: &str, key: &str| {
+            let mut entry = account(name, Provider::Anthropic);
+            entry.credential = Some(Credential::Apikey { key: key.into() });
+            entry
+        };
+        let connected = with_key("recorded", "a-test-key");
+        let cooling = with_key("claude/cooling", "a-second-test-key");
+        let used_up = with_key("claude/used-up", "a-third-test-key");
+        let mut config = (*s.config).clone();
+        config.accounts = vec![
+            account("claude/setup-placeholder", Provider::Anthropic),
+            connected.clone(),
+            cooling.clone(),
+            used_up.clone(),
+        ];
+        s.config = Arc::new(config);
+        let family = "sonnet";
+        let tried = HashSet::new();
+        let named_wait = |s: &AppState| {
+            let asked = pacing::Asked {
+                tried: &tried,
+                api_lane: None,
+                family,
+                only: None,
+                burst_rpm_limit: 0,
+            };
+            pacing::wait_ms(&s.config.accounts, &s.state, &s.admission, &asked)
+        };
+        assert_eq!(
+            named_wait(&s),
+            0,
+            "OBSERVED a wait before any account was used; EXPECTED none: an account the \
+             request can use has room"
+        );
+
+        // Two of the three accounts with a credential leave: one cools for
+        // this model, one has used up its window.
+        set_provider_429_cooldown(&s.state, &cooling, family, 600_000);
+        s.state.update_rate_limits(
+            &used_up.name,
+            RateLimitInfo {
+                status_5h: Some("exhausted".to_owned()),
+                reset_5h: Some(now_ms() / 1_000 + 3_600),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !s.state.is_available_for_model(&cooling.name, family),
+            "the cooling account must read as cooling for this test to say anything"
+        );
+        assert!(
+            s.state.is_exhausted(&used_up.name),
+            "the used-up account must read as used up for this test to say anything"
+        );
+        // The connected account spends its rate tokens, one call after the
+        // other, each slot returned.
+        let lane = admission_key(
+            &connected.name,
+            admission_family_for_provider(&connected.provider, family),
+        );
+        let mut served = 0;
+        while s.admission.try_acquire(&lane) {
+            s.admission.release(&lane);
+            served += 1;
+            assert!(served < 1_000, "the lane never ran out of rate tokens");
+        }
+        let before = s
+            .admission
+            .next_token_in_ms(&lane)
+            .expect("a lane out of tokens names the time to its next one");
+        let named = named_wait(&s);
+        let after = s
+            .admission
+            .next_token_in_ms(&lane)
+            .expect("the lane is still out of tokens");
+        assert!(
+            after >= 1 && (after..=before).contains(&named),
+            "OBSERVED a wait of {named} ms named while the connected account's next token was \
+             between {after} and {before} ms away, after {served} calls; EXPECTED the connected \
+             account's own time: the placeholder, the cooling account and the used-up account \
+             are not what the request waits on"
+        );
+    }
+
+    /// VIBE-3285 (coordinator's ruling, 16 November 2026): a pool may start
+    /// its lanes above the cold start; an account billed per call does not
+    /// follow it. Every other account starts where its pool does.
+    #[test]
+    fn an_account_billed_per_call_keeps_the_cold_start_in_a_pool_that_starts_higher() {
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 60),
+            Some(20.0),
+            "OBSERVED the start of an account billed per call in a pool that starts at 60"
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 600),
+            Some(20.0)
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 20),
+            None,
+            "a pool at the cold start needs no other rate"
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 10),
+            None,
+            "a pool that starts lower is never raised"
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::Anthropic, 60),
+            None,
+            "a prepaid account starts where its pool does"
+        );
+    }
+
+    /// VIBE-3285: the native pacing refusal names whole seconds from 1 to 60,
+    /// records its own typed reason, and is the capacity refusal the native
+    /// route turns into its typed answer.
+    #[test]
+    fn the_native_pacing_refusal_names_whole_seconds_and_its_own_reason() {
+        let s = parking_test_state();
+        let before = crate::refusal_taxonomy::local_429_reason_snapshot(&s.pool_name)
+            [Local429Reason::NativePacing.index()];
+        let cases = [
+            (0_u64, 1_u64),
+            (1, 1),
+            (1_000, 1),
+            (1_001, 2),
+            (2_500, 3),
+            (59_001, 60),
+            (600_000, 60),
+        ];
+        for (wait_ms, seconds) in cases {
+            match native_pacing_refusal(&s, wait_ms) {
+                ProxyError::AllAccountsUnavailable(Some(named)) => assert_eq!(
+                    named, seconds,
+                    "OBSERVED the seconds named for a wait of {wait_ms} ms"
+                ),
+                _ => panic!(
+                    "OBSERVED another refusal for a wait of {wait_ms} ms; EXPECTED the \
+                     capacity refusal with a retry time"
+                ),
+            }
+        }
+        let after = crate::refusal_taxonomy::local_429_reason_snapshot(&s.pool_name)
+            [Local429Reason::NativePacing.index()];
+        assert!(
+            after - before >= cases.len() as u64,
+            "OBSERVED the native_pacing counter grow by {}; EXPECTED one per refusal",
+            after - before
+        );
+        assert_eq!(
+            pacing::park_budget(park_budget(&s), true),
+            pacing::HOLD_BOUND_MS,
+            "OBSERVED the park budget of a native request; EXPECTED the native hold bound"
+        );
+        assert_eq!(
+            pacing::park_budget(park_budget(&s), false),
+            park_budget(&s),
+            "OBSERVED the park budget of a classic request; EXPECTED the pool's own"
+        );
+        assert!(
+            pacing::HOLD_BOUND_MS <= s.pool_controller.config().subscription_wait_ms,
+            "the native bound is at most one wait step, so no step fits inside it"
+        );
     }
 
     #[tokio::test(start_paused = true)]
