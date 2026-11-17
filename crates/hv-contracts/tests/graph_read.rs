@@ -1037,7 +1037,9 @@ fn explain_cost_uses_the_run_receipt_money_types() {
             estimated(5_000, EstimateBasis::Held),
         ),
     ];
-    let totals = ExplainCostTotals::of(&lines, ReceiverCoverage::Covered, &[]).unwrap();
+    let totals =
+        ExplainCostTotals::of(&lines, CostSources::Covered, ReceiverCoverage::Covered, &[])
+            .unwrap();
     assert_eq!(totals.cash.settled_micros, Some(MicroDollars(1_200)));
     assert_eq!(totals.cash.unknown_lines, 1);
     assert_eq!(totals.allocation.estimated_micros, Some(MicroDollars(300)));
@@ -1234,7 +1236,8 @@ fn the_acceptance_cohort_keeps_its_population_and_never_guesses_the_accepted_cou
             ..member(2, CohortOutcome::Accepted)
         }),
         ExplainCostRow::Totals(
-            ExplainCostTotals::of(&[], ReceiverCoverage::Covered, &done).unwrap(),
+            ExplainCostTotals::of(&[], CostSources::Covered, ReceiverCoverage::Covered, &done)
+                .unwrap(),
         ),
     ];
     let value = serde_json::to_value(&rows).unwrap();
