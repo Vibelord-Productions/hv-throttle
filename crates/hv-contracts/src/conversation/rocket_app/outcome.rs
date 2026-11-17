@@ -78,6 +78,17 @@ wire_enum! {
     }
 }
 
+/// The reason of a turn that ended because its engine could no longer run
+/// commands: the session that ran this session's commands has ended and no
+/// session holds the machine's Work store. The engine writes it as the
+/// turn's end reason ([`TurnOutcome::reason`]) and, when the command had not
+/// been sent, as the code of the item that failed
+/// ([`ErrorBody::code`](super::item::ErrorBody::code)); the engine then
+/// ends. A client keys its row on this constant and holds no literal of its
+/// own. It is a word in two open names, not a member of a closed list: an
+/// older reader shows the item's message and does not know the reason.
+pub const EXECUTION_HOLDER_GONE: &str = "execution_holder_gone";
+
 /// A turn's terminal outcome over the five axes, with an optional reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
