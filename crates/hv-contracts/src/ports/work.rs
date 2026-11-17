@@ -1014,7 +1014,9 @@ impl fmt::Display for CommissionId {
 }
 
 /// The verification of the candidate ended failed: the executor refused the
-/// hand-over or reported a failure. One of [`VERIFICATION_ENDS`].
+/// hand-over or reported a failure, or Work settled it failed when its
+/// hand-overs were spent and its executor still held it with no status
+/// (VIBE-3375). One of [`VERIFICATION_ENDS`].
 pub const VERIFICATION_FAILED: &str = "verification_failed";
 
 /// The verification of the candidate was cancelled. One of
