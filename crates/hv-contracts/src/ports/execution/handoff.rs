@@ -148,10 +148,28 @@ pub enum ClaimItem {
     /// Deliver the complete spec, including its canonical operation identity.
     /// A `Dispatch` is delivered again, for the same executor and dispatch
     /// generation under the current owner epoch, until its custody or its
-    /// refusal is reported, or until a person cancels the attempt. A cancelled
-    /// `Dispatch` is not delivered again; Work asks for it with `Reconcile`. A
-    /// `Taken` for it is still accepted, and the cancel then follows as a
-    /// `Control`. `NotHeld` for it is final: the ledger holds no record of it.
+    /// refusal is reported, or until a person cancels the attempt.
+    ///
+    /// One case delivers it after custody. A verification attempt whose
+    /// `Taken` Work has recorded, whose status is not settled and for which
+    /// no cancel is asked, is delivered once more in a pass that a claim
+    /// without a cursor opens, so that a later start of its executor can
+    /// finish it. Work does this a bounded number of times for one attempt.
+    /// The item is the same attempt, fence and spec (the fence under the
+    /// current owner epoch), and the executor answers as for any repeated
+    /// `Dispatch` of an attempt its ledger holds.
+    ///
+    /// One case stops the delivery before custody. A verification attempt
+    /// whose executor answers `NotHeld` to its `Dispatch` has declined it:
+    /// Work does not deliver it again by itself, and delivers the same
+    /// `Dispatch` again only when the attempt is offered to that executor
+    /// again. Every other attempt answered `NotHeld` before custody keeps
+    /// being delivered.
+    ///
+    /// A cancelled `Dispatch` is not delivered again; Work asks for it with
+    /// `Reconcile`. A `Taken` for it is still accepted, and the cancel then
+    /// follows as a `Control`. `NotHeld` for it is final: the ledger holds no
+    /// record of it.
     Dispatch {
         /// Work's attempt identity, bounded as an Id on this boundary.
         #[serde(with = "attempt_id")]
@@ -180,6 +198,9 @@ pub enum ClaimItem {
     /// report of a held attempt, and `NotHeld` is never the answer for one.
     /// Work sends a `Reconcile` for an attempt whose `Taken` it has recorded,
     /// and for one whose `Dispatch` it delivered and a person then cancelled.
+    /// A verification attempt of the first kind may also get its `Dispatch`
+    /// once more in the same pass (see `Dispatch`); every `Reconcile` item of
+    /// the pass still comes first.
     /// Any other attempt handed over and not taken gets its `Dispatch` again,
     /// for the same executor and dispatch generation, under the current owner
     /// epoch.
