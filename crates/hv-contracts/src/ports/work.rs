@@ -1472,7 +1472,8 @@ pub trait WorkPort {
     /// * Scope: an unknown commission, and one another scope or principal
     ///   holds, are [`WorkError::NotFound`], so the answer leaks nothing
     ///   (the rule of [`WorkPort::lookup`]).
-    /// * Candidate: no candidate proposed yet is [`WorkError::NotFound`].
+    /// * Candidate: no candidate proposed yet, and a candidate with no
+    ///   verification attempt on record, are [`WorkError::NotFound`].
     ///   `candidate` must be the commission's current candidate; another
     ///   digest is [`WorkError::Refused`] with [`OFFER_CANDIDATE_MISMATCH`].
     ///   A candidate Work recorded as unverifiable is [`WorkError::Refused`]
@@ -1482,14 +1483,20 @@ pub trait WorkPort {
     ///   recorded and handed to nobody, it is handed to the asking executor
     ///   (`taken`); handed to the asking executor already, it is handed the
     ///   same attempt again and what the executor does with it is the
-    ///   executor's (`taken`); handed to another executor, nothing is done
+    ///   executor's (`taken`), except that an attempt a cancel is asked for
+    ///   is never handed again; handed to another executor, nothing is done
     ///   (`in_flight`); settled, nothing is done (`settled`).
     ///
     /// The offer never makes an attempt and never rewrites the recorded
     /// specification. An executor that does not take the attempt does not
     /// settle it: the attempt is recorded again, handed to nobody, and the
     /// call answers [`WorkError::Refused`] with [`VERIFICATION_NOT_TAKEN`].
-    /// A store that cannot answer is [`WorkError::Unavailable`].
+    /// A store that cannot answer is [`WorkError::Unavailable`], and so are
+    /// a hand-over that got no answer (nothing says the executor has the
+    /// attempt; a later offer finds out) and an attempt its executor holds
+    /// under another specification. An asking executor the holder has no
+    /// route to is [`WorkError::Refused`] with `executor_not_registered`,
+    /// as a submission for it is.
     fn offer_verification(
         &mut self,
         scope: &WorkScope,
