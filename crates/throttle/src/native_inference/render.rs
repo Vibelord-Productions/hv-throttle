@@ -368,12 +368,7 @@ struct Turn {
 /// provider's tool-use rule wants the results first and any text after.
 /// No block is changed or dropped; a message boundary goes, and a result
 /// moves before text of the same joined message.
-fn push_turn(
-    turns: &mut Vec<Turn>,
-    role: &'static str,
-    results: Vec<Vec<u8>>,
-    rest: Vec<Vec<u8>>,
-) {
+fn push_turn(turns: &mut Vec<Turn>, role: &'static str, results: Vec<Vec<u8>>, rest: Vec<Vec<u8>>) {
     match turns.last_mut() {
         Some(last) if last.role == role => {
             last.results.extend(results);
@@ -638,7 +633,11 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            [("tool_result", "toolu_a"), ("tool_result", "toolu_b"), ("text", "")],
+            [
+                ("tool_result", "toolu_a"),
+                ("tool_result", "toolu_b"),
+                ("text", "")
+            ],
             "OBSERVED the last user message's blocks {kinds:?}; EXPECTED both results in \
              their order, then the person's text"
         );
@@ -707,7 +706,11 @@ mod tests {
                 .collect();
             assert_eq!(
                 kinds,
-                [("tool_result", "toolu_a"), ("tool_result", "toolu_b"), ("text", "")],
+                [
+                    ("tool_result", "toolu_a"),
+                    ("tool_result", "toolu_b"),
+                    ("text", "")
+                ],
                 "OBSERVED the blocks {kinds:?} for the history order {order:?}; EXPECTED both \
                  results first, in their order, then the person's text"
             );
