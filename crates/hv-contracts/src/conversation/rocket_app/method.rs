@@ -55,6 +55,10 @@ pub const CAPABILITY_WORK: &str = "work/*";
 pub const CAPABILITY_WORK_EXECUTION: &str = "work/execution";
 /// The capability word that grants the current and accepted schema digests.
 pub const CAPABILITY_SCHEMA_DIGESTS: &str = "schema/digests";
+/// The capability word of the event kind `turn_waiting`
+/// ([`EventPayload::TurnWaiting`], [`EventPayload::capability`]). It grants
+/// no method.
+pub const CAPABILITY_TURN_WAITING: &str = "turn/waiting";
 
 /// The maximum number of schema-set digests a host accepts.
 pub const SCHEMA_DIGESTS_MAX: usize = 8;
@@ -1278,6 +1282,31 @@ pub enum EventPayload {
     /// view clears what it shows of it at the turn's next event, and a
     /// client that attaches during a wait is not sent the last one.
     TurnWaiting(TurnWaiting),
+}
+
+impl EventPayload {
+    /// A stub of the tests-first commit: no kind has a capability word yet.
+    pub fn capability(&self) -> Option<&'static str> {
+        match self {
+            EventPayload::ThreadUpdated { .. }
+            | EventPayload::TurnStarted { .. }
+            | EventPayload::ItemStarted { .. }
+            | EventPayload::ItemDelta { .. }
+            | EventPayload::ItemCheckpoint { .. }
+            | EventPayload::ItemCompleted { .. }
+            | EventPayload::RequestOpened { .. }
+            | EventPayload::RequestClosed { .. }
+            | EventPayload::TurnCompleted { .. }
+            | EventPayload::InputDisposition { .. }
+            | EventPayload::InputOwnership { .. }
+            | EventPayload::Resync { .. }
+            | EventPayload::AgentUpdated { .. }
+            | EventPayload::WorkflowUpdated { .. }
+            | EventPayload::UsageUpdated { .. }
+            | EventPayload::ReplayReported { .. }
+            | EventPayload::TurnWaiting(_) => None,
+        }
+    }
 }
 
 /// The pattern of a registered word on the wire, the schema's

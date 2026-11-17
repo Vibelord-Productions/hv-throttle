@@ -849,6 +849,78 @@ fn turn_waiting_accepts_an_unregistered_well_formed_cause_and_scope() {
     }
 }
 
+/// M16 part 6 (the contract custodian's ruling of 17 November 2026): the
+/// capability rule of `rocket.app/1` is extended to an event kind. The list
+/// of kinds is closed, so a reader built before `turn_waiting` refuses its
+/// frame; the host therefore sends the kind only on a connection whose
+/// `initialize` answer granted the word `turn/waiting`, and
+/// [`EventPayload::capability`] names that word. Every other kind has none
+/// and is sent on every connection. The kinds are read from the schema's
+/// closed list, not from a list in this file, and the fixtures hold one
+/// event of each.
+///
+/// Mutations that make it red: no word for `turn_waiting`; a word for any
+/// other kind; another spelling of the word; the word granting a method.
+#[test]
+fn turn_waiting_is_the_one_event_kind_with_a_capability_word_and_the_word_is_turn_waiting() {
+    let schema = EventPayload::schema();
+    let kinds: BTreeSet<String> = schema["oneOf"]
+        .as_array()
+        .expect("the payload schema is a oneOf")
+        .iter()
+        .map(|option| {
+            option["properties"]["kind"]["const"]
+                .as_str()
+                .expect("a kind word")
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        kinds.contains("turn_waiting") && kinds.len() > 1,
+        "OBSERVED the kinds of the schema's closed list: {kinds:?}; EXPECTED turn_waiting and the others"
+    );
+
+    let mut asked: BTreeSet<String> = BTreeSet::new();
+    for event in common::events() {
+        let kind = serde_json::to_value(&event.payload).expect("payload")["kind"]
+            .as_str()
+            .expect("kind")
+            .to_owned();
+        let expected = if kind == "turn_waiting" {
+            Some("turn/waiting")
+        } else {
+            None
+        };
+        assert_eq!(
+            event.payload.capability(),
+            expected,
+            "OBSERVED the capability word of the event kind {kind} (left); EXPECTED {expected:?}: turn_waiting alone has a word, and every other kind is sent on every connection"
+        );
+        asked.insert(kind);
+    }
+    assert_eq!(
+        asked, kinds,
+        "OBSERVED the kinds whose word was asked, one fixture event each (left); EXPECTED every kind of the schema's closed list"
+    );
+
+    // The word as the contract spells it for a hello, and what it is not.
+    assert_eq!(
+        CAPABILITY_TURN_WAITING, "turn/waiting",
+        "OBSERVED the contract's constant (left); EXPECTED the word on the wire"
+    );
+    assert!(
+        Name::new(CAPABILITY_TURN_WAITING).is_ok(),
+        "OBSERVED a word that is no Name; EXPECTED one a hello's capability list can carry"
+    );
+    for method in MethodName::ALL {
+        assert_ne!(
+            method.capability(),
+            Some(CAPABILITY_TURN_WAITING),
+            "OBSERVED the method {method} granted by the event kind's word (left); EXPECTED the word to grant no method"
+        );
+    }
+}
+
 /// Lowercase ASCII words of letters and digits, joined by single
 /// underscores, starting with a letter.
 fn is_snake_case(text: &str) -> bool {
