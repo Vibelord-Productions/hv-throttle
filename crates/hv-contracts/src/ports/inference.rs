@@ -2882,6 +2882,13 @@ pub trait CatalogReadPort {
     /// The catalogue document. [`InferenceError::Unreachable`] when Throttle
     /// cannot be reached, [`InferenceError::NotAdmitted`] when it does not
     /// admit the client.
+    ///
+    /// An implementation may answer the document of its last successful read
+    /// while it reads again. The document is then at most one read old, and
+    /// a read that fails is reported by the next call, not by the one that
+    /// was answered. Nothing a caller validates against such a document is
+    /// final: Throttle judges the request itself, and its refusal on the
+    /// call is the authority.
     fn catalog(&self) -> Result<CatalogDocument, InferenceError>;
 }
 
