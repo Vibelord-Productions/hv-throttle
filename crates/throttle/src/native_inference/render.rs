@@ -143,7 +143,9 @@ fn tool_schema(tool: &ToolSpec) -> Result<Value, RenderError> {
 /// Render `request` as validated by `plan`.
 pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, RenderError> {
     let mut system: Vec<Vec<u8>> = Vec::new();
-    let mut messages: Vec<Vec<u8>> = Vec::new();
+    // The conversation as the provider reads it: a role and its content
+    // blocks. Adjacent messages of one role are one entry (`push_turn`).
+    let mut turns: Vec<(&'static str, Vec<Vec<u8>>)> = Vec::new();
     let mut part_index: u32 = 0;
     for message in &request.messages {
         let mut blocks: Vec<Vec<u8>> = Vec::new();
@@ -191,10 +193,7 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
                     ("tool_use_id", encode(&json!(call_id.as_str()))),
                     ("content", array(&blocks)),
                 ]);
-                messages.push(object(&[
-                    ("role", encode(&json!("user"))),
-                    ("content", array(&[result])),
-                ]));
+                push_turn(&mut turns, "user", vec![result]);
             }
             role => {
                 // A message whose every part was omitted is dropped: the
@@ -207,13 +206,20 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
                 } else {
                     "user"
                 };
-                messages.push(object(&[
-                    ("role", encode(&json!(role))),
-                    ("content", array(&blocks)),
-                ]));
+                push_turn(&mut turns, role, blocks);
             }
         }
     }
+
+    let messages: Vec<Vec<u8>> = turns
+        .iter()
+        .map(|(role, blocks)| {
+            object(&[
+                ("role", encode(&json!(role))),
+                ("content", array(blocks)),
+            ])
+        })
+        .collect();
 
     let controls = &request.controls;
     let on = |control: Control| plan.forwarded.contains(&control);
@@ -322,6 +328,24 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         body: object(&members),
         betas,
     })
+}
+
+/// Add `blocks` to the conversation under `role`: to the last entry when it
+/// has the same role, as a new entry otherwise (VIBE-3433). The provider's
+/// reference refuses two adjacent messages of one role, and the engine sends
+/// one tool-role message for each tool result, so the results of an answer
+/// that called several tools, and a person's text after them, are the
+/// content of one `user` message, in the order they were sent. Every block is
+/// kept as it is; only the message boundary between them goes.
+fn push_turn(
+    turns: &mut Vec<(&'static str, Vec<Vec<u8>>)>,
+    role: &'static str,
+    blocks: Vec<Vec<u8>>,
+) {
+    match turns.last_mut() {
+        Some((last, held)) if *last == role => held.extend(blocks),
+        _ => turns.push((role, blocks)),
+    }
 }
 
 /// One family option's value as JSON.
