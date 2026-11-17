@@ -507,6 +507,80 @@ mod tests {
         assert_eq!(body["model"], "claude-sonnet-4-6");
     }
 
+    /// VIBE-3433: adjacent messages of one role are one message on the wire.
+    /// The engine sends one tool-role message for each tool result, and the
+    /// provider's reference refuses two adjacent messages of one role; so
+    /// the results of an answer that called two tools, and a person's text
+    /// after them, are the content of ONE `user` message, in their order.
+    #[test]
+    fn native_inference_render_joins_adjacent_messages_of_one_role() {
+        let mut request = request();
+        let call = |id: &str| Part::ToolUse {
+            call_id: Id::new(id).unwrap(),
+            tool: Name::new("shell").unwrap(),
+            arguments: Content::new(r#"{"cmd":"ls"}"#).unwrap(),
+            artefact: None,
+        };
+        append_message(
+            &mut request,
+            PromptMessage::new(
+                PromptRole::Assistant,
+                BoundedVec::new(vec![call("toolu_a"), call("toolu_b")]).unwrap(),
+                Provenance::Model,
+            )
+            .unwrap(),
+        );
+        for (id, text) in [("toolu_a", "first"), ("toolu_b", "second")] {
+            append_message(
+                &mut request,
+                PromptMessage::from_text(
+                    PromptRole::Tool {
+                        call_id: Id::new(id).unwrap(),
+                    },
+                    Content::new(text).unwrap(),
+                    Provenance::Tool,
+                ),
+            );
+        }
+        append_message(
+            &mut request,
+            PromptMessage::from_text(
+                PromptRole::User,
+                Content::new("and now?").unwrap(),
+                Provenance::Human,
+            ),
+        );
+        let rendered = render(&request, &Plan::default()).unwrap();
+        let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+        let roles: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            ["user", "assistant", "user"],
+            "OBSERVED the roles {roles:?}; EXPECTED no two adjacent messages of one role"
+        );
+        let last = body["messages"][2]["content"].as_array().unwrap();
+        let kinds: Vec<(&str, &str)> = last
+            .iter()
+            .map(|block| {
+                (
+                    block["type"].as_str().unwrap(),
+                    block["tool_use_id"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [("tool_result", "toolu_a"), ("tool_result", "toolu_b"), ("text", "")],
+            "OBSERVED the last user message's blocks {kinds:?}; EXPECTED both results in \
+             their order, then the person's text"
+        );
+    }
+
     #[test]
     fn native_inference_render_replays_held_bytes_verbatim() {
         // Deliberately non-canonical spacing and key order: a re-encoding
