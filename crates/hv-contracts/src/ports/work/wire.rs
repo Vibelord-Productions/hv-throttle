@@ -23,6 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::eval::Disposition;
 use crate::ident::{Generation, Id, OperationId};
 use crate::ports::capability::DescriptorRef;
+use crate::ports::checkout::GitObjectId;
 use crate::ports::execution::handoff::{
     ClaimRefusal, ClaimRequest, ClaimResponse, Report, ReportAck,
 };
@@ -30,7 +31,7 @@ use crate::ports::identity::NativeSessionId;
 use crate::ports::work::{
     AttemptControl, AttemptId, AttemptPayload, AttemptSpec, AttemptStatus, CandidateRef,
     CandidateVerdict, CommissionAdmission, CommissionId, CommissionView, Lookup, Proposed,
-    WorkError,
+    VerificationOffer, WorkError,
 };
 use crate::tools::effect::ExecutionContext;
 use crate::tools::footprint::RequestFootprint;
@@ -238,6 +239,11 @@ request!(WorkVerdictRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
 });
+request!(WorkOfferVerificationRequest {
+    scope: WorkScopeRequest,
+    commission: CommissionId,
+    candidate: GitObjectId,
+});
 request!(WorkRecordDispositionRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
@@ -337,6 +343,7 @@ pub type WorkCommissionViewReply = WorkReply<CommissionView>;
 pub type WorkControlReply = WorkReply<()>;
 pub type WorkStatusReply = WorkReply<AttemptStatus>;
 pub type WorkVerdictReply = WorkReply<Option<CandidateVerdict>>;
+pub type WorkOfferVerificationReply = WorkReply<VerificationOffer>;
 pub type WorkRecordDispositionReply = WorkReply<Disposition>;
 pub type WorkRecordInferenceReply = WorkReply<()>;
 pub type WorkBeginRunAttemptReply = WorkReply<()>;
@@ -365,6 +372,8 @@ pub enum WorkRequest {
     Status(WorkStatusRequest),
     #[serde(rename = "work/verdict")]
     Verdict(WorkVerdictRequest),
+    #[serde(rename = "work/offer_verification")]
+    OfferVerification(WorkOfferVerificationRequest),
     #[serde(rename = "work/record_disposition")]
     RecordDisposition(WorkRecordDispositionRequest),
     #[serde(rename = "work/record_inference")]

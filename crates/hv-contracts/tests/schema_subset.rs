@@ -602,15 +602,16 @@ where
 }
 
 /// `MethodName` is the one wire enum whose schema does not list every
-/// variant. The fourteen Work port methods are bound on the session socket
+/// variant. The fifteen Work port methods are bound on the session socket
 /// but belong to the hv-node Work contract and leave the `rocket.app/1` export
 /// (integration's P3 refinement, 14 November 2026: only the opaque port
 /// methods leave; `work/result` stays. Twelve then; the two execution
-/// hand-over methods joined them on 16 November 2026, VIBE-3192). Serde
+/// hand-over methods joined them on 16 November 2026, VIBE-3192, and the
+/// offer of a verification on 17 November 2026, VIBE-3404). Serde
 /// still round-trips all of them; the exported enum is `ALL` minus
-/// `is_work_port_method`, and the fourteen are asserted absent by name.
+/// `is_work_port_method`, and the fifteen are asserted absent by name.
 fn method_name_agrees() {
-    const WORK_PORT_METHODS: [&str; 14] = [
+    const WORK_PORT_METHODS: [&str; 15] = [
         "work/propose",
         "work/admit",
         "work/submit",
@@ -619,6 +620,7 @@ fn method_name_agrees() {
         "work/control",
         "work/status",
         "work/verdict",
+        "work/offer_verification",
         "work/record_disposition",
         "work/record_inference",
         "work/begin_run_attempt",
@@ -640,8 +642,8 @@ fn method_name_agrees() {
     }
     assert_eq!(
         MethodName::ALL.len(),
-        58,
-        "44 rocket.app/1 methods (36 client + 7 server + 1 notification) + 14 Work port methods"
+        59,
+        "44 rocket.app/1 methods (36 client + 7 server + 1 notification) + 15 Work port methods"
     );
     let exported: Vec<Value> = MethodName::ALL
         .iter()
