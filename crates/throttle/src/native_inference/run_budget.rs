@@ -25,6 +25,11 @@ use super::{NativeRouteContext, PersonalUsageSink, UsageFact};
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
 /// The refusal detail for an unpriced route under a strict policy.
 pub const UNPRICED_DETAIL: &str = "commission_budget_unpriced";
+/// The refusal detail for a run whose spending could not be read (VIBE-3368).
+/// A word of its own: it does not begin with [`REFUSED_DETAIL`], so a reader
+/// that matches that word's beginning does not take "could not read" for
+/// "over budget". Nothing follows it on the wire.
+pub const UNREAD_DETAIL: &str = "commission_budget_unread";
 
 /// Render a commission-budget refusal as the native 503 capacity document.
 pub fn refusal_response(error: &InferenceError) -> Response {
@@ -201,14 +206,22 @@ impl RunBudgetGate {
         let ledger = self
             .usage
             .commission_ledger(scope, commission_id)
-            .map_err(|detail| InferenceError::Capacity {
-                cause: CapacityCause::CommissionBudget,
-                scope: CapacityScope::Person,
-                retry_after_ms: None,
-                detail: short(&format!("{REFUSED_DETAIL}: {detail}")),
-                // No figures: the ledger could not be read, and an unknown
-                // figure is never written as zero.
-                run_budget: None,
+            .map_err(|_store_text| {
+                // The store's own text stays here: a refusal and a log line
+                // hold closed words, never another layer's sentence
+                // (VIBE-3368). The call is still refused: fail closed.
+                tracing::warn!(
+                    "the commission ledger could not be read; the budgeted call is refused"
+                );
+                InferenceError::Capacity {
+                    cause: CapacityCause::CommissionBudget,
+                    scope: CapacityScope::Person,
+                    retry_after_ms: None,
+                    detail: short(UNREAD_DETAIL),
+                    // No figures: the ledger could not be read, and an
+                    // unknown figure is never written as zero.
+                    run_budget: None,
+                }
             })?;
 
         let mut held = self
@@ -533,7 +546,7 @@ mod tests {
             panic!("OBSERVED another error; EXPECTED a capacity refusal");
         };
         assert_eq!(cause, CapacityCause::CommissionBudget);
-        assert!(detail.as_str().starts_with(REFUSED_DETAIL));
+        assert_eq!(detail.as_str(), UNREAD_DETAIL);
         assert_eq!(
             run_budget, None,
             "OBSERVED figures on a refusal whose ledger could not be read; EXPECTED none: \
