@@ -939,7 +939,8 @@ mod tests {
     #[test]
     fn the_reservation_prices_the_output_limit_the_request_carries() {
         let five_minutes = crate::pricing::RequestedCacheTtl::FiveMinute;
-        let reserve = |limit: u64| reservation_micros("claude-haiku-5-5", false, five_minutes, 400, limit);
+        let reserve =
+            |limit: u64| reservation_micros("claude-haiku-5-5", false, five_minutes, 400, limit);
         // Haiku 5.5 writes output at 0.5 dollars a million tokens: 32,768
         // tokens are 16,384 micro-dollars and 8,192 tokens are 4,096.
         assert!(
@@ -960,7 +961,13 @@ mod tests {
              EXPECTED the larger limit to reserve more"
         );
         assert_eq!(
-            reservation_micros("a-model-with-no-price-row", false, five_minutes, 400, 32_768),
+            reservation_micros(
+                "a-model-with-no-price-row",
+                false,
+                five_minutes,
+                400,
+                32_768
+            ),
             0,
             "OBSERVED a reservation for a model with no price; EXPECTED 0, which the gate \
              treats as a call it cannot count"
