@@ -17,8 +17,9 @@ use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::ports::work::wire::{
     AttemptSpecRequest, WorkAdmitRequest, WorkBeginRunAttemptRequest, WorkCommissionViewRequest,
     WorkControlRequest, WorkExecutionClaimRequest, WorkExecutionReportRequest, WorkLookupRequest,
-    WorkOfferVerificationRequest, WorkProposeRequest, WorkRecordDispositionRequest, WorkRecordInferenceRequest, WorkScopeRequest,
-    WorkStatusRequest, WorkSubmitRequest, WorkVerdictRequest, WorkspaceEnrollRequest,
+    WorkOfferVerificationRequest, WorkProposeRequest, WorkRecordDispositionRequest,
+    WorkRecordInferenceRequest, WorkScopeRequest, WorkStatusRequest, WorkSubmitRequest,
+    WorkVerdictRequest, WorkspaceEnrollRequest,
 };
 use hv_contracts::ports::work::{
     AcceptanceContract, AttemptControl, AttemptId, CandidateRef, CommissionAdmission, CommissionId,

@@ -10,9 +10,9 @@
 
 use hv_contracts::ports::work::wire::{WorkOfferVerificationReply, WorkReply, WorkRequest};
 use hv_contracts::ports::work::{
-    AttemptId, UnverifiableReason, VerificationOffer, WorkError, OFFER_CANDIDATE_MISMATCH,
-    VERIFICATION_ENDS, VERIFICATION_HANDED_OVER, VERIFICATION_NOT_TAKEN, VERIFICATION_PENDING,
-    VERIFICATION_RECORDED,
+    AttemptId, OFFER_CANDIDATE_MISMATCH, UnverifiableReason, VERIFICATION_ENDS,
+    VERIFICATION_HANDED_OVER, VERIFICATION_NOT_TAKEN, VERIFICATION_PENDING, VERIFICATION_RECORDED,
+    VerificationOffer, WorkError,
 };
 
 macro_rules! fixture {
