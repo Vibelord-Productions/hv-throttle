@@ -441,10 +441,7 @@ fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry(
         message: common::short("this session can no longer run commands"),
     };
     let json = serde_json::to_string(&error).expect("encode the error");
-    assert!(
-        json.contains(r#""code":"execution_holder_gone""#),
-        "{json}"
-    );
+    assert!(json.contains(r#""code":"execution_holder_gone""#), "{json}");
     let back: ErrorBody = serde_json::from_str(&json).expect("decode the error");
     assert_eq!(back, error);
     for (execution, effects) in [
