@@ -701,7 +701,9 @@ pub struct ErrorBody {
     /// A snake_case reason: a value of the contract value `exec.exit_reasons`
     /// (for example `stream_interrupted`, `throttle_unreachable`,
     /// `pool_refused`), or `policy_refused`, `generation_stale`,
-    /// `effect_unknown`, `effect_digest_mismatch`, or `work_refused`.
+    /// `effect_unknown`, `effect_digest_mismatch`, `work_refused`, or
+    /// `execution_holder_gone`
+    /// ([`EXECUTION_HOLDER_GONE`](super::outcome::EXECUTION_HOLDER_GONE)).
     pub code: Name,
     /// What happened, for a person.
     pub message: ShortText,
