@@ -1850,7 +1850,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         args: &[Arg::positional("provider", true, false), Arg::flag("api-key", false), Arg::option("recording", "path", false, false), Arg::flag("json", false)],
         cli: "hyper inference account connect <provider> [--api-key] [--recording <path>] [--json]",
         label: "Connect provider account",
-        summary: "Connect a Claude account with the Anthropic PKCE paste-back flow, or register a local Anthropic SSE recording with `hyper inference account connect recorded --recording <path>`. The recorded provider stores fixture bytes only and never treats them as a credential. The Claude flow keeps its credential in hv-inferenced custody; paste CODE#STATE without echo. A person must be present. On an unknown store outcome, look up the same operation id before retrying.",
+        summary: "Connect a Claude account with the Anthropic PKCE paste-back flow, or register a local Anthropic SSE recording with `hyper inference account connect recorded --recording <path>`. With --api-key it connects a Claude account by its API key, and this build serves model calls from that account. Without it the command signs in to a Claude subscription; that account is stored on this machine and not used in this build. The recorded provider stores fixture bytes only and never treats them as a credential. The Claude flow keeps its credential in hv-inferenced custody; paste CODE#STATE without echo. A person must be present. On an unknown store outcome, look up the same operation id before retrying.",
         family: "inference",
         product: "Throttle",
         effect: "Authority",
