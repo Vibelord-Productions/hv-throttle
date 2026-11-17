@@ -48,6 +48,13 @@ type CustodyLookup<'a> =
 /// The pool whose native route wave 1 serves.
 pub const NATIVE_POOL: &str = "claude";
 
+/// The detail word of a request refused because it names no output limit
+/// the route can send (VIBE-3433). The Anthropic Messages wire requires
+/// `max_tokens` of every request, and Throttle fills in nothing a request
+/// leaves unset: such a request is refused here, never sent to be rejected
+/// by the provider. A closed word; nothing follows it.
+pub const OUTPUT_LIMIT_REQUIRED: &str = "output_limit_required";
+
 /// What the validator needs from the daemon.
 #[derive(Clone, Copy, Debug)]
 pub struct Env<'a> {
@@ -283,6 +290,17 @@ pub fn plan(
             }
             plan.forwarded.push(control);
         }
+    }
+    // The provider requires an output limit of every Messages request. A
+    // request that set none, or whose limit was stripped because the
+    // catalogue row does not declare the control, cannot be rendered into a
+    // body the provider accepts (VIBE-3433).
+    if !plan.forwarded.contains(&Control::MaxOutputTokens) {
+        return Err(Refusal::control(
+            InferenceRefusal::RequestInvalid,
+            Control::MaxOutputTokens,
+            OUTPUT_LIMIT_REQUIRED,
+        ));
     }
     resolve_reasoning(request, env, lookup, &mut plan)?;
     Ok(plan)
@@ -555,7 +573,7 @@ mod tests {
             "tools": [],
             "controls": {"effort": null, "thinking_budget": null, "reasoning_summary": null,
                 "verbosity": null, "temperature_milli": null, "top_p_milli": null, "top_k": null,
-                "max_output_tokens": null, "stop": [], "tool_choice": null,
+                "max_output_tokens": 4096, "stop": [], "tool_choice": null,
                 "parallel_tool_calls": null, "response_format": null, "service_tier": null,
                 "betas": [], "family_options": []},
             "catalog_revision": 7,
@@ -730,7 +748,8 @@ mod tests {
     /// it.
     #[test]
     fn native_inference_validator_refuses_a_request_with_no_output_limit() {
-        let plain = request(vec![text(PromptRole::User, "go")]);
+        let mut plain = request(vec![text(PromptRole::User, "go")]);
+        plain.controls.max_output_tokens = None;
         let refused = run(&plain, &[])
             .0
             .expect_err("a request with no output limit is not dispatched");
