@@ -257,9 +257,7 @@ impl Drop for RecordedUpstream {
 /// invalid.
 fn head_delay(response: &[u8]) -> Result<Option<std::time::Duration>, &'static str> {
     let text = std::str::from_utf8(response).map_err(|_| "recording_invalid")?;
-    let first_block_end = sse_blocks(text)
-        .first()
-        .map_or(0, |(_, end, _)| *end);
+    let first_block_end = sse_blocks(text).first().map_or(0, |(_, end, _)| *end);
     let mut delay = None;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
@@ -473,8 +471,11 @@ pub fn validate_anthropic_sse(bytes: &[u8]) -> Result<(), &'static str> {
         && events.first() == Some(&"message_start")
         && events.last() == Some(&"message_stop")
         && recording_model(bytes).is_some()
-        && split_responses(bytes)
-            .is_ok_and(|responses| responses.iter().all(|response| head_delay(response).is_ok()))
+        && split_responses(bytes).is_ok_and(|responses| {
+            responses
+                .iter()
+                .all(|response| head_delay(response).is_ok())
+        })
     {
         Ok(())
     } else {
@@ -976,7 +977,9 @@ mod tests {
                 "OBSERVED the line {line:?} accepted by the validator; EXPECTED the recording refused"
             );
             assert!(
-                RecordedUpstream::start(recording.into_bytes()).await.is_err(),
+                RecordedUpstream::start(recording.into_bytes())
+                    .await
+                    .is_err(),
                 "OBSERVED a listener started on a recording with the line {line:?}; EXPECTED none"
             );
         }
@@ -998,7 +1001,11 @@ mod tests {
             ": hv-replay head-delay-ms=5\nevent: message_stop\n",
             1,
         );
-        assert_ne!(later, with_model(), "the plant puts the line in a later block");
+        assert_ne!(
+            later,
+            with_model(),
+            "the plant puts the line in a later block"
+        );
         assert_eq!(
             validate_anthropic_sse(later.as_bytes()),
             Err("recording_invalid"),
