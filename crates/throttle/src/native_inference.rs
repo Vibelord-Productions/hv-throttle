@@ -82,6 +82,7 @@
 
 pub mod catalog;
 pub mod operations;
+pub(crate) mod pacing;
 pub mod remote;
 mod render;
 pub mod run_budget;
