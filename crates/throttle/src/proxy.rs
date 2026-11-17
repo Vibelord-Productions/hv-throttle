@@ -21721,7 +21721,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         };
         let reserve =
-            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+            native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
         let scope = principal.organization.as_deref().unwrap_or("local");
         let pool = native::run_budget::PoolBilling::of(&context);
         match gate.admit_for(scope, commission_id.as_str(), budget, reserve, pool) {
@@ -21851,6 +21851,36 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         Some(hold) => native::run_budget::settle_when_body_ends(streamed, hold, run_context),
         None => streamed,
     }
+}
+
+/// The run budget's reservation for a native-route call (VIBE-3433): the
+/// request's own output limit and its prompt at list price
+/// ([`native::run_budget::reservation_micros`]). The limit is the rendered
+/// body's `max_tokens`; a body that carries none is reserved at the catalogue
+/// row's output maximum, the most the provider may write for the model. A
+/// model with no price, a cache TTL the price table cannot hold, or a model
+/// whose maximum is not known reserves 0, which the gate treats as a call it
+/// cannot count.
+fn native_run_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 {
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let fast = value.as_ref().is_some_and(body_speed_is_fast);
+    let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
+        return 0;
+    };
+    let carried = value
+        .as_ref()
+        .and_then(|value| value.get("max_tokens"))
+        .and_then(serde_json::Value::as_u64);
+    let Some(output_limit) = carried.or_else(|| overflow_output_maximum(s, model)) else {
+        return 0;
+    };
+    native::run_budget::reservation_micros(
+        model,
+        fast,
+        cache_ttl,
+        u64::try_from(body.len()).unwrap_or(u64::MAX),
+        output_limit,
+    )
 }
 
 /// The team budget's reservation for a native-route call (team wave PR 6):

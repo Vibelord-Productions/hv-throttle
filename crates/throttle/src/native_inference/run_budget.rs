@@ -86,16 +86,13 @@ pub fn reservation_micros(
     body_len: u64,
     output_limit: u64,
 ) -> u64 {
-    // Tests first: the rule as it was, a fixed 8,192 output tokens whatever
-    // the request's limit.
-    let _ = output_limit;
     crate::pricing::overflow_reservation_usd_for_ttl(
         model,
         fast,
         cache_ttl,
         crate::pricing::reservation_prompt_tokens(body_len),
-        8_192,
-        8_192,
+        output_limit,
+        output_limit,
     )
     .and_then(|usd| hv_contracts::money::usd_to_micros(usd).ok())
     .map_or(0, |micros| micros.0)
