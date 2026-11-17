@@ -605,6 +605,77 @@ mod tests {
         );
     }
 
+    /// VIBE-3433: in a joined `user` message the tool results stand first,
+    /// whatever the order the engine's history holds them in: a person's
+    /// text taken while tools ran can stand between two results or before
+    /// them, and the provider's tool-use rule wants every result of the
+    /// answer's calls first and any text after. Each kind keeps its order.
+    #[test]
+    fn native_inference_render_puts_tool_results_before_text_in_a_joined_user_message() {
+        let call = |id: &str| Part::ToolUse {
+            call_id: Id::new(id).unwrap(),
+            tool: Name::new("shell").unwrap(),
+            arguments: Content::new(r#"{"cmd":"ls"}"#).unwrap(),
+            artefact: None,
+        };
+        let result = |id: &str, text: &str| {
+            PromptMessage::from_text(
+                PromptRole::Tool {
+                    call_id: Id::new(id).unwrap(),
+                },
+                Content::new(text).unwrap(),
+                Provenance::Tool,
+            )
+        };
+        let steer = |text: &str| {
+            PromptMessage::from_text(
+                PromptRole::User,
+                Content::new(text).unwrap(),
+                Provenance::Human,
+            )
+        };
+        // A steer between the two results, and a steer before both.
+        for order in [[1usize, 0, 2], [0, 1, 2]] {
+            let mut request = request();
+            append_message(
+                &mut request,
+                PromptMessage::new(
+                    PromptRole::Assistant,
+                    BoundedVec::new(vec![call("toolu_a"), call("toolu_b")]).unwrap(),
+                    Provenance::Model,
+                )
+                .unwrap(),
+            );
+            let pieces = [
+                steer("keep it short"),
+                result("toolu_a", "first"),
+                result("toolu_b", "second"),
+            ];
+            for index in order {
+                append_message(&mut request, pieces[index].clone());
+            }
+            let rendered = render(&request, &Plan::default()).unwrap();
+            let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+            let last = body["messages"][2]["content"].as_array().unwrap();
+            let kinds: Vec<(&str, &str)> = last
+                .iter()
+                .map(|block| {
+                    (
+                        block["type"].as_str().unwrap(),
+                        block["tool_use_id"].as_str().unwrap_or(""),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                kinds,
+                [("tool_result", "toolu_a"), ("tool_result", "toolu_b"), ("text", "")],
+                "OBSERVED the blocks {kinds:?} for the history order {order:?}; EXPECTED both \
+                 results first, in their order, then the person's text"
+            );
+            assert_eq!(body["messages"].as_array().unwrap().len(), 3);
+        }
+    }
+
     #[test]
     fn native_inference_render_replays_held_bytes_verbatim() {
         // Deliberately non-canonical spacing and key order: a re-encoding
