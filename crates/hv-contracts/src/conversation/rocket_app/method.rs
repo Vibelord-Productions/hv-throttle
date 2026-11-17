@@ -11,7 +11,9 @@
 //! client methods of the first cut are the base set. Every method added
 //! after it needs a capability word ([`MethodName::capability`]): a client
 //! that did not ask for it, or was not granted it at `initialize`, gets
-//! `METHOD_NOT_FOUND` for it.
+//! `METHOD_NOT_FOUND` for it; an event kind added after the first cut is
+//! sent only on a connection that was granted its word
+//! ([`EventPayload::capability`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -1285,7 +1287,13 @@ pub enum EventPayload {
 }
 
 impl EventPayload {
-    /// A stub of the tests-first commit: no kind has a capability word yet.
+    /// The capability word a connection must have been granted at
+    /// `initialize` to be sent this kind, or `None` for a kind that is sent
+    /// on every connection. The list of kinds is closed, so a reader built
+    /// before a kind refuses its frame: an event kind added after the first
+    /// cut is sent only on a connection that was granted its word. The match
+    /// names every kind and has no wildcard arm, so a kind added later must
+    /// choose.
     pub fn capability(&self) -> Option<&'static str> {
         match self {
             EventPayload::ThreadUpdated { .. }
@@ -1303,8 +1311,8 @@ impl EventPayload {
             | EventPayload::AgentUpdated { .. }
             | EventPayload::WorkflowUpdated { .. }
             | EventPayload::UsageUpdated { .. }
-            | EventPayload::ReplayReported { .. }
-            | EventPayload::TurnWaiting(_) => None,
+            | EventPayload::ReplayReported { .. } => None,
+            EventPayload::TurnWaiting(_) => Some(CAPABILITY_TURN_WAITING),
         }
     }
 }
