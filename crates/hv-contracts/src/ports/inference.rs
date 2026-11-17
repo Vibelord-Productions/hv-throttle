@@ -2858,9 +2858,10 @@ pub enum StreamStep {
     /// in a conformance fixture. It is never an attempt or usage fact.
     Pending,
     /// The call was refused before any event: what [`InferencePort::start`]
-    /// would have returned had it waited for the head. It is only ever the
-    /// first step of a stream that produced no `Event`, and it ends the
-    /// stream: the next step is `Ended`. It is never journalled as an event.
+    /// would have returned had it waited for the head. A stream returns it
+    /// at most once, as its first step that is not `Pending`, and never
+    /// after an `Event`; every later pull returns `Ended`. It is never
+    /// journaled as an event and never appears in a conformance fixture.
     /// A transport may still return the same refusal from `start`; both
     /// roads are legal, and the engine reads them as the same refusal.
     Refused(InferenceError),
@@ -2872,15 +2873,19 @@ pub enum StreamStep {
 pub trait InferenceStream {
     /// Pull an event, yield to the host, or report the fused end of the stream.
     /// A stream whose call was refused before any event may say so as its
-    /// first step ([`StreamStep::Refused`]), and then ends.
+    /// first step that is not `Pending` ([`StreamStep::Refused`]), and then
+    /// ends.
     /// A stream holding a complete decoded event returns it, never `Pending`.
     /// A stream that ends without [`InferenceEvent::Completed`] was cut
     /// (PRD section 5B.17). `Ended` replaces the former `None` result.
     ///
     /// The transport controls the first-event and idle deadlines. `Pending`
     /// never resets or extends either deadline. Expiry returns
-    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll count.
-    /// After `cancel()`, the next call returns `Ended`, never `Pending`.
+    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll
+    /// count, also when the head has not arrived: an expired deadline is never
+    /// `Refused`.
+    /// After `cancel()`, the next call returns `Ended`, never `Pending` and
+    /// never `Refused`.
     fn next_event(&mut self) -> StreamStep;
 
     /// Close the call upstream. The engine never calls `next_event` after this.
