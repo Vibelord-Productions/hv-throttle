@@ -40,6 +40,11 @@
 //! [`process::terminate_group`], the `SIGTERM` counterpart of the
 //! process-group kill, sits under A25 by integration's approval of 8
 //! November 2026.
+//! [`process::continue_group`], the `SIGCONT` counterpart for a group a stop
+//! signal stopped (the coordinator's rule of 17 November 2026: a stop asked
+//! of a stopped process is followed by a continue), is one more caller of
+//! the same `killpg` and adds no unsafe block; the A25 row does not name it
+//! yet.
 //! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
 //! binary identification) needs the same amendment to name it.
 //! On Linux, `sandbox` holds self-sandbox mechanism only.
