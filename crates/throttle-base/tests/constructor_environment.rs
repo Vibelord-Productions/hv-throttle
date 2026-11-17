@@ -1,0 +1,262 @@
+//! What each throttle-base process constructor hands its child in the
+//! environment, read in a real child and compared as SORTED KEY SETS, never
+//! as counts (VIBE-2330's acceptance; item 3 of VIBE-3462).
+//!
+//! These tests pin the constructors as they are, before any of them is
+//! rewritten onto `hv_sys::command`, so a rewrite that moves one key is red:
+//!
+//! - `ordinary_child_command` and `ordinary_tokio_child_command` scrub the
+//!   two reserved-provider names and keep everything else. The scrub runs
+//!   again at the terminal operation, so a caller that sets a reserved name
+//!   after construction, or copies its whole environment in, cannot undo it.
+//! - `replacement_daemon_command` scrubs NOTHING: the daemon handoff keeps
+//!   its parent's whole environment, the two reserved names included (one of
+//!   them is a legitimate generic source for the daemon while its reserved
+//!   pool is off). An earlier rewrite made this an ordinary child and was
+//!   backed out for exactly that.
+//!
+//! How a set is read. A constructor's kept set depends on what its caller's
+//! own environment holds, so each row runs three processes of this test
+//! binary: the test starts a LAUNCHER whose environment holds the probe
+//! names; the launcher builds the command with the constructor under test
+//! and runs a PROBE; the probe prints which probe names it has. Only names
+//! are printed, never a value.
+
+use std::ffi::{OsStr, OsString};
+use std::process::ExitStatus;
+
+use throttle_base::{
+    ordinary_child_command, ordinary_tokio_child_command, replacement_daemon_command,
+    RESERVED_PROVIDER_ENV_NAMES,
+};
+
+/// A name the launcher inherits and never touches.
+const INHERITED_SENTINEL: &str = "THROTTLE_A25_INHERITED_SENTINEL";
+/// A name the launcher sets on the command after constructing it.
+const LATE_SENTINEL: &str = "THROTTLE_A25_LATE_SENTINEL";
+/// Which helper a process of this binary is: unset in the tests themselves.
+const ROLE: &str = "THROTTLE_A25_ROLE";
+/// The constructor the launcher uses.
+const CONSTRUCTOR: &str = "THROTTLE_A25_CONSTRUCTOR";
+/// What the launcher does to the command after constructing it.
+const AFTER: &str = "THROTTLE_A25_AFTER";
+/// The line the probe prints its names on.
+const KEYS: &str = "A25-KEYS:";
+
+/// Every name a probe reports on, sorted.
+fn probe_names() -> Vec<&'static str> {
+    let mut names = vec![INHERITED_SENTINEL, LATE_SENTINEL];
+    names.extend(RESERVED_PROVIDER_ENV_NAMES);
+    names.sort_unstable();
+    names
+}
+
+/// What a launcher inherits in the reserved names.
+#[derive(Clone, Copy, Debug)]
+enum Inherited {
+    /// Both reserved names are in the launcher's own environment.
+    Reserved,
+    /// Neither is.
+    Clean,
+}
+
+/// What a launcher does to the command after constructing it.
+#[derive(Clone, Copy, Debug)]
+enum After {
+    /// Nothing.
+    Nothing,
+    /// Sets both reserved names and the late sentinel.
+    SetsNames,
+    /// Copies its whole environment in, as `envs(std::env::vars_os())`.
+    CopiesEnvironment,
+}
+
+impl After {
+    fn word(self) -> &'static str {
+        match self {
+            After::Nothing => "nothing",
+            After::SetsNames => "sets-names",
+            After::CopiesEnvironment => "copies-environment",
+        }
+    }
+}
+
+/// Run one row: a launcher with `inherited` in its environment builds a
+/// command with `constructor`, does `after` to it and runs the probe. The
+/// probe's names, sorted.
+fn kept(constructor: &str, inherited: Inherited, after: After) -> Vec<String> {
+    let executable = std::env::current_exe().expect("this test binary");
+    // The launcher is started through hv-sys's raw constructor, which removes
+    // the reserved names; a row that wants them inherited sets them again.
+    let mut launcher = hv_sys::command::child_command(&executable);
+    launcher
+        .args(["--exact", "launcher_helper", "--nocapture"])
+        .env(ROLE, "launcher")
+        .env(CONSTRUCTOR, constructor)
+        .env(AFTER, after.word())
+        .env(INHERITED_SENTINEL, "present")
+        .env_remove(LATE_SENTINEL);
+    if let Inherited::Reserved = inherited {
+        for name in RESERVED_PROVIDER_ENV_NAMES {
+            launcher.env(name, "present");
+        }
+    }
+    let output = launcher.output().expect("run the launcher");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{constructor}, {inherited:?}, {after:?}: the launcher failed: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix(KEYS))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "{constructor}, {inherited:?}, {after:?}: the probe printed {} key lines: {stdout}",
+        lines.len()
+    );
+    let mut keys: Vec<String> = lines[0]
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    let mut list: Vec<String> = list.iter().map(|name| (*name).to_owned()).collect();
+    list.sort_unstable();
+    list
+}
+
+/// The three rows of an ordinary child: the reserved names never reach it,
+/// however they come, and nothing else is taken away.
+fn ordinary_rows(constructor: &str) {
+    assert_eq!(
+        kept(constructor, Inherited::Reserved, After::Nothing),
+        names(&[INHERITED_SENTINEL]),
+        "{constructor}: inherited reserved names must be scrubbed and the rest kept"
+    );
+    assert_eq!(
+        kept(constructor, Inherited::Clean, After::SetsNames),
+        names(&[INHERITED_SENTINEL, LATE_SENTINEL]),
+        "{constructor}: reserved names set after construction must be scrubbed at launch, and a late ordinary name kept"
+    );
+    assert_eq!(
+        kept(constructor, Inherited::Reserved, After::CopiesEnvironment),
+        names(&[INHERITED_SENTINEL]),
+        "{constructor}: copying the whole environment in after construction must not bring the reserved names back"
+    );
+}
+
+#[test]
+fn the_ordinary_child_keeps_all_but_the_reserved_names() {
+    // Mutation that must make this red: the scrub forgets one reserved
+    // name, or runs at construction only and not again before launch.
+    ordinary_rows("ordinary");
+}
+
+#[test]
+fn the_ordinary_tokio_child_keeps_all_but_the_reserved_names() {
+    // Mutation that must make this red: the Tokio builder's scrub forgets
+    // one reserved name, or its terminal operations stop scrubbing.
+    ordinary_rows("tokio");
+}
+
+#[test]
+fn the_replacement_daemon_keeps_its_parents_whole_environment() {
+    // Mutation that must make this red: the daemon handoff is built as an
+    // ordinary child, so the reserved names are scrubbed from it (the change
+    // that was backed out on 11 November 2026).
+    let mut every_inherited = vec![INHERITED_SENTINEL];
+    every_inherited.extend(RESERVED_PROVIDER_ENV_NAMES);
+    assert_eq!(
+        kept("replacement", Inherited::Reserved, After::Nothing),
+        names(&every_inherited),
+        "replacement: the handoff must keep its parent's environment, the reserved names included"
+    );
+    assert_eq!(
+        kept("replacement", Inherited::Clean, After::SetsNames),
+        names(&probe_names()),
+        "replacement: names set after construction must all reach the daemon"
+    );
+    assert_eq!(
+        kept("replacement", Inherited::Reserved, After::CopiesEnvironment),
+        names(&every_inherited),
+        "replacement: copying the environment in must change nothing"
+    );
+}
+
+/// What the launcher does to its command after constructing it, as pairs to
+/// set. Values are placeholders; no test reads one.
+fn late_pairs(after: &str) -> Vec<(OsString, OsString)> {
+    match after {
+        "nothing" => Vec::new(),
+        "sets-names" => RESERVED_PROVIDER_ENV_NAMES
+            .iter()
+            .copied()
+            .chain([LATE_SENTINEL])
+            .map(|name| (OsString::from(name), OsString::from("late")))
+            .collect(),
+        "copies-environment" => std::env::vars_os().collect(),
+        other => panic!("unknown launcher step {other}"),
+    }
+}
+
+/// The launcher: a process whose environment the test prepared. It builds
+/// the probe's command with the constructor under test and runs it. It is a
+/// no-op when the suite runs it as an ordinary test.
+#[test]
+fn launcher_helper() {
+    if std::env::var_os(ROLE).as_deref() != Some(OsStr::new("launcher")) {
+        return;
+    }
+    let executable = std::env::current_exe().expect("this test binary");
+    let constructor = std::env::var(CONSTRUCTOR).expect("the constructor under test");
+    let late = late_pairs(&std::env::var(AFTER).expect("the launcher's step"));
+    let arguments = ["--exact", "probe_helper", "--nocapture"];
+    let status: ExitStatus = match constructor.as_str() {
+        "ordinary" => {
+            let mut command = ordinary_child_command(&executable);
+            command.args(arguments).envs(late).env(ROLE, "probe");
+            command.status().expect("run the probe as an ordinary child")
+        }
+        "tokio" => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a current-thread runtime")
+            .block_on(async {
+                let mut command = ordinary_tokio_child_command(&executable);
+                command.args(arguments).envs(late).env(ROLE, "probe");
+                command
+                    .status()
+                    .await
+                    .expect("run the probe as an ordinary Tokio child")
+            }),
+        "replacement" => {
+            let mut command = replacement_daemon_command(&executable);
+            command.args(arguments).envs(late).env(ROLE, "probe");
+            command.status().expect("run the probe as the daemon handoff")
+        }
+        other => panic!("unknown constructor {other}"),
+    };
+    assert!(status.success(), "the probe failed under {constructor}");
+}
+
+/// The probe: prints which probe names its environment holds, names only. A
+/// no-op when the suite runs it as an ordinary test.
+#[test]
+fn probe_helper() {
+    if std::env::var_os(ROLE).as_deref() != Some(OsStr::new("probe")) {
+        return;
+    }
+    let present: Vec<&str> = probe_names()
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .collect();
+    println!("{KEYS}{}", present.join(","));
+}
