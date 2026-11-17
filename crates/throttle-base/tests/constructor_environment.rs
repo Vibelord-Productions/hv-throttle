@@ -327,7 +327,10 @@ fn launcher_helper() {
                         .expect("run the probe as an ordinary Tokio child"),
                     "spawn" => {
                         let mut child = command.spawn().expect("spawn the Tokio probe");
-                        child.wait().await.expect("wait for the spawned Tokio probe")
+                        child
+                            .wait()
+                            .await
+                            .expect("wait for the spawned Tokio probe")
                     }
                     "output" => {
                         let output = command
