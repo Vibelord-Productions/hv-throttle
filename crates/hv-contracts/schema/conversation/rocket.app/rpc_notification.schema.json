@@ -16238,6 +16238,69 @@
                 "body"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "body": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cause": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z][a-z0-9_]*$",
+                      "type": "string",
+                      "x-hv-registered": [
+                        "pool",
+                        "concurrency"
+                      ]
+                    },
+                    "gives_up_in_ms": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "retry_in_ms": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "scope": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z][a-z0-9_]*$",
+                      "type": "string",
+                      "x-hv-registered": [
+                        "team",
+                        "person"
+                      ]
+                    },
+                    "turn": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "turn",
+                    "cause",
+                    "scope",
+                    "retry_in_ms",
+                    "gives_up_in_ms"
+                  ],
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "turn_waiting"
+                }
+              },
+              "required": [
+                "kind",
+                "body"
+              ],
+              "type": "object"
             }
           ]
         },
