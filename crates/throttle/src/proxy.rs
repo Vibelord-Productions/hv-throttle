@@ -21855,7 +21855,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
 
 /// The run budget's reservation for a native-route call (VIBE-3433): the
 /// request's own output limit and its prompt at list price
-/// ([`native::run_budget::reservation_micros`]). The limit is the rendered
+/// ([`crate::native_inference::run_budget::reservation_micros`]). The limit is the rendered
 /// body's `max_tokens`; a body that carries none is reserved at the catalogue
 /// row's output maximum, the most the provider may write for the model. A
 /// model with no price, a cache TTL the price table cannot hold, or a model
@@ -21874,7 +21874,7 @@ fn native_run_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 
     let Some(output_limit) = carried.or_else(|| overflow_output_maximum(s, model)) else {
         return 0;
     };
-    native::run_budget::reservation_micros(
+    crate::native_inference::run_budget::reservation_micros(
         model,
         fast,
         cache_ttl,
