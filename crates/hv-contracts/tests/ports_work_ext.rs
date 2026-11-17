@@ -2114,6 +2114,54 @@ fn a_rework_is_a_new_commission_and_the_rejection_stands() {
     );
 }
 
+/// The words of a verification that ended without a verdict (VIBE-3357): a
+/// closed set of three distinct short texts, each admitted by the field
+/// rules beside no verdict and refused beside a pass.
+#[test]
+fn the_verification_ends_are_three_distinct_words_the_field_rules_admit_beside_no_verdict() {
+    use hv_contracts::ports::work::{
+        VERIFICATION_CANCELLED, VERIFICATION_ENDS, VERIFICATION_FAILED,
+        VERIFICATION_WITHOUT_VERDICT,
+    };
+    assert_eq!(
+        VERIFICATION_ENDS,
+        [
+            VERIFICATION_FAILED,
+            VERIFICATION_CANCELLED,
+            VERIFICATION_WITHOUT_VERDICT
+        ]
+    );
+    assert_eq!(
+        VERIFICATION_ENDS,
+        [
+            "verification_failed",
+            "verification_cancelled",
+            "verification_without_verdict"
+        ]
+    );
+    for word in VERIFICATION_ENDS {
+        let reason = ShortText::new(word).expect("a word of the set is a short text");
+        let ended = CandidateVerdict {
+            candidate: oid(CANDIDATE),
+            verdict: None,
+            unverified_reason: Some(reason),
+            disposition: None,
+            decision_deadline_unix_ms: None,
+            revision_of: None,
+        };
+        assert_eq!(ended.check(), Ok(()), "{word} beside no verdict");
+        let passed = CandidateVerdict {
+            verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
+            ..ended
+        };
+        assert_eq!(
+            passed.check(),
+            Err(CandidateVerdictFault::UnverifiedReasonWithAResult),
+            "{word} beside a pass"
+        );
+    }
+}
+
 #[test]
 fn a_candidate_verdict_keeps_its_field_rules() {
     let good = CandidateVerdict {
