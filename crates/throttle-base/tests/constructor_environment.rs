@@ -223,7 +223,9 @@ fn launcher_helper() {
         "ordinary" => {
             let mut command = ordinary_child_command(&executable);
             command.args(arguments).envs(late).env(ROLE, "probe");
-            command.status().expect("run the probe as an ordinary child")
+            command
+                .status()
+                .expect("run the probe as an ordinary child")
         }
         "tokio" => tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -240,7 +242,9 @@ fn launcher_helper() {
         "replacement" => {
             let mut command = replacement_daemon_command(&executable);
             command.args(arguments).envs(late).env(ROLE, "probe");
-            command.status().expect("run the probe as the daemon handoff")
+            command
+                .status()
+                .expect("run the probe as the daemon handoff")
         }
         other => panic!("unknown constructor {other}"),
     };
