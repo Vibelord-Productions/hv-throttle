@@ -2897,8 +2897,9 @@ pub trait InferenceStream {
 pub trait InferencePort {
     /// Start `request`. A refusal to start is an [`InferenceError`]: returned
     /// here, or, when the transport does not wait for the head, given as the
-    /// first step of the returned stream ([`StreamStep::Refused`]). A failure
-    /// after the start arrives as an event.
+    /// returned stream's first step that is not `Pending`
+    /// ([`StreamStep::Refused`]). A failure after the start arrives as an
+    /// event.
     fn start(
         &mut self,
         request: InferenceRequest,
