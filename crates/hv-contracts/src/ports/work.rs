@@ -1083,6 +1083,14 @@ pub const OFFER_CANDIDATE_MISMATCH: &str = "candidate_mismatch";
 /// a later offer may hand it out.
 pub const VERIFICATION_NOT_TAKEN: &str = "verification_not_taken";
 
+/// The reason of [`WorkError::Refused`] when a call is made for an executor
+/// that the holder of the Work store has no route to: a submission for a
+/// session's executor, and an offer of a verification attempt to it
+/// ([`WorkPort::offer_verification`]). Nothing was written. A holder's
+/// routes are its process memory, so a holder that started again has none
+/// until the session registers with it again.
+pub const EXECUTOR_NOT_REGISTERED: &str = "executor_not_registered";
+
 /// What an offer of a commission's verification attempt answered
 /// ([`WorkPort::offer_verification`]; VIBE-3404). Each answer carries the
 /// attempt's id, so nobody derives it a second time. A closed set.
@@ -1495,7 +1503,7 @@ pub trait WorkPort {
     /// a hand-over that got no answer (nothing says the executor has the
     /// attempt; a later offer finds out) and an attempt its executor holds
     /// under another specification. An asking executor the holder has no
-    /// route to is [`WorkError::Refused`] with `executor_not_registered`,
+    /// route to is [`WorkError::Refused`] with [`EXECUTOR_NOT_REGISTERED`],
     /// as a submission for it is.
     fn offer_verification(
         &mut self,

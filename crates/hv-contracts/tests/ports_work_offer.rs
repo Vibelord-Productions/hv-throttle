@@ -10,7 +10,8 @@
 
 use hv_contracts::ports::work::wire::{WorkOfferVerificationReply, WorkReply, WorkRequest};
 use hv_contracts::ports::work::{
-    AttemptId, OFFER_CANDIDATE_MISMATCH, UnverifiableReason, VERIFICATION_ENDS,
+    AttemptId, EXECUTOR_NOT_REGISTERED, OFFER_CANDIDATE_MISMATCH, UnverifiableReason,
+    VERIFICATION_ENDS,
     VERIFICATION_HANDED_OVER, VERIFICATION_NOT_TAKEN, VERIFICATION_PENDING, VERIFICATION_RECORDED,
     VerificationOffer, WorkError,
 };
@@ -126,6 +127,12 @@ fn each_refusal_round_trips_and_carries_its_closed_word() {
                 reason: UnverifiableReason::NoBaseSealed.to_string(),
             },
         ),
+        (
+            fixture!("refused_executor_not_registered.json"),
+            WorkError::Refused {
+                reason: EXECUTOR_NOT_REGISTERED.to_owned(),
+            },
+        ),
     ] {
         let text = document(text);
         let reply: WorkOfferVerificationReply = serde_json::from_str(text).expect("it decodes");
@@ -151,7 +158,11 @@ fn the_words_of_a_pending_verification_are_two_and_none_is_an_end() {
         );
     }
     // The offer's own refusal words are neither a pending word nor an end.
-    for word in [OFFER_CANDIDATE_MISMATCH, VERIFICATION_NOT_TAKEN] {
+    for word in [
+        OFFER_CANDIDATE_MISMATCH,
+        VERIFICATION_NOT_TAKEN,
+        EXECUTOR_NOT_REGISTERED,
+    ] {
         assert!(!VERIFICATION_PENDING.contains(&word) && !VERIFICATION_ENDS.contains(&word));
     }
 }
