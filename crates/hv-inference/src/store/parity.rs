@@ -39,6 +39,7 @@ use super::{Refusal, StoreError};
 // module, so it shares this harness's fixtures and its PostgreSQL server.
 mod commission_ledger;
 mod cursor_scope;
+mod session_ledger;
 mod spent_jti;
 mod team_budget;
 mod team_usage;

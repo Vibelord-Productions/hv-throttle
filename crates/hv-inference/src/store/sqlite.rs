@@ -513,6 +513,20 @@ impl SqliteStore {
             .and_then(RunLedger::from_sums)
     }
 
+    /// Fold the facts of one session in one scope: the seven sums of
+    /// [`Self::commission_ledger`] over every fact that carries the session,
+    /// a commission's facts inside it included (VIBE-3289). `session_id` is
+    /// the native session id's 128 bits in the canonical UUID text the fact
+    /// writer stores. Another spelling of the same bits is refused before the
+    /// statement: SQLite compares the column as text, so it would find no row
+    /// and read as a ledger of zero, and a bound that reads zero never binds.
+    pub fn session_ledger(&self, scope: &str, session_id: &str) -> Result<RunLedger, StoreError> {
+        let _ = (scope, session_id);
+        // Tests first: not built. An empty ledger for every question is the
+        // fault the cases are written against.
+        Ok(RunLedger::default())
+    }
+
     /// Fold one organization's UTC day into `hv_inference_request_class_daily`
     /// (delete then insert, one transaction); the rows written.
     pub fn refresh_request_class_daily(

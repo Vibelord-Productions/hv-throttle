@@ -320,6 +320,23 @@ impl PgStore {
         RunLedger::from_sums(sums)
     }
 
+    /// Fold the facts of one session in one organization scope: the seven
+    /// sums of [`Self::commission_ledger`] over every fact that carries the
+    /// session, a commission's facts inside it included (VIBE-3289).
+    /// `session_id` is the native session id's 128 bits in the canonical UUID
+    /// text the fact writer stores; another spelling is refused before the
+    /// statement, as on SQLite, so both adapters answer a wrong form alike.
+    pub async fn session_ledger(
+        &mut self,
+        organization_id: &str,
+        session_id: &str,
+    ) -> Result<RunLedger, StoreError> {
+        let _ = (organization_id, session_id);
+        // Tests first: not built. An empty ledger for every question is the
+        // fault the cases are written against.
+        Ok(RunLedger::default())
+    }
+
     /// The six tokenomics columns of one fact, by organization and id.
     pub async fn fact_dimensions(
         &mut self,
