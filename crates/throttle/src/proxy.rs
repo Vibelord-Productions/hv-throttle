@@ -29,7 +29,8 @@ use crate::quota;
 use crate::refusal_taxonomy::{local_429_reason_snapshot, record_local_429_reason, Local429Reason};
 use crate::router;
 use crate::state::{
-    BillingStatus, BudgetActualUsage, BudgetSettlement, PricingDecision, RateLimitInfo, StateStore,
+    BillingStatus, BudgetActualUsage, BudgetSettlement, CreditGrantSpec, PricingDecision,
+    RateLimitInfo, StateStore,
 };
 use crate::telemetry::{RequestAttribution, SupabaseTelemetry, TelemetryClient};
 
@@ -5678,6 +5679,24 @@ fn status_body(
         .map(|name| s.state.account_spend_today_usd(name))
         .unwrap_or_default();
     let effective_daily_budget_usd = s.config.api_overflow.effective_daily_budget_usd();
+    let credit_envelope = s.config.api_overflow.credit_envelope.as_ref().map(|grant| {
+        let snapshot = s.state.credit_envelope_snapshot(
+            &grant.grant_id,
+            grant.grant_usd,
+            grant.expires_at_epoch_secs,
+        );
+        json!({
+            "grant_id": grant.grant_id,
+            "grant_usd": snapshot.granted_usd,
+            "source": grant.source,
+            "expires_at": grant.expires_at,
+            "settled_usd": snapshot.settled_usd,
+            "held_usd": snapshot.held_usd,
+            "remaining_usd": snapshot.remaining_usd,
+            "expired": snapshot.expired,
+            "provider_balance": "operator_declared",
+        })
+    });
     let unpriced_refusals =
         crate::refusal_taxonomy::overflow_unpriced_refusal_snapshot(&s.pool_name);
     // CAP-007: the overflow lane and the advisory classifier can be the SAME
@@ -5700,6 +5719,7 @@ fn status_body(
         // (DEF-136), and `0` disables paid dispatch.
         "effective_daily_budget_usd": effective_daily_budget_usd,
         "emergency_ceiling_usd": s.config.api_overflow.emergency_ceiling_usd,
+        "credit_envelope": credit_envelope,
         // Advisory only on the legacy actuator — it alerts, it never refuses.
         "soft_target_usd": s.config.api_overflow.normal_target_usd,
         "excluded_model_families": s.config.api_overflow.excluded_model_families,
@@ -8391,14 +8411,38 @@ fn reserve_overflow_budget_for_attempt(
         return OverflowBudget::Unpriced;
     };
     let daily_budget_usd = ov.effective_daily_budget_usd();
-    let reserved = match attempt {
-        Some(attempt) => s.state.reserve_budget_for_attempt(
+    // The declared Anthropic Console grant is a second, non-fungible budget
+    // authority. It applies only to the Claude API overflow pool; Codex and
+    // other providers keep their existing daily-budget behavior.
+    let credit = (s.pool_name == "claude")
+        .then(|| ov.credit_envelope.as_ref())
+        .flatten()
+        .map(|grant| CreditGrantSpec {
+            grant_id: &grant.grant_id,
+            grant_usd: grant.grant_usd,
+            expires_at_epoch_secs: grant.expires_at_epoch_secs,
+        });
+    let reserved = match (attempt, credit) {
+        (Some(attempt), Some(credit)) => s.state.reserve_budget_for_attempt_with_credit(
+            account_name,
+            estimated_usd,
+            daily_budget_usd,
+            attempt,
+            credit,
+        ),
+        (Some(attempt), None) => s.state.reserve_budget_for_attempt(
             account_name,
             estimated_usd,
             daily_budget_usd,
             attempt,
         ),
-        None => s
+        (None, Some(credit)) => s.state.reserve_budget_with_credit(
+            account_name,
+            estimated_usd,
+            daily_budget_usd,
+            credit,
+        ),
+        (None, None) => s
             .state
             .reserve_budget(account_name, estimated_usd, daily_budget_usd),
     };
