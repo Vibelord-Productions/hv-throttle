@@ -1,6 +1,7 @@
 //! Kernel-bound process handles for exit observation and signals on Linux.
-//! Handles signal one incarnation with SIGKILL/SIGTERM, wait for exit until caller
-//! deadlines, and read starttime; callers choose grace and escalation.
+//! Handles signal one incarnation with SIGKILL, SIGTERM or SIGCONT, wait for exit
+//! until caller deadlines, and read its start time and whether a signal stopped
+//! it; callers choose grace and escalation.
 //! No numeric pid sampled from a file is used as a signal target.
 
 use std::fs;
