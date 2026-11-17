@@ -1247,9 +1247,18 @@ struct HeaderOutcomeGuard<'a> {
 /// (`overloaded`, `server`). `no_status` when no response head arrived. The
 /// line carries the number and this word, never a header or a body.
 pub(crate) fn upstream_status_class(status: Option<u16>) -> &'static str {
-    // Tests first: not built.
-    let _ = status;
-    "unclassified"
+    match status {
+        None => "no_status",
+        Some(401) => "authentication",
+        Some(402) => "billing",
+        Some(403) => "permission",
+        Some(404) => "not_found",
+        Some(429) => "rate",
+        Some(503 | 529) => "overloaded",
+        Some(400..=499) => "request",
+        Some(500..=599) => "server",
+        Some(_) => "other",
+    }
 }
 
 impl Drop for HeaderOutcomeGuard<'_> {
