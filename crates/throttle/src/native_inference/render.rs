@@ -145,10 +145,12 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
     let mut system: Vec<Vec<u8>> = Vec::new();
     // The conversation as the provider reads it: a role and its content
     // blocks. Adjacent messages of one role are one entry (`push_turn`).
-    let mut turns: Vec<(&'static str, Vec<Vec<u8>>)> = Vec::new();
+    let mut turns: Vec<Turn> = Vec::new();
     let mut part_index: u32 = 0;
     for message in &request.messages {
         let mut blocks: Vec<Vec<u8>> = Vec::new();
+        // The indices in `blocks` of the message's own tool-result parts.
+        let mut result_parts: Vec<usize> = Vec::new();
         for part in message.parts() {
             let index = part_index;
             part_index = part_index.saturating_add(1);
@@ -174,11 +176,14 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
                     "name": tool.as_str(),
                     "input": tool_input(arguments.as_str())?,
                 }))),
-                Part::ToolResult { call_id, content } => blocks.push(encode(&json!({
-                    "type": "tool_result",
-                    "tool_use_id": call_id.as_str(),
-                    "content": content.as_str(),
-                }))),
+                Part::ToolResult { call_id, content } => {
+                    result_parts.push(blocks.len());
+                    blocks.push(encode(&json!({
+                        "type": "tool_result",
+                        "tool_use_id": call_id.as_str(),
+                        "content": content.as_str(),
+                    })));
+                }
                 Part::Attachment(blob) => blocks.push(encode(&attachment(blob)?)),
             }
         }
@@ -193,7 +198,7 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
                     ("tool_use_id", encode(&json!(call_id.as_str()))),
                     ("content", array(&blocks)),
                 ]);
-                push_turn(&mut turns, "user", vec![result]);
+                push_turn(&mut turns, "user", vec![result], Vec::new());
             }
             role => {
                 // A message whose every part was omitted is dropped: the
@@ -201,22 +206,32 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
                 if blocks.is_empty() {
                     continue;
                 }
-                let role = if *role == PromptRole::Assistant {
-                    "assistant"
+                if *role == PromptRole::Assistant {
+                    push_turn(&mut turns, "assistant", Vec::new(), blocks);
                 } else {
-                    "user"
-                };
-                push_turn(&mut turns, role, blocks);
+                    // A user message's own tool-result parts are results
+                    // too: they stand with the other results, first.
+                    let (mut results, mut rest) = (Vec::new(), Vec::new());
+                    for (index, block) in blocks.into_iter().enumerate() {
+                        if result_parts.contains(&index) {
+                            results.push(block);
+                        } else {
+                            rest.push(block);
+                        }
+                    }
+                    push_turn(&mut turns, "user", results, rest);
+                }
             }
         }
     }
 
     let messages: Vec<Vec<u8>> = turns
         .iter()
-        .map(|(role, blocks)| {
+        .map(|turn| {
+            let content: Vec<Vec<u8>> = turn.results.iter().chain(&turn.rest).cloned().collect();
             object(&[
-                ("role", encode(&json!(role))),
-                ("content", array(blocks)),
+                ("role", encode(&json!(turn.role))),
+                ("content", array(&content)),
             ])
         })
         .collect();
@@ -330,21 +345,45 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
     })
 }
 
-/// Add `blocks` to the conversation under `role`: to the last entry when it
-/// has the same role, as a new entry otherwise (VIBE-3433). The provider's
-/// reference refuses two adjacent messages of one role, and the engine sends
-/// one tool-role message for each tool result, so the results of an answer
-/// that called several tools, and a person's text after them, are the
-/// content of one `user` message, in the order they were sent. Every block is
-/// kept as it is; only the message boundary between them goes.
-fn push_turn(
-    turns: &mut Vec<(&'static str, Vec<Vec<u8>>)>,
+/// One message of the conversation as the provider reads it: its role, the
+/// tool results it holds and its other content blocks. On the wire the
+/// results stand first, then the rest; each kind in the order it was sent.
+struct Turn {
     role: &'static str,
-    blocks: Vec<Vec<u8>>,
+    results: Vec<Vec<u8>>,
+    rest: Vec<Vec<u8>>,
+}
+
+/// Add content to the conversation under `role`: to the last message when it
+/// has the same role, as a new message otherwise (VIBE-3433).
+///
+/// Why one message: the engine sends one tool-role message for each tool
+/// result, and the provider wants the results of an answer's tool calls in
+/// the one user message that follows it (its reference also lists two
+/// adjacent messages of one role among its refusals, and elsewhere says it
+/// combines them: joined here, the body is right under both readings).
+///
+/// Why the results first: a person's text taken while tools ran can stand
+/// between two results, or before them, in the engine's history, and the
+/// provider's tool-use rule wants the results first and any text after.
+/// No block is changed or dropped; a message boundary goes, and a result
+/// moves before text of the same joined message.
+fn push_turn(
+    turns: &mut Vec<Turn>,
+    role: &'static str,
+    results: Vec<Vec<u8>>,
+    rest: Vec<Vec<u8>>,
 ) {
     match turns.last_mut() {
-        Some((last, held)) if *last == role => held.extend(blocks),
-        _ => turns.push((role, blocks)),
+        Some(last) if last.role == role => {
+            last.results.extend(results);
+            last.rest.extend(rest);
+        }
+        _ => turns.push(Turn {
+            role,
+            results,
+            rest,
+        }),
     }
 }
 
