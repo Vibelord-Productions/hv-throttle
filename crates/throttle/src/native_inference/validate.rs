@@ -692,11 +692,15 @@ mod tests {
         // A model the catalogue does not serve takes no control.
         let refused = plan(&stale, &env(), None, &mut |_, _| Ok(None)).unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
-        // With no control set, neither refuses: the request's model is sent.
-        let plain = request(vec![text(PromptRole::User, "go")]);
-        let plan = plan(&plain, &env(), None, &mut |_, _| Ok(None)).unwrap();
-        assert_eq!(plan.upstream_model, None);
-        assert!(plan.forwarded.is_empty());
+        // With no control set, neither of those refuses. Such a request
+        // names no output limit, and that refuses it (VIBE-3433): before
+        // that rule it was admitted and the request's own model was sent.
+        let mut plain = request(vec![text(PromptRole::User, "go")]);
+        plain.controls.max_output_tokens = None;
+        let refused = plan(&plain, &env(), None, &mut |_, _| Ok(None)).unwrap_err();
+        assert_eq!(refused.refusal, InferenceRefusal::RequestInvalid);
+        assert_eq!(refused.control, Some(Control::MaxOutputTokens));
+        assert_eq!(refused.detail, OUTPUT_LIMIT_REQUIRED);
     }
 
     #[test]
@@ -813,7 +817,11 @@ mod tests {
         .unwrap();
         let plan = plan(&request, &env(), Some(&entry), &mut |_, _| Ok(None)).unwrap();
         assert_eq!(plan.effort, Some(Effort::High));
-        assert_eq!(plan.forwarded, vec![Control::Effort]);
+        // The effort, and the output limit every admitted request names.
+        assert_eq!(
+            plan.forwarded,
+            vec![Control::Effort, Control::MaxOutputTokens]
+        );
         let rendered = super::super::render::render(&request, &plan).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&rendered.body).unwrap();
         assert_eq!(body["output_config"]["effort"], "high");
@@ -840,7 +848,11 @@ mod tests {
         // Opus 4.8 declares `speed`, choice `fast`.
         options.model = model("claude", "claude-opus-4-8");
         let plan = run(&options, &[]).0.unwrap();
-        assert_eq!(plan.forwarded, vec![Control::FamilyOptions]);
+        // The output limit every admitted request names, and the option.
+        assert_eq!(
+            plan.forwarded,
+            vec![Control::MaxOutputTokens, Control::FamilyOptions]
+        );
         options.controls.family_options =
             BoundedVec::new(vec![(name("speed"), OptionScalar::Name(name("slow")))]).unwrap();
         assert_eq!(

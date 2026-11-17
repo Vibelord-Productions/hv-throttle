@@ -1173,7 +1173,9 @@ async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
     }
     // A request that sets a control under another revision is refused
-    // before any upstream byte; one that sets none is not.
+    // before any upstream byte. One that sets none is refused too, for
+    // another reason and whatever its revision: it names no output limit
+    // (VIBE-3433). Before that rule it was served.
     let calls_before = daemon.upstream.len();
     let mut stale = request(
         CatalogRevision(document.revision.0 ^ 1),
@@ -1196,11 +1198,12 @@ async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
     stale.controls = Default::default();
     let reply = infer(&daemon.socket, &encode(&stale)).await;
     assert_eq!(
-        reply.status,
-        200,
+        request_refusal_reason(&reply, InferenceRefusal::RequestInvalid),
+        "request_invalid: output_limit_required",
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
+    assert_eq!(daemon.upstream.len(), calls_before);
 }
 
 // req: THR-FR-11, THR-FR-22
