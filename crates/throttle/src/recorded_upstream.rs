@@ -679,4 +679,238 @@ mod tests {
             Err("recording_invalid")
         );
     }
+
+    /// The golden with a model on its `message_start`, as one response that
+    /// ends in a block separator: what the validator accepts.
+    fn with_model() -> String {
+        let golden =
+            std::str::from_utf8(include_bytes!("../tests/golden/in_anthropic_stream.sse")).unwrap();
+        let mut text = golden.replacen(
+            "\"role\":\"assistant\"}",
+            "\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\"}",
+            1,
+        );
+        assert!(
+            text.starts_with("event: message_start\n"),
+            "the golden opens with its message_start block"
+        );
+        while !text.ends_with("\n\n") {
+            text.push('\n');
+        }
+        text
+    }
+
+    /// [`with_model`] with `lines` put before its first line, in the same
+    /// block as `event: message_start`: where a recording's own head comments
+    /// stand in the tree's fixtures.
+    fn headed(lines: &str) -> String {
+        format!("{lines}\n{}", with_model())
+    }
+
+    /// Wait until the listener has claimed `count` responses.
+    async fn claimed(server: &RecordedUpstream, count: usize) {
+        for _ in 0..1000 {
+            if server.served.load(Ordering::Acquire) >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!(
+            "OBSERVED {} claimed responses after five seconds; EXPECTED {count}",
+            server.served.load(Ordering::Acquire)
+        );
+    }
+
+    /// One keyed request on a task of its own; the task ends with the
+    /// answer's status, or with nothing when the connection failed.
+    fn request(server: &RecordedUpstream) -> tokio::task::JoinHandle<Option<u16>> {
+        let (url, key) = (
+            format!("{}/v1/messages", server.url()),
+            server.key().to_owned(),
+        );
+        tokio::spawn(async move {
+            reqwest::Client::new()
+                .post(url)
+                .header("x-api-key", key)
+                .send()
+                .await
+                .ok()
+                .map(|response| response.status().as_u16())
+        })
+    }
+
+    /// How long a held head is held in these tests: far longer than a loaded
+    /// machine stalls a task, and never waited out by a passing test.
+    const HELD_MS: u64 = 20_000;
+
+    // VIBE-3350, the head-delay line. A response whose `message_start` block
+    // carries `: hv-replay head-delay-ms=<n>` has its head held for n
+    // milliseconds; the hold is that request's alone.
+    #[tokio::test]
+    async fn a_response_with_a_head_delay_is_held_while_a_later_one_is_answered() {
+        // The line stands among the file's own head comments, as it would in
+        // a stored fixture: same block as `event: message_start`.
+        let first = headed(&format!(
+            ": written for a test\n: hv-replay head-delay-ms={HELD_MS}"
+        ));
+        let second = with_model();
+        let recording = [first.as_bytes(), second.as_bytes()].concat();
+        assert_eq!(validate_anthropic_sse(&recording), Ok(()));
+        let server = RecordedUpstream::start(recording).await.unwrap();
+        let held = request(&server);
+        claimed(&server, 1).await;
+        let plain = reqwest::Client::new()
+            .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(plain.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            plain.bytes().await.unwrap().as_ref(),
+            second.as_bytes(),
+            "the request that arrives second takes the second response"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !held.is_finished(),
+            "OBSERVED the first response answered although its head is held for {HELD_MS} ms \
+             and a later response has been answered whole; EXPECTED it still held: the delay \
+             holds its own request and no other"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_listener_ends_a_held_response_at_once() {
+        let recording = headed(&format!(": hv-replay head-delay-ms={HELD_MS}"));
+        let server = RecordedUpstream::start(recording.into_bytes())
+            .await
+            .unwrap();
+        let held = request(&server);
+        claimed(&server, 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !held.is_finished(),
+            "OBSERVED the response answered at once; EXPECTED its head held for {HELD_MS} ms, \
+             or this test says nothing about a stop"
+        );
+        drop(server);
+        // Far under the hold: a wait that outlived the listener would run on
+        // for the rest of the twenty seconds.
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), held).await;
+        let status = ended
+            .expect(
+                "OBSERVED a held response still waiting five seconds after its listener \
+                 stopped; EXPECTED the stop to end the wait",
+            )
+            .expect("the request's task");
+        assert_ne!(
+            status,
+            Some(200),
+            "OBSERVED the recorded response served after the listener stopped; EXPECTED the \
+             held request ended without it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_head_delay_line_travels_with_the_response_and_changes_no_byte() {
+        let recording = headed(": hv-replay head-delay-ms=1");
+        let server = RecordedUpstream::start(recording.clone().into_bytes())
+            .await
+            .unwrap();
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            recording.as_bytes(),
+            "OBSERVED other bytes; EXPECTED the response byte for byte, its comment line included"
+        );
+    }
+
+    #[test]
+    fn a_head_delay_is_one_to_sixty_thousand_milliseconds() {
+        for accepted in ["1", "60000"] {
+            let recording = headed(&format!(": hv-replay head-delay-ms={accepted}"));
+            assert_eq!(
+                validate_anthropic_sse(recording.as_bytes()),
+                Ok(()),
+                "OBSERVED a head delay of {accepted} ms refused; EXPECTED it accepted"
+            );
+        }
+        for refused in ["0", "60001", "999999999999999999999"] {
+            let recording = headed(&format!(": hv-replay head-delay-ms={refused}"));
+            assert_eq!(
+                validate_anthropic_sse(recording.as_bytes()),
+                Err("recording_invalid"),
+                "OBSERVED a head delay of {refused} ms accepted; EXPECTED the recording refused"
+            );
+        }
+    }
+
+    // A typing error must be as loud in the key as in the number: every
+    // comment line that begins `: hv-replay` is the listener's, and one that
+    // is not the known form makes the recording invalid.
+    #[tokio::test]
+    async fn a_reserved_comment_line_that_is_not_the_known_form_makes_the_recording_invalid() {
+        for line in [
+            ": hv-replay head-delay=3000",
+            ": hv-replay head-delays-ms=3000",
+            ": hv-replay head-delay-ms=",
+            ": hv-replay head-delay-ms=12ab",
+            ": hv-replay head-delay-ms=+5",
+            ": hv-replay head-delay-ms=5 ",
+            ": hv-replay head-delay-ms= 5",
+            ": hv-replay",
+            ":hv-replay head-delay-ms=5",
+            ": hv-replay  head-delay-ms=5",
+        ] {
+            let recording = headed(line);
+            assert_eq!(
+                validate_anthropic_sse(recording.as_bytes()),
+                Err("recording_invalid"),
+                "OBSERVED the line {line:?} accepted by the validator; EXPECTED the recording refused"
+            );
+            assert!(
+                RecordedUpstream::start(recording.into_bytes()).await.is_err(),
+                "OBSERVED a listener started on a recording with the line {line:?}; EXPECTED none"
+            );
+        }
+        // An ordinary comment is not the listener's and changes nothing.
+        let plain = headed(": a note about this recording");
+        assert_eq!(validate_anthropic_sse(plain.as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn a_head_delay_line_stands_once_and_only_in_a_message_start_block() {
+        let twice = headed(": hv-replay head-delay-ms=5\n: hv-replay head-delay-ms=6");
+        assert_eq!(
+            validate_anthropic_sse(twice.as_bytes()),
+            Err("recording_invalid"),
+            "OBSERVED two head-delay lines in one response accepted; EXPECTED the recording refused"
+        );
+        let later = with_model().replacen(
+            "event: message_stop\n",
+            ": hv-replay head-delay-ms=5\nevent: message_stop\n",
+            1,
+        );
+        assert_ne!(later, with_model(), "the plant puts the line in a later block");
+        assert_eq!(
+            validate_anthropic_sse(later.as_bytes()),
+            Err("recording_invalid"),
+            "OBSERVED a head-delay line outside the message_start block accepted; EXPECTED the \
+             recording refused"
+        );
+        // Each response carries its own line or none.
+        let both = [
+            headed(": hv-replay head-delay-ms=5"),
+            headed(": hv-replay head-delay-ms=7"),
+        ]
+        .concat();
+        assert_eq!(validate_anthropic_sse(both.as_bytes()), Ok(()));
+    }
 }
