@@ -1,6 +1,7 @@
 //! Kernel-bound process handles for exit observation and signals on Linux.
-//! Handles signal one incarnation with SIGKILL/SIGTERM, wait for exit until caller
-//! deadlines, and read starttime; callers choose grace and escalation.
+//! Handles signal one incarnation with SIGKILL, SIGTERM or SIGCONT, wait for exit
+//! until caller deadlines, and read its start time and whether a signal stopped
+//! it; callers choose grace and escalation.
 //! No numeric pid sampled from a file is used as a signal target.
 
 use std::fs;
@@ -189,6 +190,37 @@ impl ProcessHandle {
         self.signal(libc::SIGTERM)
     }
 
+    /// Send SIGCONT to this incarnation: a process a stop signal stopped
+    /// runs again and acts on whatever it was sent while it was stopped. A
+    /// process that runs is not changed by it. ESRCH is an already-ended
+    /// process.
+    pub fn resume(&self) -> io::Result<()> {
+        self.signal(libc::SIGCONT)
+    }
+
+    /// Whether the kernel shows this incarnation stopped by a signal: the
+    /// state letter of its `/proc/<pid>/stat` is `T`. A process a debugger
+    /// holds at a stop of its own (`t`) is not one. The pidfd is rechecked
+    /// after the read, as for the start time, so a reused pid cannot lend
+    /// its letter.
+    pub fn stopped_by_signal(&self) -> io::Result<bool> {
+        let pid = self.fdinfo_pid()?;
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        // The command name is in parentheses and may hold spaces and
+        // parentheses; the state letter is the first field after the last.
+        let stopped = stat
+            .rsplit_once(')')
+            .and_then(|(_, after)| after.split_whitespace().next())
+            == Some("T");
+        if self.fdinfo_pid()? != pid {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the pidfd's pid changed while reading its state",
+            ));
+        }
+        Ok(stopped)
+    }
+
     fn signal(&self, signal: libc::c_int) -> io::Result<()> {
         // SAFETY: pidfd_send_signal acts on the held kernel handle and the
         // null siginfo pointer selects the ordinary signal form.
@@ -307,6 +339,55 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    /// A process a stop signal stopped is read as stopped through its
+    /// handle, does not act on a terminate signal while it is stopped, and
+    /// acts on it once the handle resumes it. A process that runs is not
+    /// read as stopped.
+    #[test]
+    fn resume_lets_a_stopped_incarnation_act_on_a_pending_terminate() {
+        let mut owned = ChildGuard(
+            crate::command::child_command("sleep")
+                .arg("300")
+                .spawn()
+                .expect("owned"),
+        );
+        let handle = ProcessHandle::open(owned.0.id()).expect("pin owned");
+        assert!(
+            !handle.stopped_by_signal().expect("its state"),
+            "a running process read as stopped"
+        );
+        let stop = crate::command::child_command("kill")
+            .arg("-STOP")
+            .arg(owned.0.id().to_string())
+            .status()
+            .expect("kill runs");
+        assert!(stop.success(), "{stop}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle.stopped_by_signal().expect("its state") {
+            assert!(Instant::now() < deadline, "the process did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        handle.terminate().expect("send SIGTERM");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_millis(200))
+                .expect("wait"),
+            ExitWait::DeadlinePassed,
+            "a stopped process acted on a terminate signal before it was continued"
+        );
+        handle.resume().expect("send SIGCONT");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_secs(30))
+                .expect("observe exit"),
+            ExitWait::Exited
+        );
+        assert_eq!(
+            owned.0.wait().expect("reap owned").signal(),
+            Some(libc::SIGTERM)
+        );
     }
 
     #[test]
