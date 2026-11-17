@@ -109,6 +109,29 @@ pub fn terminate_group(pgid: u32) -> std::io::Result<()> {
     }
 }
 
+/// Send `SIGCONT` to the process group `pgid`: a group a stop signal stopped
+/// runs again, and acts on whatever it was sent while it was stopped. A
+/// group that runs is not changed by it.
+///
+/// It is for the supervisor's stop of a role the kernel shows stopped: the
+/// stop request is followed by this, so the role can drain. It refuses the
+/// same groups as [`kill_process_group`], and a group that is already gone
+/// is no error.
+pub fn continue_group(pgid: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        signal_process_group(pgid, libc::SIGCONT)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process groups are a unix facility",
+        ))
+    }
+}
+
 /// The one `killpg(2)` behind [`kill_process_group`] and [`terminate_group`],
 /// so both refuse the same process groups and report the same errors. The
 /// two callers pass a fixed signal; nothing outside this module names one.
@@ -125,8 +148,8 @@ fn signal_process_group(pgid: u32, signal: libc::c_int) -> std::io::Result<()> {
         ));
     }
     // SAFETY: killpg takes two integers, touches no memory, and signals only
-    // the named process group. `signal` is SIGKILL or SIGTERM, fixed by this
-    // module's two callers.
+    // the named process group. `signal` is SIGKILL, SIGTERM or SIGCONT,
+    // fixed by this module's three callers.
     let rc = unsafe { libc::killpg(pgid, signal) };
     if rc == 0 {
         return Ok(());
@@ -1251,6 +1274,64 @@ mod tests {
             #[cfg(not(unix))]
             assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{pgid}");
         }
+    }
+
+    #[test]
+    fn continue_group_refuses_this_group_init_and_out_of_range_ids() {
+        for pgid in [0, 1, 1 << 31, u32::MAX] {
+            let error = continue_group(pgid).expect_err("never signalled");
+            #[cfg(unix)]
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{pgid}");
+            #[cfg(not(unix))]
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{pgid}");
+        }
+    }
+
+    /// The kernel's state letter of `pid` (`/proc/<pid>/stat`, the field
+    /// after the command name).
+    #[cfg(target_os = "linux")]
+    fn state_letter(pid: u32) -> String {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the process");
+        stat.rsplit_once(')')
+            .and_then(|(_, after)| after.split_whitespace().next())
+            .expect("a state letter")
+            .to_owned()
+    }
+
+    /// A group a stop signal stopped runs again after `continue_group`, and
+    /// then acts on the terminate signal it was sent while it was stopped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn continue_group_lets_a_stopped_group_act_on_a_pending_terminate() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+        let mut child = crate::command::child_command("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .expect("sleep spawns in its own process group");
+        let stopped = crate::command::child_command("kill")
+            .arg("-STOP")
+            .arg(child.id().to_string())
+            .status()
+            .expect("kill runs");
+        assert!(stopped.success(), "{stopped}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state_letter(child.id()) != "T" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child did not stop"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        terminate_group(child.id()).expect("the terminate signal is sent");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            child.try_wait().expect("wait").is_none(),
+            "a stopped process acted on a terminate signal before it was continued"
+        );
+        continue_group(child.id()).expect("the continue signal is sent");
+        let status = reap_within_hang_guard(&mut child);
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
     }
 
     /// Reap `child`, failing the test (after killing its process group) if it
