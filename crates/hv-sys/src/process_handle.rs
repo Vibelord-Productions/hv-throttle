@@ -309,6 +309,55 @@ mod tests {
         }
     }
 
+    /// A process a stop signal stopped is read as stopped through its
+    /// handle, does not act on a terminate signal while it is stopped, and
+    /// acts on it once the handle resumes it. A process that runs is not
+    /// read as stopped.
+    #[test]
+    fn resume_lets_a_stopped_incarnation_act_on_a_pending_terminate() {
+        let mut owned = ChildGuard(
+            crate::command::child_command("sleep")
+                .arg("300")
+                .spawn()
+                .expect("owned"),
+        );
+        let handle = ProcessHandle::open(owned.0.id()).expect("pin owned");
+        assert!(
+            !handle.stopped_by_signal().expect("its state"),
+            "a running process read as stopped"
+        );
+        let stop = crate::command::child_command("kill")
+            .arg("-STOP")
+            .arg(owned.0.id().to_string())
+            .status()
+            .expect("kill runs");
+        assert!(stop.success(), "{stop}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle.stopped_by_signal().expect("its state") {
+            assert!(Instant::now() < deadline, "the process did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        handle.terminate().expect("send SIGTERM");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_millis(200))
+                .expect("wait"),
+            ExitWait::DeadlinePassed,
+            "a stopped process acted on a terminate signal before it was continued"
+        );
+        handle.resume().expect("send SIGCONT");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_secs(30))
+                .expect("observe exit"),
+            ExitWait::Exited
+        );
+        assert_eq!(
+            owned.0.wait().expect("reap owned").signal(),
+            Some(libc::SIGTERM)
+        );
+    }
+
     #[test]
     fn terminate_signals_only_the_pinned_incarnation() {
         let mut owned = ChildGuard(
