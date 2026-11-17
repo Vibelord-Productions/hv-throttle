@@ -541,6 +541,86 @@ mod tests {
         );
     }
 
+    /// A sentence no refusal may carry: it stands for the text of the usage
+    /// store's own error (a path, a statement, a driver's words).
+    const PLANTED_STORE_SENTENCE: &str = "PLANTED-STORE-SENTENCE-7f3a";
+
+    /// A usage sink whose ledger read fails with a sentence of the store's.
+    #[derive(Debug)]
+    struct FailingLedger;
+
+    impl PersonalUsageSink for FailingLedger {
+        fn record(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
+            Err(PLANTED_STORE_SENTENCE.to_owned())
+        }
+    }
+
+    /// VIBE-3368: when the run's spending cannot be read the refusal says so
+    /// in one closed word of its own. It carries none of the store's text,
+    /// and its word does not begin with the word for a call that would pass
+    /// the budget, so a reader that matches that word's beginning does not
+    /// take "could not read" for "over budget".
+    #[test]
+    fn a_ledger_read_failure_answers_its_own_closed_word_and_none_of_the_stores_text() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(FailingLedger)));
+        let refusal = gate
+            .admit("local", "commission", &budget(100), 10)
+            .expect_err("a ledger that cannot be read admits nothing");
+        let wire = serde_json::to_string(&refusal).expect("the refusal encodes");
+        assert!(
+            !wire.contains(PLANTED_STORE_SENTENCE),
+            "OBSERVED the usage store's text in the refusal on the wire; EXPECTED none of it: \
+             a refusal holds closed words"
+        );
+        let InferenceError::Capacity {
+            cause,
+            scope,
+            retry_after_ms,
+            detail,
+            run_budget,
+        } = refusal
+        else {
+            panic!("OBSERVED another error; EXPECTED a capacity refusal");
+        };
+        assert_eq!(
+            detail.as_str(),
+            "commission_budget_unread",
+            "OBSERVED another detail for a ledger that could not be read; EXPECTED the closed \
+             word commission_budget_unread and nothing after it"
+        );
+        assert!(
+            !detail.as_str().starts_with(REFUSED_DETAIL),
+            "OBSERVED a detail that begins with the over-budget word; EXPECTED a word of its own"
+        );
+        assert_eq!(cause, CapacityCause::CommissionBudget);
+        assert_eq!(scope, CapacityScope::Person);
+        assert_eq!(retry_after_ms, None);
+        assert_eq!(
+            run_budget, None,
+            "OBSERVED figures on a refusal whose ledger could not be read; EXPECTED none"
+        );
+    }
+
     fn budget(ceiling: u64) -> RunBudget {
         RunBudget {
             ceiling_micro_usd: MicroDollars(ceiling),
