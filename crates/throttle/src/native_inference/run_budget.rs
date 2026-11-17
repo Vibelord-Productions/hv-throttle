@@ -69,6 +69,38 @@ pub enum KeptCall {
     NoFact,
 }
 
+/// The run budget's reservation for one call, in micro-dollars (VIBE-3167,
+/// VIBE-3433): the list price of `output_limit` output tokens, the most the
+/// provider may write for the request, and of the prompt, estimated at four
+/// body bytes a token and priced at the cache-write rate the request
+/// selected, the most expensive prompt class. So one long answer cannot cost
+/// more than was reserved for it on the output side. Zero for a model with
+/// no price: the gate treats that as a call it cannot count.
+///
+/// The team budget's hold is another rule (the paid lane's own smaller
+/// figure) and is not this function's.
+pub fn reservation_micros(
+    model: &str,
+    fast: bool,
+    cache_ttl: crate::pricing::RequestedCacheTtl,
+    body_len: u64,
+    output_limit: u64,
+) -> u64 {
+    // Tests first: the rule as it was, a fixed 8,192 output tokens whatever
+    // the request's limit.
+    let _ = output_limit;
+    crate::pricing::overflow_reservation_usd_for_ttl(
+        model,
+        fast,
+        cache_ttl,
+        crate::pricing::reservation_prompt_tokens(body_len),
+        8_192,
+        8_192,
+    )
+    .and_then(|usd| hv_contracts::money::usd_to_micros(usd).ok())
+    .map_or(0, |micros| micros.0)
+}
+
 /// What becomes of a call's reservation when its body has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settlement {
@@ -900,6 +932,41 @@ mod tests {
             refusal.is_err(),
             "OBSERVED a session's call of 50 admitted over a kept 60 under a ceiling of 100; \
              EXPECTED it refused"
+        );
+    }
+
+    /// VIBE-3433: the reservation prices the output limit the request
+    /// carries. Under the earlier rule every call was reserved at 8,192
+    /// output tokens, so a call with a larger limit could cost more than was
+    /// reserved for it and pass the ceiling with one long answer.
+    #[test]
+    fn the_reservation_prices_the_output_limit_the_request_carries() {
+        let five_minutes = crate::pricing::RequestedCacheTtl::FiveMinute;
+        let reserve = |limit: u64| reservation_micros("claude-haiku-5-5", false, five_minutes, 400, limit);
+        // Haiku 5.5 writes output at 0.5 dollars a million tokens: 32,768
+        // tokens are 16,384 micro-dollars and 8,192 tokens are 4,096.
+        assert!(
+            reserve(32_768) >= 16_384,
+            "OBSERVED a reservation of {} micro-dollars for a limit of 32,768 output tokens on \
+             claude-haiku-5-5; EXPECTED at least their list price, 16,384",
+            reserve(32_768)
+        );
+        assert!(
+            (4_096..16_384).contains(&reserve(8_192)),
+            "OBSERVED a reservation of {} micro-dollars for a limit of 8,192 output tokens; \
+             EXPECTED their list price, 4,096, and the prompt's small part, under 16,384",
+            reserve(8_192)
+        );
+        assert!(
+            reserve(128_000) > reserve(32_768),
+            "OBSERVED the same reservation for limits of 128,000 and 32,768 output tokens; \
+             EXPECTED the larger limit to reserve more"
+        );
+        assert_eq!(
+            reservation_micros("a-model-with-no-price-row", false, five_minutes, 400, 32_768),
+            0,
+            "OBSERVED a reservation for a model with no price; EXPECTED 0, which the gate \
+             treats as a call it cannot count"
         );
     }
 
