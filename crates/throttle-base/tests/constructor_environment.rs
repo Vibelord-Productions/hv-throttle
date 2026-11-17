@@ -40,6 +40,8 @@ const ROLE: &str = "THROTTLE_A25_ROLE";
 const CONSTRUCTOR: &str = "THROTTLE_A25_CONSTRUCTOR";
 /// What the launcher does to the command after constructing it.
 const AFTER: &str = "THROTTLE_A25_AFTER";
+/// The terminal operation the launcher ends its command with.
+const TERMINAL: &str = "THROTTLE_A25_TERMINAL";
 /// The line the probe prints its names on.
 const KEYS: &str = "A25-KEYS:";
 
@@ -81,10 +83,15 @@ impl After {
     }
 }
 
-/// Run one row: a launcher with `inherited` in its environment builds a
-/// command with `constructor`, does `after` to it and runs the probe. The
-/// probe's names, sorted.
+/// Run one row, the launcher ending its command with `status`.
 fn kept(constructor: &str, inherited: Inherited, after: After) -> Vec<String> {
+    kept_at(constructor, inherited, after, "status")
+}
+
+/// Run one row: a launcher with `inherited` in its environment builds a
+/// command with `constructor`, does `after` to it and runs the probe by the
+/// terminal operation `terminal`. The probe's names, sorted.
+fn kept_at(constructor: &str, inherited: Inherited, after: After, terminal: &str) -> Vec<String> {
     let executable = std::env::current_exe().expect("this test binary");
     // The launcher is started through hv-sys's raw constructor, which removes
     // the reserved names; a row that wants them inherited sets them again.
@@ -94,6 +101,7 @@ fn kept(constructor: &str, inherited: Inherited, after: After) -> Vec<String> {
         .env(ROLE, "launcher")
         .env(CONSTRUCTOR, constructor)
         .env(AFTER, after.word())
+        .env(TERMINAL, terminal)
         .env(INHERITED_SENTINEL, "present")
         .env_remove(LATE_SENTINEL);
     if let Inherited::Reserved = inherited {
@@ -105,7 +113,7 @@ fn kept(constructor: &str, inherited: Inherited, after: After) -> Vec<String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "{constructor}, {inherited:?}, {after:?}: the launcher failed: {stdout}{}",
+        "{constructor}, {inherited:?}, {after:?}, {terminal}: the launcher failed: {stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let lines: Vec<&str> = stdout
@@ -115,7 +123,7 @@ fn kept(constructor: &str, inherited: Inherited, after: After) -> Vec<String> {
     assert_eq!(
         lines.len(),
         1,
-        "{constructor}, {inherited:?}, {after:?}: the probe printed {} key lines: {stdout}",
+        "{constructor}, {inherited:?}, {after:?}, {terminal}: the probe printed {} key lines: {stdout}",
         lines.len()
     );
     let mut keys: Vec<String> = lines[0]
@@ -158,6 +166,68 @@ fn the_ordinary_child_keeps_all_but_the_reserved_names() {
     // Mutation that must make this red: the scrub forgets one reserved
     // name, or runs at construction only and not again before launch.
     ordinary_rows("ordinary");
+}
+
+/// The scrub runs at every terminal operation, not only at `status`: a
+/// reserved name set after construction, or copied in with the whole
+/// environment, is gone from a child started by `terminal` too.
+fn scrubs_at(constructor: &str, terminal: &str) {
+    assert_eq!(
+        kept_at(constructor, Inherited::Clean, After::SetsNames, terminal),
+        names(&[INHERITED_SENTINEL, LATE_SENTINEL]),
+        "{constructor}: `{terminal}` must scrub reserved names set after construction and keep a late ordinary name"
+    );
+    assert_eq!(
+        kept_at(constructor, Inherited::Reserved, After::CopiesEnvironment, terminal),
+        names(&[INHERITED_SENTINEL]),
+        "{constructor}: `{terminal}` must scrub reserved names copied in with the whole environment"
+    );
+}
+
+#[test]
+fn the_reserved_names_are_these_two() {
+    // Every other expectation in this file is built from the list, so a
+    // change of the list would move the scrub and the expectation together.
+    // The two names are pinned here as literals.
+    assert_eq!(
+        RESERVED_PROVIDER_ENV_NAMES,
+        ["ANTHROPIC_API_KEY2", "OPENAI_API_KEY"]
+    );
+}
+
+#[test]
+fn the_ordinary_child_scrubs_at_spawn() {
+    // Mutation that must make this red: `spawn` launches without the scrub.
+    scrubs_at("ordinary", "spawn");
+}
+
+#[test]
+fn the_ordinary_child_scrubs_at_output() {
+    // Mutation that must make this red: `output` launches without the scrub.
+    scrubs_at("ordinary", "output");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_ordinary_child_scrubs_at_exec() {
+    // Mutation that must make this red: `exec` replaces the process without
+    // the scrub. The launcher execs the probe, so the probe is the launcher's
+    // own process image with the command's environment.
+    scrubs_at("ordinary", "exec");
+}
+
+#[test]
+fn the_ordinary_tokio_child_scrubs_at_spawn() {
+    // Mutation that must make this red: the Tokio `spawn` launches without
+    // the scrub.
+    scrubs_at("tokio", "spawn");
+}
+
+#[test]
+fn the_ordinary_tokio_child_scrubs_at_output() {
+    // Mutation that must make this red: the Tokio `output` launches without
+    // the scrub.
+    scrubs_at("tokio", "output");
 }
 
 #[test]
@@ -218,14 +288,30 @@ fn launcher_helper() {
     let executable = std::env::current_exe().expect("this test binary");
     let constructor = std::env::var(CONSTRUCTOR).expect("the constructor under test");
     let late = late_pairs(&std::env::var(AFTER).expect("the launcher's step"));
+    let terminal = std::env::var(TERMINAL).expect("the launcher's terminal operation");
     let arguments = ["--exact", "probe_helper", "--nocapture"];
     let status: ExitStatus = match constructor.as_str() {
         "ordinary" => {
             let mut command = ordinary_child_command(&executable);
             command.args(arguments).envs(late).env(ROLE, "probe");
-            command
-                .status()
-                .expect("run the probe as an ordinary child")
+            match terminal.as_str() {
+                "status" => command
+                    .status()
+                    .expect("run the probe as an ordinary child"),
+                "spawn" => {
+                    let mut child = command.spawn().expect("spawn the probe");
+                    child.wait().expect("wait for the spawned probe")
+                }
+                "output" => {
+                    let output = command.output().expect("run the probe for its output");
+                    // The probe's line reaches the test through this process.
+                    print!("{}", String::from_utf8_lossy(&output.stdout));
+                    output.status
+                }
+                #[cfg(unix)]
+                "exec" => panic!("exec returned: {}", command.exec()),
+                other => panic!("unknown terminal operation {other}"),
+            }
         }
         "tokio" => tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -234,12 +320,30 @@ fn launcher_helper() {
             .block_on(async {
                 let mut command = ordinary_tokio_child_command(&executable);
                 command.args(arguments).envs(late).env(ROLE, "probe");
-                command
-                    .status()
-                    .await
-                    .expect("run the probe as an ordinary Tokio child")
+                match terminal.as_str() {
+                    "status" => command
+                        .status()
+                        .await
+                        .expect("run the probe as an ordinary Tokio child"),
+                    "spawn" => {
+                        let mut child = command.spawn().expect("spawn the Tokio probe");
+                        child.wait().await.expect("wait for the spawned Tokio probe")
+                    }
+                    "output" => {
+                        let output = command
+                            .output()
+                            .await
+                            .expect("run the Tokio probe for its output");
+                        print!("{}", String::from_utf8_lossy(&output.stdout));
+                        output.status
+                    }
+                    other => panic!("unknown Tokio terminal operation {other}"),
+                }
             }),
         "replacement" => {
+            // The handoff returns a standard command: its terminal
+            // operations are the standard library's, so one is enough.
+            assert_eq!(terminal, "status", "the handoff's rows use status");
             let mut command = replacement_daemon_command(&executable);
             command.args(arguments).envs(late).env(ROLE, "probe");
             command

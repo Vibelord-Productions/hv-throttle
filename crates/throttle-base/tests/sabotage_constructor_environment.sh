@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only in a managed job. Three plants in the process constructors of
+# Run only in a managed job. Eight plants in the process constructors of
 # crates/throttle-base/src/lib.rs, each watched by its detector in
 # tests/constructor_environment.rs by exact name (VIBE-2330's negative leg).
 # Every plant takes the same steps:
@@ -74,5 +74,24 @@ plant tokio-terminal-scrub-gone the_ordinary_tokio_child_keeps_all_but_the_reser
 plant replacement-daemon-scrubbed the_replacement_daemon_keeps_its_parents_whole_environment \
   $'pub fn replacement_daemon_command(program: impl AsRef<OsStr>) -> Command {\n    Command::new(program)\n}' \
   $'pub fn replacement_daemon_command(program: impl AsRef<OsStr>) -> Command {\n    let mut command = Command::new(program);\n    scrub_reserved_provider_environment(&mut command);\n    command\n}'
+
+# (d) to (h): one terminal operation launches without the scrub. The scrub at
+# construction cannot see a name set afterwards, so each terminal has its own
+# detector.
+plant std-spawn-unscrubbed the_ordinary_child_scrubs_at_spawn \
+  $'    pub fn spawn(&mut self) -> std::io::Result<Child> {\n        self.scrub_before_launch();\n        self.command.spawn()' \
+  $'    pub fn spawn(&mut self) -> std::io::Result<Child> {\n        self.command.spawn()'
+plant std-output-unscrubbed the_ordinary_child_scrubs_at_output \
+  $'    pub fn output(&mut self) -> std::io::Result<Output> {\n        self.scrub_before_launch();\n        self.command.output()\n' \
+  $'    pub fn output(&mut self) -> std::io::Result<Output> {\n        self.command.output()\n'
+plant std-exec-unscrubbed the_ordinary_child_scrubs_at_exec \
+  $'        self.scrub_before_launch();\n        self.command.exec()' \
+  $'        self.command.exec()'
+plant tokio-spawn-unscrubbed the_ordinary_tokio_child_scrubs_at_spawn \
+  $'    pub fn spawn(&mut self) -> std::io::Result<tokio::process::Child> {\n        self.scrub_before_launch();\n        self.command.spawn()' \
+  $'    pub fn spawn(&mut self) -> std::io::Result<tokio::process::Child> {\n        self.command.spawn()'
+plant tokio-output-unscrubbed the_ordinary_tokio_child_scrubs_at_output \
+  $'    pub async fn output(&mut self) -> std::io::Result<Output> {\n        self.scrub_before_launch();\n        self.command.output().await' \
+  $'    pub async fn output(&mut self) -> std::io::Result<Output> {\n        self.command.output().await'
 
 echo "constructor environment sabotage: all plants detected and the source restored"
