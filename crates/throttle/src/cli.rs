@@ -13034,7 +13034,7 @@ pub(crate) fn pool_honesty_findings(status: &serde_json::Value) -> Vec<String> {
         "overflow_busy",
         "strict_binding_busy",
     ];
-    const RECOGNIZED_ADDITIVE: [&str; 7] = [
+    const RECOGNIZED_ADDITIVE: [&str; 8] = [
         "classifier_fast_fail",
         "client_rate_limit",
         "model_entitlement",
@@ -13042,6 +13042,7 @@ pub(crate) fn pool_honesty_findings(status: &serde_json::Value) -> Vec<String> {
         "overflow_unpriced",
         "overflow_over_budget",
         "lanes_binding_wait",
+        "native_pacing",
     ];
     let mut findings = Vec::new();
     let Some(reasons) = status.get("local_429_reasons") else {

@@ -2760,7 +2760,18 @@ fn request_refusal_reason(reply: &Reply, expected: InferenceRefusal) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_terminal_lands_the_ingress_identity_on_the_request_record() {
     use throttle::inference_outcome::RouteReason;
-    let daemon = start_daemon().await;
+    // This test sends five calls to the provider within a second. The pool's
+    // cold start lets three through at once. Until VIBE-3285 the fourth was
+    // held in silence for its rate token, about 2.5 seconds, and then
+    // served; it is now answered at once with the capacity refusal and the
+    // time to send it again. Pacing is not this test's subject, so its
+    // account starts at the pool's ceiling, as a personal install's does:
+    // six at once.
+    let daemon = start_daemon_with(|config| {
+        let traffic = &mut config.pools.claude.traffic_control;
+        traffic.initial_rpm_per_account = traffic.max_rpm_per_account;
+    })
+    .await;
 
     // Completed, failed mid-stream and interrupted: the serve loop's rows,
     // every one under the one request id the route minted.
