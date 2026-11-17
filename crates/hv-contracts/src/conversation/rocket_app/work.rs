@@ -226,7 +226,7 @@ mod tests {
         let disposition = work::DispositionRefusal::NotPassed;
         let commission = work::CommissionRefusal::Closed;
         for error in [
-            refused("executor_not_registered"),
+            refused(work::EXECUTOR_NOT_REGISTERED),
             work::WorkError::Disposition(disposition),
             work::WorkError::Commission(commission),
             work::WorkError::Job(work::JobRefusal::Listed),
@@ -288,7 +288,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":4,"result":{"method":"work/status","body":{"kind":"ok","body":{"value":"running"}}}}"#
         );
         assert_eq!(
-            written(&submit_refused(refused("executor_not_registered"))),
+            written(&submit_refused(refused(work::EXECUTOR_NOT_REGISTERED))),
             r#"{"jsonrpc":"2.0","id":4,"result":{"method":"work/submit","body":{"kind":"error","body":{"error":{"refused":{"reason":"executor_not_registered"}}}}}}"#
         );
         assert_eq!(
