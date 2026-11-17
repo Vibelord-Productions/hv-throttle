@@ -1425,10 +1425,7 @@ fn turn_waiting_is_live_only_in_the_kit() {
     events[at].cursor = Some(cursor(99));
     let problems = stream_problems("artifacts_usage", &events, &expected);
     let wanted = format!("artifacts_usage: live event {at} has a cursor");
-    assert!(
-        problems.iter().any(|problem| *problem == wanted),
-        "missed {wanted}: {problems:?}"
-    );
+    assert!(problems.contains(&wanted), "missed {wanted}: {problems:?}");
 }
 
 #[test]
