@@ -3543,9 +3543,10 @@ mod tests {
         );
         // The caller hangs up. The provider's stream is still open.
         drop(body);
-        let written =
-            within_five_seconds(|| sink.interrupted.load(SEQ) >= 1 && context.usage_fact().is_some())
-                .await;
+        let written = within_five_seconds(|| {
+            sink.interrupted.load(SEQ) >= 1 && context.usage_fact().is_some()
+        })
+        .await;
         // Time for a second write, if anything would make one.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(

@@ -1615,11 +1615,13 @@ mod tests {
             )
             .unwrap();
         hold.dispatching(PoolBilling::ApiKeyCanServe);
-        let never = futures_util::stream::pending::<
-            Result<axum::body::Bytes, std::convert::Infallible>,
-        >();
-        let response =
-            settle_when_body_ends(Response::new(Body::from_stream(never)), hold, context.clone());
+        let never =
+            futures_util::stream::pending::<Result<axum::body::Bytes, std::convert::Infallible>>();
+        let response = settle_when_body_ends(
+            Response::new(Body::from_stream(never)),
+            hold,
+            context.clone(),
+        );
         (response, context, gate)
     }
 
