@@ -1787,9 +1787,15 @@ pub enum InferenceEvent {
     /// "Stream cut mid-response").
     Interrupted,
     /// Throttle reports an attempt as it ends: a retry it made, or the
-    /// serving attempt. The engine records it and never retries on its own
-    /// (settings invariant `retry.pool_exhaustion_429 =
-    /// honour_never_resend`, PRD RKT-CE-8).
+    /// serving attempt. The engine records it and never sends an attempt
+    /// again on its own (settings invariant `retry.pool_exhaustion_429 =
+    /// honour_never_resend`, PRD RKT-CE-8). A call that was not admitted
+    /// ([`InferenceError::Capacity`] with cause `pool` or `concurrency`) had
+    /// no attempt: when the refusal carries a hint the engine sends the call
+    /// again once the hint has passed, until `exec.wait_bound_s` has passed
+    /// since the first refusal; with no hint it is not sent again and the
+    /// wait ends at that bound. A call refused for `budget` is never sent
+    /// again.
     Attempt(AttemptFact),
     /// The served route, when Throttle reports it before the call completes
     /// (T3).
