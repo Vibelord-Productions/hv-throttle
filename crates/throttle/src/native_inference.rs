@@ -164,7 +164,8 @@ pub const EVENT_STREAM_MEDIA_TYPE: &str = "application/x-ndjson";
 
 /// One GraphLake credential lease. The bearer is returned only in this
 /// response and is never written to a journal or log by the owner route.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Its `Debug` form is written by hand and leaves the token out (VIBE-3382).
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialLease {
     /// The wire schema.
@@ -179,6 +180,20 @@ pub struct CredentialLease {
     pub expires_at: u64,
     /// UTC milliseconds when the holder should renew.
     pub renew_after: u64,
+}
+
+impl std::fmt::Debug for CredentialLease {
+    /// Every field but the token: a lease in a log line, a panic message or
+    /// an assertion's text shows which lease it is and never what it grants.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialLease")
+            .field("schema", &self.schema)
+            .field("lease_id", &self.lease_id)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("renew_after", &self.renew_after)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Refusals owned by the GraphLake credential routes. These words remain
