@@ -1392,7 +1392,9 @@ fn the_kit_rules_catch_a_planted_stream() {
 /// such event with no cursor, and the kit's rules refuse it with a cursor.
 #[test]
 fn turn_waiting_is_live_only_in_the_kit() {
-    assert!(live_only(&EventPayload::TurnWaiting(common::turn_waiting())));
+    assert!(live_only(
+        &EventPayload::TurnWaiting(common::turn_waiting())
+    ));
     let (mut events, expected) = artifacts_usage();
     let places: Vec<usize> = events
         .iter()
@@ -1400,7 +1402,11 @@ fn turn_waiting_is_live_only_in_the_kit() {
         .filter(|(_, event)| matches!(event.payload, EventPayload::TurnWaiting(_)))
         .map(|(index, _)| index)
         .collect();
-    assert_eq!(places.len(), 1, "one turn_waiting event in the kit's stream");
+    assert_eq!(
+        places.len(),
+        1,
+        "one turn_waiting event in the kit's stream"
+    );
     let at = places[0];
     assert_eq!(events[at].cursor, None, "a live-only event has no cursor");
     assert!(

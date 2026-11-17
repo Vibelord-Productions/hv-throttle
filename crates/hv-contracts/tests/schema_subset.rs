@@ -616,7 +616,10 @@ fn the_turn_waiting_words_keep_unknown_words_open_and_refuse_malformed_words() {
     assert_eq!(TURN_WAITING_CAUSES, ["pool", "concurrency"]);
     assert_eq!(
         TURN_WAITING_CAUSES,
-        [CapacityCause::Pool.wire(), CapacityCause::Concurrency.wire()]
+        [
+            CapacityCause::Pool.wire(),
+            CapacityCause::Concurrency.wire()
+        ]
     );
     for budget in [CapacityCause::Budget, CapacityCause::CommissionBudget] {
         assert!(
@@ -658,20 +661,8 @@ fn the_turn_waiting_words_keep_unknown_words_open_and_refuse_malformed_words() {
         for word in ["a", "a0__", "provider_window", widest.as_str()] {
             assert!(valid(word_schema, &Value::from(word)), "{member} {word}");
         }
-        for word in [
-            "",
-            "A",
-            "0a",
-            "_a",
-            "a-b",
-            "a\n",
-            "aé",
-            too_long.as_str(),
-        ] {
-            assert!(
-                !valid(word_schema, &Value::from(word)),
-                "{member} {word:?}"
-            );
+        for word in ["", "A", "0a", "_a", "a-b", "a\n", "aé", too_long.as_str()] {
+            assert!(!valid(word_schema, &Value::from(word)), "{member} {word:?}");
         }
     }
 

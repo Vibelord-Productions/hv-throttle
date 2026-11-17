@@ -722,7 +722,10 @@ fn turn_waiting_round_trips_with_exactly_its_members_in_order() {
         r#""retry_in_ms":4294967295,"gives_up_in_ms":4294967295"#,
     );
     let body = turn_waiting_of(&largest).expect("the maximum decodes");
-    assert_eq!((body.retry_in_ms, body.gives_up_in_ms), (u32::MAX, u32::MAX));
+    assert_eq!(
+        (body.retry_in_ms, body.gives_up_in_ms),
+        (u32::MAX, u32::MAX)
+    );
     let zero = common::mutate(
         TURN_WAITING_LINE,
         r#""retry_in_ms":4000,"gives_up_in_ms":280000"#,
@@ -801,8 +804,7 @@ fn turn_waiting_refuses_a_missing_null_extra_oversized_or_malformed_member() {
             "",
             long.as_str(),
         ] {
-            let bytes =
-                common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":"{word}""#));
+            let bytes = common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":"{word}""#));
             match turn_waiting_of(&bytes) {
                 Err(DecodeError::Bound { .. }) => {}
                 other => panic!("{member} {word:?}: {other:?}"),
@@ -821,7 +823,10 @@ fn turn_waiting_accepts_an_unregistered_well_formed_cause_and_scope() {
         ("a", "a0__"),
         (widest.as_str(), widest.as_str()),
     ] {
-        assert!(!TURN_WAITING_CAUSES.contains(&cause), "{cause} is registered");
+        assert!(
+            !TURN_WAITING_CAUSES.contains(&cause),
+            "{cause} is registered"
+        );
         let line = String::from_utf8(common::mutate(
             TURN_WAITING_LINE,
             r#""cause":"concurrency","scope":"team""#,
@@ -838,11 +843,8 @@ fn turn_waiting_accepts_an_unregistered_well_formed_cause_and_scope() {
             thread: common::thread_id(),
             payload: EventPayload::TurnWaiting(body),
         };
-        let written = encode(
-            &Message::notification(Notification::new(event)),
-            BODY_MAX,
-        )
-        .expect("encode");
+        let written =
+            encode(&Message::notification(Notification::new(event)), BODY_MAX).expect("encode");
         assert_eq!(String::from_utf8(written).expect("UTF-8"), line);
     }
 }
