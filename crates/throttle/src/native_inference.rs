@@ -762,6 +762,17 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         Err("commission ledger reader is unavailable".to_owned())
     }
 
+    /// Read the facts of one session and scope, where a budgeted request
+    /// names no commission (VIBE-3289). `session_id` is the native session
+    /// id's 128 bits in canonical UUID text, the form the writer stores.
+    fn session_ledger(
+        &self,
+        _scope: &str,
+        _session_id: &str,
+    ) -> Result<hv_inference::store::fact::RunLedger, String> {
+        Err("session ledger reader is unavailable".to_owned())
+    }
+
     /// Read usage facts for the admitted scope.
     fn read(
         &self,

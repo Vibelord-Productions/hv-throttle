@@ -103,7 +103,26 @@ impl std::fmt::Debug for RunBudgetMount {
     }
 }
 
-/// Per-daemon reservations keyed by commission id.
+/// What keys a budget's ledger and its reservations (VIBE-3289): the
+/// commission where the request names one, else the session. Two arms, so a
+/// session's id can never meet a commission's id in the gate's maps.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BudgetKey {
+    /// A commission id.
+    Commission(String),
+    /// A native session id's 128 bits in canonical UUID text, the form the
+    /// fact writer stores and the session's ledger is asked with.
+    Session(String),
+}
+
+impl BudgetKey {
+    fn commission(commission_id: &str) -> Self {
+        Self::Commission(commission_id.to_owned())
+    }
+}
+
+/// Per-daemon reservations keyed by commission, or by session where a
+/// budgeted request names no commission.
 pub struct RunBudgetGate {
     usage: Arc<dyn PersonalUsageSink>,
     held: Mutex<Held>,
@@ -114,10 +133,10 @@ pub struct RunBudgetGate {
 #[derive(Default)]
 struct Held {
     /// Calls in flight.
-    open: HashMap<String, u64>,
+    open: HashMap<BudgetKey, u64>,
     /// Calls that ended with no amount where an API key can serve
     /// (VIBE-3167): counted against the ceiling while the daemon runs.
-    kept: HashMap<String, Kept>,
+    kept: HashMap<BudgetKey, Kept>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -128,21 +147,20 @@ struct Kept {
 }
 
 impl Held {
-    fn reserved(&self, commission_id: &str) -> u64 {
+    fn reserved(&self, key: &BudgetKey) -> u64 {
         self.open
-            .get(commission_id)
+            .get(key)
             .copied()
             .unwrap_or_default()
-            .saturating_add(self.kept.get(commission_id).map_or(0, |kept| kept.micros))
+            .saturating_add(self.kept.get(key).map_or(0, |kept| kept.micros))
     }
 
-    fn close(&mut self, commission_id: &str, reserved: u64) {
-        let current = self.open.get(commission_id).copied().unwrap_or_default();
+    fn close(&mut self, key: &BudgetKey, reserved: u64) {
+        let current = self.open.get(key).copied().unwrap_or_default();
         if current <= reserved {
-            self.open.remove(commission_id);
+            self.open.remove(key);
         } else {
-            self.open
-                .insert(commission_id.to_owned(), current - reserved);
+            self.open.insert(key.clone(), current - reserved);
         }
     }
 }
@@ -203,9 +221,37 @@ impl RunBudgetGate {
         reserve_micros: u64,
         pool: PoolBilling,
     ) -> Result<RunHold, InferenceError> {
-        let ledger = self
-            .usage
-            .commission_ledger(scope, commission_id)
+        self.admit_keyed(
+            scope,
+            &BudgetKey::commission(commission_id),
+            budget,
+            reserve_micros,
+            pool,
+        )
+    }
+
+    /// [`Self::admit_for`] under either key (VIBE-3289). A commission's key
+    /// reads the commission's ledger. A session's key reads the session's
+    /// ledger, which sums every fact of the session, a commission's facts
+    /// inside it included. Reservations are held under the one key the call
+    /// was admitted with.
+    pub fn admit_keyed(
+        self: &Arc<Self>,
+        scope: &str,
+        key: &BudgetKey,
+        budget: &RunBudget,
+        reserve_micros: u64,
+        pool: PoolBilling,
+    ) -> Result<RunHold, InferenceError> {
+        let read = match key {
+            BudgetKey::Commission(commission_id) => {
+                self.usage.commission_ledger(scope, commission_id)
+            }
+            // Tests first: not built. An empty ledger is the fault the tests
+            // are written against.
+            BudgetKey::Session(_) => Ok(RunLedger::default()),
+        };
+        let ledger = read
             .map_err(|_store_text| {
                 // The store's own text stays here: a refusal and a log line
                 // hold closed words, never another layer's sentence
@@ -228,7 +274,7 @@ impl RunBudgetGate {
             .held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let reserved = held.reserved(commission_id);
+        let reserved = held.reserved(key);
         let no_price_refused = reserve_micros == 0
             && (budget.unpriced == RunUnpriced::Refuse || pool == PoolBilling::ApiKeyCanServe);
         if no_price_refused {
@@ -237,7 +283,7 @@ impl RunBudgetGate {
                 scope: CapacityScope::Person,
                 retry_after_ms: None,
                 detail: short(UNPRICED_DETAIL),
-                run_budget: Some(Self::state(budget, &ledger, &held, commission_id)),
+                run_budget: Some(Self::state(budget, &ledger, &held, key)),
             });
         }
         let total = ledger
@@ -251,16 +297,16 @@ impl RunBudgetGate {
                 scope: CapacityScope::Person,
                 retry_after_ms: None,
                 detail: short(REFUSED_DETAIL),
-                run_budget: Some(Self::state(budget, &ledger, &held, commission_id)),
+                run_budget: Some(Self::state(budget, &ledger, &held, key)),
             });
         }
         if reserve_micros > 0 {
-            let open = held.open.entry(commission_id.to_owned()).or_default();
+            let open = held.open.entry(key.clone()).or_default();
             *open = open.saturating_add(reserve_micros);
         }
         Ok(RunHold {
             gate: self.clone(),
-            commission_id: commission_id.to_owned(),
+            key: key.clone(),
             reserved: reserve_micros,
             pool,
             dispatched: None,
@@ -269,11 +315,16 @@ impl RunBudgetGate {
 
     /// The reservations kept for calls that ended with no amount.
     pub fn kept_reserved(&self, commission_id: &str) -> u64 {
+        self.kept_reserved_of(&BudgetKey::commission(commission_id))
+    }
+
+    /// [`Self::kept_reserved`] under either key.
+    pub fn kept_reserved_of(&self, key: &BudgetKey) -> u64 {
         self.held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .kept
-            .get(commission_id)
+            .get(key)
             .map_or(0, |kept| kept.micros)
     }
 
@@ -283,11 +334,11 @@ impl RunBudgetGate {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .kept
-            .get(commission_id)
+            .get(&BudgetKey::commission(commission_id))
             .map_or(0, |kept| kept.fact_calls)
     }
 
-    fn keep(&self, commission_id: &str, reserved: u64, call: KeptCall) {
+    fn keep(&self, key: &BudgetKey, reserved: u64, call: KeptCall) {
         if reserved == 0 {
             return;
         }
@@ -295,8 +346,8 @@ impl RunBudgetGate {
             .held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        held.close(commission_id, reserved);
-        let kept = held.kept.entry(commission_id.to_owned()).or_default();
+        held.close(key, reserved);
+        let kept = held.kept.entry(key.clone()).or_default();
         kept.micros = kept.micros.saturating_add(reserved);
         if call == KeptCall::FactWithoutAmount {
             kept.fact_calls = kept.fact_calls.saturating_add(1);
@@ -307,17 +358,14 @@ impl RunBudgetGate {
         budget: &RunBudget,
         ledger: &RunLedger,
         held: &Held,
-        commission_id: &str,
+        key: &BudgetKey,
     ) -> RunBudgetState {
-        let kept_fact_calls = held
-            .kept
-            .get(commission_id)
-            .map_or(0, |kept| kept.fact_calls);
+        let kept_fact_calls = held.kept.get(key).map_or(0, |kept| kept.fact_calls);
         RunBudgetState {
             ceiling_micro_usd: budget.ceiling_micro_usd,
             settled_micro_usd: MicroDollars(ledger.settled_micros),
             estimated_micro_usd: MicroDollars(ledger.estimated_micros),
-            reserved_micro_usd: MicroDollars(held.reserved(commission_id)),
+            reserved_micro_usd: MicroDollars(held.reserved(key)),
             unpriced_calls: ledger.unpriced_calls.saturating_add(ledger.unchecked_calls),
             priced_calls: ledger.counted_calls,
             // The API-key facts with no amount, less the ones whose
@@ -328,23 +376,28 @@ impl RunBudgetGate {
         }
     }
 
-    fn release(&self, commission_id: &str, reserved: u64) {
+    fn release(&self, key: &BudgetKey, reserved: u64) {
         if reserved == 0 {
             return;
         }
         self.held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .close(commission_id, reserved);
+            .close(key, reserved);
     }
 
     /// The currently open reservation for tests and receipt diagnostics.
     pub fn open_reserved(&self, commission_id: &str) -> u64 {
+        self.open_reserved_of(&BudgetKey::commission(commission_id))
+    }
+
+    /// [`Self::open_reserved`] under either key.
+    pub fn open_reserved_of(&self, key: &BudgetKey) -> u64 {
         self.held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .open
-            .get(commission_id)
+            .get(key)
             .copied()
             .unwrap_or_default()
     }
@@ -356,7 +409,7 @@ impl RunBudgetGate {
 /// outcome is known), it keeps it.
 pub struct RunHold {
     gate: Arc<RunBudgetGate>,
-    commission_id: String,
+    key: BudgetKey,
     reserved: u64,
     /// The billing the call was admitted under.
     pool: PoolBilling,
@@ -366,7 +419,7 @@ pub struct RunHold {
 impl std::fmt::Debug for RunHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunHold")
-            .field("commission_id", &self.commission_id)
+            .field("key", &self.key)
             .field("reserved", &self.reserved)
             .finish()
     }
@@ -376,7 +429,7 @@ impl RunHold {
     /// Release this hold exactly once.
     pub fn release(mut self) {
         let reserved = std::mem::take(&mut self.reserved);
-        self.gate.release(&self.commission_id, reserved);
+        self.gate.release(&self.key, reserved);
     }
 
     /// The reservation amount.
@@ -393,7 +446,7 @@ impl RunHold {
     /// counted against the ceiling while the daemon runs.
     pub fn keep(mut self, call: KeptCall) {
         let reserved = std::mem::take(&mut self.reserved);
-        self.gate.keep(&self.commission_id, reserved, call);
+        self.gate.keep(&self.key, reserved, call);
     }
 
     /// Apply the settlement of the call's ended body. A team's call is
@@ -415,11 +468,10 @@ impl Drop for RunHold {
         let reserved = std::mem::take(&mut self.reserved);
         match self.dispatched {
             Some(PoolBilling::ApiKeyCanServe) => {
-                self.gate
-                    .keep(&self.commission_id, reserved, KeptCall::NoFact);
+                self.gate.keep(&self.key, reserved, KeptCall::NoFact);
             }
             Some(PoolBilling::SubscriptionOnly | PoolBilling::TeamSettled) | None => {
-                self.gate.release(&self.commission_id, reserved);
+                self.gate.release(&self.key, reserved);
             }
         }
     }
@@ -631,6 +683,228 @@ mod tests {
         assert_eq!(
             run_budget, None,
             "OBSERVED figures on a refusal whose ledger could not be read; EXPECTED none"
+        );
+    }
+
+    /// A usage sink with two ledgers, one per key, that says which was asked.
+    #[derive(Debug)]
+    struct TwoLedgers {
+        commission: RunLedger,
+        session: RunLedger,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl TwoLedgers {
+        fn new(commission: RunLedger, session: RunLedger) -> Self {
+            Self {
+                commission,
+                session,
+                asked: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    impl PersonalUsageSink for TwoLedgers {
+        fn record(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn commission_ledger(&self, scope: &str, commission: &str) -> Result<RunLedger, String> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("commission {scope} {commission}"));
+            Ok(self.commission)
+        }
+
+        fn session_ledger(&self, scope: &str, session: &str) -> Result<RunLedger, String> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("session {scope} {session}"));
+            Ok(self.session)
+        }
+    }
+
+    /// A native session id's 128 bits in the form the fact writer stores.
+    const SESSION_TEXT: &str = "0190a7c4-5e21-0f3b-9c6d-2a4b8e1f7d53";
+
+    fn session_key() -> BudgetKey {
+        BudgetKey::Session(SESSION_TEXT.to_owned())
+    }
+
+    /// VIBE-3289: a budgeted call that names no commission is counted
+    /// against its session. The gate asks the session's ledger with the
+    /// stored form of the id, never the commission's, and refuses the call
+    /// that would pass the ceiling with the session's figures.
+    #[test]
+    fn a_session_key_is_counted_against_the_sessions_ledger() {
+        let sink = Arc::new(TwoLedgers::new(
+            RunLedger::default(),
+            RunLedger {
+                estimated_micros: 90,
+                counted_calls: 3,
+                facts: 3,
+                ..RunLedger::default()
+            },
+        ));
+        let gate = Arc::new(RunBudgetGate::new(sink.clone()));
+        let refusal = gate
+            .admit_keyed(
+                "local",
+                &session_key(),
+                &budget(100),
+                11,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect_err("90 estimated and 11 to reserve pass a ceiling of 100");
+        let InferenceError::Capacity {
+            cause,
+            detail,
+            run_budget,
+            ..
+        } = refusal
+        else {
+            panic!("OBSERVED another error; EXPECTED a capacity refusal");
+        };
+        assert_eq!(cause, CapacityCause::CommissionBudget);
+        assert_eq!(detail.as_str(), "commission_budget_refused");
+        let state = run_budget.expect("the refusal at the ceiling carries the session's figures");
+        assert_eq!(
+            (
+                state.estimated_micro_usd,
+                state.priced_calls,
+                state.reserved_micro_usd
+            ),
+            (MicroDollars(90), 3, MicroDollars(0)),
+            "OBSERVED other figures on a session's refusal; EXPECTED the session's ledger: 90 \
+             estimated over three calls, nothing held"
+        );
+        let hold = gate
+            .admit_keyed(
+                "local",
+                &session_key(),
+                &budget(100),
+                10,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("90 estimated and 10 to reserve fit a ceiling of 100");
+        assert_eq!(gate.open_reserved_of(&session_key()), 10);
+        drop(hold);
+        assert_eq!(
+            sink.asked(),
+            vec![
+                format!("session local {SESSION_TEXT}"),
+                format!("session local {SESSION_TEXT}")
+            ],
+            "OBSERVED other ledger reads; EXPECTED the session's ledger asked twice with the \
+             stored form of the id and the commission's never"
+        );
+    }
+
+    /// A session's ledger that cannot be read refuses the call with the
+    /// unread word and no figures, as a commission's does (VIBE-3368).
+    #[test]
+    fn a_session_ledger_that_cannot_be_read_refuses_with_the_unread_word() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(NoLedger)));
+        let refusal = gate
+            .admit_keyed(
+                "local",
+                &session_key(),
+                &budget(100),
+                10,
+                PoolBilling::SubscriptionOnly,
+            )
+            .expect_err("no ledger, no admission");
+        let InferenceError::Capacity {
+            detail, run_budget, ..
+        } = refusal
+        else {
+            panic!("OBSERVED another error; EXPECTED a capacity refusal");
+        };
+        assert_eq!(detail.as_str(), "commission_budget_unread");
+        assert_eq!(run_budget, None);
+    }
+
+    /// The two keys hold apart: a session whose stored text equals a
+    /// commission's id shares no reservation with it. (A pin: the maps are
+    /// keyed by the two-armed key from the first commit of this change.)
+    #[test]
+    fn a_session_and_a_commission_with_the_same_text_hold_apart() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(TwoLedgers::new(
+            RunLedger::default(),
+            RunLedger::default(),
+        ))));
+        let session = BudgetKey::Session("same-text".to_owned());
+        let _by_commission = gate
+            .admit("local", "same-text", &budget(100), 60)
+            .expect("60 fits the commission's ceiling of 100");
+        let _by_session = gate
+            .admit_keyed(
+                "local",
+                &session,
+                &budget(100),
+                60,
+                PoolBilling::SubscriptionOnly,
+            )
+            .expect("60 fits the session's ceiling of 100: the commission's 60 is another key's");
+        assert_eq!(gate.open_reserved("same-text"), 60);
+        assert_eq!(gate.open_reserved_of(&session), 60);
+    }
+
+    /// A session's call that was sent where an API key can serve and then
+    /// dropped keeps its reservation under the session, and the session's
+    /// next call counts it. (A pin of the kept path under the session key.)
+    #[test]
+    fn a_kept_reservation_of_a_session_counts_against_its_next_call() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(TwoLedgers::new(
+            RunLedger::default(),
+            RunLedger::default(),
+        ))));
+        let mut hold = gate
+            .admit_keyed(
+                "local",
+                &session_key(),
+                &budget(100),
+                60,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("60 fits a ceiling of 100");
+        hold.dispatching(PoolBilling::ApiKeyCanServe);
+        drop(hold);
+        assert_eq!(gate.kept_reserved_of(&session_key()), 60);
+        assert_eq!(gate.open_reserved_of(&session_key()), 0);
+        let refusal = gate.admit_keyed(
+            "local",
+            &session_key(),
+            &budget(100),
+            50,
+            PoolBilling::ApiKeyCanServe,
+        );
+        assert!(
+            refusal.is_err(),
+            "OBSERVED a session's call of 50 admitted over a kept 60 under a ceiling of 100; \
+             EXPECTED it refused"
         );
     }
 
