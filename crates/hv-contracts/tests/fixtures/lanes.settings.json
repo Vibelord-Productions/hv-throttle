@@ -1913,7 +1913,7 @@
       "unit": "milliseconds"
     },
     {
-      "default": 300,
+      "default": 40,
       "key": "lanes.terminal.theme_grace_ms",
       "merge": "replace",
       "owner": "lanes",

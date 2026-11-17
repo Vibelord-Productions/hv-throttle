@@ -2655,7 +2655,11 @@ fn the_terminal_theme_probe_has_separate_registered_grace_and_luminance_values()
     let grace = registry
         .get("lanes.terminal.theme_grace_ms")
         .expect("theme grace");
-    assert_eq!(grace.default, json!(300));
+    // 40 since 17 November 2026 (rocket-ux-mockup's ruling for the cold
+    // start on a terminal that does not answer, matrix row 5.3): the first
+    // frame waits at most this long for the terminal's background answer.
+    // It was 300, which a silent terminal paid in full at every start.
+    assert_eq!(grace.default, json!(40));
     assert_eq!(grace.unit, Unit::Milliseconds);
     assert_eq!(
         grace.scopes,
