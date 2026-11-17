@@ -2735,7 +2735,7 @@ pub enum InferenceError {
         #[serde(deserialize_with = "crate::ident::nullable")]
         retry_after_ms: Option<u64>,
         /// Why, for a person. Throttle may put a closed word of its own here,
-        /// such as `settings_revision_missing` on a team pool with no
+        /// such as [`SETTINGS_REVISION_MISSING`] on a team pool with no
         /// applicable settings revision (cause `pool`, scope `team`;
         /// Integration ruling, 9 November 2026); a detail word is never a
         /// cause.
@@ -2831,6 +2831,15 @@ wire_enum! {
         Person = "person",
     }
 }
+
+/// The closed detail word of a capacity refusal on a team pool that has no
+/// applicable settings revision: cause `pool`, scope `team`, no retry time
+/// (Integration ruling, 9 November 2026). Throttle writes it in the `detail`
+/// of [`InferenceError::Capacity`]. A reader that treats this refusal apart
+/// matches on this constant and holds no literal of its own. It is a word in
+/// a text member, not a member of a closed list: an older reader shows it as
+/// text.
+pub const SETTINGS_REVISION_MISSING: &str = "settings_revision_missing";
 
 /// The result of pulling a started model call. This is not a wire type.
 ///
