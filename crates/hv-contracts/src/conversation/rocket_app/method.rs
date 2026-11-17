@@ -1099,7 +1099,18 @@ pub struct TurnInterruptParams {
 pub struct SubscribeParams {
     /// The thread.
     pub thread: ThreadId,
-    /// Replay the durable events after this cursor; `None` replays all.
+    /// Replay the durable events after this cursor, at most one page per
+    /// call; `None` replays from the thread's first event. When the engine
+    /// cannot continue exactly from the cursor, as when its replay window
+    /// has moved past it, or, for `None`, no longer keeps the thread's first
+    /// event, nothing is replayed and a `resync` event tells the reader to
+    /// read the thread again. A cursor of another thread is refused.
+    ///
+    /// One kind of event is left out of a replay: an item's checkpoint that
+    /// a later checkpoint or the completion of the same item has superseded.
+    /// Cursors are not renumbered, so a replay can step over a cursor, and a
+    /// reader that last saw a superseded checkpoint still continues from its
+    /// cursor.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub after: Option<Cursor>,
 }
@@ -1110,9 +1121,12 @@ pub struct SubscribeParams {
 pub struct SubscribeResult {
     /// The thread.
     pub thread: ThreadId,
-    /// The cursor of the last durable event.
+    /// The cursor of the last event replayed, or of the thread's last
+    /// durable event when none was. A reader continues from it: one whose
+    /// replay was cut at the page bound subscribes again after it.
     pub cursor: Cursor,
-    /// How many events were replayed.
+    /// How many events were replayed: the events handed over, not the
+    /// cursors stepped over.
     pub replayed: u32,
 }
 

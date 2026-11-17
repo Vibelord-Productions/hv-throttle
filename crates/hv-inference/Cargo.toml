@@ -51,6 +51,15 @@ tokio-postgres = { version = "0.7", optional = true }
 # on whichever runtime its caller owns.
 tokio = { version = "1", optional = true, default-features = false, features = ["rt"] }
 
+# The OpenSSL that rusqlite's bundled-sqlcipher-vendored-openssl builds into
+# this package's programs and tests loads no object file: `no-dso` builds it
+# without the loader, so no engine or provider comes from a path that a
+# configuration file (OPENSSL_CONF) names. Cargo unifies the feature into the
+# one build of openssl-src. No build script uses this line, and it stays:
+# `node build/cargo-check.mjs --openssl-manifests` requires it.
+[build-dependencies]
+openssl-src = { version = "300.6.1", features = ["no-dso"] }
+
 [dev-dependencies]
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
 hv-sys = { path = "../hv-sys", features = ["crypto-init"] }

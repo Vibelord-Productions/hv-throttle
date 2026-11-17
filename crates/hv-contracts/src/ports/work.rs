@@ -1025,16 +1025,24 @@ pub const VERIFICATION_CANCELLED: &str = "verification_cancelled";
 /// verdict. One of [`VERIFICATION_ENDS`].
 pub const VERIFICATION_WITHOUT_VERDICT: &str = "verification_without_verdict";
 
+/// The verification of the candidate completed with a verdict that Work
+/// refused to record (VIBE-3366): the result is kept on the attempt and is
+/// never a verdict on the candidate. The cause is returned once, to the
+/// call that met the refusal, and is not stored. One of
+/// [`VERIFICATION_ENDS`].
+pub const VERIFICATION_VERDICT_REFUSED: &str = "verification_verdict_refused";
+
 /// How a verification can end without a verdict: the words Work's verdict
 /// read carries in [`CandidateVerdict::unverified_reason`], beside no
 /// verdict, once the candidate's verification attempt has settled
-/// (VIBE-3357). A closed set of Work's own, in this order. A surface prints
-/// from these constants and holds no literal of its own. The executor's
-/// sentence is never one of them.
+/// (VIBE-3357, VIBE-3366). A closed set of Work's own, in this order. A
+/// surface prints from these constants and holds no literal of its own. The
+/// executor's sentence is never one of them.
 pub const VERIFICATION_ENDS: &[&str] = &[
     VERIFICATION_FAILED,
     VERIFICATION_CANCELLED,
     VERIFICATION_WITHOUT_VERDICT,
+    VERIFICATION_VERDICT_REFUSED,
 ];
 
 /// What Work holds for a commission's current candidate: the verdict on it

@@ -194,6 +194,35 @@ fn commission_budget_capacity_words_and_state_round_trip() {
     assert_eq!(decoded, error);
 }
 
+/// The closed detail word of a team pool with no applicable settings revision
+/// is one constant of the contract. Its text is the word the wire carries, it
+/// is a short text, and a capacity refusal that carries it round-trips with
+/// the word unchanged, the cause `pool`, the scope `team` and no retry time.
+#[test]
+fn the_settings_revision_missing_detail_is_one_constant_of_the_contract() {
+    use hv_contracts::ports::inference::SETTINGS_REVISION_MISSING;
+    assert_eq!(SETTINGS_REVISION_MISSING, "settings_revision_missing");
+    let detail = hv_contracts::ident::ShortText::new(SETTINGS_REVISION_MISSING)
+        .expect("the word is a short text");
+    let refusal = InferenceError::Capacity {
+        cause: CapacityCause::Pool,
+        scope: CapacityScope::Team,
+        retry_after_ms: None,
+        detail,
+        run_budget: None,
+    };
+    let json = serde_json::to_string(&refusal).expect("encode");
+    assert!(
+        json.contains(r#""detail":"settings_revision_missing""#),
+        "{json}"
+    );
+    assert!(json.contains(r#""cause":"pool""#), "{json}");
+    assert!(json.contains(r#""scope":"team""#), "{json}");
+    assert!(json.contains(r#""retry_after_ms":null"#), "{json}");
+    let decoded: InferenceError = serde_json::from_str(&json).expect("decode");
+    assert_eq!(decoded, refusal);
+}
+
 #[test]
 fn old_messages_still_decode() {
     let request = json!({
