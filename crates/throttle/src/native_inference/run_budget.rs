@@ -247,9 +247,7 @@ impl RunBudgetGate {
             BudgetKey::Commission(commission_id) => {
                 self.usage.commission_ledger(scope, commission_id)
             }
-            // Tests first: not built. An empty ledger is the fault the tests
-            // are written against.
-            BudgetKey::Session(_) => Ok(RunLedger::default()),
+            BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
         };
         let ledger = read
             .map_err(|_store_text| {
