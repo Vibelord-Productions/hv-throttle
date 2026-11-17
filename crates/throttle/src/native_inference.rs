@@ -1322,6 +1322,11 @@ pub struct NativeRouteContext {
     /// it ([`PersonalUsageSink::record`]); `None` until then, and for a call
     /// whose stream never got that far.
     usage_fact: Mutex<Option<UsageFact>>,
+    /// Wakes whoever waits for the note above ([`Self::usage_fact_within`]).
+    fact_noted: tokio::sync::Notify,
+    /// Whether the call's stream has a usage sink, so that a fact will be
+    /// noted for it ([`Self::expect_usage_fact`]).
+    fact_expected: std::sync::atomic::AtomicBool,
     /// The call's ingress identity: the serve loop takes its request id, so
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
@@ -1384,6 +1389,8 @@ impl NativeRouteContext {
             recorded: tokio::sync::Notify::new(),
             reasoning: Mutex::new(ReasoningState::default()),
             usage_fact: Mutex::new(None),
+            fact_noted: tokio::sync::Notify::new(),
+            fact_expected: std::sync::atomic::AtomicBool::new(false),
             identity,
         }
     }
@@ -1403,9 +1410,11 @@ impl NativeRouteContext {
             .is_some_and(|attempt| attempt.capacity_class() == CapacityClass::ApiKey)
     }
 
-    /// Note what the usage sink did with the call's fact.
+    /// Note what the usage sink did with the call's fact, and wake whoever
+    /// waits for it.
     pub fn note_usage_fact(&self, fact: UsageFact) {
         *self.usage_fact.lock() = Some(fact);
+        self.fact_noted.notify_waiters();
     }
 
     /// What [`Self::note_usage_fact`] noted, if the stream asked the sink.
@@ -1414,8 +1423,36 @@ impl NativeRouteContext {
     }
 
     /// Say that the call's stream has a usage sink, so that a fact will be
-    /// noted for it (VIBE-3219). Tests-first stub: it does nothing yet.
-    pub fn expect_usage_fact(&self) {}
+    /// noted for it (VIBE-3219): also when the caller hangs up mid-stream,
+    /// where the fact is written off the stream a moment later.
+    pub fn expect_usage_fact(&self) {
+        self.fact_expected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a fact will be noted for the call ([`Self::expect_usage_fact`]).
+    pub fn usage_fact_expected(&self) -> bool {
+        self.fact_expected.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What the usage sink did with the call's fact, waiting up to `wait`
+    /// for the note; `None` when nothing was noted in that time.
+    pub async fn usage_fact_within(&self, wait: Duration) -> Option<UsageFact> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Made before the read: a note between the read and the wait
+            // still wakes it.
+            let noted = self.fact_noted.notified();
+            if let Some(fact) = self.usage_fact() {
+                return Some(fact);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let _ = tokio::time::timeout(deadline - now, noted).await;
+        }
+    }
 
     /// The same context, knowing which accounts an API key serves, so an
     /// attempt on one of them outside the paid lane is recorded as API-key
@@ -2205,13 +2242,87 @@ fn report_settled(
     emitter.report(&facts[start..])
 }
 
+/// Leaves the interrupted fact of a call whose caller hung up mid-stream
+/// (VIBE-3219). The stream owns it and tells it what the provider's stream
+/// has carried so far. When the stream reaches its own end it asks the sink
+/// itself and sets `asked`; when the stream is dropped before that, the
+/// guard's drop writes the same fact a provider-side cut writes: the served
+/// model and the usage seen so far, unknown where none was seen, and the
+/// capacity that served the call. The write runs off the dropped stream, on
+/// the runtime, and is noted on the call's context, so the call's
+/// reservation is settled by a fact that exists. Outside a runtime nothing
+/// can be written and nothing is noted.
+struct CutGuard {
+    usage: Option<Arc<dyn PersonalUsageSink>>,
+    context: Arc<NativeRouteContext>,
+    request: Arc<InferenceRequest>,
+    served: Option<String>,
+    seen: Usage,
+    /// The stream asked the sink itself, or decided that no fact is written.
+    asked: bool,
+}
+
+impl CutGuard {
+    /// What the provider's stream has carried so far.
+    fn see(&mut self, decoder: &SseDecoder) {
+        self.served = decoder.served_model().map(str::to_owned);
+        self.seen = decoder.usage();
+    }
+}
+
+impl Drop for CutGuard {
+    fn drop(&mut self) {
+        if self.asked {
+            return;
+        }
+        let Some(sink) = self.usage.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let context = self.context.clone();
+        let request = self.request.clone();
+        let served = self.served.take();
+        let seen = self.seen.clone();
+        runtime.spawn(async move {
+            // The serve loop records the serving attempt when the stream's
+            // body is released; wait for that record as the stream's own end
+            // does, bounded.
+            let attempts = context.attempts_after(ATTEMPT_RECORD_WAIT).await;
+            let capacity = attempts
+                .iter()
+                .rev()
+                .find(|attempt| attempt.serves())
+                .map(NativeAttempt::capacity_class);
+            let identity = context.identity().clone();
+            let noting = context.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                let fact = sink.record_interrupted(
+                    &identity,
+                    &request,
+                    served.as_deref(),
+                    &seen,
+                    capacity,
+                );
+                noting.note_usage_fact(fact);
+            })
+            .await;
+            if written.is_err() {
+                context.note_usage_fact(UsageFact::NotWritten);
+            }
+        });
+    }
+}
+
 /// The `200` NDJSON response for a dispatched request: the provider's SSE
 /// stream decoded event by event, each attempt's fact as it settles, then
 /// the terminal line. When the stream ends, `claim` settles the call's
 /// operation with the stream's metadata lines (`ServedModel`, every
 /// `Attempt`, the terminal), which an identical repeat is answered with; the
 /// content lines are not kept. A stream dropped before its end leaves the
-/// operation's effect unknown.
+/// operation's effect unknown, and its usage fact is written all the same
+/// (VIBE-3219): the provider bills what it wrote before the caller hung up.
 // Eight parameters: the personal usage sink (S10) joined the route context,
 // custody, claim and limits the dispatch already passes through; a struct
 // would only rename the seam.
@@ -2239,6 +2350,19 @@ pub fn stream_response(
         failed: None,
         cut: false,
     };
+    // The request is shared with the guard that writes a cut call's fact.
+    let request = Arc::new(request);
+    if usage.is_some() {
+        context.expect_usage_fact();
+    }
+    let mut guard = CutGuard {
+        usage: usage.clone(),
+        context: context.clone(),
+        request: request.clone(),
+        served: None,
+        seen: Usage::default(),
+        asked: false,
+    };
     // After the head every failure is one terminal `Failed` line, the last
     // line of the stream: never a second status. Every attempt's fact comes
     // before it (BEY-7675).
@@ -2259,6 +2383,9 @@ pub fn stream_response(
                     decoder.finish_limited(limits)
                 }
             };
+            // Before any of the chunk's lines is sent: a caller that hangs
+            // up at one of them leaves a fact with what this chunk carried.
+            guard.see(&decoder);
             let stream::LimitedDecode { steps, exceeded } = decoded;
             for step in steps {
                 let head = matches!(step, Step::Event(InferenceEvent::ServedModel(_)));
@@ -2299,6 +2426,9 @@ pub fn stream_response(
             record.extend_from_slice(&bytes);
             yield Ok(Bytes::from(bytes));
         }
+        // From here the stream decides the call's fact itself: a caller that
+        // hangs up during a write below does not get a second one.
+        guard.asked = true;
         let terminal = match emitter.failed.take() {
             Some(failed) => failed,
             None if decoder.stopped() => {
@@ -2313,8 +2443,13 @@ pub fn stream_response(
                     let identity = context.identity().clone();
                     let request_for_sink = request.clone();
                     let outcome_for_sink = completed.clone();
+                    // Noted where it is written: a caller that hangs up
+                    // during the write drops this stream, not the write.
+                    let noting = context.clone();
                     let fact = tokio::task::spawn_blocking(move || {
-                        sink.record(&identity, &request_for_sink, &outcome_for_sink)
+                        let fact = sink.record(&identity, &request_for_sink, &outcome_for_sink);
+                        noting.note_usage_fact(fact);
+                        fact
                     })
                     .await
                     .unwrap_or(UsageFact::NotWritten);
@@ -2335,14 +2470,17 @@ pub fn stream_response(
                         .rev()
                         .find(|attempt| attempt.serves())
                         .map(NativeAttempt::capacity_class);
+                    let noting = context.clone();
                     let fact = tokio::task::spawn_blocking(move || {
-                        sink.record_interrupted(
+                        let fact = sink.record_interrupted(
                             &identity,
                             &request_for_sink,
                             served.as_deref(),
                             &seen,
                             capacity,
-                        )
+                        );
+                        noting.note_usage_fact(fact);
+                        fact
                     })
                     .await
                     .unwrap_or(UsageFact::NotWritten);

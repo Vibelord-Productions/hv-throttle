@@ -429,8 +429,10 @@ impl RunBudgetGate {
 
 /// One open reservation. Dropped before the call was sent, or on a pool where
 /// nothing is billed per call, it releases the reservation. Dropped after the
-/// call was sent where an API key can serve (the caller hung up and no
-/// outcome is known), it keeps it.
+/// call was sent where an API key can serve and nothing is known of its
+/// fact, it keeps it. A caller's hang-up mid-stream does not drop it at
+/// once: [`settle_when_body_ends`] holds it until the call's fact is noted
+/// (VIBE-3219).
 pub struct RunHold {
     gate: Arc<RunBudgetGate>,
     key: BudgetKey,
@@ -501,13 +503,80 @@ impl Drop for RunHold {
     }
 }
 
+/// How long a cut call's reservation waits for the call's fact to be noted
+/// (VIBE-3219): the interrupted fact of a call its caller hung up on is
+/// written off the stream, after the bounded wait for the serving attempt's
+/// record ([`super::ATTEMPT_RECORD_WAIT`]) and one store write. The
+/// reservation stays open, and so counted against the ceiling, for as long.
+pub const CUT_FACT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The hold of a streamed call, settled when the body ends. Dropped before
+/// that (the caller hung up mid-stream) it does not let go at once: where
+/// the stream has a usage sink, the call's interrupted fact is on its way,
+/// and the reservation is settled by that fact, as a body that ended is. So
+/// a cut call is never counted as a call "with no fact" beside a fact that
+/// exists. Where no fact is expected, none is noted in [`CUT_FACT_WAIT`], no
+/// serving attempt is on record or no runtime is at hand, the hold is
+/// dropped and keeps or releases by its own rule ([`RunHold`]'s drop).
+struct HoldAtEnd {
+    hold: Option<RunHold>,
+    context: Arc<NativeRouteContext>,
+}
+
+impl HoldAtEnd {
+    /// The body ended: settle by the fact the stream noted.
+    fn settle(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            hold.settle(settlement(
+                self.context.usage_fact(),
+                self.context.served_on_api_key(),
+            ));
+        }
+    }
+}
+
+impl Drop for HoldAtEnd {
+    fn drop(&mut self) {
+        let Some(hold) = self.hold.take() else {
+            return;
+        };
+        if !self.context.usage_fact_expected() {
+            // `hold` is dropped here, by its own rule.
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let context = self.context.clone();
+        runtime.spawn(async move {
+            let fact = context.usage_fact_within(CUT_FACT_WAIT).await;
+            let served = context
+                .attempts()
+                .iter()
+                .rev()
+                .find(|attempt| attempt.serves())
+                .map(super::NativeAttempt::capacity_class);
+            match (fact, served) {
+                (Some(fact), Some(class)) => hold.settle(settlement(
+                    Some(fact),
+                    class == hv_contracts::ports::inference::CapacityClass::ApiKey,
+                )),
+                // No fact in time, or no serving attempt on record: the
+                // hold's own rule, which keeps where an API key can serve.
+                _ => drop(hold),
+            }
+        });
+    }
+}
+
 /// Settle `hold` after the response body ends, by how the call ended
 /// (VIBE-3167). Its usage fact carries an amount: the reservation is
 /// released and the ledger counts the amount. An API key served the call and
 /// its fact carries no amount (an interrupted call, a cache write, a speed
 /// asked), or no fact was written: the reservation is kept. Any other
-/// capacity: released, as before. Dropping the wrapper early (the caller
-/// hung up) goes through `RunHold`'s drop path.
+/// capacity: released, as before. A wrapper dropped early (the caller hung
+/// up) is settled the same way once the cut call's fact is noted, bounded
+/// by [`CUT_FACT_WAIT`] (VIBE-3219).
 pub fn settle_when_body_ends(
     response: Response,
     hold: RunHold,
@@ -515,11 +584,17 @@ pub fn settle_when_body_ends(
 ) -> Response {
     let (parts, body) = response.into_parts();
     let mut data = body.into_data_stream();
+    // Made outside the stream, so that a body dropped before its first poll
+    // goes through it too.
+    let mut at_end = HoldAtEnd {
+        hold: Some(hold),
+        context,
+    };
     let stream = async_stream::stream! {
         while let Some(chunk) = data.next().await {
             yield chunk;
         }
-        hold.settle(settlement(context.usage_fact(), context.served_on_api_key()));
+        at_end.settle();
     };
     Response::from_parts(parts, Body::from_stream(stream))
 }
