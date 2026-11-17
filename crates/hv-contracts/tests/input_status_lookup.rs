@@ -123,7 +123,10 @@ fn the_refusal_names_no_operation_and_no_scope() {
     let data = refused.error.data.as_ref().expect("the typed reason");
     assert_eq!(data.reason.as_str(), "operation_not_found");
     assert!(ERROR_REASONS.contains(&data.reason.as_str()));
-    assert!(data.operation_id.is_none(), "the refusal names an operation");
+    assert!(
+        data.operation_id.is_none(),
+        "the refusal names an operation"
+    );
     assert!(data.generation.is_none(), "the refusal names a generation");
     assert!(data.revision.is_none(), "the refusal names a revision");
     let bytes = codec::encode(&files[1].1, BODY_MAX).expect("encode the refusal");
