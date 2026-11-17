@@ -2268,6 +2268,12 @@ impl CutGuard {
         self.served = decoder.served_model().map(str::to_owned);
         self.seen = decoder.usage();
     }
+
+    /// The stream decides the call's fact itself from here: the guard's drop
+    /// writes nothing.
+    fn set_aside(&mut self) {
+        self.asked = true;
+    }
 }
 
 impl Drop for CutGuard {
@@ -2428,7 +2434,7 @@ pub fn stream_response(
         }
         // From here the stream decides the call's fact itself: a caller that
         // hangs up during a write below does not get a second one.
-        guard.asked = true;
+        guard.set_aside();
         let terminal = match emitter.failed.take() {
             Some(failed) => failed,
             None if decoder.stopped() => {
@@ -3366,6 +3372,14 @@ mod tests {
 
     const SEQ: std::sync::atomic::Ordering = std::sync::atomic::Ordering::SeqCst;
 
+    /// The arguments of one interrupted fact, as the sink was asked for it.
+    #[derive(Clone, Debug)]
+    struct CutFact {
+        served: Option<String>,
+        usage: Usage,
+        capacity: Option<CapacityClass>,
+    }
+
     /// The usage sink of the caller-cut tests (VIBE-3219): it counts the
     /// facts it is asked for, keeps the last interrupted fact's arguments,
     /// and can hold an interrupted write open until the test lets it go.
@@ -3373,7 +3387,7 @@ mod tests {
     struct CutSink {
         completed: std::sync::atomic::AtomicUsize,
         interrupted: std::sync::atomic::AtomicUsize,
-        last: std::sync::Mutex<Option<(Option<String>, Usage, Option<CapacityClass>)>>,
+        last: std::sync::Mutex<Option<CutFact>>,
         hold_writes: std::sync::atomic::AtomicBool,
         entered: std::sync::atomic::AtomicBool,
         release: std::sync::atomic::AtomicBool,
@@ -3399,8 +3413,11 @@ mod tests {
             capacity: Option<CapacityClass>,
         ) -> UsageFact {
             self.interrupted.fetch_add(1, SEQ);
-            *self.last.lock().unwrap() =
-                Some((served_model.map(str::to_owned), usage.clone(), capacity));
+            *self.last.lock().unwrap() = Some(CutFact {
+                served: served_model.map(str::to_owned),
+                usage: usage.clone(),
+                capacity,
+            });
             self.entered.store(true, SEQ);
             if self.hold_writes.load(SEQ) {
                 // Bounded, so a test that never lets go cannot hang a job.
@@ -3562,7 +3579,11 @@ mod tests {
             "OBSERVED (interrupted, completed) facts for one call its caller cut; EXPECTED \
              exactly one interrupted fact and no completed one"
         );
-        let (served, usage, capacity) = sink
+        let CutFact {
+            served,
+            usage,
+            capacity,
+        } = sink
             .last
             .lock()
             .unwrap()
