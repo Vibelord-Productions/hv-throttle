@@ -10753,7 +10753,7 @@ mod tests {
                 && production.contains("fn today_key(&self) -> Option<String>")
                 && production.matches("return f64::MAX;").count() == 3
                 && production.contains("sampled_now_ms.is_some_and(|now_ms|")
-                && production.matches("None => true,").count() == 2
+                && production.matches("None => true,").count() == 3
                 && production.contains("fn reserve_budget_at(")
                 && production
                     .contains("let now_ms = sampled_now_ms.filter(|&now_ms| now_ms != u64::MAX)?;")

@@ -12850,7 +12850,7 @@ credential_source = "codex_auth_file"
         .unwrap();
         let preview = migrate_config_file(&path, false, None).unwrap();
         let migrated: toml::Value = toml::from_str(&preview).unwrap();
-        assert_eq!(migrated["schema_version"].as_integer(), Some(5));
+        assert_eq!(migrated["schema_version"].as_integer(), Some(6));
         let claude = migrated["pools"]["claude"]["accounts"].as_array().unwrap();
         let codex = migrated["pools"]["codex"]["accounts"].as_array().unwrap();
         assert_eq!(claude.len(), 1);
