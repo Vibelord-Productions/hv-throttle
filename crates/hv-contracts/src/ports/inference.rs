@@ -2857,6 +2857,14 @@ pub enum StreamStep {
     /// It changes no stream or turn state, is never journaled, and never appears
     /// in a conformance fixture. It is never an attempt or usage fact.
     Pending,
+    /// The call was refused before any event: what [`InferencePort::start`]
+    /// would have returned had it waited for the head. A stream returns it
+    /// at most once, as its first step that is not `Pending`, and never
+    /// after an `Event`; every later pull returns `Ended`. It is never
+    /// journaled as an event and never appears in a conformance fixture.
+    /// A transport may still return the same refusal from `start`; both
+    /// roads are legal, and the engine reads them as the same refusal.
+    Refused(InferenceError),
     /// The stream ended. Every later pull also returns `Ended`.
     Ended,
 }
@@ -2864,14 +2872,20 @@ pub enum StreamStep {
 /// A started model call. The engine pulls events until the host must wait.
 pub trait InferenceStream {
     /// Pull an event, yield to the host, or report the fused end of the stream.
+    /// A stream whose call was refused before any event may say so as its
+    /// first step that is not `Pending` ([`StreamStep::Refused`]), and then
+    /// ends.
     /// A stream holding a complete decoded event returns it, never `Pending`.
     /// A stream that ends without [`InferenceEvent::Completed`] was cut
     /// (PRD section 5B.17). `Ended` replaces the former `None` result.
     ///
     /// The transport controls the first-event and idle deadlines. `Pending`
     /// never resets or extends either deadline. Expiry returns
-    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll count.
-    /// After `cancel()`, the next call returns `Ended`, never `Pending`.
+    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll
+    /// count, also when the head has not arrived: an expired deadline is never
+    /// `Refused`.
+    /// After `cancel()`, the next call returns `Ended`, never `Pending` and
+    /// never `Refused`.
     fn next_event(&mut self) -> StreamStep;
 
     /// Close the call upstream. The engine never calls `next_event` after this.
@@ -2881,8 +2895,11 @@ pub trait InferenceStream {
 /// The inference port (PRD RKT-TH-0): start one model call through
 /// Throttle.
 pub trait InferencePort {
-    /// Start `request`. A refusal to start is an [`InferenceError`]; a
-    /// failure after the start arrives as an event.
+    /// Start `request`. A refusal to start is an [`InferenceError`]: returned
+    /// here, or, when the transport does not wait for the head, given as the
+    /// returned stream's first step that is not `Pending`
+    /// ([`StreamStep::Refused`]). A failure after the start arrives as an
+    /// event.
     fn start(
         &mut self,
         request: InferenceRequest,
