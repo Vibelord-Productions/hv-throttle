@@ -93,7 +93,9 @@ fn facts() -> Vec<FactRow> {
             row.settled_cost_micros = Some(900);
             row.settlement_coverage = some("known");
         }),
-        row(9310, Some(OTHER_SESSION), |row| billed(row, "api_key", 9_000)),
+        row(9310, Some(OTHER_SESSION), |row| {
+            billed(row, "api_key", 9_000)
+        }),
         // A fact with no session is in no session's sum.
         row(9311, None, |row| {
             billed(row, "api_key", 70_000);
@@ -120,7 +122,9 @@ fn other_scope() -> Vec<FactRow> {
 /// Facts with a cost below zero, each under a session of its own.
 fn signed() -> Vec<FactRow> {
     vec![
-        row(9321, Some(NEGATIVE_ESTIMATE), |row| billed(row, "api_key", -5)),
+        row(9321, Some(NEGATIVE_ESTIMATE), |row| {
+            billed(row, "api_key", -5)
+        }),
         row(9322, Some(NEGATIVE_SETTLED), |row| {
             billed(row, "overflow", 9);
             row.settled_cost_micros = Some(-7);

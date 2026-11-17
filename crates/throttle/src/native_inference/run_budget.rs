@@ -249,24 +249,21 @@ impl RunBudgetGate {
             }
             BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
         };
-        let ledger = read
-            .map_err(|_store_text| {
-                // The store's own text stays here: a refusal and a log line
-                // hold closed words, never another layer's sentence
-                // (VIBE-3368). The call is still refused: fail closed.
-                tracing::warn!(
-                    "the commission ledger could not be read; the budgeted call is refused"
-                );
-                InferenceError::Capacity {
-                    cause: CapacityCause::CommissionBudget,
-                    scope: CapacityScope::Person,
-                    retry_after_ms: None,
-                    detail: short(UNREAD_DETAIL),
-                    // No figures: the ledger could not be read, and an
-                    // unknown figure is never written as zero.
-                    run_budget: None,
-                }
-            })?;
+        let ledger = read.map_err(|_store_text| {
+            // The store's own text stays here: a refusal and a log line
+            // hold closed words, never another layer's sentence
+            // (VIBE-3368). The call is still refused: fail closed.
+            tracing::warn!("the commission ledger could not be read; the budgeted call is refused");
+            InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                scope: CapacityScope::Person,
+                retry_after_ms: None,
+                detail: short(UNREAD_DETAIL),
+                // No figures: the ledger could not be read, and an
+                // unknown figure is never written as zero.
+                run_budget: None,
+            }
+        })?;
 
         let mut held = self
             .held
