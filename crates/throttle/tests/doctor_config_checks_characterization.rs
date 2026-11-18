@@ -125,7 +125,7 @@ fn expected_rows(config: &Path, host: &str, overflow: bool) -> Vec<(String, bool
         (
             "schema".to_owned(),
             true,
-            "configured v5; supported v5".to_owned(),
+            "configured v5; supported v6".to_owned(),
         ),
         (
             "credential-separation".to_owned(),
