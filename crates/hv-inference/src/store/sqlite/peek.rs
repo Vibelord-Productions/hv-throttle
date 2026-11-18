@@ -249,7 +249,16 @@ pub const LIVE_READ_BOUND: std::time::Duration = std::time::Duration::from_secs(
 /// The answer is the refusal the inspectors give for a log above zero
 /// (`wal_non_empty`) when the writer is not alive at the first look, when it
 /// is gone at the second, and when the store did not let the read in within
-/// [`LIVE_READ_BOUND`]. So a log a dead writer left is never read here.
+/// [`LIVE_READ_BOUND`].
+///
+/// What "alive" proves is the caller's. The daemon's proof is that a process
+/// holds its path lock, and a daemon holds that lock before it opens the
+/// store. So after a killed daemon the next one can hold the lock while the
+/// log is still the dead writer's: both looks then say alive, the read
+/// follows that log and answers the record as last committed, which is the
+/// epoch of before. That answer is a number, not a refusal; it is the
+/// store's record all the same, and a reader that wants the new writer's
+/// take reads it only after that writer reported ready.
 pub fn beside_live_writer(
     path: &Path,
     store: StoreRegistration,
@@ -619,6 +628,48 @@ mod tests {
             "the inspector reads the store again after the next writer's clean close"
         );
         assert_eq!(owner_epoch(&path, INFERENCE_SQLITE), Ok(taken));
+        fs::remove_dir_all(dir).expect("remove scratch directory");
+    }
+
+    /// The window the proof leaves open: the store's writer is gone and left
+    /// its log, and the proof says alive (the next daemon holds its lock and
+    /// has not opened the store yet). The read follows the log the dead
+    /// writer left and answers the record as last committed, and the store's
+    /// file and that log stay byte for byte as they were.
+    #[test]
+    fn a_proof_that_says_alive_over_a_gone_writers_log_answers_the_record_as_committed() {
+        let (dir, path, writer, taken) = held_store("window");
+        // The files as a killed writer leaves them: the store's file and its
+        // log, copied while the writer holds them, with no shared index.
+        let left = dir.join("left");
+        fs::create_dir_all(&left).expect("the folder of the left store");
+        let left_path = left.join("hv-inference.sqlite");
+        fs::copy(&path, &left_path).expect("copy the store's file");
+        fs::copy(sidecar(&path, "-wal"), sidecar(&left_path, "-wal")).expect("copy the log");
+        drop(writer);
+        let store_before = fs::read(&left_path).expect("the store's file");
+        let log_before = fs::read(sidecar(&left_path, "-wal")).expect("the log");
+        assert!(!log_before.is_empty(), "the left log is empty");
+
+        let reading = beside_live_writer(&left_path, INFERENCE_SQLITE, &|| true);
+
+        assert_eq!(
+            reading,
+            Ok(LiveReading {
+                writer_schema: INFERENCE_SQLITE.writer_schema(),
+                owner_epoch: taken,
+            }),
+            "OBSERVED another answer over a gone writer's log; EXPECTED the record as that \
+             writer last committed it"
+        );
+        assert!(
+            fs::read(&left_path).expect("the store's file") == store_before,
+            "OBSERVED the store's file changed by the read; EXPECTED it byte for byte the same"
+        );
+        assert!(
+            fs::read(sidecar(&left_path, "-wal")).expect("the log") == log_before,
+            "OBSERVED the log changed by the read; EXPECTED its frames byte for byte the same"
+        );
         fs::remove_dir_all(dir).expect("remove scratch directory");
     }
 
