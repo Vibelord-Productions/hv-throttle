@@ -59,6 +59,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The mode of a socket's directory: owner only.
 pub const DIRECTORY_MODE: u32 = 0o700;
@@ -385,6 +386,15 @@ pub fn peer_cred_fd(fd: RawFd) -> io::Result<PeerCred> {
             "peer credentials are not read on this platform",
         ))
     }
+}
+
+/// Connect to the local stream socket at `path` within `within`.
+///
+/// Tests first (bug hunt 19, VIBE-3530): this is the standard library's
+/// connect, with no bound; the repair gives it the bound its tests ask for.
+pub fn connect_within(path: &Path, within: Duration) -> io::Result<UnixStream> {
+    let _ = within;
+    UnixStream::connect(path)
 }
 
 /// Whether the next read on `stream` would return end of file.
@@ -1169,5 +1179,205 @@ mod tests {
             Ok(false),
             "OBSERVED {answer:?} once the other handle had read the byte; EXPECTED Ok(false)"
         );
+    }
+    /// What a connect answered, for a message: `Ok("connected")` or the
+    /// error's kind.
+    fn kind_of(outcome: &io::Result<UnixStream>) -> Result<&'static str, io::ErrorKind> {
+        outcome
+            .as_ref()
+            .map(|_| "connected")
+            .map_err(io::Error::kind)
+    }
+
+    /// A listener at a fresh path that accepts nothing and whose queue is
+    /// full: the queue is set to nothing by a second `listen(2)` on the
+    /// bound socket (the standard library asks for the kernel's largest
+    /// queue), and one plain connect, which must succeed, fills it. The
+    /// next connect finds no room. Returns the directory, the socket's
+    /// path, the listener and the connection that fills the queue.
+    #[cfg(target_os = "linux")]
+    fn full_listener(tag: &str) -> (PathBuf, PathBuf, UnixListener, UnixStream) {
+        let dir = scratch(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        // SAFETY: the descriptor is the live listener's, borrowed for the
+        // call; listen(2) on a listening socket changes its queue length
+        // only.
+        let rc = unsafe { libc::listen(listener.as_raw_fd(), 0) };
+        assert_eq!(rc, 0, "listen(fd, 0): {}", io::Error::last_os_error());
+        let filler = UnixStream::connect(&path);
+        assert!(
+            filler.is_ok(),
+            "OBSERVED {:?} from the plain connect that fills the queue; EXPECTED a connection: without it the queue is not full and the connect under test is not timed",
+            kind_of(&filler)
+        );
+        (dir, path, listener, filler.unwrap())
+    }
+
+    /// `connect_within` on a thread of its own, awaited for ten seconds: a
+    /// connect that does not come back is reported as `None`, not waited
+    /// for. With it, how long the connect took.
+    #[cfg(target_os = "linux")]
+    fn connect_on_a_thread(
+        path: &Path,
+        within: Duration,
+    ) -> Option<(io::Result<UnixStream>, Duration)> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let outcome = connect_within(&path, within);
+            let _ = answer.send((outcome, started.elapsed()));
+        });
+        answered.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    /// What [`connect_on_a_thread`] saw, for a message.
+    #[cfg(target_os = "linux")]
+    fn seen(answered: &Option<(io::Result<UnixStream>, Duration)>) -> String {
+        match answered {
+            None => "no answer in ten seconds".to_owned(),
+            Some((outcome, took)) => format!("{:?} after {took:?}", kind_of(outcome)),
+        }
+    }
+
+    /// The bound, on the kernel this test runs on: the listener's queue is
+    /// full and it accepts nothing, so the connect can only wait. It must
+    /// come back with the timed-out kind, not before a good part of its
+    /// bound and well inside the guard.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_to_a_full_queue_ends_timed_out_at_its_bound() {
+        let (dir, path, listener, filler) = full_listener("bound");
+        let within = Duration::from_millis(300);
+        let answered = connect_on_a_thread(&path, within);
+        let observed = seen(&answered);
+        // A connect that is still waiting is let go before the verdict.
+        drop(filler);
+        drop(listener);
+        assert!(
+            matches!(
+                &answered,
+                Some((Err(error), took))
+                    if error.kind() == io::ErrorKind::TimedOut
+                        && *took >= within / 2
+                        && *took < Duration::from_secs(5)
+            ),
+            "OBSERVED {observed}; EXPECTED the timed-out kind, no sooner than half of the bound of {within:?} and inside five seconds: the listener's queue is full and it accepts nothing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A bound below a microsecond is still a bound: the kernel reads a
+    /// send time limit of nothing as "no limit", and the function must not
+    /// hand it one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bound_below_a_microsecond_is_still_a_bound() {
+        let (dir, path, listener, filler) = full_listener("tiny");
+        let answered = connect_on_a_thread(&path, Duration::from_nanos(1));
+        let observed = seen(&answered);
+        drop(filler);
+        drop(listener);
+        assert!(
+            matches!(
+                &answered,
+                Some((Err(error), took))
+                    if error.kind() == io::ErrorKind::TimedOut && *took < Duration::from_secs(5)
+            ),
+            "OBSERVED {observed}; EXPECTED the timed-out kind inside five seconds for a bound of one nanosecond against a full queue"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The control for the wait itself: a connect that finds the queue full
+    /// and gets room inside its bound succeeds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_that_gets_room_inside_its_bound_succeeds() {
+        let (dir, path, listener, _filler) = full_listener("room");
+        let accepting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            // The filling connection first, then the one under test.
+            let first = listener.accept().map(|(stream, _)| stream);
+            let second = listener.accept().map(|(stream, _)| stream);
+            (first.is_ok(), second.is_ok())
+        });
+        let answered = connect_on_a_thread(&path, Duration::from_secs(8));
+        let observed = seen(&answered);
+        assert!(
+            matches!(&answered, Some((Ok(_), _))),
+            "OBSERVED {observed}; EXPECTED a connection: the listener took one connection off its full queue inside the bound of eight seconds"
+        );
+        assert_eq!(accepting.join().unwrap(), (true, true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The bound is the connect's alone: the stream it returns carries no
+    /// send time limit, so no later write of the caller is bounded by a
+    /// figure it did not ask for.
+    #[test]
+    fn a_connected_stream_carries_no_send_time_limit() {
+        let dir = scratch("limit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut client = connect_within(&path, Duration::from_secs(5)).unwrap();
+        let (mut served, _) = listener.accept().unwrap();
+        let limit = client.write_timeout().unwrap();
+        assert_eq!(
+            limit, None,
+            "OBSERVED the send time limit {limit:?} on the returned stream; EXPECTED none: the bound is the connect's alone"
+        );
+        client.write_all(b"ping").unwrap();
+        let mut got = [0u8; 4];
+        served.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ping");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A bound of zero is refused: zero is the kernel's word for "no
+    /// limit", and a caller that asked for a bound must not get none.
+    #[test]
+    fn a_bound_of_zero_is_refused_as_invalid_input() {
+        let dir = scratch("zero");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let outcome = connect_within(&path, Duration::ZERO);
+        assert!(
+            matches!(&outcome, Err(error) if error.kind() == io::ErrorKind::InvalidInput),
+            "OBSERVED {:?}; EXPECTED invalid input for a bound of zero, with a listener that would have taken the connection",
+            kind_of(&outcome)
+        );
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A caller can tell a connect that ran out of its time from one that
+    /// was refused and from a path that is not there: neither of these two
+    /// is the timed-out kind.
+    #[test]
+    fn a_missing_path_and_a_socket_nobody_listens_on_are_not_timed_out() {
+        let dir = scratch("kinds");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let missing = connect_within(&path, Duration::from_secs(2));
+        assert!(
+            matches!(&missing, Err(error) if error.kind() == io::ErrorKind::NotFound),
+            "OBSERVED {:?}; EXPECTED not found for a path that is not there",
+            kind_of(&missing)
+        );
+        // The listener is gone and its socket file remains.
+        drop(UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+        let refused = connect_within(&path, Duration::from_secs(2));
+        assert!(
+            matches!(&refused, Err(error) if error.kind() == io::ErrorKind::ConnectionRefused),
+            "OBSERVED {:?}; EXPECTED connection refused for a socket nobody listens on",
+            kind_of(&refused)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
