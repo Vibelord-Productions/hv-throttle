@@ -3677,6 +3677,90 @@ mod tests {
             "OBSERVED the fact noted on the call's context; EXPECTED the sink's answer"
         );
     }
+
+    /// A provider's error event inside the stream, as the provider writes it.
+    const FAILED_ERROR_EVENT: &str = concat!(
+        "event: error\n",
+        "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+    );
+
+    // req: THR-FR-44
+    /// VIBE-3458: a provider's error event inside the stream ends the call
+    /// with the stream's own `failed` line. The provider bills what it wrote
+    /// before the error, so the call leaves the same interrupted fact a cut
+    /// leaves: the served model and the usage the stream carried, the
+    /// capacity that served the call, written once and noted on the call's
+    /// context, and no completed fact.
+    #[tokio::test]
+    async fn a_stream_that_ends_with_its_own_failed_line_writes_one_interrupted_fact() {
+        let sink = Arc::new(CutSink::default());
+        let (response, context, feed) = cut_call(sink.clone());
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(FAILED_ERROR_EVENT.as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        // The premise: the stream ended with its own `failed` line, not with
+        // the interrupted line of a provider that only stopped sending.
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let last = text.lines().rfind(|line| !line.trim().is_empty());
+        let terminal = last.and_then(|line| serde_json::from_str::<InferenceEvent>(line).ok());
+        assert!(
+            matches!(terminal, Some(InferenceEvent::Failed { .. })),
+            "OBSERVED the stream's last line {last:?}; EXPECTED the stream's own failed line \
+             after the provider's error event"
+        );
+        let noted = within_five_seconds(|| context.usage_fact().is_some()).await;
+        assert_eq!(
+            (sink.interrupted.load(SEQ), sink.completed.load(SEQ)),
+            (1, 0),
+            "OBSERVED (interrupted, completed) facts for a call whose stream ended with its own \
+             failed line; EXPECTED exactly one interrupted fact and no completed one"
+        );
+        assert!(
+            noted,
+            "OBSERVED no fact noted on the call's context five seconds after the failed line; \
+             EXPECTED the written fact noted"
+        );
+        let CutFact {
+            served,
+            usage,
+            capacity,
+        } = sink
+            .last
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the interrupted fact's arguments");
+        assert_eq!(
+            served.as_deref(),
+            Some("claude-sonnet-4-6"),
+            "OBSERVED the fact's served model; EXPECTED the model the stream named before the \
+             provider's error event"
+        );
+        assert!(
+            usage.input_tokens.is_some(),
+            "OBSERVED usage {usage:?} on the fact; EXPECTED the input count the stream carried \
+             before the provider's error event"
+        );
+        assert_eq!(
+            capacity,
+            Some(CapacityClass::ApiKey),
+            "OBSERVED the fact's capacity; EXPECTED the API-key capacity that served the call"
+        );
+        assert_eq!(
+            context.usage_fact(),
+            Some(UsageFact::WithoutAmount),
+            "OBSERVED the fact noted on the call's context; EXPECTED the sink's answer"
+        );
+    }
 }
 
 #[cfg(test)]
