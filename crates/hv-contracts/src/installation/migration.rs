@@ -65,6 +65,7 @@
 //! - BEY-8166: `restore` (`MigrationOp::Restore`, `OpKind::Restore`), `StepResult::check_restore`, and `StoreStatus.content_digest`, additive; integration AR-3 12 Nov 2026.
 //! - B3: `cutover` (`MigrationOp::Cutover`, `OpKind::Cutover`), [`cutover_step_id`] and `StepResult::check_cutover`, additive to /1 as `restore` was, with no contract version bump; Reactor and integration, 15 Nov 2026.
 //! - H1 v2: `StoreStatus.owner_epoch` is `OwnerEpoch::NEVER_HELD` (0) for a store that exists but that no writer has taken; absent still means the owner could not read its record; integration ruling 12 Nov 2026.
+//! - H1 v2, amended: a store absent at its path also reports `OwnerEpoch::NEVER_HELD`, beside `writer_schema` 0; a present store below the migration that brings its record never reports an epoch (its owner answers none or refuses the read); no member or constant moves; integration ruling 18 Nov 2026 (R307).
 //!
 //! Sources: the gate-3 contract proposal and the owners' declarations
 //! (hv-service, Throttle, Lanes, Rocket!), pinned by integration's decision.
