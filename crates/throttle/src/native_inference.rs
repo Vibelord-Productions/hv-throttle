@@ -164,7 +164,8 @@ pub const EVENT_STREAM_MEDIA_TYPE: &str = "application/x-ndjson";
 
 /// One GraphLake credential lease. The bearer is returned only in this
 /// response and is never written to a journal or log by the owner route.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Its `Debug` form is written by hand and leaves the token out (VIBE-3382).
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialLease {
     /// The wire schema.
@@ -179,6 +180,20 @@ pub struct CredentialLease {
     pub expires_at: u64,
     /// UTC milliseconds when the holder should renew.
     pub renew_after: u64,
+}
+
+impl std::fmt::Debug for CredentialLease {
+    /// Every field but the token: a lease in a log line, a panic message or
+    /// an assertion's text shows which lease it is and never what it grants.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialLease")
+            .field("schema", &self.schema)
+            .field("lease_id", &self.lease_id)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("renew_after", &self.renew_after)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Refusals owned by the GraphLake credential routes. These words remain
@@ -3184,5 +3199,50 @@ mod connect_refusal_tests {
                 InferenceError::Refused { .. }
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod lease_debug_tests {
+    use super::CredentialLease;
+
+    /// A lease formatted for a log line or a panic message shows no part of
+    /// its token (VIBE-3382).
+    #[test]
+    fn a_formatted_credential_lease_shows_no_part_of_its_token() {
+        let token = "glk-PLANTED-3382-z9Qw7Lm2Xc";
+        let lease = CredentialLease {
+            schema: "hv.inference.credential.lease/1".to_owned(),
+            lease_id: "lease-01".to_owned(),
+            token: token.to_owned(),
+            issued_at: 11,
+            expires_at: 22,
+            renew_after: 33,
+        };
+        let granted: Result<CredentialLease, ()> = Ok(lease.clone());
+        for shown in [
+            format!("{lease:?}"),
+            format!("{lease:#?}"),
+            format!("{granted:?}"),
+        ] {
+            for start in 0..=token.len() - 6 {
+                let part = &token[start..start + 6];
+                assert!(
+                    !shown.contains(part),
+                    "OBSERVED {part:?} of the token in the formatted lease; EXPECTED no six \
+                     characters of it"
+                );
+            }
+            for kept in ["lease-01", "11", "22", "33"] {
+                assert!(
+                    shown.contains(kept),
+                    "OBSERVED {shown:?}; EXPECTED the lease's other fields readable, {kept:?} \
+                     among them"
+                );
+            }
+        }
+        // The wire form is unchanged: the token crosses in the answer's body.
+        let wire = serde_json::to_string(&lease).expect("a lease encodes");
+        assert!(wire.contains(token));
     }
 }
