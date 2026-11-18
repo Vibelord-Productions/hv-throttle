@@ -164,6 +164,8 @@ wire_enum! {
         WorkStatus = "work/status",
         /// Read a commission's current candidate verdict.
         WorkVerdict = "work/verdict",
+        /// Offer a commission's verification attempt to the calling session's executor.
+        WorkOfferVerification = "work/offer_verification",
         /// Record a receiver disposition.
         WorkRecordDisposition = "work/record_disposition",
         /// Record a model operation on the current run attempt.
@@ -257,6 +259,7 @@ impl MethodName {
             | MethodName::WorkControl
             | MethodName::WorkStatus
             | MethodName::WorkVerdict
+            | MethodName::WorkOfferVerification
             | MethodName::WorkRecordDisposition
             | MethodName::WorkRecordInference
             | MethodName::WorkBeginRunAttempt => Some(CAPABILITY_WORK),
@@ -300,6 +303,7 @@ impl MethodName {
                 | MethodName::WorkControl
                 | MethodName::WorkStatus
                 | MethodName::WorkVerdict
+                | MethodName::WorkOfferVerification
                 | MethodName::WorkRecordDisposition
                 | MethodName::WorkRecordInference
                 | MethodName::WorkBeginRunAttempt
@@ -484,6 +488,9 @@ pub enum Params {
     /// `work/verdict`.
     #[serde(rename = "work/verdict")]
     WorkVerdict(crate::ports::work::wire::WorkVerdictRequest),
+    /// `work/offer_verification`.
+    #[serde(rename = "work/offer_verification")]
+    WorkOfferVerification(crate::ports::work::wire::WorkOfferVerificationRequest),
     /// `work/record_disposition`.
     #[serde(rename = "work/record_disposition")]
     WorkRecordDisposition(crate::ports::work::wire::WorkRecordDispositionRequest),
@@ -547,6 +554,7 @@ impl Params {
                 | Self::WorkControl(_)
                 | Self::WorkStatus(_)
                 | Self::WorkVerdict(_)
+                | Self::WorkOfferVerification(_)
                 | Self::WorkRecordDisposition(_)
                 | Self::WorkRecordInference(_)
                 | Self::WorkBeginRunAttempt(_)
@@ -600,6 +608,7 @@ impl Params {
             Params::WorkControl(_) => MethodName::WorkControl,
             Params::WorkStatus(_) => MethodName::WorkStatus,
             Params::WorkVerdict(_) => MethodName::WorkVerdict,
+            Params::WorkOfferVerification(_) => MethodName::WorkOfferVerification,
             Params::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
             Params::WorkRecordInference(_) => MethodName::WorkRecordInference,
             Params::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
@@ -780,6 +789,9 @@ pub enum ResultBody {
     /// `work/verdict`.
     #[serde(rename = "work/verdict")]
     WorkVerdict(crate::ports::work::wire::WorkVerdictReply),
+    /// `work/offer_verification`.
+    #[serde(rename = "work/offer_verification")]
+    WorkOfferVerification(crate::ports::work::wire::WorkOfferVerificationReply),
     /// `work/record_disposition`.
     #[serde(rename = "work/record_disposition")]
     WorkRecordDisposition(crate::ports::work::wire::WorkRecordDispositionReply),
@@ -875,6 +887,7 @@ impl ResultBody {
             ResultBody::WorkControl(_) => MethodName::WorkControl,
             ResultBody::WorkStatus(_) => MethodName::WorkStatus,
             ResultBody::WorkVerdict(_) => MethodName::WorkVerdict,
+            ResultBody::WorkOfferVerification(_) => MethodName::WorkOfferVerification,
             ResultBody::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
             ResultBody::WorkRecordInference(_) => MethodName::WorkRecordInference,
             ResultBody::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,

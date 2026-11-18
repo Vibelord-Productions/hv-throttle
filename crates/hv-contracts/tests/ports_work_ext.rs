@@ -1174,6 +1174,18 @@ impl WorkPort for Ledger {
         Ok(current)
     }
 
+    /// The reference ledger models commissions and dispositions, not
+    /// attempts: like `propose`, the offer of a verification attempt is not
+    /// its to answer.
+    fn offer_verification(
+        &mut self,
+        _scope: &WorkScope,
+        _commission: &CommissionId,
+        _candidate: &hv_contracts::ports::checkout::GitObjectId,
+    ) -> Result<hv_contracts::ports::work::VerificationOffer, WorkError> {
+        Err(WorkError::Unavailable)
+    }
+
     fn record_disposition(
         &mut self,
         scope: &WorkScope,
