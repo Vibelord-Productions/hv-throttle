@@ -564,10 +564,7 @@ mod tests {
             if new_session {
                 command.create_new_session();
             }
-            assert_probe_passed(
-                command.output().expect("start the session probe"),
-                expected,
-            );
+            assert_probe_passed(command.output().expect("start the session probe"), expected);
         }
     }
 
