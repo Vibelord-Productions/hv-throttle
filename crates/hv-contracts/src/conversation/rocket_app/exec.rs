@@ -26,6 +26,16 @@
 //! while the causes `pool` and `concurrency` stay `pool_refused` at 75
 //! (coordinator ruling, 9 November 2026). Its word is ahead of the bw-tools
 //! registry, as `inference_refused` and `tool_call_too_large` are.
+//!
+//! Two of these words have a second producer, the engine (coordinator
+//! ruling R148, 17 November 2026): `tool_call_too_large` and
+//! `event_too_large`. The inference port gives each to what passes its own
+//! bounds. The engine gives each to what the conversation cannot keep: a
+//! tool call whose argument text is longer than one content value, and a
+//! tool call or one model call's answer whose message the journal would
+//! refuse under the conversation body bound. The word and exit 1 are the
+//! same for both producers, and no line type, field or value is added for
+//! the second one.
 
 use serde::{Deserialize, Serialize};
 
@@ -89,7 +99,12 @@ wire_enum! {
         /// The model wrote a tool call whose arguments pass
         /// `ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES` encoded, which
         /// the inference port does not carry: the stream ended before the
-        /// call ran (PRD RKT-OD-38).
+        /// call ran (PRD RKT-OD-38). The engine gives the same word to a
+        /// call the conversation cannot keep: its argument text is longer
+        /// than one content value (`ident::CONTENT_MAX_BYTES`), or the
+        /// journal would refuse the record of the message that holds the
+        /// call under the conversation body bound. The engine measures the
+        /// call when it arrives, so such a call did not run either.
         ToolCallTooLarge = "tool_call_too_large",
         /// The request has too many messages.
         MessagesTooMany = "messages_too_many",
@@ -97,7 +112,11 @@ wire_enum! {
         ToolsTooMany = "tools_too_many",
         /// A tool descriptor exceeds its member bounds.
         ToolSpecTooLarge = "tool_spec_too_large",
-        /// A provider event exceeds its member or line bounds.
+        /// A provider event exceeds its member or line bounds. The engine
+        /// gives the same word to one model call's answer that the
+        /// conversation cannot keep: the journal would refuse the record of
+        /// the message that holds it under the conversation body bound. The
+        /// answer is left out of the conversation and the turn fails.
         EventTooLarge = "event_too_large",
 
         /// Throttle does not admit this client's class (T9, a typed 403).
