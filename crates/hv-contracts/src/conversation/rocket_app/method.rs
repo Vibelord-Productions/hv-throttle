@@ -11,7 +11,9 @@
 //! client methods of the first cut are the base set. Every method added
 //! after it needs a capability word ([`MethodName::capability`]): a client
 //! that did not ask for it, or was not granted it at `initialize`, gets
-//! `METHOD_NOT_FOUND` for it.
+//! `METHOD_NOT_FOUND` for it; an event kind added after the first cut is
+//! sent only on a connection that was granted its word
+//! ([`EventPayload::capability`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +33,7 @@ use super::thread::{Thread, Turn};
 use super::workflow::{WorkflowRunView, WorkflowSource};
 use crate::ident::{
     BoundedVec, CONTENT_MAX_BYTES, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name,
-    OperationId, PAGE_MAX_ITEMS, Revision, ShortText,
+    OperationId, OwnerCode, PAGE_MAX_ITEMS, Revision, ShortText,
 };
 use crate::model::{Engine, ModelRef, WireEnum, wire_enum};
 
@@ -55,6 +57,10 @@ pub const CAPABILITY_WORK: &str = "work/*";
 pub const CAPABILITY_WORK_EXECUTION: &str = "work/execution";
 /// The capability word that grants the current and accepted schema digests.
 pub const CAPABILITY_SCHEMA_DIGESTS: &str = "schema/digests";
+/// The capability word of the event kind `turn_waiting`
+/// ([`EventPayload::TurnWaiting`], [`EventPayload::capability`]). It grants
+/// no method.
+pub const CAPABILITY_TURN_WAITING: &str = "turn/waiting";
 
 /// The maximum number of schema-set digests a host accepts.
 pub const SCHEMA_DIGESTS_MAX: usize = 8;
@@ -1284,6 +1290,97 @@ pub enum EventPayload {
         /// The report.
         report: ReplayReport,
     },
+    /// A turn's model call was refused for capacity and the turn waits to
+    /// send it again. Live-only: its event has no cursor, it is not
+    /// journalled and not replayed, and it may be dropped under pressure.
+    /// Sent at each refusal that starts or continues a capacity wait. A
+    /// view clears what it shows of it at the turn's next event, and a
+    /// client that attaches during a wait is not sent the last one.
+    TurnWaiting(TurnWaiting),
+}
+
+impl EventPayload {
+    /// The capability word a connection must have been granted at
+    /// `initialize` to be sent this kind, or `None` for a kind that is sent
+    /// on every connection. The list of kinds is closed, so a reader built
+    /// before a kind refuses its frame: an event kind added after the first
+    /// cut is sent only on a connection that was granted its word. The match
+    /// names every kind and has no wildcard arm, so a kind added later must
+    /// choose.
+    pub fn capability(&self) -> Option<&'static str> {
+        match self {
+            EventPayload::ThreadUpdated { .. }
+            | EventPayload::TurnStarted { .. }
+            | EventPayload::ItemStarted { .. }
+            | EventPayload::ItemDelta { .. }
+            | EventPayload::ItemCheckpoint { .. }
+            | EventPayload::ItemCompleted { .. }
+            | EventPayload::RequestOpened { .. }
+            | EventPayload::RequestClosed { .. }
+            | EventPayload::TurnCompleted { .. }
+            | EventPayload::InputDisposition { .. }
+            | EventPayload::InputOwnership { .. }
+            | EventPayload::Resync { .. }
+            | EventPayload::AgentUpdated { .. }
+            | EventPayload::WorkflowUpdated { .. }
+            | EventPayload::UsageUpdated { .. }
+            | EventPayload::ReplayReported { .. } => None,
+            EventPayload::TurnWaiting(_) => Some(CAPABILITY_TURN_WAITING),
+        }
+    }
+}
+
+/// The pattern of a registered word on the wire, the schema's
+/// `x-hv-registered` form (as [`super::rpc::ErrorData::reason`] has it): a
+/// lowercase ASCII letter, then lowercase ASCII letters, digits and
+/// underscores. A writer sends only registered words; a reader accepts any
+/// word of this pattern, so a word registered later does not break it.
+pub const REGISTERED_WORD_PATTERN: &str = "^[a-z][a-z0-9_]*$";
+
+/// The registered words of [`TurnWaiting::cause`]: the causes of a capacity
+/// refusal a turn waits through, by their words on the inference port
+/// (`CapacityCause` in `ports::inference`). A call refused for a budget does
+/// not wait, so the budget causes are not words of this member. The word
+/// `unknown` is never registered here.
+pub const TURN_WAITING_CAUSES: &[&str] = &["pool", "concurrency"];
+
+/// The body of a `turn_waiting` event ([`EventPayload::TurnWaiting`]): which
+/// turn waits, why, on whose limit, and how long from the moment the event
+/// was made until the engine's next try and until the wait's bound. Every
+/// member is on the wire and none is null. The two times are durations,
+/// never clock times: a view counts down from what was left when the event
+/// arrived, since its clock is not the engine's. The body carries no count
+/// of tries, and no member says the wait is over: the turn's next event
+/// says so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnWaiting {
+    /// The turn that waits.
+    pub turn: TurnId,
+    /// Why the call was not admitted: from this writer one of
+    /// [`TURN_WAITING_CAUSES`]. A reader accepts any word of
+    /// [`REGISTERED_WORD_PATTERN`] of at most 64 bytes.
+    #[serde(deserialize_with = "registered_word")]
+    pub cause: Name,
+    /// Whose limit refused it: from this writer a word of the inference
+    /// port's `CapacityScope` (`team` or `person`). A reader accepts any
+    /// word of [`REGISTERED_WORD_PATTERN`] of at most 64 bytes.
+    #[serde(deserialize_with = "registered_word")]
+    pub scope: Name,
+    /// Milliseconds from the moment the event was made until the engine
+    /// sends the call again; 0 when the try is already due.
+    pub retry_in_ms: u32,
+    /// Milliseconds from the moment the event was made until the wait's
+    /// bound, where the engine stops waiting; 0 when it has passed.
+    pub gives_up_in_ms: u32,
+}
+
+/// Decode a registered word: a string of [`REGISTERED_WORD_PATTERN`] of at
+/// most 64 bytes, registered or not. The form is the one [`OwnerCode`]
+/// checks, so a word outside it is refused as that bound, at the member.
+fn registered_word<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Name, D::Error> {
+    let word = OwnerCode::deserialize(deserializer)?;
+    Name::new(word.as_str()).map_err(serde::de::Error::custom)
 }
 
 /// `thread/fork` parameters: a new thread from a committed boundary (PRD

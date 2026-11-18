@@ -1394,6 +1394,19 @@ pub fn model_capabilities() -> ModelCapabilities {
 
 /// A turn's usage with one unknown count: coverage is partial, and the
 /// unknown cache-write count stays unknown, never zero.
+/// A `turn_waiting` body: a team's concurrency limit refused the call, the
+/// engine tries again in four seconds and gives up in 280 seconds. The
+/// figures are illustrative fixture values, not defaults of anything.
+pub fn turn_waiting() -> TurnWaiting {
+    TurnWaiting {
+        turn: turn_id(),
+        cause: name("concurrency"),
+        scope: name("team"),
+        retry_in_ms: 4_000,
+        gives_up_in_ms: 280_000,
+    }
+}
+
 pub fn usage_report() -> UsageReport {
     UsageReport {
         thread: thread_id(),
@@ -2016,6 +2029,14 @@ pub fn events() -> Vec<Event> {
                     ..usage_report()
                 },
             },
+        },
+        // Live-only, like the usage snapshot above. It stays the last
+        // entry: the fixture names carry each event's place in this list.
+        Event {
+            cursor: None,
+            generation: Generation(1),
+            thread: thread_id(),
+            payload: EventPayload::TurnWaiting(turn_waiting()),
         },
     ]
 }
