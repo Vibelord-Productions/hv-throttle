@@ -7100,6 +7100,7 @@ impl StateStore {
     /// operator-declared provider credit grant. The two holds share one
     /// durable reservation, so a crash cannot admit one authority without the
     /// other.
+    #[cfg(test)]
     pub(crate) fn reserve_budget_for_attempt_with_credit(
         &self,
         account: &str,
@@ -7121,6 +7122,7 @@ impl StateStore {
         .ok()
     }
 
+    #[cfg(test)]
     pub(crate) fn reserve_budget_with_credit(
         &self,
         account: &str,
