@@ -1130,6 +1130,12 @@ pub struct SubscribeParams {
     /// Cursors are not renumbered, so a replay can step over a cursor, and a
     /// reader that last saw a superseded checkpoint still continues from its
     /// cursor.
+    ///
+    /// One member of a replayed event is not the record's: the `thread` of a
+    /// replayed `thread_updated` names the generation that serves the thread
+    /// now (`Thread.generation`). Its `head` and `active_turn` are the
+    /// record's, as they stood when it was written. The event's own
+    /// `generation` stays the one that emitted it.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub after: Option<Cursor>,
 }
