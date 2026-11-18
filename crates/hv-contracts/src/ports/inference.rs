@@ -1793,9 +1793,9 @@ pub enum InferenceEvent {
     /// ([`InferenceError::Capacity`] with cause `pool` or `concurrency`) had
     /// no attempt: when the refusal carries a hint the engine sends the call
     /// again once the hint has passed, until `exec.wait_bound_s` has passed
-    /// since the first refusal; with no hint it is not sent again and the
-    /// wait ends at that bound. A call refused for `budget` is never sent
-    /// again.
+    /// since the first refusal; with no hint it sends the call again on its
+    /// own schedule inside that bound, after one second, doubling to thirty.
+    /// A call refused for `budget` is never sent again.
     Attempt(AttemptFact),
     /// The served route, when Throttle reports it before the call completes
     /// (T3).

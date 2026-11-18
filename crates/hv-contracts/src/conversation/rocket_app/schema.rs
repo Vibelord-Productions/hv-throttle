@@ -47,14 +47,15 @@ use super::method::{
     ConnectionCloseParams, ConnectionCloseResult, Event, EventPayload, HooksListResult,
     InitializeParams, InitializeResult, InputDispositionView, InputStatusParams, ItemPageParams,
     ItemPageResult, McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams,
-    ModelListResult, PageDirection, Params, ResultBody, ReviewScope, ReviewStartParams,
-    SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult, ThreadArchiveParams,
-    ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams,
-    ThreadReadParams, ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams,
-    ThreadStartParams, ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult,
-    TurnResult, TurnStartParams, TurnSteerParams, UsageReadParams, WorkflowListParams,
-    WorkflowListResult, WorkflowResult, WorkflowResumeParams, WorkflowSaveParams,
-    WorkflowSaveResult, WorkflowStartParams, WorkflowStatusParams,
+    ModelListResult, PageDirection, Params, REGISTERED_WORD_PATTERN, ResultBody, ReviewScope,
+    ReviewStartParams, SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult,
+    TURN_WAITING_CAUSES, ThreadArchiveParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
+    ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult, ThreadResult,
+    ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary, ThreadUpdateParams,
+    TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams, TurnSteerParams,
+    TurnWaiting, UsageReadParams, WorkflowListParams, WorkflowListResult, WorkflowResult,
+    WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams,
+    WorkflowStatusParams,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -79,15 +80,16 @@ use super::workflow::{
 };
 use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
-    BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name, Opaque, OperationId,
-    PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText, TABLE_COLUMNS_MAX,
+    BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, NAME_MAX_BYTES, Name,
+    Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText,
+    TABLE_COLUMNS_MAX,
 };
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::identity::NativeSessionId;
 
 use crate::ports::checkout::GitObjectId;
-use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
+use crate::ports::inference::{ArtefactKind, CapacityScope, ReplaySubstitute};
 
 pub use crate::schema::*;
 
@@ -1733,8 +1735,45 @@ impl WireSchema for EventPayload {
                     "replay_reported",
                     object(vec![required::<ReplayReport>("report")]),
                 ),
+                ("turn_waiting", TurnWaiting::schema()),
             ],
         )
+    }
+}
+
+/// A registered word: a string of [`REGISTERED_WORD_PATTERN`], 1 to
+/// [`NAME_MAX_BYTES`] characters, with the registered `words` as an
+/// annotation and no `enum`. A strict writer sends only `words`; a reader
+/// generated from this schema accepts any word of the pattern, so a word
+/// registered later does not break it (the form of [`ErrorData`]'s `reason`,
+/// with the lengths the Swift generator reads).
+fn registered_words(words: &[&str]) -> Value {
+    json!({
+        "type": "string",
+        "pattern": REGISTERED_WORD_PATTERN,
+        "minLength": 1,
+        "maxLength": NAME_MAX_BYTES,
+        "x-hv-registered": words,
+    })
+}
+
+/// The body of a `turn_waiting` event. Every member is required and none
+/// admits null. `scope` registers exactly the inference port's
+/// [`CapacityScope`] words; the two durations are integers of 0 to
+/// `u32::MAX` milliseconds.
+impl WireSchema for TurnWaiting {
+    fn schema() -> Value {
+        let scopes: Vec<&str> = CapacityScope::ALL
+            .iter()
+            .map(|scope| scope.wire())
+            .collect();
+        object(vec![
+            required::<TurnId>("turn"),
+            required_schema("cause", registered_words(TURN_WAITING_CAUSES)),
+            required_schema("scope", registered_words(&scopes)),
+            required::<u32>("retry_in_ms"),
+            required::<u32>("gives_up_in_ms"),
+        ])
     }
 }
 

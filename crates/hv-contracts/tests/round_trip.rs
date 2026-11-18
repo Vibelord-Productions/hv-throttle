@@ -168,7 +168,7 @@ fn fixtures_cover_every_method_result_and_event() {
         .filter(|method| *method != MethodName::Event && !method.is_work_port_method())
         .collect();
     assert_eq!(ItemKind::ALL.len(), 19, "nineteen item kinds");
-    assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
+    assert_eq!(event_kinds.len(), 17, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
         58,
@@ -674,6 +674,251 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
         request.check(),
         Err(DecisionError::FallbackApproves("allow_always".to_owned()))
     );
+}
+
+/// The exact bytes of the `turn_waiting` fixture's notification: the frame,
+/// a null cursor, and the body's five members in their order.
+const TURN_WAITING_LINE: &str = r#"{"jsonrpc":"2.0","method":"event","params":{"cursor":null,"generation":1,"thread":"t-1","payload":{"kind":"turn_waiting","body":{"turn":"turn-1","cause":"concurrency","scope":"team","retry_in_ms":4000,"gives_up_in_ms":280000}}}}"#;
+
+/// The body of the `turn_waiting` notification `bytes` decode to.
+fn turn_waiting_of(bytes: &[u8]) -> Result<TurnWaiting, DecodeError> {
+    let notification = decode_notification(bytes, BODY_MAX)?;
+    assert_eq!(notification.params.cursor, None, "a live-only event");
+    match notification.params.payload {
+        EventPayload::TurnWaiting(body) => Ok(body),
+        other => panic!("not a turn_waiting event: {other:?}"),
+    }
+}
+
+#[test]
+fn turn_waiting_round_trips_with_exactly_its_members_in_order() {
+    let event = Event {
+        cursor: None,
+        generation: Generation(1),
+        thread: common::thread_id(),
+        payload: EventPayload::TurnWaiting(common::turn_waiting()),
+    };
+    let message = Message::notification(Notification::new(event.clone()));
+    let bytes = encode(&message, BODY_MAX).expect("encode");
+    assert_eq!(
+        String::from_utf8(bytes.clone()).expect("UTF-8"),
+        TURN_WAITING_LINE
+    );
+    assert_eq!(
+        common::fixture_json("notification turn_waiting #16"),
+        TURN_WAITING_LINE,
+        "the fixture list ends with this event"
+    );
+    let back = decode_notification(&bytes, BODY_MAX).expect("decode");
+    assert_eq!(back.params, event);
+    assert_eq!(
+        turn_waiting_of(TURN_WAITING_LINE.as_bytes()).expect("decode"),
+        common::turn_waiting()
+    );
+    // The largest duration is on the wire as it is.
+    let largest = common::mutate(
+        TURN_WAITING_LINE,
+        r#""retry_in_ms":4000,"gives_up_in_ms":280000"#,
+        r#""retry_in_ms":4294967295,"gives_up_in_ms":4294967295"#,
+    );
+    let body = turn_waiting_of(&largest).expect("the maximum decodes");
+    assert_eq!(
+        (body.retry_in_ms, body.gives_up_in_ms),
+        (u32::MAX, u32::MAX)
+    );
+    let zero = common::mutate(
+        TURN_WAITING_LINE,
+        r#""retry_in_ms":4000,"gives_up_in_ms":280000"#,
+        r#""retry_in_ms":0,"gives_up_in_ms":0"#,
+    );
+    let body = turn_waiting_of(&zero).expect("zero decodes");
+    assert_eq!((body.retry_in_ms, body.gives_up_in_ms), (0, 0));
+}
+
+#[test]
+fn turn_waiting_refuses_a_missing_null_extra_oversized_or_malformed_member() {
+    const MEMBERS: [(&str, &str); 5] = [
+        ("turn", r#""turn":"turn-1","#),
+        ("cause", r#""cause":"concurrency","#),
+        ("scope", r#""scope":"team","#),
+        ("retry_in_ms", r#""retry_in_ms":4000,"#),
+        ("gives_up_in_ms", r#","gives_up_in_ms":280000"#),
+    ];
+    // A member missing.
+    for (member, text) in MEMBERS {
+        let bytes = common::mutate(TURN_WAITING_LINE, text, "");
+        match turn_waiting_of(&bytes) {
+            Err(DecodeError::MissingField { field, .. }) => assert_eq!(field, member),
+            other => panic!("{member} missing: {other:?}"),
+        }
+    }
+    // A member null: every member is on the wire with a value.
+    for (member, from) in [
+        ("turn", r#""turn":"turn-1""#),
+        ("cause", r#""cause":"concurrency""#),
+        ("scope", r#""scope":"team""#),
+        ("retry_in_ms", r#""retry_in_ms":4000"#),
+        ("gives_up_in_ms", r#""gives_up_in_ms":280000"#),
+    ] {
+        let bytes = common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":null"#));
+        assert!(turn_waiting_of(&bytes).is_err(), "{member}: null decoded");
+    }
+    // A member the body does not have: no count of tries, no clock time.
+    for extra in ["tries", "attempt", "retry_at_unix_ms", "deadline_unix_ms"] {
+        let bytes = common::mutate(
+            TURN_WAITING_LINE,
+            r#""gives_up_in_ms":280000"#,
+            &format!(r#""gives_up_in_ms":280000,"{extra}":3"#),
+        );
+        match turn_waiting_of(&bytes) {
+            Err(DecodeError::UnknownField { field, .. }) => assert_eq!(field, extra),
+            other => panic!("{extra}: {other:?}"),
+        }
+    }
+    // A duration outside 0 to 4,294,967,295, or not an integer.
+    for (member, from) in [
+        ("retry_in_ms", r#""retry_in_ms":4000"#),
+        ("gives_up_in_ms", r#""gives_up_in_ms":280000"#),
+    ] {
+        for refused in ["4294967296", "-1", "4000.5", r#""4000""#] {
+            let bytes =
+                common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":{refused}"#));
+            assert!(
+                turn_waiting_of(&bytes).is_err(),
+                "{member}: {refused} decoded"
+            );
+        }
+    }
+    // A cause or scope outside the registered-word pattern or its length.
+    let long = "a".repeat(65);
+    for (member, from) in [
+        ("cause", r#""cause":"concurrency""#),
+        ("scope", r#""scope":"team""#),
+    ] {
+        for word in [
+            "Pool",
+            "0pool",
+            "_pool",
+            "pool-wide",
+            "pool.wide",
+            "",
+            long.as_str(),
+        ] {
+            let bytes = common::mutate(TURN_WAITING_LINE, from, &format!(r#""{member}":"{word}""#));
+            match turn_waiting_of(&bytes) {
+                Err(DecodeError::Bound { .. }) => {}
+                other => panic!("{member} {word:?}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// The reader is open: a well-formed word no list registers decodes, and is
+/// written back as it came.
+#[test]
+fn turn_waiting_accepts_an_unregistered_well_formed_cause_and_scope() {
+    let widest = "w".repeat(64);
+    for (cause, scope) in [
+        ("provider_window", "workspace"),
+        ("a", "a0__"),
+        (widest.as_str(), widest.as_str()),
+    ] {
+        assert!(
+            !TURN_WAITING_CAUSES.contains(&cause),
+            "{cause} is registered"
+        );
+        let line = String::from_utf8(common::mutate(
+            TURN_WAITING_LINE,
+            r#""cause":"concurrency","scope":"team""#,
+            &format!(r#""cause":"{cause}","scope":"{scope}""#),
+        ))
+        .expect("UTF-8");
+        let body = turn_waiting_of(line.as_bytes())
+            .unwrap_or_else(|error| panic!("{cause} {scope}: {error}"));
+        assert_eq!(body.cause.as_str(), cause);
+        assert_eq!(body.scope.as_str(), scope);
+        let event = Event {
+            cursor: None,
+            generation: Generation(1),
+            thread: common::thread_id(),
+            payload: EventPayload::TurnWaiting(body),
+        };
+        let written =
+            encode(&Message::notification(Notification::new(event)), BODY_MAX).expect("encode");
+        assert_eq!(String::from_utf8(written).expect("UTF-8"), line);
+    }
+}
+
+/// M16 part 6 (the contract custodian's ruling of 17 November 2026): the
+/// capability rule of `rocket.app/1` is extended to an event kind. The list
+/// of kinds is closed, so a reader built before `turn_waiting` refuses its
+/// frame; the host therefore sends the kind only on a connection whose
+/// `initialize` answer granted the word `turn/waiting`, and
+/// [`EventPayload::capability`] names that word. Every other kind has none
+/// and is sent on every connection. The kinds are read from the schema's
+/// closed list, not from a list in this file, and the fixtures hold one
+/// event of each.
+///
+/// Mutations that make it red: no word for `turn_waiting`; a word for any
+/// other kind; another spelling of the word; the word granting a method.
+#[test]
+fn turn_waiting_is_the_one_event_kind_with_a_capability_word_and_the_word_is_turn_waiting() {
+    let schema = EventPayload::schema();
+    let kinds: BTreeSet<String> = schema["oneOf"]
+        .as_array()
+        .expect("the payload schema is a oneOf")
+        .iter()
+        .map(|option| {
+            option["properties"]["kind"]["const"]
+                .as_str()
+                .expect("a kind word")
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        kinds.contains("turn_waiting") && kinds.len() > 1,
+        "OBSERVED the kinds of the schema's closed list: {kinds:?}; EXPECTED turn_waiting and the others"
+    );
+
+    let mut asked: BTreeSet<String> = BTreeSet::new();
+    for event in common::events() {
+        let kind = serde_json::to_value(&event.payload).expect("payload")["kind"]
+            .as_str()
+            .expect("kind")
+            .to_owned();
+        let expected = if kind == "turn_waiting" {
+            Some("turn/waiting")
+        } else {
+            None
+        };
+        assert_eq!(
+            event.payload.capability(),
+            expected,
+            "OBSERVED the capability word of the event kind {kind} (left); EXPECTED {expected:?}: turn_waiting alone has a word, and every other kind is sent on every connection"
+        );
+        asked.insert(kind);
+    }
+    assert_eq!(
+        asked, kinds,
+        "OBSERVED the kinds whose word was asked, one fixture event each (left); EXPECTED every kind of the schema's closed list"
+    );
+
+    // The word as the contract spells it for a hello, and what it is not.
+    assert_eq!(
+        CAPABILITY_TURN_WAITING, "turn/waiting",
+        "OBSERVED the contract's constant (left); EXPECTED the word on the wire"
+    );
+    assert!(
+        Name::new(CAPABILITY_TURN_WAITING).is_ok(),
+        "OBSERVED a word that is no Name; EXPECTED one a hello's capability list can carry"
+    );
+    for method in MethodName::ALL {
+        assert_ne!(
+            method.capability(),
+            Some(CAPABILITY_TURN_WAITING),
+            "OBSERVED the method {method} granted by the event kind's word (left); EXPECTED the word to grant no method"
+        );
+    }
 }
 
 /// Lowercase ASCII words of letters and digits, joined by single
