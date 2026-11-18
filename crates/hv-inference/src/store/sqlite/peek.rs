@@ -604,7 +604,10 @@ mod tests {
             "OBSERVED another answer after a clean stop inside a read; EXPECTED the log left \
              above zero and refused"
         );
-        assert_eq!(beside_live_writer(&path, INFERENCE_SQLITE, &|| false), REFUSED);
+        assert_eq!(
+            beside_live_writer(&path, INFERENCE_SQLITE, &|| false),
+            REFUSED
+        );
 
         // The next writer's open and clean close clear the log.
         let next = SqliteStore::open(&path).expect("the next writer opens");
