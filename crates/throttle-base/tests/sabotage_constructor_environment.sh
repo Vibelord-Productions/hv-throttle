@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only in a managed job. Eight plants in the process constructors of
+# Run only in a managed job. Ten plants in the process constructors of
 # crates/throttle-base/src/lib.rs, each watched by its detector in
 # tests/constructor_environment.rs by exact name (VIBE-2330's negative leg).
 # Every plant takes the same steps:
@@ -93,5 +93,15 @@ plant tokio-spawn-unscrubbed the_ordinary_tokio_child_scrubs_at_spawn \
 plant tokio-output-unscrubbed the_ordinary_tokio_child_scrubs_at_output \
   $'    pub async fn output(&mut self) -> std::io::Result<Output> {\n        self.scrub_before_launch();\n        self.command.output().await' \
   $'    pub async fn output(&mut self) -> std::io::Result<Output> {\n        self.command.output().await'
+
+# (i) and (j): `status` launches without the scrub, on each builder. The
+# detector is the builder's three-row test: its rows end with `status`, and
+# the row that sets the reserved names after construction is the red one.
+plant std-status-unscrubbed the_ordinary_child_keeps_all_but_the_reserved_names \
+  $'    pub fn status(&mut self) -> std::io::Result<ExitStatus> {\n        self.scrub_before_launch();\n        self.command.status()\n' \
+  $'    pub fn status(&mut self) -> std::io::Result<ExitStatus> {\n        self.command.status()\n'
+plant tokio-status-unscrubbed the_ordinary_tokio_child_keeps_all_but_the_reserved_names \
+  $'    pub async fn status(&mut self) -> std::io::Result<ExitStatus> {\n        self.scrub_before_launch();\n        self.command.status().await' \
+  $'    pub async fn status(&mut self) -> std::io::Result<ExitStatus> {\n        self.command.status().await'
 
 echo "constructor environment sabotage: all plants detected and the source restored"

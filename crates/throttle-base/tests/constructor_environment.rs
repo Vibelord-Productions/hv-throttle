@@ -21,6 +21,11 @@
 //! names; the launcher builds the command with the constructor under test
 //! and runs a PROBE; the probe prints which probe names it has. Only names
 //! are printed, never a value.
+//!
+//! The scrub is by EXACT NAME. Near names (a reserved name without its last
+//! character, a reserved name with one more, a reserved name in lower case)
+//! are in every launcher's environment and every constructor must keep
+//! them, so a scrub by prefix, by pattern or without regard to case is red.
 
 use std::ffi::{OsStr, OsString};
 use std::process::ExitStatus;
@@ -34,6 +39,14 @@ use throttle_base::{
 const INHERITED_SENTINEL: &str = "THROTTLE_A25_INHERITED_SENTINEL";
 /// A name the launcher sets on the command after constructing it.
 const LATE_SENTINEL: &str = "THROTTLE_A25_LATE_SENTINEL";
+/// Names that are NOT reserved though they look it: every launcher inherits
+/// them and every constructor must keep them.
+#[cfg(unix)]
+const NEAR_NAMES: [&str; 3] = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY2", "openai_api_key"];
+/// The same without the lower-case form, where a system folds the case of a
+/// name and the lower-case form IS the reserved name.
+#[cfg(not(unix))]
+const NEAR_NAMES: [&str; 2] = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY2"];
 /// Which helper a process of this binary is: unset in the tests themselves.
 const ROLE: &str = "THROTTLE_A25_ROLE";
 /// The constructor the launcher uses.
@@ -48,6 +61,7 @@ const KEYS: &str = "A25-KEYS:";
 /// Every name a probe reports on, sorted.
 fn probe_names() -> Vec<&'static str> {
     let mut names = vec![INHERITED_SENTINEL, LATE_SENTINEL];
+    names.extend(NEAR_NAMES);
     names.extend(RESERVED_PROVIDER_ENV_NAMES);
     names.sort_unstable();
     names
@@ -104,6 +118,9 @@ fn kept_at(constructor: &str, inherited: Inherited, after: After, terminal: &str
         .env(TERMINAL, terminal)
         .env(INHERITED_SENTINEL, "present")
         .env_remove(LATE_SENTINEL);
+    for name in NEAR_NAMES {
+        launcher.env(name, "present");
+    }
     if let Inherited::Reserved = inherited {
         for name in RESERVED_PROVIDER_ENV_NAMES {
             launcher.env(name, "present");
@@ -116,9 +133,11 @@ fn kept_at(constructor: &str, inherited: Inherited, after: After, terminal: &str
         "{constructor}, {inherited:?}, {after:?}, {terminal}: the launcher failed: {stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // A harness that runs one test thread prints the test's name before the
+    // test's own first line, so the marker is looked for inside each line.
     let lines: Vec<&str> = stdout
         .lines()
-        .filter_map(|line| line.strip_prefix(KEYS))
+        .filter_map(|line| line.find(KEYS).map(|at| &line[at + KEYS.len()..]))
         .collect();
     assert_eq!(
         lines.len(),
@@ -141,22 +160,31 @@ fn names(list: &[&str]) -> Vec<String> {
     list
 }
 
+/// What every launcher inherits and every constructor keeps (the inherited
+/// sentinel and the near names), with `more`, sorted.
+fn always_kept(more: &[&'static str]) -> Vec<String> {
+    let mut list = vec![INHERITED_SENTINEL];
+    list.extend(NEAR_NAMES);
+    list.extend(more);
+    names(&list)
+}
+
 /// The three rows of an ordinary child: the reserved names never reach it,
 /// however they come, and nothing else is taken away.
 fn ordinary_rows(constructor: &str) {
     assert_eq!(
         kept(constructor, Inherited::Reserved, After::Nothing),
-        names(&[INHERITED_SENTINEL]),
-        "{constructor}: inherited reserved names must be scrubbed and the rest kept"
+        always_kept(&[]),
+        "{constructor}: inherited reserved names must be scrubbed and the rest kept, the near names included"
     );
     assert_eq!(
         kept(constructor, Inherited::Clean, After::SetsNames),
-        names(&[INHERITED_SENTINEL, LATE_SENTINEL]),
+        always_kept(&[LATE_SENTINEL]),
         "{constructor}: reserved names set after construction must be scrubbed at launch, and a late ordinary name kept"
     );
     assert_eq!(
         kept(constructor, Inherited::Reserved, After::CopiesEnvironment),
-        names(&[INHERITED_SENTINEL]),
+        always_kept(&[]),
         "{constructor}: copying the whole environment in after construction must not bring the reserved names back"
     );
 }
@@ -174,12 +202,12 @@ fn the_ordinary_child_keeps_all_but_the_reserved_names() {
 fn scrubs_at(constructor: &str, terminal: &str) {
     assert_eq!(
         kept_at(constructor, Inherited::Clean, After::SetsNames, terminal),
-        names(&[INHERITED_SENTINEL, LATE_SENTINEL]),
+        always_kept(&[LATE_SENTINEL]),
         "{constructor}: `{terminal}` must scrub reserved names set after construction and keep a late ordinary name"
     );
     assert_eq!(
         kept_at(constructor, Inherited::Reserved, After::CopiesEnvironment, terminal),
-        names(&[INHERITED_SENTINEL]),
+        always_kept(&[]),
         "{constructor}: `{terminal}` must scrub reserved names copied in with the whole environment"
     );
 }
@@ -242,11 +270,10 @@ fn the_replacement_daemon_keeps_its_parents_whole_environment() {
     // Mutation that must make this red: the daemon handoff is built as an
     // ordinary child, so the reserved names are scrubbed from it (the change
     // that was backed out on 11 November 2026).
-    let mut every_inherited = vec![INHERITED_SENTINEL];
-    every_inherited.extend(RESERVED_PROVIDER_ENV_NAMES);
+    let every_inherited = always_kept(&RESERVED_PROVIDER_ENV_NAMES);
     assert_eq!(
         kept("replacement", Inherited::Reserved, After::Nothing),
-        names(&every_inherited),
+        every_inherited,
         "replacement: the handoff must keep its parent's environment, the reserved names included"
     );
     assert_eq!(
@@ -256,7 +283,7 @@ fn the_replacement_daemon_keeps_its_parents_whole_environment() {
     );
     assert_eq!(
         kept("replacement", Inherited::Reserved, After::CopiesEnvironment),
-        names(&every_inherited),
+        every_inherited,
         "replacement: copying the environment in must change nothing"
     );
 }
@@ -369,5 +396,6 @@ fn probe_helper() {
         .into_iter()
         .filter(|name| std::env::var_os(name).is_some())
         .collect();
-    println!("{KEYS}{}", present.join(","));
+    // The line starts on a line of its own, whatever the harness printed.
+    println!("\n{KEYS}{}", present.join(","));
 }
