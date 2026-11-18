@@ -359,8 +359,8 @@ fn live_read_fault(error: &rusqlite::Error) -> SchemaUnknown {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::{Duration, Instant, SystemTime};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::SystemTime;
 
     use super::*;
     use crate::store::sqlite::SqliteStore;
@@ -531,44 +531,46 @@ mod tests {
         fs::remove_dir_all(dir).expect("remove scratch directory");
     }
 
-    /// The writer commits while the read runs, again and again, and right
-    /// after it: no commit is refused, none waits out the store's busy bound,
-    /// and the last read answers the last epoch committed.
+    /// The writer commits while a read is OPEN, again and again, and after
+    /// it. No commit is refused, and none waits for the read: the read does
+    /// not end while they commit, so a commit that had to wait for it would
+    /// not come back. The open read keeps the snapshot it began with, and a
+    /// new read answers the last epoch committed. No clock is read here: the
+    /// crate's tests do not wait on wall-clock time.
     #[test]
     fn the_writer_commits_during_and_after_the_read_with_no_refusal_and_no_delay() {
         let (dir, path, mut writer, taken) = held_store("commits");
-        let stop = AtomicBool::new(false);
+        let seen = |tx: &rusqlite::Transaction<'_>| -> u64 {
+            let epoch: i64 = tx
+                .query_row(
+                    "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("the epoch through the log");
+            u64::try_from(epoch).expect("an epoch")
+        };
+        let mut reader = open_following_log(&path).expect("open beside the writer");
+        let tx = reader.transaction().expect("a read transaction");
+        assert_eq!(seen(&tx), taken.0);
+
         let mut last = taken;
-        let mut slowest = Duration::ZERO;
-
-        let reads = std::thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                let mut reads = 0_u32;
-                while !stop.load(Ordering::SeqCst) {
-                    let reading = beside_live_writer(&path, INFERENCE_SQLITE, &|| true)
-                        .expect("a read beside the committing writer");
-                    assert!(reading.owner_epoch.0 >= taken.0, "the epoch went back");
-                    reads += 1;
-                }
-                reads
-            });
-            for _ in 0..50 {
-                let started = Instant::now();
-                last = writer.take_writer_epoch().expect(
-                    "OBSERVED a commit refused while a status read ran; EXPECTED every commit \
-                     to pass",
-                );
-                slowest = slowest.max(started.elapsed());
-            }
-            stop.store(true, Ordering::SeqCst);
-            reader.join().expect("the reading thread")
-        });
-
-        assert!(reads > 0, "no read ran while the writer committed");
-        assert!(
-            slowest < Duration::from_secs(2),
-            "OBSERVED a commit that took {slowest:?} beside the reads; EXPECTED none delayed"
+        for _ in 0..50 {
+            last = writer.take_writer_epoch().expect(
+                "OBSERVED a commit refused while a status read was open; EXPECTED every commit \
+                 to pass beside it",
+            );
+        }
+        assert!(last.0 > taken.0, "the writer's commits moved the record");
+        assert_eq!(
+            seen(&tx),
+            taken.0,
+            "the open read keeps the snapshot it began with"
         );
+        drop(tx);
+        reader.close().expect("close the reader");
+
+        last = writer.take_writer_epoch().expect("a commit after the read");
         assert_eq!(
             beside_live_writer(&path, INFERENCE_SQLITE, &|| true),
             Ok(LiveReading {
