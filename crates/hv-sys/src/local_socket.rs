@@ -242,6 +242,20 @@ pub fn bind(path: &Path) -> io::Result<LocalListener> {
     Ok(LocalListener { listener, lock })
 }
 
+/// [`bind`], with one step of the caller's run before the socket is placed
+/// under its name.
+///
+/// TESTS-FIRST STUB (VIBE-3486, M28's mend): the step runs after the socket
+/// is in place, which is the order the tests of this commit refuse.
+pub fn bind_after<T, E: From<io::Error>>(
+    path: &Path,
+    before_placing: impl FnOnce() -> Result<T, E>,
+) -> Result<(LocalListener, T), E> {
+    let listener = bind(path)?;
+    let value = before_placing()?;
+    Ok((listener, value))
+}
+
 /// An exclusive, non-blocking `flock(2)` on the file at `path` (created with
 /// mode `0600`, never followed through a symlink), held until the returned
 /// lock drops; another holder answers [`std::io::ErrorKind::AddrInUse`], as
@@ -627,6 +641,151 @@ mod tests {
         let second = bind(&path).unwrap();
         assert!(UnixStream::connect(&path).is_ok());
         drop(second);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a step of [`bind_after`] saw of the socket's directory.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Seen {
+        /// The inode at the socket's path, when something is there.
+        at_path: Option<u64>,
+        /// Whether a connect to the path was accepted.
+        connects: bool,
+        /// What a second taker of the path lock was answered.
+        second_lock: Option<io::ErrorKind>,
+    }
+
+    fn look(dir: &Path, path: &Path) -> Seen {
+        Seen {
+            at_path: std::fs::symlink_metadata(path).ok().map(|meta| meta.ino()),
+            connects: UnixStream::connect(path).is_ok(),
+            second_lock: exclusive_lock(&dir.join(".s.sock.lock"))
+                .map(drop)
+                .map_err(|error| error.kind())
+                .err(),
+        }
+    }
+
+    /// An owner's own error, to show the step's error comes back as it is.
+    #[derive(Debug, PartialEq, Eq)]
+    enum StepError {
+        Io(io::ErrorKind),
+        Refused(&'static str),
+    }
+
+    impl From<io::Error> for StepError {
+        fn from(error: io::Error) -> Self {
+            Self::Io(error.kind())
+        }
+    }
+
+    // bind_after (VIBE-3486, M28's mend): an owner whose readiness is its
+    // socket's name takes what it must hold before that name is placed.
+    #[test]
+    fn bind_after_runs_its_step_under_the_path_lock_before_the_socket_has_its_name() {
+        let dir = scratch("after-fresh");
+        let path = dir.join("s.sock");
+        let (listener, seen) =
+            bind_after(&path, || Ok::<_, io::Error>(look(&dir, &path))).expect("bound");
+        assert_eq!(
+            seen,
+            Seen {
+                at_path: None,
+                connects: false,
+                second_lock: Some(io::ErrorKind::AddrInUse),
+            },
+            "OBSERVED the step saw {seen:?}; EXPECTED nothing at the path yet, no connect, and the path lock held"
+        );
+        assert_eq!(mode(&path), SOCKET_MODE);
+        assert!(
+            UnixStream::connect(&path).is_ok(),
+            "the socket listens once the call returned"
+        );
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The supervisor reads a role ready when its declared path names
+    /// another file than before the start. A dead owner's socket stays at
+    /// the path, the same file, until the step has run.
+    #[test]
+    fn bind_after_leaves_a_dead_owners_socket_at_the_path_until_its_step_has_run() {
+        let dir = scratch("after-stale");
+        let path = dir.join("s.sock");
+        drop(bind(&path).unwrap());
+        let stale = std::fs::symlink_metadata(&path).unwrap().ino();
+        let (listener, seen) =
+            bind_after(&path, || Ok::<_, io::Error>(look(&dir, &path))).expect("bound");
+        assert_eq!(
+            seen,
+            Seen {
+                at_path: Some(stale),
+                connects: false,
+                second_lock: Some(io::ErrorKind::AddrInUse),
+            },
+            "OBSERVED the step saw {seen:?}; EXPECTED the dead owner's socket (inode {stale}) still at the path, refusing a connect, under the path lock"
+        );
+        let placed = std::fs::symlink_metadata(&path).unwrap().ino();
+        assert_ne!(
+            placed, stale,
+            "the path names the new socket once the call returned"
+        );
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_step_that_fails_places_no_socket_frees_the_lock_and_its_error_comes_back_unchanged() {
+        let dir = scratch("after-refused");
+        let path = dir.join("s.sock");
+        let refused = bind_after(&path, || Err::<(), _>(StepError::Refused("the store is held")));
+        assert_eq!(
+            refused.as_ref().map(|_| ()),
+            Err(&StepError::Refused("the store is held")),
+            "OBSERVED {refused:?}; EXPECTED the step's own error"
+        );
+        drop(refused);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [".s.sock.lock"],
+            "OBSERVED {left:?} in the directory; EXPECTED the lock file only: no socket and no temporary"
+        );
+        let again = bind(&path);
+        assert!(
+            again.is_ok(),
+            "OBSERVED {again:?}; EXPECTED the path to bind once the refused call returned"
+        );
+        drop(again);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bind_that_is_refused_never_runs_the_step() {
+        let dir = scratch("after-busy");
+        let path = dir.join("s.sock");
+        let first = bind(&path).unwrap();
+        let mut ran = false;
+        let second = bind_after(&path, || {
+            ran = true;
+            Ok::<_, StepError>(())
+        });
+        assert_eq!(
+            second.as_ref().map(|_| ()),
+            Err(&StepError::Io(io::ErrorKind::AddrInUse)),
+            "OBSERVED {second:?}; EXPECTED AddrInUse while the first listener lives"
+        );
+        drop(second);
+        assert!(
+            !ran,
+            "OBSERVED the step ran; EXPECTED a binder that loses the path lock to run nothing of the caller's"
+        );
+        drop(first);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
