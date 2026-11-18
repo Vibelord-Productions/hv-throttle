@@ -19,7 +19,10 @@
 //! request's outcome with no second dispatch (L24 A02); every request
 //! reaching the gate is recorded once
 //! with the admission's stamp; the person's permit is held while the call is
-//! in flight and returns when the connection drops.
+//! in flight and returns when the connection drops; a call with a run budget
+//! meets the budget's gate on this route as on the local socket, with the
+//! ledger read under the admitted person's organization, its reservation
+//! open while the call is in flight and nothing kept when it is over.
 
 #[cfg(feature = "test-support")]
 #[path = "support/cp17_probe.rs"]
@@ -36,10 +39,11 @@ use axum::routing::post;
 use axum::Router;
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::inference::{
-    CapacityCause, CapacityScope, CatalogDocument, CatalogRevision, InferenceError, InferenceEvent,
-    InferenceRequest,
+    CapacityCause, CapacityClass, CapacityScope, CatalogDocument, CatalogRevision, InferenceError,
+    InferenceEvent, InferenceOutcome, InferenceRequest, RunBudget, RunUnpriced, Usage,
 };
 use hv_inference::admission::identity::LeaseActorIdentity;
+use hv_inference::store::fact::RunLedger;
 use hv_inference::store::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use hv_inference::team_budget::{BudgetRefusal, BudgetRow, Cost, Hold};
 use throttle::config::{AccountConfig, Config, ServerConfig};
@@ -49,11 +53,14 @@ use throttle::native_inference::remote::{
     AdmitFuture, RemoteAdmission, RemoteAdmitted, RemoteCall, RemoteRefusal, RemoteRefused,
     RemoteStamp,
 };
+use throttle::native_inference::run_budget::{RunBudgetGate, RunBudgetMount, REFUSED_DETAIL};
 use throttle::native_inference::socket::NativeAdmission;
 use throttle::native_inference::team_budget::{
     GateFuture, ModelListing, SettledCall, TeamBudgetGate, TeamBudgetMount,
 };
-use throttle::native_inference::{NativePrincipal, NativeServices, MEDIA_TYPE};
+use throttle::native_inference::{
+    NativeIdentity, NativePrincipal, NativeServices, PersonalUsageSink, UsageFact, MEDIA_TYPE,
+};
 use throttle::oauth::OAuthCredential;
 use throttle::provider::Provider;
 use throttle::state::StateStore;
@@ -344,6 +351,76 @@ impl NativeAdmission for Forwarder {
     }
 }
 
+/// A usage sink that answers one commission ledger and keeps who asked for
+/// it. It writes no fact: a team identity's fact is the team path's.
+#[derive(Debug)]
+struct LedgerDouble {
+    row: RunLedger,
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl LedgerDouble {
+    fn asked(&self) -> Vec<(String, String)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl PersonalUsageSink for LedgerDouble {
+    fn record(
+        &self,
+        _identity: &NativeIdentity,
+        _request: &InferenceRequest,
+        _outcome: &InferenceOutcome,
+    ) -> UsageFact {
+        UsageFact::NotThisWriter
+    }
+
+    fn record_interrupted(
+        &self,
+        _identity: &NativeIdentity,
+        _request: &InferenceRequest,
+        _served_model: Option<&str>,
+        _usage: &Usage,
+        _capacity: Option<CapacityClass>,
+    ) -> UsageFact {
+        UsageFact::NotThisWriter
+    }
+
+    fn commission_ledger(&self, scope: &str, commission_id: &str) -> Result<RunLedger, String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((scope.to_owned(), commission_id.to_owned()));
+        Ok(self.row)
+    }
+}
+
+/// The run budget's authority over a [`LedgerDouble`] that answers `row`.
+struct Budgeted {
+    ledger: Arc<LedgerDouble>,
+    gate: Arc<RunBudgetGate>,
+}
+
+impl Budgeted {
+    fn over(row: RunLedger) -> Self {
+        let ledger = Arc::new(LedgerDouble {
+            row,
+            asked: Mutex::default(),
+        });
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        Self { ledger, gate }
+    }
+
+    /// Wait until no reservation of [`COMMISSION`] is open.
+    async fn until_nothing_is_open(&self, what: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.gate.open_reserved(COMMISSION) != 0 {
+            assert!(tokio::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The daemon side
 // ---------------------------------------------------------------------------
@@ -439,6 +516,13 @@ impl Drop for Daemon {
 }
 
 async fn start_daemon(forwarder: Forwarder) -> Daemon {
+    start_daemon_with(forwarder, None).await
+}
+
+/// [`start_daemon`], with the run budget mounted as the daemon mounts it
+/// where `budget` is given: the gate, and the stream's fact writer, over one
+/// usage sink.
+async fn start_daemon_with(forwarder: Forwarder, budget: Option<&Budgeted>) -> Daemon {
     let scratch = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::from_roots(
         &PRODUCTION_IDENTITY,
@@ -483,6 +567,8 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
         double.clone(),
         Arc::new(NativeServices {
             team_budget: Some(TeamBudgetMount(double.clone())),
+            run_budget: budget.map(|budget| RunBudgetMount(budget.gate.clone())),
+            usage: budget.map(|budget| budget.ledger.clone() as Arc<dyn PersonalUsageSink>),
             ..NativeServices::default()
         }),
         shutdown.clone(),
@@ -611,6 +697,43 @@ fn request_struct(revision: CatalogRevision, text: &str) -> InferenceRequest {
 
 fn request(revision: CatalogRevision, text: &str) -> Vec<u8> {
     serde_json::to_vec(&request_struct(revision, text)).unwrap()
+}
+
+/// The commission the budgeted requests name.
+const COMMISSION: &str = "commission-remote-budget";
+/// A ceiling no reservation of these tests reaches: 1,000 dollars.
+const AMPLE_CEILING: u64 = 1_000_000_000;
+
+/// The request of [`request_struct`] as its own operation, under a run
+/// budget of `ceiling` micro-dollars on [`COMMISSION`].
+fn budgeted(revision: CatalogRevision, operation: &str, text: &str, ceiling: u64) -> Vec<u8> {
+    let mut request = request_struct(revision, text);
+    request.operation_id = hv_contracts::ident::OperationId::new(operation).unwrap();
+    request.attribution.commission =
+        Some(hv_contracts::ports::work::CommissionId::new(COMMISSION).unwrap());
+    request.run_budget = Some(RunBudget {
+        ceiling_micro_usd: hv_contracts::money::MicroDollars(ceiling),
+        unpriced: RunUnpriced::Allow,
+    });
+    serde_json::to_vec(&request).unwrap()
+}
+
+/// The figures of a commission-budget refusal with the budget's own word.
+fn budget_refusal(reply: &Reply) -> hv_contracts::ports::inference::RunBudgetState {
+    assert_eq!(reply.status, 503, "{}", String::from_utf8_lossy(&reply.body));
+    match error_of(reply) {
+        InferenceError::Capacity {
+            cause,
+            detail,
+            run_budget: Some(state),
+            ..
+        } => {
+            assert_eq!(cause, CapacityCause::CommissionBudget);
+            assert_eq!(detail.as_str(), REFUSED_DETAIL);
+            state
+        }
+        other => panic!("OBSERVED {other:?}; EXPECTED the commission budget's refusal"),
+    }
 }
 
 fn events(reply: &Reply) -> Vec<InferenceEvent> {
@@ -1013,6 +1136,125 @@ async fn the_request_row_commits_before_dispatch_on_the_remote_listener_path() {
         .expect("CP17: the remote request writer must run before the provider receives the call");
     assert_eq!(row.operation_id.as_deref(), Some(OPERATION));
     assert_eq!(row.ingress, "remote");
+}
+
+/// A budgeted call on the remote listener's route meets the run budget's
+/// gate before any upstream byte (VIBE-3433). The commission's ledger is
+/// read under the admitted person's organization, never under the local
+/// person's scope, and a commission whose ledger is over the ceiling is
+/// refused with the budget's own word and the ledger's figure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_budgeted_remote_call_over_its_ceiling_is_refused_on_the_organizations_ledger() {
+    let budget = Budgeted::over(RunLedger {
+        settled_micros: 5_000_000,
+        counted_calls: 1,
+        facts: 1,
+        ..RunLedger::default()
+    });
+    let daemon = start_daemon_with(caddy(), Some(&budget)).await;
+    let body = budgeted(
+        daemon.revision,
+        "018f6b1e-7c3a-7d4e-9f00-0123456789b1",
+        "list files",
+        1_000_000,
+    );
+    let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &body)).await;
+    let state = budget_refusal(&reply);
+    assert_eq!(state.ceiling_micro_usd.0, 1_000_000);
+    assert_eq!(state.settled_micro_usd.0, 5_000_000);
+    assert_eq!(state.reserved_micro_usd.0, 0);
+    assert_eq!(
+        budget.ledger.asked(),
+        vec![(ORG.to_owned(), COMMISSION.to_owned())],
+        "the ledger is read once, under the admitted person's organization"
+    );
+    assert_eq!(daemon.upstream.len(), 0, "refused before any upstream byte");
+    assert_eq!(budget.gate.open_reserved(COMMISSION), 0);
+    assert_eq!(budget.gate.kept_reserved(COMMISSION), 0);
+}
+
+/// Under its ceiling a remote call is sent with its reservation open, the
+/// open reservation counts against the commission's next call, and nothing
+/// is kept when a call is over: a team's call is settled by the team budget
+/// and its fact is the team path's (`PoolBilling::TeamSettled`). So on this
+/// route the gate bounds a commission by its ledger and by the calls in
+/// flight, never by a kept reservation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_budgeted_remote_call_holds_its_reservation_in_flight_and_keeps_nothing_after() {
+    let budget = Budgeted::over(RunLedger::default());
+    let daemon = start_daemon_with(caddy(), Some(&budget)).await;
+
+    // 1. A call that is served to its end.
+    let served = budgeted(
+        daemon.revision,
+        "018f6b1e-7c3a-7d4e-9f00-0123456789b2",
+        "list files",
+        AMPLE_CEILING,
+    );
+    let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &served)).await;
+    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    assert!(
+        matches!(events(&reply).last(), Some(InferenceEvent::Completed(_))),
+        "the budgeted call was not served to its end"
+    );
+    assert_eq!(daemon.upstream.len(), 1);
+    budget
+        .until_nothing_is_open("the served call's reservation stayed open after its end")
+        .await;
+    assert_eq!(budget.gate.kept_reserved(COMMISSION), 0);
+
+    // 2. A call the provider holds before its head: its reservation is open.
+    let held = budgeted(
+        daemon.revision,
+        "018f6b1e-7c3a-7d4e-9f00-0123456789b3",
+        HOLD_BEFORE_HEAD,
+        AMPLE_CEILING,
+    );
+    let mut stream = tokio::net::UnixStream::connect(&daemon.socket)
+        .await
+        .unwrap();
+    stream
+        .write_all(&infer_request(&credentials(LIVE), &held))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while daemon.upstream.len() == 1 {
+        assert!(tokio::time::Instant::now() < deadline, "never dispatched");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let open = budget.gate.open_reserved(COMMISSION);
+    assert!(
+        open > 0,
+        "OBSERVED no open reservation for a call in flight; EXPECTED the list price of its \
+         output limit and prompt"
+    );
+
+    // 3. While it is open, a call whose ceiling is that reservation alone is
+    //    refused: the open reservation and its own exceed the ceiling.
+    let second = budgeted(
+        daemon.revision,
+        "018f6b1e-7c3a-7d4e-9f00-0123456789b4",
+        "list files",
+        open,
+    );
+    let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &second)).await;
+    let state = budget_refusal(&reply);
+    assert_eq!(state.ceiling_micro_usd.0, open);
+    assert_eq!(state.reserved_micro_usd.0, open);
+    assert_eq!(state.settled_micro_usd.0, 0);
+    assert_eq!(daemon.upstream.len(), 2, "the refused call reached no provider");
+
+    // 4. The caller of the held call goes away: nothing stays open or kept.
+    drop(stream);
+    budget
+        .until_nothing_is_open("the reservation stayed open after its caller went away")
+        .await;
+    assert_eq!(budget.gate.kept_reserved(COMMISSION), 0);
+    assert_eq!(
+        budget.ledger.asked(),
+        vec![(ORG.to_owned(), COMMISSION.to_owned()); 3],
+        "each of the three calls read the organization's ledger for the commission"
+    );
 }
 
 #[cfg(feature = "test-support")]
