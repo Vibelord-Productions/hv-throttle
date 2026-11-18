@@ -9,6 +9,11 @@
 //! so this inspector cannot safely probe that lock. Activation must drain
 //! and hold the writers before inspection; lock state alone is treated as idle.
 //! A valid SQLite file without the store's migration journal is unknown.
+//!
+//! One function here is not an immutable inspection: [`beside_live_writer`]
+//! reads the inference store through its log while the store's own live
+//! writer holds it, on the caller's proof that the writer is alive. It is the
+//! owner's status for a serving daemon's store and nothing else calls it.
 
 use std::fs;
 use std::io;
@@ -234,14 +239,112 @@ pub const LIVE_READ_BOUND: std::time::Duration = std::time::Duration::from_secs(
 /// `writer_is_live` is the caller's proof that the store's writer is alive,
 /// asked before the read and again after it.
 ///
-/// Tests first: this body refuses as the inspectors do; the read follows.
+/// The read is one read-only connection that follows the log (opened by URI
+/// with `mode=ro`, never immutable, never creating), one read transaction
+/// for both rows, and it is closed before this function returns. It runs no
+/// pragma, takes no epoch, writes no row and makes no checkpoint. Of the
+/// store's files it touches the shared index only (SQLite's reader protocol
+/// in the `-shm` file), never the store's file and never the log.
+///
+/// The answer is the refusal the inspectors give for a log above zero
+/// (`wal_non_empty`) when the writer is not alive at the first look, when it
+/// is gone at the second, and when the store did not let the read in within
+/// [`LIVE_READ_BOUND`]. So a log a dead writer left is never read here.
 pub fn beside_live_writer(
     path: &Path,
     store: StoreRegistration,
     writer_is_live: &dyn Fn() -> bool,
 ) -> Result<LiveReading, PeekRefusal> {
-    let _ = (path, store, writer_is_live);
-    Err(PeekRefusal::SchemaUnknown(SchemaUnknown::WalNonEmpty))
+    ensure().map_err(|error| PeekRefusal::CryptoInit(error.to_string()))?;
+    if store != INFERENCE_SQLITE {
+        return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::Unobserved));
+    }
+    if !writer_is_live() {
+        return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::WalNonEmpty));
+    }
+    let reading = read_following_log(path);
+    // The second look comes after the connection is closed: a writer that
+    // ended during the read left a log that is not answered as a live one's.
+    if !writer_is_live() {
+        return Err(PeekRefusal::SchemaUnknown(SchemaUnknown::WalNonEmpty));
+    }
+    reading.map_err(PeekRefusal::from)
+}
+
+/// Open the store read-only so that reads follow its write-ahead log.
+fn open_following_log(path: &Path) -> Result<Connection, SchemaUnknown> {
+    let meta = fs::symlink_metadata(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    if !meta.is_file() {
+        return Err(SchemaUnknown::Unobserved);
+    }
+    let absolute = fs::canonicalize(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    let mut uri = String::from("file:");
+    for byte in absolute.as_os_str().as_encoded_bytes() {
+        use std::fmt::Write as _;
+        write!(uri, "%{byte:02X}").map_err(|_| SchemaUnknown::Unobserved)?;
+    }
+    uri.push_str("?mode=ro");
+    let conn = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|error| live_read_fault(&error))?;
+    conn.busy_timeout(LIVE_READ_BOUND)
+        .map_err(|error| live_read_fault(&error))?;
+    Ok(conn)
+}
+
+/// Both rows from one read transaction, with the connection closed after it.
+fn read_following_log(path: &Path) -> Result<LiveReading, SchemaUnknown> {
+    let mut conn = open_following_log(path)?;
+    let reading = read_both_rows(&mut conn);
+    // Closed here whatever the read answered. A close that fails drops the
+    // connection, which closes it too.
+    let _ = conn.close();
+    reading
+}
+
+fn read_both_rows(conn: &mut Connection) -> Result<LiveReading, SchemaUnknown> {
+    let tx = conn
+        .transaction()
+        .map_err(|error| live_read_fault(&error))?;
+    let (min, max, count): (i64, i64, i64) = tx
+        .query_row(
+            "SELECT min(version), max(version), count(*) FROM hv_inference_schema_migrations",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| live_read_fault(&error))?;
+    if min != 1 || max != count {
+        return Err(SchemaUnknown::Unobserved);
+    }
+    let writer_schema = u64::try_from(max).map_err(|_| SchemaUnknown::Unobserved)?;
+    let epoch: i64 = tx
+        .query_row(
+            "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| live_read_fault(&error))?;
+    let epoch = u64::try_from(epoch).map_err(|_| SchemaUnknown::Unobserved)?;
+    if epoch < OwnerEpoch::FIRST.0 {
+        return Err(SchemaUnknown::Unobserved);
+    }
+    Ok(LiveReading {
+        writer_schema,
+        owner_epoch: OwnerEpoch(epoch),
+    })
+}
+
+/// A store that did not let the read in within its bound answers as a held
+/// log does; every other fault leaves the store unobserved.
+fn live_read_fault(error: &rusqlite::Error) -> SchemaUnknown {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            SchemaUnknown::WalNonEmpty
+        }
+        _ => SchemaUnknown::Unobserved,
+    }
 }
 
 #[cfg(test)]
@@ -434,6 +537,53 @@ mod tests {
             "the read after the last commit answers the last epoch committed"
         );
         drop(writer);
+        fs::remove_dir_all(dir).expect("remove scratch directory");
+    }
+
+    /// What a clean stop leaves when it falls inside a read (pinned as
+    /// measured): the writer closes while a reading connection is still
+    /// open, so its close makes no checkpoint, and the reader's close makes
+    /// none either. The log stays above zero with no writer alive, and the
+    /// inspectors refuse that store until a writer opens and closes it. So
+    /// the status is asked of this store only while its service is fully
+    /// stopped or fully serving, never while it is being stopped.
+    #[test]
+    fn a_clean_stop_inside_a_read_leaves_the_log_and_the_next_writer_clears_it() {
+        let (dir, path, writer, taken) = held_store("stop");
+        let mut reader = open_following_log(&path).expect("open beside the writer");
+        let tx = reader.transaction().expect("a read transaction");
+        let seen: i64 = tx
+            .query_row(
+                "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the epoch through the log");
+        assert_eq!(u64::try_from(seen).expect("an epoch"), taken.0);
+
+        // The writer stops cleanly while the read is open.
+        drop(writer);
+        drop(tx);
+        reader.close().expect("close the reader");
+
+        assert_eq!(
+            writer_schema(&path, INFERENCE_SQLITE),
+            Err(PeekRefusal::SchemaUnknown(SchemaUnknown::WalNonEmpty)),
+            "OBSERVED another answer after a clean stop inside a read; EXPECTED the log left \
+             above zero and refused"
+        );
+        assert_eq!(beside_live_writer(&path, INFERENCE_SQLITE, &|| false), REFUSED);
+
+        // The next writer's open and clean close clear the log.
+        let next = SqliteStore::open(&path).expect("the next writer opens");
+        assert_eq!(next.owner_epoch().expect("the record"), taken);
+        drop(next);
+        assert_eq!(
+            writer_schema(&path, INFERENCE_SQLITE),
+            Ok(INFERENCE_SQLITE.writer_schema()),
+            "the inspector reads the store again after the next writer's clean close"
+        );
+        assert_eq!(owner_epoch(&path, INFERENCE_SQLITE), Ok(taken));
         fs::remove_dir_all(dir).expect("remove scratch directory");
     }
 
