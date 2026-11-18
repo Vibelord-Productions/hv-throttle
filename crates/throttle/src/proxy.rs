@@ -5708,17 +5708,17 @@ fn status_body(
     let credit_envelope = s.config.api_overflow.credit_envelope.as_ref().map(|grant| {
         let snapshot = s.state.credit_envelope_snapshot(
             &grant.grant_id,
-            grant.grant_usd,
+            grant.grant_micros,
             grant.expires_at_epoch_secs,
         );
         json!({
             "grant_id": grant.grant_id,
-            "grant_usd": snapshot.granted_usd,
+            "grant_usd": snapshot.granted_micros as f64 / 1_000_000.0,
             "source": grant.source,
             "expires_at": grant.expires_at,
-            "settled_usd": snapshot.settled_usd,
-            "held_usd": snapshot.held_usd,
-            "remaining_usd": snapshot.remaining_usd,
+            "settled_usd": snapshot.settled_micros as f64 / 1_000_000.0,
+            "held_usd": snapshot.held_micros as f64 / 1_000_000.0,
+            "remaining_usd": snapshot.remaining_micros as f64 / 1_000_000.0,
             "expired": snapshot.expired,
             "provider_balance": "operator_declared",
         })
@@ -8507,7 +8507,7 @@ fn reserve_overflow_budget_for_attempt(
         .flatten()
         .map(|grant| CreditGrantSpec {
             grant_id: &grant.grant_id,
-            grant_usd: grant.grant_usd,
+            grant_micros: grant.grant_micros,
             expires_at_epoch_secs: grant.expires_at_epoch_secs,
         });
     let limits = crate::state::OverflowBudgetLimits {

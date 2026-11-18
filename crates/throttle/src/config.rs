@@ -3594,6 +3594,9 @@ pub struct ApiOverflowConfig {
 pub struct ApiCreditEnvelope {
     pub grant_id: String,
     pub grant_usd: f64,
+    /// Canonical integer amount used by the durable provider-credit ledger.
+    #[serde(skip)]
+    pub grant_micros: u64,
     pub expires_at: String,
     #[serde(skip)]
     pub expires_at_epoch_secs: u64,
@@ -3722,13 +3725,14 @@ fn resolve_credit_envelope(raw: Option<RawApiCreditEnvelope>) -> Result<Option<A
     if !raw.grant_usd.is_finite() || raw.grant_usd < 0.0 {
         bail!("credit_envelope.grant_usd must be finite and non-negative");
     }
-    crate::pricing::usd_to_micros(raw.grant_usd).map_err(|_| {
-        anyhow::anyhow!("credit_envelope.grant_usd exceeds the signed ledger range")
-    })?;
+    let grant_micros = crate::pricing::usd_to_micros(raw.grant_usd)
+        .map_err(|_| anyhow::anyhow!("credit_envelope.grant_usd exceeds the signed ledger range"))?
+        .0;
     let expires_at_epoch_secs = parse_credit_expiry(raw.expires_at.trim())?;
     Ok(Some(ApiCreditEnvelope {
         grant_id: grant_id.to_owned(),
         grant_usd: raw.grant_usd,
+        grant_micros,
         expires_at: raw.expires_at.trim().to_owned(),
         expires_at_epoch_secs,
         source: source.to_owned(),
@@ -13056,6 +13060,7 @@ daily_budget_usd = 500
         .unwrap();
         assert_eq!(resolved.grant_id, "anthropic-console-grant-2026-11");
         assert_eq!(resolved.grant_usd, 100.0);
+        assert_eq!(resolved.grant_micros, 100_000_000);
         assert_eq!(resolved.expires_at, "2026-12-01T00:00:00Z");
         assert!(resolved.expires_at_epoch_secs > 1_700_000_000);
 

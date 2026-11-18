@@ -1504,7 +1504,11 @@ pub(crate) struct OverflowBudgetLimits<'a> {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct CreditReservation {
     grant_id: String,
-    usd: f64,
+    /// New state files store integer microdollars. The alias and compatibility
+    /// decoder retain reservations written by the first credit-envelope
+    /// release, which stored the same hold as USD.
+    #[serde(alias = "usd", deserialize_with = "deserialize_persisted_micros")]
+    micros: u64,
 }
 
 /// The first accepted amount and expiry for an operator-declared grant. The
@@ -1512,8 +1516,66 @@ struct CreditReservation {
 /// by changing its amount or expiry while keeping the same id.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 struct CreditGrantMetadata {
-    grant_usd: f64,
+    /// New state files store integer microdollars. Older files used the
+    /// `grant_usd` spelling and are converted at load before any admission.
+    #[serde(alias = "grant_usd", deserialize_with = "deserialize_persisted_micros")]
+    grant_micros: u64,
     expires_at_epoch_secs: u64,
+}
+
+/// Decode a durable amount from the current integer representation or the
+/// predecessor USD representation. The conversion is used only while reading
+/// predecessor state, so all subsequent writes contain integer microdollars.
+fn deserialize_persisted_micros<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    persisted_micros_from_value(&value).map_err(serde::de::Error::custom)
+}
+
+fn persisted_micros_from_value(value: &serde_json::Value) -> Result<u64, String> {
+    let number = value
+        .as_u64()
+        .map(Ok)
+        .or_else(|| {
+            value.as_f64().map(|usd| {
+                crate::pricing::usd_to_micros(usd)
+                    .map(|amount| amount.0)
+                    .map_err(|error| format!("invalid persisted USD amount: {error:?}"))
+            })
+        })
+        .ok_or_else(|| "persisted credit amount must be a non-negative number".to_owned())?;
+    number
+}
+
+/// StateData's whole-file JSON loader uses this decoder for the old spend map.
+/// The keyed redb/SQLite backends call the same helper through
+/// [`decode_credit_grant_spend`].
+fn deserialize_credit_grant_spend<'de, D>(deserializer: D) -> Result<HashMap<String, u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = HashMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    values
+        .iter()
+        .map(|(grant_id, value)| {
+            persisted_micros_from_value(value)
+                .map(|micros| (grant_id.clone(), micros))
+                .map_err(serde::de::Error::custom)
+        })
+        .collect()
+}
+
+#[cfg(any(feature = "redb", feature = "sqlite"))]
+fn decode_credit_grant_spend(bytes: &[u8]) -> Option<HashMap<String, u64>> {
+    let values = serde_json::from_slice::<HashMap<String, serde_json::Value>>(bytes).ok()?;
+    values
+        .iter()
+        .map(|(grant_id, value)| {
+            persisted_micros_from_value(value).map(|micros| (grant_id.clone(), micros))
+        })
+        .collect()
 }
 
 /// Provider-credit facts needed to admit one paid request. The provider grant
@@ -1521,16 +1583,16 @@ struct CreditGrantMetadata {
 #[derive(Debug, Clone, Copy)]
 pub struct CreditGrantSpec<'a> {
     pub grant_id: &'a str,
-    pub grant_usd: f64,
+    pub grant_micros: u64,
     pub expires_at_epoch_secs: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CreditEnvelopeSnapshot {
-    pub granted_usd: f64,
-    pub settled_usd: f64,
-    pub held_usd: f64,
-    pub remaining_usd: f64,
+    pub granted_micros: u64,
+    pub settled_micros: u64,
+    pub held_micros: u64,
+    pub remaining_micros: u64,
     pub expired: bool,
 }
 
@@ -1836,12 +1898,19 @@ fn apply_budget_settlement(
     if let Some(credit) = reservation.credit.as_ref() {
         // A complete measured result refunds any unused hold. Unknown or
         // crashed requests consume the original hold conservatively.
-        let charge = if held { credit.usd } else { cost_usd };
-        if charge.is_finite() && charge > 0.0 {
-            *data
+        let charge_micros = if held {
+            credit.micros
+        } else {
+            crate::pricing::usd_to_micros(cost_usd)
+                .map(|amount| amount.0)
+                .unwrap_or(credit.micros)
+        };
+        if charge_micros > 0 {
+            let settled = data
                 .credit_grant_spend
                 .entry(credit.grant_id.clone())
-                .or_default() += charge;
+                .or_default();
+            *settled = settled.saturating_add(charge_micros);
         }
     }
 
@@ -2150,8 +2219,8 @@ struct StateData {
     #[serde(default)]
     budget_reservations: HashMap<String, BudgetReservation>,
     /// Settled spend per operator-declared provider credit grant.
-    #[serde(default)]
-    credit_grant_spend: HashMap<String, f64>,
+    #[serde(default, deserialize_with = "deserialize_credit_grant_spend")]
+    credit_grant_spend: HashMap<String, u64>,
     /// Original amount and expiry accepted for each provider credit grant.
     /// This prevents a config reload from changing a grant's authority under
     /// an existing durable id.
@@ -7156,20 +7225,21 @@ impl StateStore {
             .budget_day_key_from_millis(Some(now_ms))
             .ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
         let now_secs = now_ms / 1_000;
+        let credit_hold_micros = credit
+            .map(|_| {
+                crate::pricing::usd_to_micros(estimated_usd)
+                    .map(|amount| amount.0)
+                    .map_err(|_| {
+                        CeilingBudgetRefusal::Amount(
+                            crate::paid_ceiling::MicrosConversionError::OutOfRange,
+                        )
+                    })
+            })
+            .transpose()?;
         if let Some(grant) = credit {
-            if grant.grant_id.trim().is_empty()
-                || !grant.grant_usd.is_finite()
-                || grant.grant_usd < 0.0
-                || now_secs >= grant.expires_at_epoch_secs
-            {
+            if grant.grant_id.trim().is_empty() || now_secs >= grant.expires_at_epoch_secs {
                 return Err(CeilingBudgetRefusal::OverBudget);
             }
-            // The grant is already checked for finiteness and non-negativity above.
-            // At this point the only remaining canonical conversion failure is
-            // exceeding the signed durable ledger range.
-            crate::pricing::usd_to_micros(grant.grant_usd).map_err(|_| {
-                CeilingBudgetRefusal::Amount(crate::paid_ceiling::MicrosConversionError::OutOfRange)
-            })?;
         }
         let retention_cutoff = retention_cutoff_day_at(Some(now_ms), 90);
         let id = uuid::Uuid::new_v4().to_string();
@@ -7257,7 +7327,7 @@ impl StateStore {
             let new_credit_metadata = if let Some(grant) = credit {
                 match data.credit_grant_metadata.get(grant.grant_id) {
                     Some(metadata)
-                        if metadata.grant_usd.to_bits() == grant.grant_usd.to_bits()
+                        if metadata.grant_micros == grant.grant_micros
                             && metadata.expires_at_epoch_secs == grant.expires_at_epoch_secs =>
                     {
                         false
@@ -7279,17 +7349,20 @@ impl StateStore {
                     .credit_grant_spend
                     .get(grant.grant_id)
                     .copied()
-                    .unwrap_or(0.0);
-                let held: f64 =
-                    data.budget_reservations
-                        .values()
-                        .filter_map(|reservation| {
-                            reservation.credit.as_ref().and_then(|held| {
-                                (held.grant_id == grant.grant_id).then_some(held.usd)
-                            })
+                    .unwrap_or_default();
+                let held: u64 = data
+                    .budget_reservations
+                    .values()
+                    .filter_map(|reservation| {
+                        reservation.credit.as_ref().and_then(|held| {
+                            (held.grant_id == grant.grant_id).then_some(held.micros)
                         })
-                        .sum();
-                if settled + held + estimated_usd > grant.grant_usd + f64::EPSILON {
+                    })
+                    .sum();
+                let committed = settled
+                    .checked_add(held)
+                    .and_then(|amount| amount.checked_add(credit_hold_micros.unwrap_or_default()));
+                if committed.is_none_or(|amount| amount > grant.grant_micros) {
                     if (recovered_expired || resolved_clockless) && !self.durable.is_null() {
                         if let Err(error) = self.durable.persist(&data) {
                             warn!("Failed to persist provider-credit recovery: {error}");
@@ -7310,7 +7383,7 @@ impl StateStore {
                     strict,
                     credit: credit.map(|grant| CreditReservation {
                         grant_id: grant.grant_id.to_owned(),
-                        usd: estimated_usd,
+                        micros: credit_hold_micros.unwrap_or_default(),
                     }),
                 },
             );
@@ -7319,7 +7392,7 @@ impl StateStore {
                     data.credit_grant_metadata.insert(
                         grant.grant_id.to_owned(),
                         CreditGrantMetadata {
-                            grant_usd: grant.grant_usd,
+                            grant_micros: grant.grant_micros,
                             expires_at_epoch_secs: grant.expires_at_epoch_secs,
                         },
                     );
@@ -7421,32 +7494,33 @@ impl StateStore {
     pub fn credit_envelope_snapshot(
         &self,
         grant_id: &str,
-        grant_usd: f64,
+        grant_micros: u64,
         expires_at_epoch_secs: u64,
     ) -> CreditEnvelopeSnapshot {
         let data = self.inner.lock();
-        let settled_usd = data
+        let settled_micros = data
             .credit_grant_spend
             .get(grant_id)
             .copied()
-            .unwrap_or(0.0);
-        let held_usd = data
+            .unwrap_or_default();
+        let held_micros = data
             .budget_reservations
             .values()
             .filter_map(|reservation| {
                 reservation
                     .credit
                     .as_ref()
-                    .and_then(|credit| (credit.grant_id == grant_id).then_some(credit.usd))
+                    .and_then(|credit| (credit.grant_id == grant_id).then_some(credit.micros))
             })
-            .sum::<f64>();
-        let remaining_usd = (grant_usd - settled_usd - held_usd).max(0.0);
+            .sum::<u64>();
+        let remaining_micros =
+            grant_micros.saturating_sub(settled_micros.saturating_add(held_micros));
         let now_secs = epoch_secs_at(SystemTime::now()).unwrap_or(u64::MAX);
         CreditEnvelopeSnapshot {
-            granted_usd: grant_usd,
-            settled_usd,
-            held_usd,
-            remaining_usd,
+            granted_micros: grant_micros,
+            settled_micros,
+            held_micros,
+            remaining_micros,
             expired: now_secs >= expires_at_epoch_secs,
         }
     }
@@ -8227,7 +8301,11 @@ fn apply_durable(data: &mut StateData, key: &str, bytes: &[u8]) -> Option<Durabl
         "global_daily" => set!(global_daily),
         "per_account_daily" => set!(per_account_daily),
         "budget_reservations" => set!(budget_reservations),
-        "credit_grant_spend" => set!(credit_grant_spend),
+        "credit_grant_spend" => {
+            if let Some(spend) = decode_credit_grant_spend(bytes) {
+                data.credit_grant_spend = spend;
+            }
+        }
         "credit_grant_metadata" => set!(credit_grant_metadata),
         "all_time" => {
             if let Ok((i, o, c)) = serde_json::from_slice::<(u64, u64, f64)>(bytes) {
@@ -12903,7 +12981,7 @@ mod tests {
         let expiry = epoch_secs_at(SystemTime::now()).unwrap() + 3_600;
         let grant = CreditGrantSpec {
             grant_id: "anthropic-grant",
-            grant_usd: 2.0,
+            grant_micros: 2_000_000,
             expires_at_epoch_secs: expiry,
         };
         let first = store
@@ -12924,9 +13002,9 @@ mod tests {
                 grant,
             )
             .is_none());
-        let snapshot = store.credit_envelope_snapshot("anthropic-grant", 2.0, expiry);
-        assert_eq!(snapshot.held_usd, 1.5);
-        assert_eq!(snapshot.remaining_usd, 0.5);
+        let snapshot = store.credit_envelope_snapshot("anthropic-grant", 2_000_000, expiry);
+        assert_eq!(snapshot.held_micros, 1_500_000);
+        assert_eq!(snapshot.remaining_micros, 500_000);
 
         let settled = store
             .complete_budget_reservation(
@@ -12945,10 +13023,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(settled.cost_usd, 1.0);
-        let snapshot = store.credit_envelope_snapshot("anthropic-grant", 2.0, expiry);
-        assert_eq!(snapshot.settled_usd, 1.0);
-        assert_eq!(snapshot.held_usd, 0.0);
-        assert_eq!(snapshot.remaining_usd, 1.0);
+        let snapshot = store.credit_envelope_snapshot("anthropic-grant", 2_000_000, expiry);
+        assert_eq!(snapshot.settled_micros, 1_000_000);
+        assert_eq!(snapshot.held_micros, 0);
+        assert_eq!(snapshot.remaining_micros, 1_000_000);
     }
 
     #[test]
@@ -12957,7 +13035,7 @@ mod tests {
         let expiry = epoch_secs_at(SystemTime::now()).unwrap() + 3_600;
         let grant = CreditGrantSpec {
             grant_id: "anthropic-zero-grant",
-            grant_usd: 2.0,
+            grant_micros: 2_000_000,
             expires_at_epoch_secs: expiry,
         };
         let reservation = store
@@ -12980,10 +13058,10 @@ mod tests {
             )
             .expect("zero-cost terminal settles");
         assert_eq!(settled.cost_usd, 0.0);
-        let snapshot = store.credit_envelope_snapshot("anthropic-zero-grant", 2.0, expiry);
-        assert_eq!(snapshot.settled_usd, 0.0);
-        assert_eq!(snapshot.held_usd, 0.0);
-        assert_eq!(snapshot.remaining_usd, 2.0);
+        let snapshot = store.credit_envelope_snapshot("anthropic-zero-grant", 2_000_000, expiry);
+        assert_eq!(snapshot.settled_micros, 0);
+        assert_eq!(snapshot.held_micros, 0);
+        assert_eq!(snapshot.remaining_micros, 2_000_000);
 
         assert!(
             store
@@ -12993,7 +13071,7 @@ mod tests {
                     10.0,
                     CreditGrantSpec {
                         grant_id: "anthropic-zero-grant",
-                        grant_usd: 3.0,
+                        grant_micros: 3_000_000,
                         expires_at_epoch_secs: expiry,
                     },
                 )
@@ -13008,12 +13086,54 @@ mod tests {
                     10.0,
                     CreditGrantSpec {
                         grant_id: "anthropic-zero-grant",
-                        grant_usd: 2.0,
+                        grant_micros: 2_000_000,
                         expires_at_epoch_secs: expiry + 1,
                     },
                 )
                 .is_none(),
             "a changed expiry cannot replace an existing grant id"
+        );
+    }
+
+    #[test]
+    fn provider_credit_legacy_usd_state_loads_as_integer_micros() {
+        let state: StateData = serde_json::from_value(serde_json::json!({
+            "budget_reservations": {
+                "reservation": {
+                    "account": "claude/api-overflow",
+                    "day": "2026-11-18",
+                    "usd": 1.5,
+                    "created_ms": 1,
+                    "credit": {
+                        "grant_id": "anthropic-grant",
+                        "usd": 1.25
+                    }
+                }
+            },
+            "credit_grant_spend": {
+                "anthropic-grant": 0.75
+            },
+            "credit_grant_metadata": {
+                "anthropic-grant": {
+                    "grant_usd": 2.0,
+                    "expires_at_epoch_secs": 1_800_000_000
+                }
+            }
+        }))
+        .expect("the predecessor credit state remains readable");
+
+        assert_eq!(
+            state.budget_reservations["reservation"]
+                .credit
+                .as_ref()
+                .expect("credit hold")
+                .micros,
+            1_250_000
+        );
+        assert_eq!(state.credit_grant_spend["anthropic-grant"], 750_000);
+        assert_eq!(
+            state.credit_grant_metadata["anthropic-grant"].grant_micros,
+            2_000_000
         );
     }
 
@@ -15579,7 +15699,7 @@ mod tests {
         data.credit_grant_metadata.insert(
             "anthropic-grant".into(),
             CreditGrantMetadata {
-                grant_usd: 2.0,
+                grant_micros: 2_000_000,
                 expires_at_epoch_secs: 1_800_000_000,
             },
         );
