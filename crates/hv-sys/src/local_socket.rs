@@ -32,7 +32,10 @@
 //! and a client never sees a half-made one. A stale socket at the path (one
 //! nothing listens on) is replaced; a live one is refused with
 //! [`std::io::ErrorKind::AddrInUse`]; anything that is not a socket is
-//! refused and left untouched.
+//! refused and left untouched. [`bind_after`] is [`bind`] with one step of the
+//! caller's run under the lock, after the temporary socket is bound and before
+//! the rename: an owner whose readiness is its socket's name takes there what
+//! it must hold before it is ready.
 //!
 //! [`LocalListener`] shuts the shared socket down before releasing its lock.
 //! After [`LocalListener::into_parts`], wrap the socket in [`ListenerGuard`]
@@ -195,6 +198,30 @@ impl Drop for PathLock {
 /// Bind a listening stream socket at `path` (see the module documentation
 /// for the lock, directory, mode and stale-socket rules).
 pub fn bind(path: &Path) -> io::Result<LocalListener> {
+    bind_after(path, || Ok::<(), io::Error>(())).map(|(listener, ())| listener)
+}
+
+/// [`bind`], with one step of the caller's run before the socket is placed
+/// under its name (VIBE-3486, M28's mend).
+///
+/// For an owner whose readiness is its socket's name (the supervisor reads a
+/// role ready when its declared path names another file than before the
+/// start): what the owner must hold before it is ready, it takes in
+/// `before_placing`. The order is fixed: the path lock is taken, a live
+/// socket at the path is refused, the listener is bound under the temporary
+/// name and set to `0600`, THEN `before_placing` runs, and the rename over
+/// the final path is the call's last act. So while the step runs this
+/// process holds the path lock, the path names no socket of this call (a
+/// dead owner's socket is still the file there, and refuses a connect), and
+/// a binder that loses the lock never runs the step.
+///
+/// An error of the step is returned unchanged: the temporary socket is
+/// removed, the listener closes, the lock is released and nothing is placed
+/// at `path`. The step's value comes back beside the listener.
+pub fn bind_after<T, E: From<io::Error>>(
+    path: &Path,
+    before_placing: impl FnOnce() -> Result<T, E>,
+) -> Result<(LocalListener, T), E> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -227,33 +254,33 @@ pub fn bind(path: &Path) -> io::Result<LocalListener> {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "the temporary socket name is taken by a file that is not a socket",
-            ));
+            )
+            .into());
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     }
     let listener = UnixListener::bind(&temporary)?;
-    let placed = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(SOCKET_MODE))
-        .and_then(|()| std::fs::rename(&temporary, path));
-    if let Err(error) = placed {
+    if let Err(error) =
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(SOCKET_MODE))
+    {
         let _ = std::fs::remove_file(&temporary);
-        return Err(error);
+        return Err(error.into());
     }
-    Ok(LocalListener { listener, lock })
-}
-
-/// [`bind`], with one step of the caller's run before the socket is placed
-/// under its name.
-///
-/// TESTS-FIRST STUB (VIBE-3486, M28's mend): the step runs after the socket
-/// is in place, which is the order the tests of this commit refuse.
-pub fn bind_after<T, E: From<io::Error>>(
-    path: &Path,
-    before_placing: impl FnOnce() -> Result<T, E>,
-) -> Result<(LocalListener, T), E> {
-    let listener = bind(path)?;
-    let value = before_placing()?;
-    Ok((listener, value))
+    // The caller's step, before the socket has its name. On its error the
+    // temporary goes, and the listener and then the lock drop with it.
+    let value = match before_placing() {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+    };
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    Ok((LocalListener { listener, lock }, value))
 }
 
 /// An exclusive, non-blocking `flock(2)` on the file at `path` (created with
