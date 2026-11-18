@@ -711,9 +711,10 @@ pub enum AttemptControl {
 /// `io_failed`, a file operation that failed for a reason other than permission,
 /// a missing path or a directory (Reactor, ops-economics-10).
 /// [`ATTEMPT_CONFLICT`], the hand-over's coded first `Failed` (integration,
-/// 16 November). [`DECLINED_TURN_ENDED`], the claim driver's decline of an
-/// attempt whose turn a person had ended (hypervibe-service's name, the
-/// coordinator's ruling R305 (14), 18 November).
+/// 16 November). [`DECLINED_TURN_ENDED`], the decline of an attempt whose
+/// turn a person had ended, by the claim driver or by the tool executor's
+/// own dispatch (hypervibe-service's name, the coordinator's ruling R305
+/// (14) and (20), 18 November).
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -746,11 +747,14 @@ pub const FAILURE_CODES: &[&str] = &[
 /// node's claim driver names this constant and no literal of its own.
 pub const ATTEMPT_CONFLICT: &str = "attempt_conflict";
 
-/// The code of the claim driver's decline: the attempt belongs to a turn a
-/// person had ended, the driver did not ask its executor's port for it, and
-/// the executor's ledger holds no record of it. It did not run. The one
-/// source of the word: the node's claim driver names this constant and no
-/// literal of its own, and nothing else writes it.
+/// The code of a decline for an ended turn: the attempt belongs to a turn a
+/// person had ended and the executor's ledger holds no record of it, so it
+/// was refused before it started. By the ledger's rule (a record is written
+/// durably before any effect runs) it did not run. Two roads give the code,
+/// by one function of the node: the claim driver, which then does not ask
+/// its executor's port, and the tool executor's own dispatch, on the road
+/// with no driver. The one source of the word: that function names this
+/// constant and no literal of its own, and nothing else writes it.
 pub const DECLINED_TURN_ENDED: &str = "declined_turn_ended";
 
 /// Where an attempt is, as Work reports it.
