@@ -7164,7 +7164,12 @@ impl StateStore {
             {
                 return Err(CeilingBudgetRefusal::OverBudget);
             }
-            crate::pricing::usd_to_micros(grant.grant_usd).map_err(CeilingBudgetRefusal::Amount)?;
+            // The grant is already checked for finiteness and non-negativity above.
+            // At this point the only remaining canonical conversion failure is
+            // exceeding the signed durable ledger range.
+            crate::pricing::usd_to_micros(grant.grant_usd).map_err(|_| {
+                CeilingBudgetRefusal::Amount(crate::paid_ceiling::MicrosConversionError::OutOfRange)
+            })?;
         }
         let retention_cutoff = retention_cutoff_day_at(Some(now_ms), 90);
         let id = uuid::Uuid::new_v4().to_string();
