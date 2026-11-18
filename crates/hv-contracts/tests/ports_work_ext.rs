@@ -264,15 +264,17 @@ fn fixture_statuses_use_only_the_listed_failure_codes_and_one_settles() {
     assert_eq!(unique.len(), FAILURE_CODES.len());
     // SPEC-TOOLS section 4.4's seventeen, then the E1 failure-code
     // decision's two, then Reactor's ops-economics-10 decision, then the
-    // hand-over's coded first `Failed` (VIBE-3212).
-    assert_eq!(FAILURE_CODES.len(), 21);
+    // hand-over's coded first `Failed` (VIBE-3212), then the claim driver's
+    // decline of an ended turn's attempt (R305 (14)).
+    assert_eq!(FAILURE_CODES.len(), 22);
     assert_eq!(
         &FAILURE_CODES[17..],
         [
             "preimage_mismatch",
             "not_text",
             "io_failed",
-            "attempt_conflict"
+            "attempt_conflict",
+            "declined_turn_ended"
         ]
     );
     assert_eq!(

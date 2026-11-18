@@ -711,7 +711,9 @@ pub enum AttemptControl {
 /// `io_failed`, a file operation that failed for a reason other than permission,
 /// a missing path or a directory (Reactor, ops-economics-10).
 /// [`ATTEMPT_CONFLICT`], the hand-over's coded first `Failed` (integration,
-/// 16 November).
+/// 16 November). [`DECLINED_TURN_ENDED`], the claim driver's decline of an
+/// attempt whose turn a person had ended (hypervibe-service's name, the
+/// coordinator's ruling R305 (14), 18 November).
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -734,6 +736,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "not_text",
     "io_failed",
     ATTEMPT_CONFLICT,
+    DECLINED_TURN_ENDED,
 ];
 
 /// The code of the hand-over's coded first `Failed` report
@@ -742,6 +745,13 @@ pub const FAILURE_CODES: &[&str] = &[
 /// the delivered spec did not run there. The one source of the word: the
 /// node's claim driver names this constant and no literal of its own.
 pub const ATTEMPT_CONFLICT: &str = "attempt_conflict";
+
+/// The code of the claim driver's decline: the attempt belongs to a turn a
+/// person had ended, the driver did not ask its executor's port for it, and
+/// the executor's ledger holds no record of it. It did not run. The one
+/// source of the word: the node's claim driver names this constant and no
+/// literal of its own, and nothing else writes it.
+pub const DECLINED_TURN_ENDED: &str = "declined_turn_ended";
 
 /// Where an attempt is, as Work reports it.
 ///
