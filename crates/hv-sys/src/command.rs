@@ -178,6 +178,14 @@ impl OrdinaryChildCommand {
         self
     }
 
+    /// Make the child the leader of a new session, the reviewed policy of a
+    /// detached ordinary worker. Reserved-provider names are scrubbed at launch.
+    #[cfg(unix)]
+    pub fn create_new_session(&mut self) -> &mut Self {
+        crate::process::ChildCommandExt::create_new_session(&mut self.command);
+        self
+    }
+
     /// Spawn the child after removing reserved-provider names immediately before launch.
     pub fn spawn(&mut self) -> std::io::Result<Child> {
         self.scrub_before_launch();
@@ -194,6 +202,16 @@ impl OrdinaryChildCommand {
     pub fn output(&mut self) -> std::io::Result<Output> {
         self.scrub_before_launch();
         self.command.output()
+    }
+
+    /// Replace this process with the program after removing reserved-provider
+    /// names immediately before the replacement. It returns only when the
+    /// replacement failed, with the reason.
+    #[cfg(unix)]
+    pub fn exec(&mut self) -> std::io::Error {
+        use std::os::unix::process::CommandExt as _;
+        self.scrub_before_launch();
+        self.command.exec()
     }
 }
 
@@ -353,6 +371,13 @@ mod tests {
         "HV_SYS_PROBE_OBSERVED kind=std-parent sentinel=present reserved=present";
     const TOKIO_PARENT_OBSERVATION: &str =
         "HV_SYS_PROBE_OBSERVED kind=tokio-parent sentinel=present reserved=present";
+    #[cfg(unix)]
+    const EXEC_PARENT_OBSERVATION: &str =
+        "HV_SYS_PROBE_OBSERVED kind=exec-parent sentinel=present reserved=present";
+    #[cfg(unix)]
+    const SESSION_PROBE: &str = "HV_SYS_COMMAND_SESSION_PROBE";
+    #[cfg(unix)]
+    const SESSION_PROBE_TEST: &str = "command::tests::session_probe";
 
     fn assert_test_passed(output: &std::process::Output) {
         assert!(output.status.success(), "probe failed: {output:?}");
@@ -477,6 +502,75 @@ mod tests {
             });
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn exec_scrubs_reserved_names_before_it_replaces_the_process() {
+        // Mutation that must make this red: `exec` replaces the process
+        // without the builder's last removal, so a reserved name set after
+        // construction reaches the program it runs.
+        let output = child_command(std::env::current_exe().expect("test executable"))
+            .args(["--nocapture", "--exact", PROBE_TEST])
+            .env_clear()
+            .envs(RESERVED_PROVIDER_ENV.map(|name| (name, CANARY)))
+            .env(SENTINEL, "present")
+            .env(PROBE, "exec-parent")
+            .output()
+            .expect("start the process that execs the probe");
+        // The exec'd program is this test binary again: it runs the one probe
+        // and prints the harness's result line in the parent's place.
+        assert_test_passed(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let observations: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.starts_with("HV_SYS_PROBE_OBSERVED"))
+            .collect();
+        assert_eq!(
+            observations,
+            vec![EXEC_PARENT_OBSERVATION, CHILD_OBSERVATION],
+            "the reserved values must reach the process that execs and not the program it execs: {output:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_probe() {
+        // The plain test harness entry has no probe environment and may return early.
+        if std::env::var_os(SESSION_PROBE).is_none() {
+            return;
+        }
+        // SAFETY: `getsid` and `getpid` take no pointers and touch no memory.
+        let (session, process) = unsafe { (libc::getsid(0), libc::getpid()) };
+        println!(
+            "HV_SYS_SESSION_PROBE_OBSERVED leads={}",
+            if session == process { "yes" } else { "no" }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_with_a_new_session_leads_it() {
+        // Mutation that must make this red: `create_new_session` installs
+        // nothing, so the child stays in its parent's session.
+        for (new_session, expected) in [
+            (true, "HV_SYS_SESSION_PROBE_OBSERVED leads=yes"),
+            (false, "HV_SYS_SESSION_PROBE_OBSERVED leads=no"),
+        ] {
+            let mut command =
+                ordinary_child_command(std::env::current_exe().expect("test executable"));
+            command
+                .args(["--nocapture", "--exact", SESSION_PROBE_TEST])
+                .env_clear()
+                .env(SESSION_PROBE, "1");
+            if new_session {
+                command.create_new_session();
+            }
+            assert_probe_passed(
+                command.output().expect("start the session probe"),
+                expected,
+            );
+        }
+    }
+
     #[test]
     fn environment_probe() {
         let Some(kind) = std::env::var_os(PROBE) else {
@@ -532,6 +626,18 @@ mod tests {
                         .await
                         .expect("start scrubbed Tokio child probe")
                 }),
+            #[cfg(unix)]
+            Some("exec-parent") => {
+                let mut command = ordinary_child_command(executable);
+                command.args(["--nocapture", "--exact", PROBE_TEST]);
+                // Set after construction: only the removal at `exec` itself
+                // can keep these from the program that replaces this process.
+                for name in RESERVED_PROVIDER_ENV {
+                    command.env(name, CANARY);
+                }
+                command.env(PROBE, "child");
+                panic!("exec returned: {}", command.exec());
+            }
             _ => panic!("invalid probe kind"),
         };
         assert_probe_passed(output, CHILD_OBSERVATION);
