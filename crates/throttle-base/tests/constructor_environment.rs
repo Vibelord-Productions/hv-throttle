@@ -2,8 +2,11 @@
 //! environment, read in a real child and compared as SORTED KEY SETS, never
 //! as counts (VIBE-2330's acceptance; item 3 of VIBE-3462).
 //!
-//! These tests pin the constructors as they are, before any of them is
-//! rewritten onto `hv_sys::command`, so a rewrite that moves one key is red:
+//! These tests pinned the constructors before any of them moved, so a move
+//! that changes one key is red. Since A25 step 2 the synchronous ordinary
+//! builder is `hv_sys::command`'s, re-exported by throttle-base; the Tokio
+//! builder and the replacement daemon's constructor are throttle-base's own.
+//! Every test reaches its constructor through throttle-base's name:
 //!
 //! - `ordinary_child_command` and `ordinary_tokio_child_command` scrub the
 //!   two reserved-provider names and keep everything else. The scrub runs

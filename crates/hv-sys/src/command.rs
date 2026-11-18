@@ -21,8 +21,8 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 
 /// The fixed reserved-provider environment names removed from every child.
-/// Keep the names and their order equal to throttle-base's table until its
-/// constructors become wrappers at the HVQ-67 donor re-pin.
+/// throttle-base's `RESERVED_PROVIDER_ENV_NAMES` takes its value from this
+/// table, and throttle-base's tests pin the two names as literals.
 pub const RESERVED_PROVIDER_ENV: [&str; 2] = ["ANTHROPIC_API_KEY2", "OPENAI_API_KEY"];
 
 fn scrub_reserved_provider_environment(command: &mut Command) {

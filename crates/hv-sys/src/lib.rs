@@ -62,8 +62,10 @@
 //!
 //! The crate root denies `clippy::disallowed_methods`. Only the raw constructors
 //! carry local allows. `hv-node-runtime::process::child_command` wraps the std
-//! constructor. The three pinned RC11 constructors in `throttle-base` remain
-//! until step 2 at the HVQ-67 donor re-pin, when they become wrappers too.
+//! constructor. `throttle-base` re-exports the synchronous ordinary builder
+//! under its own names (A25 step 2, VIBE-2330). Its Tokio builder and its
+//! replacement-daemon constructor remain there: no manifest in `hyper`'s
+//! declared closure may request this crate's `tokio` feature.
 //! The `Clock` trait and `SystemClock` remain in `throttle-base`.
 //! On Linux, `memfd` and `fd_pass` carry sealed bundles to a host.
 
