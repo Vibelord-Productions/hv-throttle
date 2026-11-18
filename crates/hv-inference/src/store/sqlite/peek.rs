@@ -635,7 +635,10 @@ mod tests {
     /// its log, and the proof says alive (the next daemon holds its lock and
     /// has not opened the store yet). The read follows the log the dead
     /// writer left and answers the record as last committed, and the store's
-    /// file and that log stay byte for byte as they were.
+    /// file and that log stay byte for byte as they were. The shared index
+    /// (the `-shm` file) may be created or changed by this read: it is the
+    /// first connection to a log with no valid index, and SQLite rebuilds
+    /// the index there. Nothing is asserted of that file.
     #[test]
     fn a_proof_that_says_alive_over_a_gone_writers_log_answers_the_record_as_committed() {
         let (dir, path, writer, taken) = held_store("window");
