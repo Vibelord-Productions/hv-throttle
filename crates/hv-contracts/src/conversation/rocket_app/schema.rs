@@ -1392,6 +1392,7 @@ fn params_schema(method: MethodName) -> Option<Value> {
         | MethodName::WorkControl
         | MethodName::WorkStatus
         | MethodName::WorkVerdict
+        | MethodName::WorkOfferVerification
         | MethodName::WorkRecordDisposition
         | MethodName::WorkRecordInference
         | MethodName::WorkBeginRunAttempt
@@ -1453,6 +1454,7 @@ fn result_schema(method: MethodName) -> Option<Value> {
         | MethodName::WorkControl
         | MethodName::WorkStatus
         | MethodName::WorkVerdict
+        | MethodName::WorkOfferVerification
         | MethodName::WorkRecordDisposition
         | MethodName::WorkRecordInference
         | MethodName::WorkBeginRunAttempt
