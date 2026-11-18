@@ -1575,7 +1575,8 @@ fn decode_credit_grant_spend(bytes: &[u8]) -> Option<HashMap<String, u64>> {
         .map(|(grant_id, value)| {
             persisted_micros_from_value(value).map(|micros| (grant_id.clone(), micros))
         })
-        .collect()
+        .collect::<std::result::Result<HashMap<_, _>, _>>()
+        .ok()
 }
 
 /// Provider-credit facts needed to admit one paid request. The provider grant
