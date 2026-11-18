@@ -49,8 +49,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::index::AnsweredVia;
 use crate::ident::{BoundedVec, Digest, Id, LABEL_MAX_BYTES, LIST_MAX, Name, ShortText};
 use crate::identity::PrincipalRef;
+use crate::model::wire_enum;
 use crate::ports::checkout::GitObjectId;
 
 /// Why a string is not a candidate ref.
@@ -221,10 +223,15 @@ impl EvalRun {
     }
 }
 
-/// How a candidate with no disposition yet reads, after a pass or before
-/// any verdict: the one wording [`Outcome::reading`] and
-/// [`Disposition::reading_of`] share.
+/// How a candidate with no disposition yet reads after a pass: the one
+/// wording [`Outcome::reading`], [`Disposition::reading_of`] and
+/// [`Disposition::reading_after`] share.
 pub const AWAITING_ACCEPTANCE: &str = "awaiting acceptance";
+
+/// How a candidate with no disposition reads when its verdict is not a pass
+/// or it has no verdict: nothing waits for the receiver yet. The design
+/// system's `disposition.none` word (tokens/glyphs.json).
+pub const NO_DECISION_YET: &str = "no decision yet";
 
 /// The technical result of one check. The wire spelling is snake case:
 /// `pass`, `fail`, `inconclusive`, `error`.
@@ -311,12 +318,20 @@ impl fmt::Display for Outcome {
 /// receiver judged. A disposition is not a verdict: a pass alone accepts
 /// nothing, and a receiver may reject a candidate that passed.
 ///
+/// Where the receiver answered is the optional `answered_via` member
+/// ([`AnsweredVia`]; HV-12, CMP-FR-41): `phone` when the answer came from the
+/// phone, for example. An absent member means not recorded; a present `null`
+/// is refused, so the member has one encoding and a disposition stored
+/// before the member existed re-encodes byte for byte. It is part of the
+/// recorded disposition, not a disposition word ([`DispositionWord`]).
+///
 /// Reactor defines this type and records none. The service records it, for
 /// the named receiver only. The wire form is internally tagged, snake case,
 /// and refuses unknown members:
 /// `{"kind": "accepted", "receiver": {...}, "candidate": "<commit>"}` or
 /// `{"kind": "rejected", "receiver": {...}, "candidate": "<commit>",
-/// "reason": {"category": "needs_revision", "text": null}}`.
+/// "reason": {"category": "needs_revision", "text": null}}`, each with an
+/// optional `"answered_via": "phone"`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Disposition {
@@ -326,6 +341,13 @@ pub enum Disposition {
         receiver: PrincipalRef,
         /// The candidate digest decided on.
         candidate: GitObjectId,
+        /// Where the receiver answered; absent when not recorded.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        answered_via: Option<AnsweredVia>,
     },
     /// The receiver rejected the candidate, for a reason.
     Rejected {
@@ -335,7 +357,39 @@ pub enum Disposition {
         candidate: GitObjectId,
         /// Why, and whether a revision is asked for.
         reason: RejectReason,
+        /// Where the receiver answered; absent when not recorded.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        answered_via: Option<AnsweredVia>,
     },
+}
+
+wire_enum! {
+    /// The word of a [`Disposition`] without its receiver, candidate or
+    /// reason: one unit variant per disposition, spelled as the
+    /// disposition's own `kind` tag. A record that carries the decision but
+    /// not the full disposition (the graph's `work.disposition.recorded`
+    /// fact) carries this word. Its `From<&Disposition>` matches every
+    /// disposition, so a new disposition does not compile until it has a
+    /// word here.
+    pub enum DispositionWord {
+        /// [`Disposition::Accepted`].
+        Accepted = "accepted",
+        /// [`Disposition::Rejected`].
+        Rejected = "rejected",
+    }
+}
+
+impl From<&Disposition> for DispositionWord {
+    fn from(disposition: &Disposition) -> Self {
+        match disposition {
+            Disposition::Accepted { .. } => Self::Accepted,
+            Disposition::Rejected { .. } => Self::Rejected,
+        }
+    }
 }
 
 impl Disposition {
@@ -354,6 +408,14 @@ impl Disposition {
             Disposition::Accepted { candidate, .. } | Disposition::Rejected { candidate, .. } => {
                 candidate
             }
+        }
+    }
+
+    /// Where the receiver answered, when recorded (HV-12, CMP-FR-41).
+    pub fn answered_via(&self) -> Option<AnsweredVia> {
+        match self {
+            Disposition::Accepted { answered_via, .. }
+            | Disposition::Rejected { answered_via, .. } => *answered_via,
         }
     }
 
@@ -390,6 +452,22 @@ impl Disposition {
     /// and reads [`AWAITING_ACCEPTANCE`], the wording a pass reads.
     pub fn reading_of(disposition: Option<&Disposition>) -> &'static str {
         disposition.map_or(AWAITING_ACCEPTANCE, Disposition::reading)
+    }
+
+    /// How a task's disposition reads beside its verdict. A recorded
+    /// disposition reads as itself. With none recorded, only a pass reads
+    /// [`AWAITING_ACCEPTANCE`]; any other verdict, and no verdict, reads
+    /// [`NO_DECISION_YET`]. A surface that has the verdict uses this
+    /// reading; [`Disposition::reading_of`] is the reading after a pass.
+    pub fn reading_after(
+        disposition: Option<&Disposition>,
+        verdict: Option<Outcome>,
+    ) -> &'static str {
+        match (disposition, verdict) {
+            (Some(disposition), _) => disposition.reading(),
+            (None, Some(Outcome::Pass)) => AWAITING_ACCEPTANCE,
+            (None, _) => NO_DECISION_YET,
+        }
     }
 }
 

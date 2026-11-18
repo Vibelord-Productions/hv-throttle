@@ -23,9 +23,15 @@
 
 use std::collections::BTreeMap;
 
-use hv_contracts::ident::Name;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use hv_contracts::ident::{BoundError, Content, Id, Label, Name, CONTENT_MAX_BYTES};
 use hv_contracts::model::{ModelRef, ReasoningForm};
-use hv_contracts::ports::inference::{InferenceEvent, Usage, INFERENCE_EVENT_LINE_MAX_BYTES};
+use hv_contracts::ports::inference::{
+    InferenceEvent, ToolCallArguments, Usage, INFERENCE_EVENT_LINE_MAX_BYTES,
+    TOOL_CALL_ARGUMENTS_MAX_BYTES,
+};
 use serde_json::{json, Value};
 
 /// One decoded step. The caller takes one at a time and moves it on, so the
@@ -43,10 +49,64 @@ pub enum Step {
     /// The provider's `error` event.
     Failed {
         /// A snake_case reason.
-        reason: String,
+        reason: Name,
         /// Whether the same call may be retried.
         retryable: bool,
     },
+}
+
+/// Aggregate limits applied while the native route decodes one provider
+/// stream. The byte limit counts provider bytes accepted by the decoder; the
+/// event limit counts decoded steps retained for emission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamLimits {
+    /// The maximum aggregate provider bytes accepted for this stream.
+    pub retained_bytes_max: usize,
+    /// The maximum decoded steps accepted for this stream.
+    pub events_max: usize,
+}
+
+#[cfg(feature = "test-support")]
+static AGGREGATE_CHECK_DISABLED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "test-support")]
+pub(crate) fn aggregate_check_enabled() -> bool {
+    !AGGREGATE_CHECK_DISABLED.load(Ordering::Acquire)
+}
+
+#[cfg(not(feature = "test-support"))]
+#[inline]
+fn aggregate_check_enabled() -> bool {
+    true
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn disable_aggregate_check() {
+    AGGREGATE_CHECK_DISABLED.store(true, Ordering::Release);
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn enable_aggregate_check() {
+    AGGREGATE_CHECK_DISABLED.store(false, Ordering::Release);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetentionBound {
+    Bytes,
+    Events,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RetentionExceeded {
+    pub bound: RetentionBound,
+    pub observed: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct LimitedDecode {
+    pub steps: Vec<Step>,
+    pub exceeded: Option<RetentionExceeded>,
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +137,9 @@ pub struct SseDecoder {
     usage: Usage,
     stop_reason: Option<String>,
     stopped: bool,
+    failed: bool,
+    retained_bytes: usize,
+    events: usize,
 }
 
 /// The longest one-line summary of a tool call.
@@ -95,6 +158,9 @@ impl SseDecoder {
             usage: Usage::default(),
             stop_reason: None,
             stopped: false,
+            failed: false,
+            retained_bytes: 0,
+            events: 0,
         }
     }
 
@@ -124,6 +190,97 @@ impl SseDecoder {
             // own `type` does not.
         }
         steps
+    }
+
+    /// Decode one chunk while enforcing the aggregate stream limits. A byte
+    /// refusal happens before the chunk is copied into decoder state.
+    pub(crate) fn push_limited(&mut self, chunk: &[u8], limits: StreamLimits) -> LimitedDecode {
+        if !aggregate_check_enabled() {
+            self.retained_bytes = self.retained_bytes.saturating_add(chunk.len());
+            let steps = self.push(chunk);
+            self.events = self.events.saturating_add(steps.len());
+            return LimitedDecode {
+                steps,
+                exceeded: None,
+            };
+        }
+        let Some(bytes) = self.retained_bytes.checked_add(chunk.len()) else {
+            return LimitedDecode {
+                steps: Vec::new(),
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Bytes,
+                    observed: usize::MAX,
+                    limit: limits.retained_bytes_max,
+                }),
+            };
+        };
+        if aggregate_check_enabled() && bytes > limits.retained_bytes_max {
+            return LimitedDecode {
+                steps: Vec::new(),
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Bytes,
+                    observed: bytes,
+                    limit: limits.retained_bytes_max,
+                }),
+            };
+        }
+        self.retained_bytes = bytes;
+        let steps = self.push(chunk);
+        let Some(events) = self.events.checked_add(steps.len()) else {
+            return LimitedDecode {
+                steps,
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: usize::MAX,
+                    limit: limits.events_max,
+                }),
+            };
+        };
+        self.events = events;
+        LimitedDecode {
+            steps,
+            exceeded: (aggregate_check_enabled() && events > limits.events_max).then_some(
+                RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: events,
+                    limit: limits.events_max,
+                },
+            ),
+        }
+    }
+
+    /// Finish the decoder and enforce the event bound. Provider bytes were
+    /// counted as chunks arrived, so the synthetic terminator adds no bytes.
+    pub(crate) fn finish_limited(&mut self, limits: StreamLimits) -> LimitedDecode {
+        let steps = self.finish();
+        if !aggregate_check_enabled() {
+            self.events = self.events.saturating_add(steps.len());
+            return LimitedDecode {
+                steps,
+                exceeded: None,
+            };
+        }
+        let Some(events) = self.events.checked_add(steps.len()) else {
+            return LimitedDecode {
+                steps,
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: usize::MAX,
+                    limit: limits.events_max,
+                }),
+            };
+        };
+        self.events = events;
+        LimitedDecode {
+            steps,
+            exceeded: (aggregate_check_enabled() && events > limits.events_max).then_some(
+                RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: events,
+                    limit: limits.events_max,
+                },
+            ),
+        }
     }
 
     /// Decode what remains when the stream ends without a final blank line.
@@ -197,7 +354,7 @@ impl SseDecoder {
     }
 
     fn dispatch(&mut self, data: &str, steps: &mut Vec<Step>) {
-        if data == "[DONE]" {
+        if self.failed || data == "[DONE]" {
             return;
         }
         let Ok(value) = serde_json::from_str::<Value>(data) else {
@@ -225,7 +382,7 @@ impl SseDecoder {
                     "text" => {
                         let text = block.get("text").and_then(Value::as_str).unwrap_or("");
                         if !text.is_empty() {
-                            steps.push(Step::Event(InferenceEvent::TextDelta(text.to_owned())));
+                            steps.extend(delta_steps(text, None));
                         }
                         Block::Text
                     }
@@ -267,17 +424,12 @@ impl SseDecoder {
                     self.blocks.get_mut(&index),
                 ) {
                     ("text_delta", _) => {
-                        steps.push(Step::Event(InferenceEvent::TextDelta(
-                            text("text").to_owned(),
-                        )));
+                        steps.extend(delta_steps(text("text"), None));
                     }
                     ("thinking_delta", Some(Block::Thinking { text: held, .. })) => {
                         let chunk = text("thinking");
                         held.push_str(chunk);
-                        steps.push(Step::Event(InferenceEvent::ReasoningDelta {
-                            form: ReasoningForm::Summary,
-                            text: chunk.to_owned(),
-                        }));
+                        steps.extend(delta_steps(chunk, Some(ReasoningForm::Summary)));
                     }
                     ("signature_delta", Some(Block::Thinking { signature, .. })) => {
                         signature.push_str(text("signature"));
@@ -304,12 +456,29 @@ impl SseDecoder {
                         input
                     };
                     let summary = summarize(&name, &arguments);
-                    steps.push(Step::Event(InferenceEvent::ToolCall {
-                        call_id: id,
-                        tool: name,
-                        arguments,
-                        summary,
-                    }));
+                    let event = (|| {
+                        Ok::<_, BoundError>(InferenceEvent::ToolCall {
+                            call_id: Id::new(&id)?,
+                            tool: Name::new(&name)?,
+                            arguments: ToolCallArguments::new(arguments)?,
+                            summary: Label::new(&summary)?,
+                        })
+                    })();
+                    match event {
+                        Ok(event) => steps.push(Step::Event(event)),
+                        Err(error) => steps.push(Step::Failed {
+                            reason: Name::new(match error {
+                                BoundError::TooLong { max, .. }
+                                    if max == TOOL_CALL_ARGUMENTS_MAX_BYTES =>
+                                {
+                                    "tool_call_too_large"
+                                }
+                                _ => "tool_call_invalid",
+                            })
+                            .expect("static refusal names fit Name"),
+                            retryable: false,
+                        }),
+                    }
                 }
                 Some(Block::Text | Block::Other) | None => {}
             },
@@ -331,7 +500,17 @@ impl SseDecoder {
                     .and_then(Value::as_str)
                     .unwrap_or("error");
                 steps.push(Step::Failed {
-                    reason: format!("upstream_{}", kind.trim_end_matches("_error")),
+                    reason: Name::new(&format!("upstream_{}", kind.trim_end_matches("_error")))
+                        .ok()
+                        .filter(|reason| {
+                            reason
+                                .as_str()
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                        })
+                        .unwrap_or_else(|| {
+                            Name::new("event_too_large").expect("static refusal name")
+                        }),
                     retryable: matches!(
                         kind,
                         "overloaded_error" | "api_error" | "rate_limit_error"
@@ -340,19 +519,92 @@ impl SseDecoder {
             }
             _ => {}
         }
+        self.failed = steps.iter().any(|step| matches!(step, Step::Failed { .. }));
     }
 }
 
-/// A one-line form of a tool call, bounded on character boundaries.
-fn summarize(tool: &str, arguments: &str) -> String {
-    let flat: String = arguments
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let mut summary = format!("{tool} {flat}");
+/// Split provider text before constructing bounded events. Invalid text ends
+/// the stream; no content is truncated or substituted.
+fn delta_steps(text: &str, form: Option<ReasoningForm>) -> Vec<Step> {
+    // Providers may send an empty text delta between real chunks. TextDelta
+    // carries at least one byte, so an empty provider delta has no port event.
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut rest = text;
+    loop {
+        let mut end = rest.len().min(CONTENT_MAX_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        match Content::new(&rest[..end]) {
+            Ok(text) => out.push(Step::Event(match form {
+                Some(form) => InferenceEvent::ReasoningDelta { form, text },
+                None => InferenceEvent::TextDelta { text },
+            })),
+            Err(_) => {
+                return vec![Step::Failed {
+                    reason: Name::new("event_too_large").expect("static refusal name"),
+                    retryable: false,
+                }];
+            }
+        }
+        rest = &rest[end..];
+        if rest.is_empty() {
+            return out;
+        }
+    }
+}
+
+/// The one-line form of a tool call for a person (the contract's
+/// `ToolBody.summary`: "the command or an arguments digest"): the `command`
+/// (or `cmd`) member's first line when the arguments carry one, otherwise
+/// every top-level member in key order as `key: digest` (a string's first
+/// line, numbers and bools verbatim, `[n items]`, `{n keys}`), bounded on
+/// character boundaries. Never the tool name (the renderer prints it) and
+/// never the raw JSON (VIBE-3045). The tool name is kept in the signature
+/// for the call sites; the form does not use it.
+fn summarize(_tool: &str, arguments: &str) -> String {
+    const VALUE_MAX_CHARS: usize = 48;
+    fn first_line(text: &str) -> String {
+        let line = text.lines().next().unwrap_or("").trim();
+        let mut out: String = line
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(VALUE_MAX_CHARS)
+            .collect();
+        if line.chars().count() > VALUE_MAX_CHARS {
+            out.push('…');
+        }
+        out
+    }
+    fn digest(value: &serde_json::Value) -> String {
+        match value {
+            serde_json::Value::String(text) => first_line(text),
+            serde_json::Value::Array(items) => format!("[{} items]", items.len()),
+            serde_json::Value::Object(members) => format!("{{{} keys}}", members.len()),
+            other => other.to_string(),
+        }
+    }
+    let summary = match serde_json::from_str::<serde_json::Value>(arguments) {
+        Ok(serde_json::Value::Object(members)) => {
+            match members.get("command").or_else(|| members.get("cmd")) {
+                Some(serde_json::Value::String(command)) => first_line(command),
+                _ => members
+                    .iter()
+                    .map(|(key, value)| format!("{key}: {}", digest(value)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        }
+        Ok(other) => digest(&other),
+        Err(_) => first_line(arguments),
+    };
     if summary.chars().count() > SUMMARY_MAX_CHARS {
-        summary = summary.chars().take(SUMMARY_MAX_CHARS - 1).collect();
-        summary.push('~');
+        let mut cut: String = summary.chars().take(SUMMARY_MAX_CHARS - 1).collect();
+        cut.push('~');
+        return cut;
     }
     summary
 }
@@ -398,14 +650,18 @@ pub(crate) fn lines_within(
         bytes: whole.len(),
     };
     let split = match event {
-        InferenceEvent::TextDelta(text) => split_text(text, max, &|piece: &str| {
-            InferenceEvent::TextDelta(piece.to_owned())
+        InferenceEvent::TextDelta { text } => split_text(text.as_str(), max, &|piece: &str| {
+            InferenceEvent::TextDelta {
+                text: Content::new(piece).expect("a substring of valid Content"),
+            }
         }),
         InferenceEvent::ReasoningDelta { form, text } => {
             let form = *form;
-            split_text(text, max, &|piece: &str| InferenceEvent::ReasoningDelta {
-                form,
-                text: piece.to_owned(),
+            split_text(text.as_str(), max, &|piece: &str| {
+                InferenceEvent::ReasoningDelta {
+                    form,
+                    text: Content::new(piece).expect("a substring of valid Content"),
+                }
             })
         }
         _ => None,
@@ -426,7 +682,8 @@ fn split_text(
     max: usize,
     make: &dyn Fn(&str) -> InferenceEvent,
 ) -> Option<Vec<Vec<u8>>> {
-    let frame = line(&make("")).len();
+    // Content is nonempty. Subtract one unescaped byte from a valid probe.
+    let frame = line(&make("x")).len().checked_sub(1)?;
     let room = max.checked_sub(frame)?;
     if room < ESCAPED_CHAR_MAX {
         return None;
@@ -460,9 +717,11 @@ fn escaped_len(ch: char) -> usize {
 /// The wire name of `event`'s kind, for a log line.
 fn kind_of(event: &InferenceEvent) -> &'static str {
     match event {
-        InferenceEvent::TextDelta(_) => "text_delta",
+        InferenceEvent::Redelivered { .. } => "redelivered",
+        InferenceEvent::TextDelta { .. } => "text_delta",
         InferenceEvent::ReasoningDelta { .. } => "reasoning_delta",
         InferenceEvent::OpaqueReasoning { .. } => "opaque_reasoning",
+        InferenceEvent::ToolCallDelta { .. } => "tool_call_delta",
         InferenceEvent::ToolCall { .. } => "tool_call",
         InferenceEvent::ServedModel(_) => "served_model",
         InferenceEvent::Completed(_) => "completed",
@@ -521,6 +780,17 @@ mod tests {
     }
 
     #[test]
+    fn native_inference_empty_text_delta_emits_no_event_and_one_byte_delta_emits_one_event() {
+        assert!(delta_steps("", None).is_empty());
+        let steps = delta_steps("x", None);
+        assert_eq!(steps.len(), 1);
+        assert!(matches!(
+            &steps[0],
+            Step::Event(InferenceEvent::TextDelta { text }) if text.as_str() == "x"
+        ));
+    }
+
+    #[test]
     fn native_inference_sse_tap_emits_events_in_stream_order() {
         let (steps, decoder) = decode_in(&[EXCHANGE.as_bytes()]);
         let expected_block =
@@ -532,19 +802,21 @@ mod tests {
                 Step::Event(InferenceEvent::ServedModel(requested())),
                 Step::Event(InferenceEvent::ReasoningDelta {
                     form: ReasoningForm::Summary,
-                    text: "Plan the ".to_owned(),
+                    text: Content::new("Plan the ").unwrap(),
                 }),
                 Step::Event(InferenceEvent::ReasoningDelta {
                     form: ReasoningForm::Summary,
-                    text: "listing.".to_owned(),
+                    text: Content::new("listing.").unwrap(),
                 }),
                 Step::Opaque(expected_block),
-                Step::Event(InferenceEvent::TextDelta("Listing.".to_owned())),
+                Step::Event(InferenceEvent::TextDelta {
+                    text: Content::new("Listing.").unwrap()
+                }),
                 Step::Event(InferenceEvent::ToolCall {
-                    call_id: "toolu_01".to_owned(),
-                    tool: "shell".to_owned(),
-                    arguments: r#"{"cmd":"ls"}"#.to_owned(),
-                    summary: r#"shell {"cmd":"ls"}"#.to_owned(),
+                    call_id: Id::new("toolu_01").unwrap(),
+                    tool: Name::new("shell").unwrap(),
+                    arguments: ToolCallArguments::new(r#"{"cmd":"ls"}"#).unwrap(),
+                    summary: Label::new("ls").unwrap(),
                 }),
                 Step::Stop,
             ]
@@ -589,7 +861,7 @@ mod tests {
         assert_eq!(
             steps[2],
             Step::Failed {
-                reason: "upstream_overloaded".to_owned(),
+                reason: Name::new("upstream_overloaded").unwrap(),
                 retryable: true,
             }
         );
@@ -605,7 +877,9 @@ mod tests {
 
     #[test]
     fn native_inference_events_are_one_compact_line_each() {
-        let line = line(&InferenceEvent::TextDelta("a\nb".to_owned()));
+        let line = line(&InferenceEvent::TextDelta {
+            text: Content::new("a\nb").unwrap(),
+        });
         assert_eq!(line, b"{\"text_delta\":\"a\\nb\"}\n".to_vec());
         assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1);
     }
@@ -625,21 +899,24 @@ mod tests {
                 problems.push(format!("line {index}: not one newline-terminated line"));
             }
             match (serde_json::from_slice::<InferenceEvent>(piece), event) {
-                (Ok(InferenceEvent::TextDelta(chunk)), InferenceEvent::TextDelta(_)) => {
-                    text.push_str(&chunk);
+                (
+                    Ok(InferenceEvent::TextDelta { text: chunk }),
+                    InferenceEvent::TextDelta { .. },
+                ) => {
+                    text.push_str(chunk.as_str());
                 }
                 (
                     Ok(InferenceEvent::ReasoningDelta { form, text: chunk }),
                     InferenceEvent::ReasoningDelta { form: want, .. },
-                ) if form == *want => text.push_str(&chunk),
+                ) if form == *want => text.push_str(chunk.as_str()),
                 (Ok(decoded), _) if lines.len() == 1 && decoded == *event => {}
                 (decoded, _) => problems.push(format!("line {index}: decoded as {decoded:?}")),
             }
         }
         match event {
-            InferenceEvent::TextDelta(original)
+            InferenceEvent::TextDelta { text: original }
             | InferenceEvent::ReasoningDelta { text: original, .. }
-                if text != *original =>
+                if text != original.as_str() =>
             {
                 problems.push("the pieces do not concatenate to the original text".to_owned());
             }
@@ -648,40 +925,41 @@ mod tests {
         problems
     }
 
-    /// Text that exercises every escape class and every UTF-8 width.
+    /// Text that exercises admitted escapes and every UTF-8 width.
     fn mixed(bytes: usize) -> String {
-        let unit = "plain ascii é ü 😀 \"quoted\" back\\slash\nnew\tline \u{1}\u{1f} 漢字 ";
+        let unit = "plain ascii é ü 😀 \"quoted\" back\\slash\nnew\tline 漢字 ";
         unit.repeat(bytes / unit.len() + 1)
     }
 
     #[test]
     fn native_inference_a_delta_past_the_line_bound_splits_on_char_boundaries() {
         let max = INFERENCE_EVENT_LINE_MAX_BYTES;
-        let big = InferenceEvent::TextDelta(mixed(max * 5 / 2));
-        assert!(
-            line(&big).len() > 2 * max,
-            "the delta is larger than the bound"
-        );
-        let pieces = lines(&big).unwrap();
-        assert!(pieces.len() >= 3, "{} pieces", pieces.len());
-        assert_eq!(split_violations(&big, &pieces, max), Vec::<String>::new());
-        // Each piece but the last is filled to within one escaped character.
-        for piece in &pieces[..pieces.len() - 1] {
-            assert!(piece.len() > max - ESCAPED_CHAR_MAX, "{}", piece.len());
+        let original = mixed(CONTENT_MAX_BYTES * 5 / 2);
+        for form in [None, Some(ReasoningForm::Summary)] {
+            let steps = delta_steps(&original, form);
+            assert_eq!(steps.len(), 3);
+            let mut joined = String::new();
+            for step in steps {
+                let Step::Event(event) = step else {
+                    panic!("valid provider text")
+                };
+                let text = match &event {
+                    InferenceEvent::TextDelta { text }
+                    | InferenceEvent::ReasoningDelta { text, .. } => text,
+                    _ => panic!("delta"),
+                };
+                assert!(text.as_str().len() <= CONTENT_MAX_BYTES);
+                joined.push_str(text.as_str());
+                assert!(line(&event).len() <= max);
+                assert_eq!(lines(&event).unwrap(), vec![line(&event)]);
+            }
+            assert_eq!(joined, original);
         }
-        let reasoning = InferenceEvent::ReasoningDelta {
-            form: ReasoningForm::Summary,
-            text: mixed(max + 17),
-        };
-        let pieces = lines(&reasoning).unwrap();
-        assert_eq!(pieces.len(), 2);
-        assert_eq!(
-            split_violations(&reasoning, &pieces, max),
-            Vec::<String>::new()
-        );
         // A small bound walks every boundary of the mixed text.
         for small in [ESCAPED_CHAR_MAX + 20, 41, 64, 97] {
-            let event = InferenceEvent::TextDelta(mixed(300));
+            let event = InferenceEvent::TextDelta {
+                text: Content::new(&mixed(300)).unwrap(),
+            };
             let pieces = lines_within(&event, small).unwrap();
             assert_eq!(
                 split_violations(&event, &pieces, small),
@@ -693,36 +971,39 @@ mod tests {
     #[test]
     fn native_inference_line_bound_accepts_at_the_bound_and_refuses_a_tool_call_past_it() {
         let max = INFERENCE_EVENT_LINE_MAX_BYTES;
-        // Accepted: a delta whose one line is exactly the bound is not split.
-        let frame = line(&InferenceEvent::TextDelta(String::new())).len();
-        let exact = InferenceEvent::TextDelta("a".repeat(max - frame));
+        // A maximum content chunk fits one line without further splitting.
+        let exact = InferenceEvent::TextDelta {
+            text: Content::new(&"a".repeat(CONTENT_MAX_BYTES)).unwrap(),
+        };
         let pieces = lines(&exact).unwrap();
         assert_eq!(pieces, vec![line(&exact)]);
-        assert_eq!(pieces[0].len(), max);
-        // Accepted: a tool call at exactly the bound is one line.
-        let call = |arguments: usize| InferenceEvent::ToolCall {
-            call_id: "toolu_01".to_owned(),
-            tool: "shell".to_owned(),
-            arguments: "x".repeat(arguments),
-            summary: "shell".to_owned(),
+        assert!(pieces[0].len() <= max);
+        // A tool call's arguments have their own encoded bound, leaving
+        // reserve for the rest of the event, so the largest legal call still
+        // fits the line cap and cannot be split.
+        let call = InferenceEvent::ToolCall {
+            call_id: Id::new("toolu_01").unwrap(),
+            tool: Name::new("shell").unwrap(),
+            arguments: ToolCallArguments::new("x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 2))
+                .unwrap(),
+            summary: Label::new("shell").unwrap(),
         };
-        let frame = line(&call(0)).len();
-        let at_bound = call(max - frame);
-        assert_eq!(lines(&at_bound).unwrap(), vec![line(&at_bound)]);
-        assert_eq!(line(&at_bound).len(), max);
-        // Refused: one byte past it is never split and never written.
+        assert_eq!(lines(&call).unwrap(), vec![line(&call)]);
+        assert!(line(&call).len() <= max);
         assert_eq!(
-            lines(&call(max - frame + 1)),
-            Err(LineTooLarge {
-                kind: "tool_call",
-                bytes: max + 1,
+            ToolCallArguments::new("x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 1)),
+            Err(BoundError::TooLong {
+                max: TOOL_CALL_ARGUMENTS_MAX_BYTES,
+                len: TOOL_CALL_ARGUMENTS_MAX_BYTES + 1,
             })
         );
     }
 
     #[test]
     fn native_inference_line_splitter_detector_goes_red_on_a_bad_split() {
-        let event = InferenceEvent::TextDelta(mixed(300));
+        let event = InferenceEvent::TextDelta {
+            text: Content::new(&mixed(300)).unwrap(),
+        };
         // Sabotage 1: no split at all under a small bound.
         let unsplit = vec![line(&event)];
         assert!(!split_violations(&event, &unsplit, 64).is_empty());
@@ -730,7 +1011,7 @@ mod tests {
         // line fits.
         let max = INFERENCE_EVENT_LINE_MAX_BYTES;
         // Sabotage 2: a split that loses a character.
-        let InferenceEvent::TextDelta(text) = &event else {
+        let InferenceEvent::TextDelta { text } = &event else {
             unreachable!()
         };
         let mut cut: Vec<Vec<u8>> = Vec::new();
@@ -740,7 +1021,9 @@ mod tests {
             while !rest.is_char_boundary(end) {
                 end -= 1;
             }
-            cut.push(line(&InferenceEvent::TextDelta(rest[..end].to_owned())));
+            cut.push(line(&InferenceEvent::TextDelta {
+                text: Content::new(&rest[..end]).unwrap(),
+            }));
             rest = &rest[end..];
         }
         let dropped: Vec<Vec<u8>> = cut
@@ -758,7 +1041,7 @@ mod tests {
         let mut swapped = cut.clone();
         swapped[1] = line(&InferenceEvent::ReasoningDelta {
             form: ReasoningForm::Summary,
-            text: "x".to_owned(),
+            text: Content::new("x").unwrap(),
         });
         assert!(!split_violations(&event, &swapped, max).is_empty());
         // Sabotage 4: two events joined on one line.
@@ -766,5 +1049,113 @@ mod tests {
         let second = joined.remove(1);
         joined[0].extend_from_slice(&second);
         assert!(!split_violations(&event, &joined, max).is_empty());
+    }
+    #[test]
+    fn native_inference_over_bound_provider_reason_ends_with_event_too_large() {
+        let data = format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({"type":"error", "error":{"type":"x".repeat(hv_contracts::ident::NAME_MAX_BYTES)}}),
+            json!({"type":"message_stop"})
+        );
+        let (steps, decoder) = decode_in(&[data.as_bytes()]);
+        assert_eq!(
+            steps,
+            vec![Step::Failed {
+                reason: Name::new("event_too_large").unwrap(),
+                retryable: false
+            }]
+        );
+        assert!(!decoder.stopped());
+    }
+
+    #[test]
+    fn native_inference_invalid_provider_content_ends_without_truncation() {
+        for field in ["text", "thinking"] {
+            let kind = if field == "text" { "text" } else { "thinking" };
+            let data = format!(
+                "data: {}\n\ndata: {}\n\ndata: {}\n\n",
+                json!({"type":"content_block_start", "index":0, "content_block":{"type":kind}}),
+                json!({"type":"content_block_delta", "index":0, "delta":{"type":format!("{kind}_delta"), field:"prefix\u{1}suffix"}}),
+                json!({"type":"message_stop"})
+            );
+            let (steps, decoder) = decode_in(&[data.as_bytes()]);
+            assert_eq!(
+                steps,
+                vec![Step::Failed {
+                    reason: Name::new("event_too_large").unwrap(),
+                    retryable: false
+                }]
+            );
+            assert!(!decoder.stopped());
+        }
+    }
+    #[test]
+    fn native_inference_provider_one_over_content_bound_splits_without_loss() {
+        let original = "x".repeat(CONTENT_MAX_BYTES + 1);
+        for field in ["text", "thinking"] {
+            let data = format!(
+                "data: {}\n\ndata: {}\n\n",
+                json!({"type":"content_block_start", "index":0, "content_block":{"type":field}}),
+                json!({"type":"content_block_delta", "index":0, "delta":{"type":format!("{field}_delta"), field:original}})
+            );
+            let (steps, _) = decode_in(&[data.as_bytes()]);
+            assert_eq!(steps.len(), 2);
+            let mut joined = String::new();
+            for (index, step) in steps.iter().enumerate() {
+                let Step::Event(event) = step else {
+                    panic!("a bounded delta")
+                };
+                let text = match event {
+                    InferenceEvent::TextDelta { text } if field == "text" => text,
+                    InferenceEvent::ReasoningDelta { text, .. } if field == "thinking" => text,
+                    _ => panic!("the provider delta kind is preserved"),
+                };
+                assert_eq!(
+                    text.as_str().len(),
+                    if index == 0 { CONTENT_MAX_BYTES } else { 1 }
+                );
+                joined.push_str(text.as_str());
+                assert!(line(event).len() <= INFERENCE_EVENT_LINE_MAX_BYTES);
+            }
+            assert_eq!(joined, original);
+        }
+    }
+
+    /// VIBE-3045 (a): the summary is the contract's one-line form ("the
+    /// command or an arguments digest"), for a person; never the tool name
+    /// (the renderer prints it) and never the raw arguments JSON.
+    // req: RKT-UX-1
+    #[test]
+    fn tool_call_summary_is_the_command_or_an_arguments_digest() {
+        let patch = "--- note.txt\n+++ note.txt\n@@ -1 +1 @@\n-before\n+after\n";
+        let summary = summarize(
+            "apply_patch",
+            &serde_json::json!({"patch": patch}).to_string(),
+        );
+        assert!(
+            !summary.starts_with("apply_patch"),
+            "OBSERVED summary {summary:?}; EXPECTED no tool name in it (the row prints the name)"
+        );
+        assert!(
+            !summary.contains("{\"") && !summary.contains('\n'),
+            "OBSERVED summary {summary:?}; EXPECTED a digest, not raw JSON, on one line"
+        );
+        assert_eq!(
+            summary, "patch: --- note.txt",
+            "OBSERVED summary {summary:?}; EXPECTED the one string member's first line as the digest"
+        );
+        assert_eq!(
+            summarize("shell", r#"{"cmd":"ls -la src"}"#),
+            "ls -la src",
+            "EXPECTED the command itself"
+        );
+        assert_eq!(
+            summarize(
+                "search",
+                r#"{"query":"fn main","limit":3,"paths":["src","tests"],"exact":true}"#
+            ),
+            "exact: true, limit: 3, paths: [2 items], query: fn main",
+            "EXPECTED every member digested in key order"
+        );
     }
 }

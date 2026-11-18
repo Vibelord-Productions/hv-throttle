@@ -24,9 +24,10 @@ use hv_contracts::money::{checked_cost_micros, cost_usd, one_hour_rate_for};
 /// price column (BEY-7208); `2026-11.v2` prices every OpenAI row's `fast`
 /// (`service_tier: "priority"`) cells at exactly 2x Standard, which changes
 /// the flat GPT/o-series tier's `fast` cells from $5/$15 to $10/$30, and adds
-/// the `gpt-6-sol` and `gpt-6-luna` rows (BEY-7223). Prior receipts keep the
-/// identity they were computed under.
-pub const API_PRICING_VERSION: &str = "throttle.api-pricing.2026-11.v2";
+/// the `gpt-6-sol` and `gpt-6-luna` rows (BEY-7223), and the GPT-6.2 Astra
+/// and Sol rows from OpenAI's 2026-11 launch. Prior receipts keep the identity
+/// they were computed under.
+pub const API_PRICING_VERSION: &str = "throttle.api-pricing.2026-11.v3";
 
 /// Five-class integer rate for a `(model, speed)` pair, or `None` when the
 /// exact provider model identifier is not on our price list.
@@ -216,6 +217,17 @@ fn openai_standard_rates(model: &str) -> Option<ApiPriceRates> {
         // applies that tier from the token count at both the hold and the
         // settlement (DEF-685).
         "gpt-6-astra" => ApiPriceRates::from_base(10_000_000, 50_000_000),
+        // GPT-6.2 Astra (2026-11 launch): $8 input, $0.40 cached input,
+        // $10 default cache write, and $40 output per million tokens. The
+        // published cached-input discount is 60%, so this row is explicit
+        // instead of using `from_base`'s 10% cache-read ratio.
+        "gpt-6.2-astra" => ApiPriceRates {
+            input: 8_000_000,
+            cache_read: 400_000,
+            cache_creation: 10_000_000,
+            cache_creation_1h: None,
+            output: 40_000_000,
+        },
         // GPT-6.1 Terra (BEY-7181): OpenAI's model page, fetched 2026-11-03,
         // publishes $1 input, $0.05 cached input (5% of input, not the 10%
         // `from_base` materializes), $1.25 cache write (30-minute retention)
@@ -237,6 +249,16 @@ fn openai_standard_rates(model: &str) -> Option<ApiPriceRates> {
         // `GPT6_LONG_CONTEXT_INPUT_TOKENS` the WHOLE request bills at 2x
         // input/cache and 1.5x output (`long_context_rates`).
         "gpt-6-sol" => ApiPriceRates::from_base(2_000_000, 10_000_000),
+        // GPT-6.2 Sol keeps GPT-6.1 Sol's $2/$0.10/$2.50/$10 Standard row.
+        // Keep the cache-read price explicit so the published 5% discount is
+        // preserved when the priority row doubles every class.
+        "gpt-6.2-sol" => ApiPriceRates {
+            input: 2_000_000,
+            cache_read: 100_000,
+            cache_creation: 2_500_000,
+            cache_creation_1h: None,
+            output: 10_000_000,
+        },
         "gpt-6-luna" => ApiPriceRates::from_base(100_000, 500_000),
         _ if OPENAI_FLAT_TIER_MODELS.contains(&model) => {
             ApiPriceRates::from_base(5_000_000, 15_000_000)
@@ -465,7 +487,8 @@ pub fn strict_api_cost_micros_at(
 /// otherwise a burst of small-output requests would each reserve the worst case
 /// and self-block the lane well before the daily budget is truly spent. The
 /// forwarded request still permits up to `max_output_tokens`, and real usage is
-/// reconciled from the response, so the budget is never actually exceeded.
+/// reconciled from the response. The daily budget is soft and can overshoot;
+/// a separate strict hold bounds liability against the emergency ceiling.
 ///
 /// The prompt side prices `prompt_tokens` entirely as the exact model row's
 /// default/five-minute cache CREATION class because the cache split is
@@ -564,9 +587,137 @@ pub fn reserved_request_hold_micros(
     )
 }
 
+/// Read the output maximum from the same bundled catalogue used by discovery.
+/// This remains available before a listener has a fixed port or live inventory.
+pub(crate) fn bundled_overflow_output_maximum(model: &str) -> Option<u64> {
+    use std::collections::BTreeMap;
+    use std::sync::OnceLock;
+    static LIMITS: OnceLock<Option<BTreeMap<String, u64>>> = OnceLock::new();
+    LIMITS
+        .get_or_init(|| {
+            let registry: serde_json::Value =
+                serde_json::from_str(include_str!("model_catalog/metadata.json")).ok()?;
+            if registry.get("schema")?.as_str()? != "throttle.model-metadata.v1" {
+                return None;
+            }
+            let mut limits = BTreeMap::<String, u64>::new();
+            for row in registry.get("models")?.as_array()? {
+                if !matches!(
+                    row.get("surface")?.as_str()?,
+                    "claude" | "codex" | "openai-api"
+                ) {
+                    continue;
+                }
+                let model = row.get("id")?.as_str()?;
+                let output = row.get("limits")?.get("output")?.as_u64()?;
+                if output == 0 {
+                    return None;
+                }
+                let maximum = limits.entry(model.to_owned()).or_default();
+                *maximum = (*maximum).max(output);
+            }
+            Some(limits)
+        })
+        .as_ref()?
+        .get(model)
+        .copied()
+}
+
+/// Strict overflow hold, including the most expensive supported cache-write TTL.
+/// Integer arithmetic rounds each priced class upward (A15).
+pub fn strict_overflow_request_hold_micros(
+    model: &str,
+    fast: bool,
+    body_bytes: u64,
+    max_output_tokens: u64,
+) -> Result<Option<MicroDollars>, PricingError> {
+    let Some(rates) = strict_api_price_rates_at(model, fast) else {
+        return Ok(None);
+    };
+    let spend = TokenSpend {
+        cache_creation: body_bytes,
+        output: max_output_tokens,
+        ..TokenSpend::default()
+    };
+    let mut rates = long_context_rates(model, rates, &spend);
+    // Even a provider's unexpected prompt split cannot cost more than this.
+    rates.cache_creation = rates
+        .input
+        .max(rates.cache_read)
+        .max(rates.cache_creation)
+        .max(rates.cache_creation_1h.unwrap_or(0));
+    checked_cost_micros(rates, rates.cache_creation, spend).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_without_an_output_limit_uses_the_catalogue_maximum() {
+        assert_eq!(bundled_overflow_output_maximum("gpt-5.4"), Some(128_000));
+        assert_eq!(
+            bundled_overflow_output_maximum("claude-sonnet-5"),
+            Some(128_000)
+        );
+        assert_eq!(
+            bundled_overflow_output_maximum("not-in-the-catalogue"),
+            None
+        );
+        let maximum = bundled_overflow_output_maximum("gpt-5.4").unwrap();
+        let strict = strict_overflow_request_hold_micros("gpt-5.4", false, 0, maximum)
+            .unwrap()
+            .unwrap();
+        assert_eq!(strict.0, 1_920_000);
+    }
+
+    #[test]
+    fn overflow_strict_hold_never_under_reserves_any_prompt_class_or_output_tariff() {
+        assert_eq!(
+            strict_overflow_request_hold_micros("claude-sonnet-5", false, 4, 2),
+            Ok(Some(MicroDollars(54)))
+        );
+        assert_eq!(
+            strict_overflow_request_hold_micros("claude-opus-5", true, 1, 1),
+            Ok(Some(MicroDollars(70)))
+        );
+        for model in [
+            "claude-sonnet-5",
+            "claude-opus-5",
+            "claude-haiku-5-5",
+            "gpt-6-astra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+        ] {
+            for fast in [false, true] {
+                for prompt in [1, 4, 1_000, 400_000] {
+                    let hold = strict_overflow_request_hold_micros(model, fast, prompt, 32_768)
+                        .unwrap()
+                        .unwrap()
+                        .0;
+                    for class in 0..4 {
+                        let mut spend = TokenSpend {
+                            output: 32_768,
+                            ..TokenSpend::default()
+                        };
+                        match class {
+                            0 => spend.input = prompt,
+                            1 => spend.cache_read = prompt,
+                            2 => spend.cache_creation = prompt,
+                            _ => spend.cache_creation_1h = prompt,
+                        }
+                        if let Some(actual) = strict_api_cost_micros_at(model, fast, spend).unwrap()
+                        {
+                            assert!(
+                                hold >= actual.0,
+                                "{model}, fast={fast}, prompt={prompt}, class={class}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn model_prices_current_lineup() {
@@ -591,6 +742,10 @@ mod tests {
         // flat GPT tier, so the OpenAI half of the registry is value-pinned.
         assert_eq!(base("gpt-6-astra"), (10.0, 50.0));
         assert_eq!(model_prices_at("gpt-6-astra", true), (20.0, 100.0));
+        assert_eq!(base("gpt-6.2-astra"), (8.0, 40.0));
+        assert_eq!(model_prices_at("gpt-6.2-astra", true), (16.0, 80.0));
+        assert_eq!(base("gpt-6.2-sol"), (2.0, 10.0));
+        assert_eq!(model_prices_at("gpt-6.2-sol", true), (4.0, 20.0));
         assert_eq!(base("gpt-5.6-sol"), (5.0, 15.0));
     }
 
@@ -840,7 +995,14 @@ mod tests {
     /// flat tier) turns every flat-tier id red.
     #[test]
     fn openai_priority_row_is_derived_as_exactly_twice_standard() {
-        let named = ["gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"];
+        let named = [
+            "gpt-6-astra",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6-sol",
+            "gpt-6.2-sol",
+            "gpt-6-luna",
+        ];
         for &model in OPENAI_FLAT_TIER_MODELS.iter().chain(named.iter()) {
             assert!(is_openai_price_row(model), "{model}: an OpenAI row");
             let standard = strict_api_price_rates_at(model, false).unwrap();

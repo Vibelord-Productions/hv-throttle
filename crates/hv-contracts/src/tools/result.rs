@@ -131,6 +131,11 @@ pub struct FileDigest {
     deny_unknown_fields
 )]
 pub enum StructuredResult {
+    /// A verification execution's typed result. Absence means not run.
+    Verification {
+        /// The independent verdict, never the executor's own identity.
+        verdict: Option<Box<crate::eval::Verdict>>,
+    },
     /// A read file.
     Read {
         /// Lines returned.
@@ -257,6 +262,17 @@ pub struct McpElicitationRequest {
     pub message: String,
     /// The form's fields.
     pub fields: Vec<ElicitationField>,
+}
+
+impl McpElicitationRequest {
+    /// Whether the form asks for a secret: any of its fields is marked
+    /// `secret`. The engine never shows such a request to a person; it
+    /// answers it with [`ElicitationAnswer::Cancel`] and then stops the
+    /// call, because an answer lets the call continue (the one-bus ruling:
+    /// leases never reach Rocket!, and no secret crosses it).
+    pub fn asks_for_secret(&self) -> bool {
+        self.fields.iter().any(|field| field.secret)
+    }
 }
 
 /// One field of an elicitation form.

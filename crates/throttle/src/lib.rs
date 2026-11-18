@@ -1,16 +1,29 @@
+//! Adapter stubs: admission_owner (HV-TRR-37), admission_selector (HV-TRR-34), attempt_driver (HV-TRR-45), stream_tap (HV-TRR-74), usage_writer (HV-TRR-65), wire::{anthropic, codex, openai_compat} (HV-TRR-42, HV-TRR-43, HV-TRR-44), metrics_sections (HV-TRR-06), credential_map (HV-TRR-21), and pool_kind (HV-TRR-85).
+
+#![deny(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod account_identity;
 pub mod account_refusals;
+mod admission_owner;
+#[cfg(feature = "test-support")]
+pub mod admission_selector;
+#[cfg(not(feature = "test-support"))]
+mod admission_selector;
 mod anthropic_refusal;
 mod anthropic_replay;
 mod anthropic_wire_profile;
 /// The bridge's one automatic-apply gate for mutations to a real checkout.
 #[cfg(feature = "swarm")]
 pub mod apply_gate;
+mod attempt_driver;
+// Existing libc::kill calls probe and stop the previous daemon.
+#[allow(unsafe_code)]
 pub mod autoupdate;
 pub mod billing_report;
 #[cfg(feature = "swarm")]
+// Existing libc::flock calls serialize bridge updates.
+#[allow(unsafe_code)]
 pub mod bridge;
 /// The build script's commit-resolution rule, compiled here only so its unit
 /// tests run in the root library's test build (`build.rs` includes the same
@@ -27,6 +40,9 @@ pub mod calibration;
 /// Claude Code launch attachment for the native Anthropic-wire subscription
 /// pools (`sessions start --claude --pool muse-code|zai`, plan D13).
 pub mod claude_pool_launch;
+// Existing pre_exec, libc::setsid/isatty/kill, and std::env::{set_var, remove_var}
+// calls prepare client launches; tests also call geteuid/chown/mkfifo/flock/umask.
+#[allow(unsafe_code)]
 pub mod cli;
 pub mod cli_contract;
 /// Receipt-grade managed client-config write engine (bounded no-follow
@@ -45,6 +61,8 @@ pub mod codex_entitlement;
 mod codex_models_cache;
 pub mod codex_resources;
 mod codex_retry;
+// Existing libc::geteuid/flock/linkat calls protect configuration; tests use mkfifo.
+#[allow(unsafe_code)]
 pub mod config;
 /// Per-user encrypted session-registry context store (plan
 /// `docs/plans/workspace-session-registry-native-resume.md` §5). Rides the
@@ -52,9 +70,12 @@ pub mod config;
 /// `gateway` build never compiles it.
 #[cfg(feature = "sqlite")]
 pub mod context;
+mod credential_map;
 #[doc(hidden)]
 pub mod decision_envelopes;
 #[cfg(feature = "sqlite")]
+// Existing libc::flock/kill calls retain child ownership and stop its process group.
+#[allow(unsafe_code)]
 pub mod harness_supervisor;
 pub mod model_usage;
 /// Leaf primitives (app identity, path helpers, client-token derivation,
@@ -94,7 +115,10 @@ pub mod ingress_manifest;
 pub mod lane_bus;
 pub use hv_inference::admission::limiter;
 pub mod live_relay;
+// Existing std::mem::zeroed and libc::fstat calls inspect the stderr descriptor.
+#[allow(unsafe_code)]
 pub mod logging;
+mod metrics_sections;
 /// Model-capability table (July 2026 Opus 5 line + fast mode): the single
 /// source of truth the override injector, the final body sanitizer, the
 /// classifier side-call builder, and the beta-header gating consult so the
@@ -112,10 +136,14 @@ pub mod monitor;
 /// (BEY-7522 wave 1 PR 3): validator, render, SSE tap, socket admission seam.
 pub mod native_inference;
 pub mod notify;
+#[cfg(feature = "recorded-upstream")]
+pub mod recorded_upstream;
 pub use throttle_providers::oauth;
 pub mod inference_outcome;
 /// Lanes 2.0 INT-06 aggregate project paid ceiling (plan lane D5): one
 /// authority over the overflow and Reserved owners' non-overlapping envelopes.
+// Existing libc::flock calls serialize the paid-ceiling ledger.
+#[allow(unsafe_code)]
 pub mod paid_ceiling;
 /// The single per-account health verdict (`PlanHealth`) and the widened 403
 /// classifier behind it. A PURE LEAF: no I/O, no clock, and no dependency on
@@ -128,6 +156,7 @@ pub mod plan_health;
 /// Only `none` is accepted as a deprecated no-op; former active spellings fail
 /// before daemon mutation.
 pub mod plane_mode;
+mod pool_kind;
 pub mod pressure;
 pub mod pricing;
 pub mod provenance;
@@ -141,6 +170,7 @@ pub mod quota_observation;
 /// Reasoning custody for the native route: opaque blocks by reference, the
 /// full match rule, retention (BEY-7522 wave 1 PR 3).
 pub mod reasoning_custody;
+pub mod recorded_binding;
 pub(crate) mod refusal_taxonomy;
 pub mod request_lifecycle;
 pub mod request_timing;
@@ -157,6 +187,7 @@ pub mod state;
 /// (`state_engine::host`): decision reads serve from its committed projection
 /// with the legacy fold retained as the comparable differential twin.
 pub mod state_engine;
+mod stream_tap;
 /// No strip without a receipt: the serve loop's strip sites, their counters
 /// and the native route's per-request ledger (BEY-7522 wave 1 PR 3).
 pub mod strip_ledger;
@@ -165,12 +196,20 @@ pub mod strip_ledger;
 /// via systemd socket activation (LISTEN_FDS/LISTEN_FDNAMES); SIGUSR1 triggers
 /// a readiness-gated handoff. Full request-continuous drain remains a later
 /// phase. Also carries the daemon side (adopting inherited fds).
+// Existing zeroed, libc::sigemptyset/sigaction/fcntl/pipe2/pipe/close/write,
+// TcpListener::from_raw_fd, pre_exec, and libc::setsid/kill/geteuid/poll/read calls
+// manage inherited descriptors and signals.
+#[allow(unsafe_code)]
 pub mod supervisor;
 pub mod sync;
 pub mod telemetry;
+// Existing libc::isatty calls select terminal output.
+#[allow(unsafe_code)]
 pub mod term;
 /// Support shared by the unit-test modules (one test install identity).
-#[cfg(test)]
+#[cfg(feature = "test-support")]
+pub mod test_support;
+#[cfg(all(not(feature = "test-support"), test))]
 pub(crate) mod test_support;
 pub mod throughput;
 /// Shared read-mostly tmux topology surface (plan §7.3): monitor pane
@@ -185,6 +224,10 @@ pub mod tunnel;
 /// by construction; the concrete Platform-delivering sink lives in
 /// `apps/throttle-rc`.
 pub mod usage_fact;
+mod usage_writer;
+// Existing libc::flock calls serialize leases; tests also call libc::mkfifo.
+#[allow(unsafe_code)]
 pub mod website;
+mod wire;
 /// Managed ZCode provider rule for the native Z.ai pool (plan D14).
 pub mod zcode_attachment;

@@ -14,6 +14,12 @@ use std::io::Write;
 mod catalog;
 pub use catalog::{COMMANDS, REGISTRY_VERSION};
 
+pub mod output;
+pub use output::{
+    CLI_SCHEMA, CLI_VERSION, CliEnvelope, CliError, CliIdentity, CliOutputError, CliWarning,
+    ConflictingOutputFlags, OutputMode,
+};
+
 /// One registered command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandDescriptor {
@@ -28,6 +34,8 @@ pub struct CommandDescriptor {
     pub label: &'static str,
     pub summary: &'static str,
     pub family: &'static str,
+    /// Presenting product, for example `Rocket!` or `Reactor`.
+    pub product: &'static str,
     /// Registry effect class, for example `Inspect` or `Managed execution`.
     pub effect: &'static str,
     /// Owning authority, for example `hv-control.work` or `local-user`.
@@ -50,10 +58,11 @@ pub enum Arg {
         required: bool,
         text: bool,
     },
-    /// `--flag value`: the pattern fixes the value.
+    /// `--flag value` or `[--flag value]`: the pattern fixes the value.
     Fixed {
         flag: &'static str,
         value: &'static str,
+        required: bool,
     },
     /// `--flag` or `[--flag]`.
     Flag { flag: &'static str, required: bool },
@@ -81,7 +90,18 @@ impl Arg {
         }
     }
     pub const fn fixed(flag: &'static str, value: &'static str) -> Self {
-        Arg::Fixed { flag, value }
+        Arg::Fixed {
+            flag,
+            value,
+            required: true,
+        }
+    }
+    pub const fn optional_fixed(flag: &'static str, value: &'static str) -> Self {
+        Arg::Fixed {
+            flag,
+            value,
+            required: false,
+        }
     }
     pub const fn flag(flag: &'static str, required: bool) -> Self {
         Arg::Flag { flag, required }
@@ -139,6 +159,12 @@ impl Exit {
     pub const FAILURE: Exit = Exit(1);
     /// Command-line syntax error.
     pub const USAGE: Exit = Exit(2);
+    /// The outcome is not known: the act may have been taken. Look before
+    /// doing anything, and do not repeat the act (decision A32's 4).
+    pub const OUTCOME_UNKNOWN: Exit = Exit(4);
+    /// Accepted and not finished yet: it goes on by itself. Wait or look,
+    /// and do not repeat the act (decision A32's 6).
+    pub const NOT_READY: Exit = Exit(6);
     /// The command is registered but nothing in this build serves it.
     pub const UNAVAILABLE: Exit = Exit(69);
 }
@@ -179,6 +205,7 @@ mod tests {
         let build = by_id("action.build").expect("action.build");
         assert_eq!(build.path, &["build", "recipe"]);
         assert_eq!(build.owner, "hv-control.work");
+        assert_eq!(build.product, "Reactor");
         assert_eq!(
             build.args,
             &[
@@ -187,7 +214,7 @@ mod tests {
             ]
         );
         assert_eq!(COMMANDS.iter().filter(|c| c.family == "build").count(), 10);
-        assert_eq!(COMMANDS.iter().filter(|c| c.family == "job").count(), 10);
+        assert_eq!(COMMANDS.iter().filter(|c| c.family == "job").count(), 11);
         assert_eq!(
             by_path(&["job", "status"]).map(|c| c.id),
             Some("action.job.status")

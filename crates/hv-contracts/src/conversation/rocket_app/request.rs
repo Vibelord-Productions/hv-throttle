@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
 use super::item::{ApprovalBody, ApprovalDecision, Item};
 use super::result::{ResultCard, ResultError, ResultRequest};
+pub use crate::conversation::index::{DecisionKind, OptionRole};
 use crate::ident::{
     BoundedVec, Generation, LIST_MAX, Label, Name, OperationId, PROMPT_OPTIONS_MAX, Revision,
     ShortText,
@@ -176,38 +177,6 @@ impl TryFrom<ServerRequestWire> for ServerRequest {
         };
         request.check()?;
         Ok(request)
-    }
-}
-
-wire_enum! {
-    /// The kind of a decision (final decision field list, 8 November): an
-    /// approval of a command, file change or permission is `permission`, an
-    /// input request is `question`, an MCP elicitation is `input`, and a
-    /// Work result is `result` (J8, agreed with Lanes on 8 November).
-    pub enum DecisionKind {
-        /// A question with options.
-        Question = "question",
-        /// A permission to run an effect.
-        Permission = "permission",
-        /// A form to fill in.
-        Input = "input",
-        /// A Work result to accept or reject.
-        Result = "result",
-    }
-}
-
-wire_enum! {
-    /// The role of a decision option (final decision field list, 8
-    /// November): `allow_once` and `allow_always` approve, `deny` rejects,
-    /// `edit` is custom. A single key binds to an option by its id, never by
-    /// its role.
-    pub enum OptionRole {
-        /// Lets the effect run.
-        Approve = "approve",
-        /// Refuses it.
-        Reject = "reject",
-        /// Something else, such as editing the request.
-        Custom = "custom",
     }
 }
 
@@ -460,12 +429,19 @@ pub struct ApprovalCommand {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalFileChange {
-    /// The path.
+    /// The path, or the first of several.
     pub path: Label,
+    /// Every path the change touches, in order, starting with `path`; one
+    /// entry for a single-file change (SPEC-TOOLS section 6.1).
+    pub paths: BoundedVec<Label, LIST_MAX>,
     /// Lines added.
     pub added: u64,
     /// Lines removed.
     pub removed: u64,
+    /// Whether the request's item carries a diff preview a person can read
+    /// before answering (the file change's `diff`, paged with `item/page`).
+    /// `false` means the person decides on the paths and counts alone.
+    pub preview: bool,
     /// Its risks (PRD RKT-UX-6).
     pub risk_flags: BoundedVec<RiskFlag, LIST_MAX>,
 }
@@ -538,6 +514,28 @@ pub struct Answer {
     pub expected_generation: Generation,
     /// The answer.
     pub body: AnswerBody,
+    /// The surface the answer came from, when the sender knows it. The
+    /// engine journals it with the answer, so "answered elsewhere" renders
+    /// on every other surface (PRD RKT-LN-12; the Lanes `PromptClosed`
+    /// twin carries the same word). It is a fact for people, never an
+    /// authority: the host asserts the principal.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub answered_via: Option<AnswerSurface>,
+}
+
+wire_enum! {
+    /// Where an answer was given: the words of Lanes' `answered_via`, so
+    /// the decision's Lanes twin names the same surface (PRD RKT-LN-12).
+    pub enum AnswerSurface {
+        /// At the desk: a terminal or desktop client.
+        Desk = "desk",
+        /// On the phone.
+        Phone = "phone",
+        /// In the conversation itself.
+        Conversation = "conversation",
+        /// From the lane directory.
+        Directory = "directory",
+    }
 }
 
 /// The content of an answer, adjacently tagged (`kind`, `body`).
@@ -631,6 +629,18 @@ wire_enum! {
         /// A newer request replaced it.
         Superseded = "superseded",
         /// The engine generation that opened it ended.
+        GenerationEnded = "generation_ended",
+    }
+}
+
+wire_enum! {
+    /// Why an approval item was withdrawn by the engine.
+    pub enum WithdrawnCode {
+        /// A newer revision replaced the request.
+        StaleRevision = "stale_revision",
+        /// The request was already closed.
+        Withdrawn = "withdrawn",
+        /// The engine generation that opened the request ended.
         GenerationEnded = "generation_ended",
     }
 }

@@ -1,0 +1,533 @@
+//! Loopback replay server for one daemon-owned Anthropic Messages recording.
+//!
+//! A recording holds one or more responses, each from a `message_start`
+//! event through its `message_stop` event (and a directly following
+//! `data: [DONE]` block). Each request to `/v1/messages` receives the next
+//! response in file order; after the last one the server answers
+//! `recording_exhausted`.
+//!
+//! The production module only serves a validated recording. The test support
+//! mock keeps its scripted failure modes in `tests/support/mock_upstream`.
+
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::response::Response;
+use tokio::net::TcpListener;
+
+/// Maximum accepted recording size in bytes (HV-TRR-02 registry row).
+pub const MAX_RECORDING_BYTES: usize = 1_048_576;
+/// Maximum persisted account-record size in bytes (HV-TRR-02 registry row).
+pub const MAX_ACCOUNT_RECORD_BYTES: usize = 4_096;
+
+/// A daemon-owned replay server for one validated Anthropic Messages SSE file.
+pub struct RecordedUpstream {
+    url: String,
+    /// The per-start replay key (VIBE-3092 K10): the listener is a loopback
+    /// TCP socket any local process can reach, so a request must carry this
+    /// key as `x-api-key` or it is refused 401 and consumes no answer. The
+    /// daemon binds the key as the recorded account's credential, so the
+    /// forwarder sends it and nothing else does.
+    key: String,
+    served: Arc<AtomicUsize>,
+    responses: usize,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RecordedUpstream {
+    /// Bind a loopback listener and serve the supplied recording's responses
+    /// once each, in file order. A recording that does not split into
+    /// responses is refused as `InvalidData`.
+    pub async fn start(bytes: Vec<u8>) -> Result<Self, std::io::Error> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await;
+        Self::start_with_listener(bytes, listener).await
+    }
+
+    /// Start the replay server on a caller-provided listener result. The
+    /// split keeps binding as an explicit seam for custody tests without
+    /// consuming real ports to inject a provider-unreachable start failure.
+    pub async fn start_with_listener(
+        bytes: Vec<u8>,
+        listener: Result<TcpListener, std::io::Error>,
+    ) -> Result<Self, std::io::Error> {
+        let responses: Vec<Vec<u8>> = split_responses(&bytes)
+            .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        let count = responses.len();
+        let listener = listener?;
+        let addr = listener.local_addr()?;
+        let url = format!("http://{addr}");
+        let key = format!(
+            "{}{}",
+            crate::credential::REPLAY_KEY_PREFIX,
+            uuid::Uuid::new_v4().simple()
+        );
+        let key_for_task = key.clone();
+        let responses = Arc::new(responses);
+        let served = Arc::new(AtomicUsize::new(0));
+        let served_for_task = Arc::clone(&served);
+        let task = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |request: Request| {
+                let responses = Arc::clone(&responses);
+                let served = Arc::clone(&served_for_task);
+                let key = key_for_task.clone();
+                async move {
+                    // The key first: an unkeyed request learns nothing and
+                    // consumes nothing (VIBE-3092 K10). The native forwarder
+                    // presents an API-key credential as `Authorization:
+                    // Bearer`; a plain client may send `x-api-key`.
+                    let headers = request.headers();
+                    let bearer = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.strip_prefix("Bearer "));
+                    let api_key = headers
+                        .get("x-api-key")
+                        .and_then(|value| value.to_str().ok());
+                    if bearer != Some(key.as_str()) && api_key != Some(key.as_str()) {
+                        return Response::builder()
+                            .status(StatusCode::UNAUTHORIZED)
+                            .header("content-type", "application/json")
+                            .header("x-throttle-refusal", "recorded_key_required")
+                            .body(Body::from(
+                                br#"{"refusal":"recorded_key_required","detail":"the replay listener answers only the daemon that connected the recording"}"#
+                                    .as_slice(),
+                            ))
+                            .expect("recorded 401");
+                    }
+                    if request.uri().path() != "/v1/messages" {
+                        return Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .body(Body::from(
+                                br#"{"error":{"type":"not_found","message":"recorded route missing"}}"#
+                                    .as_slice(),
+                            ))
+                            .expect("recorded 404");
+                    }
+                    // Claim the next response; a claim past the end stays
+                    // past the end, so exhaustion is permanent.
+                    let claimed = served
+                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |next| {
+                            (next < responses.len()).then_some(next + 1)
+                        })
+                        .ok();
+                    let Some(index) = claimed else {
+                        return Response::builder()
+                            .status(StatusCode::CONFLICT)
+                            .header("content-type", "application/json")
+                            .header("x-throttle-refusal", "recording_exhausted")
+                            .body(Body::from(
+                                br#"{"refusal":"recording_exhausted","detail":"the recording has no response left"}"#
+                                    .as_slice(),
+                            ))
+                            .expect("recorded exhausted response");
+                    };
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(responses[index].clone()))
+                        .expect("recorded response")
+                }
+            });
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Self {
+            url,
+            key,
+            served,
+            responses: count,
+            task,
+        })
+    }
+
+    /// The per-start replay key a request must present as `x-api-key`.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The loopback URL to use as an account's `upstream_url`.
+    pub fn url(&self) -> String {
+        self.url.clone()
+    }
+
+    /// Whether every recorded response has already been served.
+    pub fn consumed(&self) -> bool {
+        self.served.load(Ordering::Acquire) >= self.responses
+    }
+
+    /// How many responses the recording holds.
+    pub fn responses(&self) -> usize {
+        self.responses
+    }
+}
+
+impl Drop for RecordedUpstream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Extract the model named by the first Anthropic `message_start` event.
+pub fn recording_model(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    for block in text.split("\n\n") {
+        for line in block.lines() {
+            let Some(data) = line.strip_prefix("data: ").map(str::trim) else {
+                continue;
+            };
+            let value: serde_json::Value = serde_json::from_str(data).ok()?;
+            if value.get("type").and_then(serde_json::Value::as_str) == Some("message_start") {
+                return value
+                    .get("message")
+                    .and_then(|message| message.get("model"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Start,
+    Stop,
+    Done,
+    Other,
+}
+
+/// The non-empty SSE blocks of `text` as `(start, end, kind)`, where `end`
+/// includes the blank-line separator that follows the block.
+fn sse_blocks(text: &str) -> Vec<(usize, usize, BlockKind)> {
+    let mut blocks = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() {
+        let end = text[pos..]
+            .find("\n\n")
+            .map_or(text.len(), |offset| pos + offset + 2);
+        let body = text[pos..end].trim();
+        if !body.is_empty() {
+            let mut event = None;
+            let mut data = None;
+            for line in body.lines() {
+                if let Some(value) = line.strip_prefix("event: ") {
+                    event = Some(value.trim());
+                } else if let Some(value) = line.strip_prefix("data: ") {
+                    data = Some(value.trim());
+                }
+            }
+            let kind = match (event, data) {
+                (_, Some("[DONE]")) => BlockKind::Done,
+                (Some("message_start"), _) => BlockKind::Start,
+                (Some("message_stop"), _) => BlockKind::Stop,
+                _ => BlockKind::Other,
+            };
+            blocks.push((pos, end, kind));
+        }
+        pos = end;
+    }
+    blocks
+}
+
+/// Split a recording into the responses the replay server serves in order.
+///
+/// Each response runs from a `message_start` block through its
+/// `message_stop` block, plus any `data: [DONE]` blocks directly after it.
+/// The returned slices are contiguous ranges of `bytes` that cover it from
+/// the first byte to the last, so a one-response recording is served byte
+/// for byte. A recording with no response, a response without its
+/// `message_stop`, or a `message_start` inside an open response is refused.
+pub fn split_responses(bytes: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "recording_invalid")?;
+    let blocks = sse_blocks(text);
+    let mut responses = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < blocks.len() {
+        if blocks[index].2 != BlockKind::Start {
+            return Err("recording_invalid");
+        }
+        let mut stop = index + 1;
+        while stop < blocks.len() && blocks[stop].2 != BlockKind::Stop {
+            if blocks[stop].2 == BlockKind::Start {
+                return Err("recording_invalid");
+            }
+            stop += 1;
+        }
+        if stop == blocks.len() {
+            return Err("recording_invalid");
+        }
+        let mut next = stop + 1;
+        while next < blocks.len() && blocks[next].2 == BlockKind::Done {
+            next += 1;
+        }
+        let end = if next == blocks.len() {
+            bytes.len()
+        } else {
+            blocks[next].0
+        };
+        responses.push(&bytes[start..end]);
+        start = end;
+        index = next;
+    }
+    if responses.is_empty() {
+        return Err("recording_invalid");
+    }
+    Ok(responses)
+}
+
+/// Validate the canonical Anthropic Messages SSE golden shape: one or more
+/// responses (see [`split_responses`]), a `data: [DONE]` block, and the
+/// recorded model on the first `message_start`.
+pub fn validate_anthropic_sse(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.is_empty() || bytes.len() > MAX_RECORDING_BYTES {
+        return Err("recording_invalid");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "recording_invalid")?;
+    let mut events = Vec::new();
+    let mut saw_done = false;
+    for block in text.split("\n\n") {
+        let block = block.trim();
+        if block.is_empty() {
+            continue;
+        }
+        let mut event = None;
+        let mut data = None;
+        for line in block.lines() {
+            if let Some(value) = line.strip_prefix("event: ") {
+                event = Some(value.trim());
+            } else if let Some(value) = line.strip_prefix("data: ") {
+                data = Some(value.trim());
+            }
+        }
+        let Some(data) = data else {
+            return Err("recording_invalid");
+        };
+        if data == "[DONE]" {
+            saw_done = true;
+            continue;
+        }
+        let Some(event) = event else {
+            return Err("recording_invalid");
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(data).map_err(|_| "recording_invalid")?;
+        if value.get("type").and_then(serde_json::Value::as_str) != Some(event) {
+            return Err("recording_invalid");
+        }
+        events.push(event);
+    }
+    if saw_done
+        && events.first() == Some(&"message_start")
+        && events.last() == Some(&"message_stop")
+        && recording_model(bytes).is_some()
+        && split_responses(bytes).is_ok()
+    {
+        Ok(())
+    } else {
+        Err("recording_invalid")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn replay_consumes_one_response_and_marks_exhaustion() {
+        let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse").to_vec();
+        let server = RecordedUpstream::start(bytes.clone()).await.unwrap();
+        let client = reqwest::Client::new();
+        let first = client
+            .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(first.status(), reqwest::StatusCode::OK);
+        assert_eq!(first.bytes().await.unwrap().as_ref(), bytes.as_slice());
+        let second = client
+            .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(
+            second.headers().get("x-throttle-refusal").unwrap(),
+            "recording_exhausted"
+        );
+        assert!(server.consumed());
+    }
+
+    /// The daemon's own forwarder presents the credential as a bearer token
+    /// (prepare_native strips `x-api-key`): the bearer form is the key.
+    #[tokio::test]
+    async fn the_bearer_form_of_the_replay_key_is_accepted() {
+        let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse").to_vec();
+        let server = RecordedUpstream::start(bytes.clone()).await.unwrap();
+        let client = reqwest::Client::new();
+        let served = client
+            .post(format!("{}/v1/messages", server.url()))
+            .bearer_auth(server.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            served.status(),
+            reqwest::StatusCode::OK,
+            "OBSERVED {} for the bearer form of the replay key; EXPECTED the recorded answer (the forwarder's form)",
+            served.status()
+        );
+        assert_eq!(served.bytes().await.unwrap().as_ref(), bytes.as_slice());
+    }
+
+    /// VIBE-3092 K10: the replay listener is a loopback TCP socket any local
+    /// process can reach; a request that does not carry the daemon's replay
+    /// key must be refused and must consume no recorded answer.
+    #[tokio::test]
+    async fn a_request_without_the_replay_key_is_refused_and_consumes_nothing() {
+        let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse").to_vec();
+        let server = RecordedUpstream::start(bytes).await.unwrap();
+        let client = reqwest::Client::new();
+        let unkeyed = client
+            .post(format!("{}/v1/messages", server.url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            unkeyed.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "OBSERVED status {} for a request without the replay key; EXPECTED 401, the recording is the daemon's",
+            unkeyed.status()
+        );
+        assert!(
+            !server.consumed() && server.responses() > 0,
+            "OBSERVED the unkeyed request consumed a recorded answer; EXPECTED none consumed"
+        );
+    }
+
+    // req: THR-FR-137 (S6: a two-turn recording replays one turn per request)
+    #[tokio::test]
+    async fn replay_serves_each_recorded_response_in_order_then_exhausts() {
+        let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");
+        // The golden ends its last block with one newline; SSE separates
+        // blocks with a blank line, so the first copy carries the separator.
+        let first: Vec<u8> = if golden.ends_with(b"\n\n") {
+            golden.to_vec()
+        } else if golden.ends_with(b"\n") {
+            [golden.as_slice(), b"\n"].concat()
+        } else {
+            [golden.as_slice(), b"\n\n"].concat()
+        };
+        let two = [first.as_slice(), golden.as_slice()].concat();
+        let expected = [first.as_slice(), golden.as_slice()];
+        let server = RecordedUpstream::start(two).await.unwrap();
+        assert_eq!(
+            server.responses(),
+            2,
+            "OBSERVED {} responses; EXPECTED the two recorded turns",
+            server.responses()
+        );
+        let client = reqwest::Client::new();
+        for turn in 1..=2 {
+            let response = client
+                .post(format!("{}/v1/messages", server.url()))
+                .header("x-api-key", server.key())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::OK,
+                "OBSERVED status for turn {turn}; EXPECTED 200"
+            );
+            assert_eq!(
+                response.bytes().await.unwrap().as_ref(),
+                expected[turn - 1],
+                "OBSERVED turn {turn} bytes; EXPECTED exactly one recorded response"
+            );
+            assert_eq!(
+                server.consumed(),
+                turn == 2,
+                "OBSERVED consumed after turn {turn}; EXPECTED true only after the last"
+            );
+        }
+        let third = client
+            .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(third.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(
+            third.headers().get("x-throttle-refusal").unwrap(),
+            "recording_exhausted"
+        );
+    }
+
+    #[test]
+    fn split_keeps_one_response_byte_for_byte_and_refuses_broken_shapes() {
+        let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");
+        assert_eq!(split_responses(golden), Ok(vec![golden.as_slice()]));
+        let text = std::str::from_utf8(golden).unwrap();
+        let open = text.replace(
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            "",
+        );
+        assert_ne!(open, text, "the plant removes the message_stop block");
+        assert_eq!(split_responses(open.as_bytes()), Err("recording_invalid"));
+        let nested = text.replacen(
+            "event: ping\ndata: {\"type\":\"ping\"}",
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{}}",
+            1,
+        );
+        assert_ne!(
+            nested, text,
+            "the plant opens a second message inside the first"
+        );
+        assert_eq!(split_responses(nested.as_bytes()), Err("recording_invalid"));
+        assert_eq!(
+            split_responses(b"data: [DONE]\n\n"),
+            Err("recording_invalid")
+        );
+        assert_eq!(split_responses(b""), Err("recording_invalid"));
+    }
+
+    #[test]
+    fn validation_requires_the_recorded_model() {
+        // The imported golden is model-less (it stays byte-equal to its
+        // source); the with-model form adds the model to its message_start,
+        // as apps/hv-inferenced/tests/fixtures/recorded/with_model.sse does.
+        let golden =
+            std::str::from_utf8(include_bytes!("../tests/golden/in_anthropic_stream.sse")).unwrap();
+        let with_model = golden.replacen(
+            "\"role\":\"assistant\"}",
+            "\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\"}",
+            1,
+        );
+        assert_ne!(with_model, golden, "the plant names the model");
+        assert_eq!(validate_anthropic_sse(with_model.as_bytes()), Ok(()));
+        assert_eq!(
+            recording_model(with_model.as_bytes()).as_deref(),
+            Some("claude-sonnet-4-6")
+        );
+        let without_model = with_model.replacen(",\"model\":\"claude-sonnet-4-6\"", "", 1);
+        assert_eq!(
+            without_model, golden,
+            "removing the model restores the golden"
+        );
+        assert_eq!(
+            validate_anthropic_sse(without_model.as_bytes()),
+            Err("recording_invalid")
+        );
+    }
+}

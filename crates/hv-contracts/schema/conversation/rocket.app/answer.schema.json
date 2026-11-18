@@ -3,6 +3,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "answered_via": {
+      "oneOf": [
+        {
+          "enum": [
+            "desk",
+            "phone",
+            "conversation",
+            "directory"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "body": {
       "oneOf": [
         {
@@ -249,7 +265,8 @@
     "revision",
     "operation_id",
     "expected_generation",
-    "body"
+    "body",
+    "answered_via"
   ],
   "title": "Answer rocket.app/1 (PRD 5B.12)",
   "type": "object"

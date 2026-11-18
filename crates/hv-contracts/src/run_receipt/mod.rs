@@ -29,7 +29,8 @@
 //!   [`UnknownReason`]. An unknown line has no amount. [`CostTotals`] keeps
 //!   the settled sum, the estimated sum and the unknown line count apart; a
 //!   sum with no line behind it is `null`, never `0`, and a total is complete
-//!   only when no line is unknown.
+//!   only when no line is unknown. Its token total is `null` unless every
+//!   line that carries token counts has them all.
 //! - **Every call shows its cost.** A call Work lists that no fact and no
 //!   sent request covers, and an attempt that lists no call and that no fact
 //!   names, get an inference line of unknown cost
@@ -58,32 +59,328 @@
 //!
 //! The verdict is Reactor's [`Outcome`] (BEY-7593), the one verdict
 //! contract type; "not checked" is not a value but how a surface shows its
-//! absence ([`verdict_shown`]). The disposition and the run and task
-//! identities are receipt-side until their owners publish theirs: the
-//! Disposition record of BEY-7593 (typed here by integration ruling C-10)
-//! and Work's identities (BEY-7596). The
-//! error class is the five-value v1 vocabulary of buildctl receipts; the
-//! error cause mirrors `receipt-error-cause-v1` (BEY-7534 ruling 1).
+//! absence ([`verdict_shown`]). The disposition is [`Disposition`], the one
+//! definition of the receiver's decision (integration ruling C-10; AR-3, one
+//! definition per authority type), and an attempt is keyed by Work's
+//! [`RunAttemptId`]. The run and task identities are receipt-side until Work
+//! publishes its own (BEY-7596). The error class is the five-value v1
+//! vocabulary of buildctl receipts; the error cause mirrors
+//! `receipt-error-cause-v1` (BEY-7534 ruling 1), and a cause word this reader
+//! does not know is kept raw beside the class (BEY-7738).
 
 use std::collections::BTreeSet;
 
+use serde::de::Deserializer;
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
-use crate::eval::Outcome;
-use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS, ShortText};
-use crate::identity::PrincipalRef;
-use crate::model::{RequestClass, wire_enum};
+use crate::eval::{Disposition, Outcome};
+use crate::ident::{
+    BoundError, BoundedVec, Generation, Id, Name, OperationId, PAGE_MAX_ITEMS, Revision,
+};
+use crate::model::{RequestClass, WireEnum, wire_enum};
 use crate::money::MicroDollars;
 use crate::ports::inference::Usage;
-use crate::ports::work::AttemptStatus;
+use crate::ports::work::{AttemptStatus, RunAttemptId};
 
 pub mod join;
 pub mod schema;
+
+/// The receipt's encoding of [`RunReceipt::disposition`]: the one
+/// [`Disposition`] with its `answered_via` member always present, `null`
+/// when not recorded. The receipt's export keeps the lanes2 subset, where a
+/// member that may be empty is present as `null` (FC-T1). The Work store and
+/// the Work port encode the disposition itself, where the member is absent
+/// when not recorded, so a stored disposition re-encodes byte for byte.
+mod disposition_member {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::conversation::index::AnsweredVia;
+    use crate::eval::{Disposition, RejectReason};
+    use crate::identity::PrincipalRef;
+    use crate::ports::checkout::GitObjectId;
+
+    /// [`Disposition`] as the receipt writes it. Each conversion matches
+    /// every variant, so a new disposition does not compile until the
+    /// receipt encodes it.
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    enum ReceiptDisposition {
+        Accepted {
+            receiver: PrincipalRef,
+            candidate: GitObjectId,
+            #[serde(deserialize_with = "crate::ident::nullable")]
+            answered_via: Option<AnsweredVia>,
+        },
+        Rejected {
+            receiver: PrincipalRef,
+            candidate: GitObjectId,
+            reason: RejectReason,
+            #[serde(deserialize_with = "crate::ident::nullable")]
+            answered_via: Option<AnsweredVia>,
+        },
+    }
+
+    impl From<Disposition> for ReceiptDisposition {
+        fn from(disposition: Disposition) -> Self {
+            match disposition {
+                Disposition::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                } => Self::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                },
+                Disposition::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                } => Self::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                },
+            }
+        }
+    }
+
+    impl From<ReceiptDisposition> for Disposition {
+        fn from(shown: ReceiptDisposition) -> Self {
+            match shown {
+                ReceiptDisposition::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                } => Self::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                },
+                ReceiptDisposition::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                } => Self::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                },
+            }
+        }
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        disposition: &Option<Disposition>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        disposition
+            .clone()
+            .map(ReceiptDisposition::from)
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Disposition>, D::Error> {
+        Ok(Option::<ReceiptDisposition>::deserialize(deserializer)?.map(Disposition::from))
+    }
+}
+
+pub use crate::build::JobState;
 
 pub use join::{
     AttemptRecord, JobRecord, JobRef, JournalRecord, RunRecord, UsageRead, UsageRecord, assemble,
     derive_error,
 };
+
+/// The scoped watermark returned by the owner socket's usage read. The
+/// existing run-receipt join keeps its numeric sequence for compatibility;
+/// the owner document carries this additive scope member beside it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageReadDocument {
+    /// The usage store generation.
+    pub usage_generation: Generation,
+    /// The numeric sequence reached by this read.
+    pub facts_through: u64,
+    /// The organization UUID or the reserved `local` store scope.
+    pub facts_scope: Name,
+    /// Facts in sequence order.
+    pub facts: BoundedVec<UsageRecord, RUN_RECEIPT_LINES_MAX>,
+}
+
+/// The sibling journal route's response document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageJournalRead {
+    /// The sent records for the requested operation ids.
+    pub records: BoundedVec<JournalRecord, RUN_RECEIPT_LINES_MAX>,
+}
+
+/// The consistent Work-store cut used to compose a receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkCut {
+    /// The store generation. A restored store starts a new generation.
+    pub generation: Generation,
+    /// The commit observed at that generation.
+    pub commit: Revision,
+}
+
+wire_enum! {
+    /// The owner-side attribution state for usage evidence.
+    pub enum AttributionCoverage {
+        /// Every visible operation was attributed.
+        Complete = "complete",
+        /// Some operations were hidden by the reader's scope.
+        Partial = "partial",
+    }
+}
+
+/// Usage visibility and paging coverage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageCoverage {
+    /// Whether attribution is complete for this reader.
+    pub attribution: AttributionCoverage,
+    /// Number of operations hidden by the reader's scope.
+    pub hidden_operations: u64,
+}
+
+wire_enum! {
+    /// The state of the journal owner read.
+    pub enum JournalState {
+        /// Rows were read.
+        Present = "present",
+        /// The owner has no journal rows for this run.
+        Absent = "absent",
+        /// The owner could not read the journal without losing truth.
+        Unavailable = "unavailable",
+    }
+}
+
+/// Evidence returned by the usage owner for one bounded page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageEvidence {
+    /// The usage store generation. A restore starts a new generation, so a
+    /// lower watermark is only comparable within this generation.
+    pub usage_generation: Generation,
+    /// The watermark shared by every page of this read.
+    pub facts_through: u64,
+    /// Facts at or below the watermark.
+    pub facts: Vec<UsageRecord>,
+    /// Journal evidence for the same owner read.
+    pub journal: JournalEvidence,
+    /// Scope coverage for the page.
+    pub coverage: UsageCoverage,
+    /// Opaque continuation cursor. Its first page pins `facts_through`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub next: Option<crate::ident::Opaque>,
+}
+
+/// A continuation token paired with the first page's usage cut. The owner
+/// still receives only the opaque token; the reader checks every returned page
+/// against this pin before composing any receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageEvidenceCursor {
+    /// The owner's opaque continuation token.
+    pub token: crate::ident::Opaque,
+    /// The generation pinned by the first page.
+    pub usage_generation: Generation,
+    /// The watermark pinned by the first page.
+    pub facts_through: u64,
+}
+
+impl UsageEvidenceCursor {
+    /// Capture the first page's cut when it offers a continuation.
+    pub fn from_page(page: &UsageEvidence) -> Option<Self> {
+        page.next.clone().map(|token| Self {
+            token,
+            usage_generation: page.usage_generation,
+            facts_through: page.facts_through,
+        })
+    }
+
+    /// Refuse a later page from another cut or a fact beyond the pinned cut.
+    pub fn check_page(&self, page: &UsageEvidence) -> Result<(), ReceiptError> {
+        if page.usage_generation != self.usage_generation
+            || page.facts_through != self.facts_through
+        {
+            return Err(invalid("usage evidence page changed the pinned cut"));
+        }
+        if let Some(fact) = page
+            .facts
+            .iter()
+            .find(|fact| fact.fact_seq > self.facts_through)
+        {
+            return Err(ReceiptError::FactAboveWatermark {
+                fact_seq: fact.fact_seq,
+                facts_through: self.facts_through,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Journal evidence carried with a usage page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalEvidence {
+    /// Whether the journal was present and readable.
+    pub state: JournalState,
+    /// Rows returned by the owner, empty when absent or unavailable.
+    pub rows: Vec<JournalRecord>,
+}
+
+/// Receipt-level coverage. The usage owner supplies attribution and hidden
+/// operation counts; the journal state remains explicit so unavailable is not
+/// mistaken for an empty read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptCoverage {
+    /// Usage attribution state.
+    pub usage: AttributionCoverage,
+    /// Operations hidden by owner scope.
+    pub hidden_operations: u64,
+    /// Journal owner state.
+    pub journal: JournalState,
+}
+
+/// Why an owner could not serve the scoped run receipt read.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReceiptReadError {
+    /// The commission or run is not visible in this scope.
+    #[error("commission_not_found")]
+    NotFound,
+    /// Work is currently unavailable.
+    #[error("work_unavailable")]
+    WorkUnavailable,
+    /// An evidence owner is unavailable.
+    #[error("owner_unavailable: {owner}")]
+    OwnerUnavailable { owner: EvidenceOwner },
+    /// Evidence did not form a consistent receipt.
+    #[error("receipt_inconsistent: {0}")]
+    Inconsistent(ReceiptError),
+    /// The receipt exceeded its bounded response size.
+    #[error("receipt_too_large")]
+    TooLarge,
+}
+
+wire_enum! {
+    /// The owner whose evidence could not be read.
+    pub enum EvidenceOwner {
+        Usage = "usage",
+        Journal = "journal",
+        Jobs = "jobs",
+    }
+}
 
 /// The schema every run receipt names.
 pub const RUN_RECEIPT_SCHEMA: &str = "hypervibe.run-receipt/1";
@@ -110,7 +407,8 @@ pub struct RunReceipt {
     /// The source revision the run started from, when it has one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub base_revision: Option<Name>,
-    /// The revision of the candidate the run produced, when it produced one.
+    /// The revision of the candidate the run produced, when it produced one:
+    /// the text of the candidate's [`GitObjectId`](crate::ports::checkout::GitObjectId).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub candidate_revision: Option<Name>,
     /// The independent verifier's verdict on the candidate. `null` means no
@@ -120,15 +418,24 @@ pub struct RunReceipt {
     /// Why there is no verdict; `null` exactly when there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub unverified_reason: Option<UnverifiedReason>,
-    /// The named receiver's decision on the candidate. `null` means not
-    /// decided yet, which reads "awaiting acceptance".
-    #[serde(deserialize_with = "crate::ident::nullable")]
+    /// The named receiver's decision on the candidate, the one
+    /// [`Disposition`] (tag `kind`). `null` means not decided yet, which
+    /// reads "awaiting acceptance". The receipt always writes the
+    /// disposition's `answered_via` member, `null` when Work recorded none
+    /// (FC-T1); the disposition's own encoding omits it then.
+    #[serde(with = "disposition_member")]
     pub disposition: Option<Disposition>,
+    /// The consistent Work-store cut used for this composition.
+    pub work_cut: WorkCut,
+    /// The usage owner's store generation, independent of the Work store.
+    pub usage_generation: Generation,
     /// The watermark of the usage read the receipt was assembled from: the
     /// `fact_seq` the reader states it read up to. A receipt at a higher
     /// watermark supersedes one at a lower watermark
     /// ([`RunReceipt::supersedes`]).
     pub facts_through: u64,
+    /// Visibility and journal coverage for the read.
+    pub coverage: ReceiptCoverage,
     /// Every attempt of the run, by ascending number.
     pub attempts: BoundedVec<AttemptCost, RUN_RECEIPT_ATTEMPTS_MAX>,
     /// Usage facts and job receipts that match no attempt of the run.
@@ -146,8 +453,8 @@ pub struct RunIdentity {
     pub task: Id,
     /// The run of the task, as Work names it.
     pub run: Id,
-    /// The commission's operation id: the `task.create` invocation that
-    /// commissioned the task, kept across retries.
+    /// The commission's operation id: the operation that admitted the
+    /// commission.
     pub operation_id: OperationId,
 }
 
@@ -173,86 +480,16 @@ impl UnverifiedReason {
     }
 }
 
-/// The named receiver's decision on the exact candidate (integration ruling
-/// C-10): accepted or rejected, each naming the receiver and the candidate.
-/// The receipt's `None` reads "awaiting acceptance". Receipt-side until the
-/// Disposition record of BEY-7593 lands, with these two values only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Disposition {
-    /// The receiver accepted the candidate.
-    Accepted {
-        /// Who decided.
-        receiver: PrincipalRef,
-        /// The exact candidate decided on.
-        candidate: Name,
-    },
-    /// The receiver rejected the candidate.
-    Rejected {
-        /// Who decided.
-        receiver: PrincipalRef,
-        /// The exact candidate decided on.
-        candidate: Name,
-        /// Why, as a closed category.
-        reason: RejectionReason,
-        /// The receiver's own words, when given.
-        #[serde(deserialize_with = "crate::ident::nullable")]
-        text: Option<ShortText>,
-    },
-}
-
-impl Disposition {
-    /// Whether the receiver accepted the candidate.
-    pub fn is_accepted(&self) -> bool {
-        matches!(self, Disposition::Accepted { .. })
-    }
-
-    /// The receiver who decided.
-    pub fn receiver(&self) -> &PrincipalRef {
-        match self {
-            Disposition::Accepted { receiver, .. } | Disposition::Rejected { receiver, .. } => {
-                receiver
-            }
-        }
-    }
-
-    /// The exact candidate decided on.
-    pub fn candidate(&self) -> &Name {
-        match self {
-            Disposition::Accepted { candidate, .. } | Disposition::Rejected { candidate, .. } => {
-                candidate
-            }
-        }
-    }
-}
-
-wire_enum! {
-    /// Why a receiver rejected a candidate (coordinator, extending C-10). A
-    /// surface that cannot pick a category sends `other`.
-    pub enum RejectionReason {
-        /// The candidate needs changes; a new revision of the commission
-        /// follows.
-        NeedsRevision = "needs_revision",
-        /// The candidate is wrong.
-        Incorrect = "incorrect",
-        /// The candidate answers another target than the one commissioned.
-        WrongTarget = "wrong_target",
-        /// The evidence does not let the receiver decide.
-        InsufficientEvidence = "insufficient_evidence",
-        /// The work is no longer needed.
-        NotNeeded = "not_needed",
-        /// None of the above.
-        Other = "other",
-    }
-}
-
 /// One attempt of the run and its cost lines.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttemptCost {
-    /// The run attempt, as Work names it ([`crate::ports::work::RunAttemptId`]).
+    /// The run attempt: the text form `<run>#<number>` of its
+    /// [`RunAttemptId`], whose run is the receipt's run and whose number is
+    /// `number`.
     pub attempt: Id,
-    /// The attempt's operation id, stable across retries of one submission.
+    /// The operation that started this run attempt: the commission's
+    /// admission for attempt 1, `begin_run_attempt` for each later one.
     pub operation_id: OperationId,
     /// The attempt's number within the run, from 1. Unique in a receipt.
     pub number: u32,
@@ -325,12 +562,30 @@ pub enum CostLine {
         /// yet; `null` on every other line.
         #[serde(deserialize_with = "crate::ident::nullable")]
         sent: Option<SentOutcome>,
+        /// The journal row's send time; `null` on a usage fact line.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        sent_at_us: Option<i64>,
         /// Why the call was made, when the usage store records it.
         #[serde(deserialize_with = "crate::ident::nullable")]
         request_class: Option<RequestClass>,
         /// The model that served the call, when known.
         #[serde(deserialize_with = "crate::ident::nullable")]
         model: Option<Name>,
+        /// The economic valuation basis supplied by the owner.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        valuation: Option<Valuation>,
+        /// The settlement state supplied by the owner.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        settlement: Option<Settlement>,
+        /// The price catalog revision, or `pre-catalog`.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        catalog_revision: Option<Name>,
+        /// The capacity basis supplied by the owner.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        capacity_basis: Option<CapacityBasis>,
+        /// The holder of the capacity pool.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        holder: Option<Id>,
         /// The tokens the call used; `null` counts are unknown, never zero.
         tokens: Usage,
         /// The line's cost.
@@ -352,6 +607,34 @@ pub enum CostLine {
     },
 }
 
+wire_enum! {
+    /// The economic valuation basis of an inference fact.
+    pub enum Valuation {
+        ListPrice = "list_price",
+        AllocatedFee = "allocated_fee",
+        Unknown = "unknown",
+    }
+}
+
+wire_enum! {
+    /// Settlement coverage of an inference fact.
+    pub enum Settlement {
+        Known = "known",
+        Pending = "pending",
+        Unknown = "unknown",
+    }
+}
+
+wire_enum! {
+    /// Capacity provenance carried by an inference fact.
+    pub enum CapacityBasis {
+        Subscription = "subscription",
+        ApiKey = "api_key",
+        Overflow = "overflow",
+        Reserved = "reserved",
+    }
+}
+
 impl CostLine {
     /// The line's cost.
     pub fn cost(&self) -> &LineCost {
@@ -360,20 +643,32 @@ impl CostLine {
         }
     }
 
+    /// The token counts the line carries: an inference line's [`Usage`],
+    /// every count `null` on a line without a usage fact; `None` for a job
+    /// line, which never carries tokens.
+    pub fn tokens(&self) -> Option<&Usage> {
+        match self {
+            CostLine::Inference { tokens, .. } => Some(tokens),
+            CostLine::Job { .. } => None,
+        }
+    }
+
     /// The key lines are ordered by: inference lines by operation id,
     /// request id and `fact_seq`, then build jobs, verification jobs and jobs
     /// of no stated purpose, each by job.
-    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<u64>) {
+    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<i64>, Option<u64>) {
         match self {
             CostLine::Inference {
                 operation_id,
                 request_id,
                 fact_seq,
+                sent_at_us,
                 ..
             } => (
                 0,
                 operation_id.as_ref().map(OperationId::as_str),
                 request_id.as_ref().map(Id::as_str),
+                *sent_at_us,
                 *fact_seq,
             ),
             CostLine::Job { job, purpose, .. } => {
@@ -382,7 +677,7 @@ impl CostLine {
                     Some(JobPurpose::Verification) => 2,
                     None => 3,
                 };
-                (rank, Some(job.as_str()), None, None)
+                (rank, Some(job.as_str()), None, None, None)
             }
         }
     }
@@ -402,6 +697,9 @@ wire_enum! {
         Interrupted = "interrupted",
         /// Throttle refused the call.
         Refused = "refused",
+    /// The owner returned a row whose raw outcome was malformed. The raw
+    /// word stays at the owner edge; the receipt preserves only this state.
+    Unknown = "unknown",
     }
 }
 
@@ -416,33 +714,149 @@ wire_enum! {
 }
 
 /// What a job receipt says about how the job ended.
+///
+/// On the wire `error_cause` is one member that holds any bounded word. A
+/// word this reader knows decodes to [`JobOutcome::error_cause`]; any other
+/// word decodes to [`JobOutcome::error_cause_raw`], and the reader falls
+/// back to the class (BEY-7738). Every other member is as strict as the rest
+/// of the receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "JobOutcomeWire", into = "JobOutcomeWire")]
 pub struct JobOutcome {
     /// The job's state.
     pub state: JobState,
     /// The command's exit code, when it exited.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub exit_code: Option<i64>,
     /// Whether the kernel's OOM killer stopped the job, when recorded.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub oom_killed: Option<bool>,
     /// The job cgroup's `memory.events` counters, when recorded.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub memory_events: Option<MemoryEvents>,
     /// The error class; `null` when the job has no error or the evidence does
     /// not classify one.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub error_class: Option<ErrorClass>,
-    /// The cause that refines the class; `null` when not known. A reader
-    /// that does not know a cause falls back to the class.
-    #[serde(deserialize_with = "crate::ident::nullable")]
+    /// The cause that refines the class, when the receipt names one this
+    /// reader knows; `None` when it names none. A reader that does not know
+    /// a cause falls back to the class: the word is then in
+    /// [`JobOutcome::error_cause_raw`] and this is `None`.
+    /// Lenient decode is accepted for this field only because it is a
+    /// diagnostic observation from an external producer that grants nothing.
+    /// Nothing may admit or refuse on `error_cause` or `error_cause_raw`.
     pub error_cause: Option<ErrorCause>,
+    /// A cause word this reader does not know, kept verbatim; `None` when
+    /// the receipt names no cause or one this reader knows. It is written to
+    /// the same `error_cause` member, so a reader that knows the word reads
+    /// it as its cause.
+    /// Lenient decode is accepted for this field only because it is a
+    /// diagnostic observation from an external producer that grants nothing.
+    /// Nothing may admit or refuse on `error_cause` or `error_cause_raw`.
+    pub error_cause_raw: Option<Name>,
+}
+
+/// The wire form of a [`JobOutcome`]: the members as the schema lists them,
+/// with `error_cause` as one [`CauseWord`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobOutcomeWire {
+    state: JobState,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    exit_code: Option<i64>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    oom_killed: Option<bool>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    memory_events: Option<MemoryEvents>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    error_class: Option<ErrorClass>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    error_cause: Option<CauseWord>,
+}
+
+/// The `error_cause` member: a bounded word ([`Name`]), read as the cause
+/// when this reader knows it and kept verbatim when it does not. A value
+/// that is not a bounded word is refused.
+#[derive(Debug)]
+enum CauseWord {
+    /// A word this reader knows.
+    Known(ErrorCause),
+    /// A word this reader does not know.
+    Raw(Name),
+}
+
+impl Serialize for CauseWord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            CauseWord::Known(cause) => serializer.serialize_str(cause.wire()),
+            CauseWord::Raw(word) => word.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CauseWord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = Name::deserialize(deserializer)?;
+        Ok(match ErrorCause::read(word) {
+            Ok(cause) => CauseWord::Known(cause),
+            Err(word) => CauseWord::Raw(word),
+        })
+    }
+}
+
+impl From<JobOutcomeWire> for JobOutcome {
+    fn from(wire: JobOutcomeWire) -> JobOutcome {
+        let (error_cause, error_cause_raw) = match wire.error_cause {
+            None => (None, None),
+            Some(CauseWord::Known(cause)) => (Some(cause), None),
+            Some(CauseWord::Raw(word)) => (None, Some(word)),
+        };
+        JobOutcome {
+            state: wire.state,
+            exit_code: wire.exit_code,
+            oom_killed: wire.oom_killed,
+            memory_events: wire.memory_events,
+            error_class: wire.error_class,
+            error_cause,
+            error_cause_raw,
+        }
+    }
+}
+
+impl From<JobOutcome> for JobOutcomeWire {
+    /// A known cause is written as its word; otherwise the raw word, if any.
+    /// [`JobOutcome::check`] refuses an outcome that holds both.
+    fn from(outcome: JobOutcome) -> JobOutcomeWire {
+        let error_cause = match (outcome.error_cause, outcome.error_cause_raw) {
+            (Some(cause), _) => Some(CauseWord::Known(cause)),
+            (None, Some(word)) => Some(CauseWord::Raw(word)),
+            (None, None) => None,
+        };
+        JobOutcomeWire {
+            state: outcome.state,
+            exit_code: outcome.exit_code,
+            oom_killed: outcome.oom_killed,
+            memory_events: outcome.memory_events,
+            error_class: outcome.error_class,
+            error_cause,
+        }
+    }
 }
 
 impl JobOutcome {
-    /// A cause needs a class, and must refine that class.
+    /// A cause needs a class, and must refine that class. A cause word this
+    /// reader does not know needs a class too; which class it refines cannot
+    /// be checked here, so the class stands alone. A raw word is never one
+    /// this reader knows, and never stands beside a known cause.
     pub fn check(&self) -> Result<(), ReceiptError> {
+        if let Some(word) = &self.error_cause_raw {
+            if self.error_cause.is_some() || ErrorCause::from_wire(word.as_str()).is_some() {
+                return Err(ReceiptError::RawCauseMisplaced {
+                    cause: word.to_string(),
+                });
+            }
+            if self.error_class.is_none() {
+                return Err(ReceiptError::UnknownCauseWithoutClass {
+                    cause: word.to_string(),
+                });
+            }
+        }
         match (self.error_class, self.error_cause) {
             (None, Some(cause)) => Err(ReceiptError::CauseWithoutClass { cause }),
             (Some(class), Some(cause)) if cause.class() != class => {
@@ -450,27 +864,6 @@ impl JobOutcome {
             }
             _ => Ok(()),
         }
-    }
-}
-
-wire_enum! {
-    /// A job's state, as its receipt reports it. `pending` covers every state
-    /// before the end (queued, staging, preparing, running).
-    pub enum JobState {
-        /// Not ended yet.
-        Pending = "pending",
-        /// Ended with a passing command.
-        Passed = "passed",
-        /// Ended with a failing command, or failed to run it.
-        Failed = "failed",
-        /// Stopped at its deadline.
-        Timeout = "timeout",
-        /// Cancelled. A cancellation is not an error.
-        Cancelled = "cancelled",
-        /// The worker lost it; the outcome is unknown.
-        Lost = "lost",
-        /// Refused before it ran.
-        Rejected = "rejected",
     }
 }
 
@@ -494,32 +887,51 @@ wire_enum! {
 wire_enum! {
     /// The error cause of a job receipt, `receipt-error-cause-v1`: a closed
     /// vocabulary in which every cause refines exactly one
-    /// [`ErrorClass`] ([`ErrorCause::class`]). Mirrored from BEY-7534's R1
-    /// (bw-tools PR 984); `build_failure` and `infra_download` are reserved
-    /// there for R2 and R3.
+    /// [`ErrorClass`] ([`ErrorCause::class`]). Mirrored word for word, in
+    /// its order, from BEY-7534's R1: `CAUSES` in bw-tools
+    /// `tools/buildctl/agent_build/error_class.py` at `41f65476ab` (bw-tools
+    /// PR 984). Each class name doubles as its class's generic cause when
+    /// nothing finer is known; `build_failure` comes from the BEP exit name
+    /// (R3), and `infra_download` is reserved for fetch evidence (BEY-7533)
+    /// so that the vocabulary does not change when that lands.
+    ///
+    /// The enum is closed. A receipt can still carry a word from a later
+    /// vocabulary: [`JobOutcome`] keeps it in
+    /// [`JobOutcome::error_cause_raw`], and the reader falls back to the
+    /// class (BEY-7738).
     pub enum ErrorCause {
+        /// The job never started executing, and nothing finer is known.
+        DeadStart = "dead_start",
+        /// The required GPU was not available.
+        GpuUnavailable = "gpu_unavailable",
         /// The execution image could not be obtained.
         ImageUnavailable = "image_unavailable",
         /// The source snapshot could not be restored.
         SourceRestoreFailed = "source_restore_failed",
         /// The container could not be created.
         ContainerCreateFailed = "container_create_failed",
-        /// The required GPU was not available.
-        GpuUnavailable = "gpu_unavailable",
+        /// The job hit a deadline, and the phase is not known.
+        Timeout = "timeout",
         /// Preparation passed its deadline.
         PrepareTimeout = "prepare_timeout",
         /// Execution passed its deadline.
         ExecTimeout = "exec_timeout",
-        /// Tests failed.
-        TestFailure = "test_failure",
+        /// The command exited with a failure, and nothing finer is known.
+        Exit = "exit",
         /// The kernel's OOM killer stopped the job.
         Oom = "oom",
-        /// A credential helper failed.
-        CredentialHelperFailed = "credential_helper_failed",
+        /// Tests failed.
+        TestFailure = "test_failure",
         /// The build failed and no test failed.
         BuildFailure = "build_failure",
         /// A download from outside the build failed.
         InfraDownload = "infra_download",
+        /// A credential helper failed.
+        CredentialHelperFailed = "credential_helper_failed",
+        /// The worker lost the job.
+        Lost = "lost",
+        /// The build infrastructure failed, and nothing finer is known.
+        Infra = "infra",
         /// No worker acknowledged the placement.
         PlacementUnacknowledged = "placement_unacknowledged",
         /// The worker failed internally.
@@ -531,18 +943,28 @@ impl ErrorCause {
     /// The one class this cause refines.
     pub const fn class(self) -> ErrorClass {
         match self {
-            Self::ImageUnavailable
+            Self::DeadStart
+            | Self::GpuUnavailable
+            | Self::ImageUnavailable
             | Self::SourceRestoreFailed
-            | Self::ContainerCreateFailed
-            | Self::GpuUnavailable => ErrorClass::DeadStart,
-            Self::PrepareTimeout | Self::ExecTimeout => ErrorClass::Timeout,
-            Self::TestFailure
+            | Self::ContainerCreateFailed => ErrorClass::DeadStart,
+            Self::Timeout | Self::PrepareTimeout | Self::ExecTimeout => ErrorClass::Timeout,
+            Self::Exit
             | Self::Oom
-            | Self::CredentialHelperFailed
+            | Self::TestFailure
             | Self::BuildFailure
-            | Self::InfraDownload => ErrorClass::Exit,
-            Self::PlacementUnacknowledged | Self::WorkerInternal => ErrorClass::Infra,
+            | Self::InfraDownload
+            | Self::CredentialHelperFailed => ErrorClass::Exit,
+            Self::Lost => ErrorClass::Lost,
+            Self::Infra | Self::PlacementUnacknowledged | Self::WorkerInternal => ErrorClass::Infra,
         }
+    }
+
+    /// Read a cause word as a receipt carries it: the cause when this reader
+    /// knows the word, else the word itself, for
+    /// [`JobOutcome::error_cause_raw`].
+    pub fn read(word: Name) -> Result<ErrorCause, Name> {
+        ErrorCause::from_wire(word.as_str()).ok_or(word)
     }
 }
 
@@ -688,6 +1110,16 @@ wire_enum! {
         /// The job's measured resource use at the economics owner's machine
         /// rate. Job lines.
         ResourceRate = "resource_rate",
+        /// Throttle's conservative upper estimate, made before the observed
+        /// figure is known. Inference lines. Never shown or summed as
+        /// settled.
+        Conservative = "conservative",
+        /// The amount a live money hold reserves: a pending liability, not
+        /// a cost. It is only for the graph's reservation lines (a
+        /// `money.hold.placed` fact's reservation, ExplainCost's pending
+        /// liability). A run receipt refuses it on every line, with
+        /// [`ReceiptError::ReservationCost`].
+        Held = "held",
     }
 }
 
@@ -711,6 +1143,10 @@ wire_enum! {
         NotRated = "not_rated",
         /// The job has not ended, and nothing priced it yet. Job lines.
         Pending = "pending",
+        /// The owner states that the amount has not settled yet: a delivery
+        /// attempt or a usage fact before its settlement. It carries no
+        /// amount. Inference lines.
+        PendingSettlement = "pending_settlement",
     }
 }
 
@@ -734,27 +1170,36 @@ pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
     let (word, glyph, ascii) = match verdict {
         Some(Outcome::Pass) => ("pass", "\u{2713}", "+"),
         Some(Outcome::Fail) => ("fail", "\u{d7}", "x"),
-        Some(Outcome::Inconclusive) => ("inconclusive", "\u{26a0}", "!"),
+        Some(Outcome::Inconclusive) => ("inconclusive", "?", "?"),
         Some(Outcome::Error) => ("error", "\u{26a0}", "!"),
         None => ("not checked", "\u{b7}", "."),
     };
     Shown { word, glyph, ascii }
 }
 
-/// A disposition as a surface shows it. No disposition shows "awaiting
-/// acceptance".
-pub fn disposition_shown(disposition: Option<&Disposition>) -> Shown {
-    let (word, glyph, ascii) = match disposition {
-        Some(Disposition::Accepted { .. }) => ("accepted", "\u{2713}", "+"),
-        Some(Disposition::Rejected { .. }) => ("rejected", "\u{d7}", "x"),
-        None => ("awaiting acceptance", "\u{2026}", "~"),
+/// A disposition as a surface shows it beside its verdict: the word is
+/// [`Disposition::reading_after`]. With no disposition recorded, a pass
+/// shows "awaiting acceptance"; any other verdict, and no verdict, shows "no
+/// decision yet" (the design system's `disposition.none`). A run that
+/// produced no result has no disposition line, which is not this reading.
+pub fn disposition_shown(disposition: Option<&Disposition>, verdict: Option<Outcome>) -> Shown {
+    let (glyph, ascii) = match (disposition, verdict) {
+        (Some(Disposition::Accepted { .. }), _) => ("\u{2713}", "+"),
+        (Some(Disposition::Rejected { .. }), _) => ("\u{d7}", "x"),
+        (None, Some(Outcome::Pass)) => ("\u{2026}", "~"),
+        (None, _) => ("\u{b7}", "."),
     };
-    Shown { word, glyph, ascii }
+    Shown {
+        word: Disposition::reading_after(disposition, verdict),
+        glyph,
+        ascii,
+    }
 }
 
 /// Totals over a set of lines. The three states are never added together:
 /// the settled sum, the estimated sum and the unknown line count stand side
-/// by side.
+/// by side. The known token total stands beside them, so that a client
+/// shows it and never adds counts up itself (CMP-FR-40).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostTotals {
@@ -772,13 +1217,40 @@ pub struct CostTotals {
     pub unknown_lines: u32,
     /// Whether no line is unknown. Only a complete total is a full cost.
     pub complete: bool,
+    /// The known token total: over every line that carries token counts,
+    /// the sum of `input_tokens + output_tokens + cache_read_tokens +
+    /// cache_write_tokens`, the same sum as
+    /// [`TokenSpend::total_tokens`](crate::money::TokenSpend::total_tokens).
+    /// `reasoning_tokens` is excluded because the output count already
+    /// includes it. A line's count is known when those four are all known.
+    /// `null` when any line that carries token counts has one of the four
+    /// `null`, which every inference line without a usage fact has
+    /// (`pending_fact` and `no_usage_fact`). A job line adds nothing, so
+    /// lines without a model call total `0`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tokens: Option<u64>,
 }
 
 impl CostTotals {
     /// The totals of `lines`. An unknown line adds to the unknown count and
-    /// to no sum. A sum that leaves the microdollar range is
-    /// [`ReceiptError::Overflow`], never saturated.
+    /// to no sum, and each line adds the token counts it carries
+    /// ([`CostLine::tokens`]). A money sum that leaves the microdollar range
+    /// or a token total that leaves `u64` is [`ReceiptError::Overflow`],
+    /// never saturated.
     pub fn of<'a>(lines: impl IntoIterator<Item = &'a CostLine>) -> Result<Self, ReceiptError> {
+        Self::of_costs(lines.into_iter().map(|line| (line.cost(), line.tokens())))
+    }
+
+    /// The totals of line costs, each with the token counts its line carries
+    /// (`None` for a line that never carries tokens), by the same rule as
+    /// [`CostTotals::of`]: an unknown cost adds to the unknown count and to
+    /// no sum, an estimate never adds to the settled sum, and a line whose
+    /// four counts are not all known makes the token total `null`. Every
+    /// known count is added with checked arithmetic whatever the other lines
+    /// hold, so an overflow is refused in any line order.
+    pub fn of_costs<'a>(
+        lines: impl IntoIterator<Item = (&'a LineCost, Option<&'a Usage>)>,
+    ) -> Result<Self, ReceiptError> {
         let mut totals = CostTotals {
             settled_micros: None,
             settled_lines: 0,
@@ -786,9 +1258,20 @@ impl CostTotals {
             estimated_lines: 0,
             unknown_lines: 0,
             complete: true,
+            tokens: None,
         };
-        for line in lines {
-            match *line.cost() {
+        let mut tokens: u64 = 0;
+        let mut tokens_known = true;
+        for (cost, usage) in lines {
+            if let Some(usage) = usage {
+                match line_tokens(usage)? {
+                    Some(count) => {
+                        tokens = tokens.checked_add(count).ok_or(ReceiptError::Overflow)?;
+                    }
+                    None => tokens_known = false,
+                }
+            }
+            match *cost {
                 LineCost::Settled { micros } => {
                     totals.settled_micros = Some(add(totals.settled_micros, micros)?);
                     totals.settled_lines = count(totals.settled_lines)?;
@@ -803,8 +1286,28 @@ impl CostTotals {
                 }
             }
         }
+        totals.tokens = tokens_known.then_some(tokens);
         Ok(totals)
     }
+}
+
+/// One line's token count for [`CostTotals::tokens`]: input, output, cache
+/// read and cache write, `None` unless all four are known. Reasoning is
+/// already inside output.
+fn line_tokens(usage: &Usage) -> Result<Option<u64>, ReceiptError> {
+    let (Some(input), Some(output), Some(cache_read), Some(cache_write)) = (
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+    ) else {
+        return Ok(None);
+    };
+    [output, cache_read, cache_write]
+        .into_iter()
+        .try_fold(input, u64::checked_add)
+        .map(Some)
+        .ok_or(ReceiptError::Overflow)
 }
 
 fn add(sum: Option<MicroDollars>, micros: MicroDollars) -> Result<MicroDollars, ReceiptError> {
@@ -844,13 +1347,9 @@ pub enum ReceiptError {
         /// The refused count.
         lines: usize,
     },
-    /// Two attempts carry one attempt id.
-    #[error("run receipt: attempt {attempt} appears twice")]
-    DuplicateAttempt {
-        /// The attempt id.
-        attempt: String,
-    },
-    /// Two attempts carry one number.
+    /// Two attempts carry one number. An attempt's id is derived from the
+    /// run and the number ([`RunAttemptId`]), so two attempts with one id
+    /// are this error too.
     #[error("run receipt: attempt number {number} appears twice")]
     DuplicateAttemptNumber {
         /// The number.
@@ -899,6 +1398,14 @@ pub enum ReceiptError {
         /// This receipt's `facts_through`.
         next: u64,
     },
+    /// The Work cut moved backwards within a generation.
+    #[error("run receipt: the Work cut moved backwards")]
+    WorkCutBehind {
+        /// The previous cut.
+        previous: WorkCut,
+        /// The next cut.
+        next: WorkCut,
+    },
     /// Two receipts of different runs.
     #[error("run receipt: the receipts describe different runs")]
     NotTheSameRun,
@@ -922,15 +1429,39 @@ pub enum ReceiptError {
         /// The cause.
         cause: ErrorCause,
     },
+    /// A job outcome names a cause word this reader does not know, without
+    /// a class to fall back to.
+    #[error("run receipt: unknown error cause {cause} has no error class")]
+    UnknownCauseWithoutClass {
+        /// The word, verbatim.
+        cause: String,
+    },
+    /// A job outcome keeps a cause word raw although this reader knows the
+    /// word, or keeps one beside a known cause.
+    #[error("run receipt: raw error cause {cause} is a known word or beside a known cause")]
+    RawCauseMisplaced {
+        /// The raw word.
+        cause: String,
+    },
     /// The disposition decides on a candidate other than the receipt's.
     #[error("run receipt: the disposition names another candidate than the receipt")]
     DispositionCandidateMismatch,
     /// A verdict on a candidate the receipt does not name.
     #[error("run receipt: a verdict without a candidate revision")]
     VerdictWithoutCandidate,
-    /// A total leaves the microdollar range.
-    #[error("run receipt: a cost total exceeds the microdollar range")]
+    /// A total leaves its range: a money sum the microdollar range, a line
+    /// count `u32`, or the token total `u64`.
+    #[error("run receipt: a total exceeds its range")]
     Overflow,
+    /// A line's cost is a hold's reservation ([`EstimateBasis::Held`]),
+    /// which no receipt line carries.
+    #[error(
+        "run receipt: a line's cost is estimated on the {basis} basis, a hold's reservation, which no receipt line carries"
+    )]
+    ReservationCost {
+        /// The basis refused.
+        basis: EstimateBasis,
+    },
     /// A decoded document breaks a rule of the receipt.
     #[error("run receipt: {detail}")]
     Invalid {
@@ -973,8 +1504,10 @@ impl RunReceipt {
             .chain(self.orphans.iter())
     }
 
-    /// Check every rule of the receipt: the schema, the attempt order, the
-    /// line rules of [`CostLine`], the job outcomes and every total.
+    /// Check every rule of the receipt: the schema, the attempt order and
+    /// ids (each attempt's id is its [`RunAttemptId`] under the receipt's
+    /// run), the line rules of [`CostLine`], the job outcomes and every
+    /// total.
     pub fn check(&self) -> Result<(), ReceiptError> {
         if self.schema != RUN_RECEIPT_SCHEMA {
             return Err(ReceiptError::Schema {
@@ -982,7 +1515,8 @@ impl RunReceipt {
             });
         }
         if let Some(disposition) = &self.disposition
-            && self.candidate_revision.as_ref() != Some(disposition.candidate())
+            && self.candidate_revision.as_ref().map(Name::as_str)
+                != Some(disposition.candidate().as_str())
         {
             return Err(ReceiptError::DispositionCandidateMismatch);
         }
@@ -1017,10 +1551,11 @@ impl RunReceipt {
                 _ => {}
             }
             previous = Some(attempt.number);
-            if !seen.attempts.insert(attempt.attempt.as_str()) {
-                return Err(ReceiptError::DuplicateAttempt {
-                    attempt: attempt.attempt.to_string(),
-                });
+            if !names_attempt(&self.run.run, attempt.number, attempt.attempt.as_str()) {
+                return Err(invalid(format!(
+                    "attempt {}: not run attempt {} of run {}",
+                    attempt.attempt, attempt.number, self.run.run
+                )));
             }
             if attempt.operations.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err(invalid(format!(
@@ -1046,35 +1581,61 @@ impl RunReceipt {
             }
         }
         check_lines(&self.orphans, None, self.facts_through, &mut seen)?;
-        if self.totals != CostTotals::of(self.lines())? {
+        let mut expected_totals = CostTotals::of(self.lines())?;
+        if !matches!(self.coverage.usage, AttributionCoverage::Complete)
+            || matches!(self.coverage.journal, JournalState::Unavailable)
+        {
+            expected_totals.complete = false;
+        }
+        if self.totals != expected_totals {
             return Err(invalid("the totals do not match the lines"));
         }
         Ok(())
     }
 
     /// Whether this receipt supersedes `previous`, a receipt of the same run
-    /// assembled earlier: `true` when its watermark is higher, `false` when
-    /// it is the same. A watermark lower than the previous one is a store
+    /// assembled earlier: any changed evidence refreshes it, even at the same
+    /// cuts. A watermark lower than the previous one is a store
     /// inconsistency and is refused ([`ReceiptError::WatermarkBehind`]), as
     /// is a receipt of another run.
     pub fn supersedes(&self, previous: &RunReceipt) -> Result<bool, ReceiptError> {
         if self.run != previous.run {
             return Err(ReceiptError::NotTheSameRun);
         }
-        if self.facts_through < previous.facts_through {
+        if self.usage_generation < previous.usage_generation {
+            return Err(invalid("usage generation is behind the previous receipt"));
+        }
+        if self.usage_generation == previous.usage_generation
+            && self.facts_through < previous.facts_through
+        {
             return Err(ReceiptError::WatermarkBehind {
                 previous: previous.facts_through,
                 next: self.facts_through,
             });
         }
-        Ok(self.facts_through > previous.facts_through)
+        if self.work_cut.generation < previous.work_cut.generation
+            || (self.work_cut.generation == previous.work_cut.generation
+                && self.work_cut.commit < previous.work_cut.commit)
+        {
+            return Err(ReceiptError::WorkCutBehind {
+                previous: previous.work_cut,
+                next: self.work_cut,
+            });
+        }
+        Ok(self != previous)
     }
+}
+
+/// Whether `text` is the text form of run attempt `number` of `run`. One
+/// run attempt has one text, so a duplicate attempt id is a duplicate
+/// number.
+fn names_attempt(run: &Id, number: u32, text: &str) -> bool {
+    RunAttemptId::parse(text).is_ok_and(|id| id.run() == run && id.number().get() == number)
 }
 
 /// The identities a check has seen, across attempts and orphans.
 #[derive(Default)]
 struct Seen<'a> {
-    attempts: BTreeSet<&'a str>,
     operations: BTreeSet<&'a str>,
     facts: BTreeSet<u64>,
     jobs: BTreeSet<&'a str>,
@@ -1120,6 +1681,12 @@ fn check_lines<'a>(
                 request_id,
                 fact_seq,
                 sent,
+                sent_at_us,
+                valuation,
+                settlement,
+                catalog_revision,
+                capacity_basis,
+                holder,
                 tokens,
                 cost,
                 ..
@@ -1134,7 +1701,7 @@ fn check_lines<'a>(
                                 attempt.attempt
                             )));
                         }
-                        None if listed => {
+                        None if listed && request_id.is_some() => {
                             return Err(invalid(format!(
                                 "an orphan names operation {operation}, which an attempt lists"
                             )));
@@ -1156,9 +1723,12 @@ fn check_lines<'a>(
                                 facts_through,
                             });
                         }
-                        if operation_id.is_none() || request_id.is_none() || sent.is_some() {
+                        if ((operation_id.is_none() || request_id.is_none()) && parent.is_some())
+                            || sent.is_some()
+                            || sent_at_us.is_some()
+                        {
                             return Err(invalid(format!(
-                                "usage fact {fact_seq} must name its operation and request, and no journal outcome"
+                                "usage fact {fact_seq}: nullable identities require an orphan; journal data is forbidden"
                             )));
                         }
                         if matches!(
@@ -1175,6 +1745,14 @@ fn check_lines<'a>(
                     (None, cost) => {
                         if *tokens != Usage::default() {
                             return Err(invalid("a line without a usage fact carries tokens"));
+                        }
+                        if valuation.is_some()
+                            || settlement.is_some()
+                            || catalog_revision.is_some()
+                            || capacity_basis.is_some()
+                            || holder.is_some()
+                        {
+                            return Err(invalid("a line without a usage fact carries provenance"));
                         }
                         match cost {
                             LineCost::Unknown {
@@ -1283,9 +1861,21 @@ fn check_lines<'a>(
 
 /// Whether a line's basis or reason belongs to its kind.
 fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
+    if let LineCost::Estimated {
+        basis: basis @ EstimateBasis::Held,
+        ..
+    } = cost
+    {
+        return Err(ReceiptError::ReservationCost { basis: *basis });
+    }
     let fits = match cost {
         LineCost::Settled { .. } => true,
-        LineCost::Estimated { basis, .. } => inference == matches!(basis, EstimateBasis::ListPrice),
+        LineCost::Estimated { basis, .. } => match basis {
+            EstimateBasis::ListPrice | EstimateBasis::Conservative => inference,
+            EstimateBasis::ResourceRate => !inference,
+            // Refused above, with its typed error.
+            EstimateBasis::Held => false,
+        },
         LineCost::Unknown { reason } => {
             inference
                 == matches!(
@@ -1293,6 +1883,7 @@ fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
                     UnknownReason::NoUsageFact
                         | UnknownReason::PendingFact
                         | UnknownReason::NotPriced
+                        | UnknownReason::PendingSettlement
                 )
         }
     };

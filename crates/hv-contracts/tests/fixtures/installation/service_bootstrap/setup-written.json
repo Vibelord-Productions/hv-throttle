@@ -1,0 +1,37 @@
+{
+  "authority_id": "example-authority-id",
+  "credentials": {
+    "names": {
+      "database.app": "hv-db-app",
+      "database.migrator": "hv-db-migrator",
+      "email.resend_api_key": "hv-resend-api-key",
+      "oidc.web_client_secret": "hv-oidc-web-client-secret"
+    },
+    "source": "systemd"
+  },
+  "deployment_profile": "team-server",
+  "schema": "hypervibe.service-bootstrap/1",
+  "store": {
+    "database": "hypervibe_example",
+    "host": "127.0.0.1",
+    "id": "hypervibe_example",
+    "kind": "postgres",
+    "port": 5432,
+    "roles": {
+      "app": "throttle_rc_app",
+      "custody_maint": "throttle_rc_custody_maint",
+      "migrator": "throttle_rc_migrator",
+      "observatory_maint": "throttle_rc_observatory_maint",
+      "outbox": "throttle_rc_outbox",
+      "usage_maint": "throttle_rc_usage_maint"
+    },
+    "tls_mode": "disable"
+  },
+  "team_server": {
+    "listen": "127.0.0.1:10180",
+    "route": "legacy-platform"
+  },
+  "tls": {
+    "source": "proxy"
+  }
+}

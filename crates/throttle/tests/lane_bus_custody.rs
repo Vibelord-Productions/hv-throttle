@@ -58,8 +58,8 @@ use std::sync::Arc;
 use throttle::lane_bus::auth::Principal;
 use throttle::lane_bus::inbox::{EngineInbox, Limits, OperationLimits};
 use throttle::lane_bus::lookup::{
-    OperationId, OperationOutcome, OperationRecord, OperationRequest, OperationScope,
-    PayloadDigest, OPERATION_RETRY_HORIZON_MS, OPERATION_TOMBSTONE_RETENTION_MS,
+    OperationId, OperationIdExt, OperationOutcome, OperationRecord, OperationRequest,
+    OperationScope, PayloadDigest, OPERATION_RETRY_HORIZON_MS, OPERATION_TOMBSTONE_RETENTION_MS,
 };
 use throttle::lane_bus::registry::LaneRegistry;
 use throttle::lane_bus::{InboxError, LaneBusCaller, LaneMessageStore, LaneTrace, QueueRequest};

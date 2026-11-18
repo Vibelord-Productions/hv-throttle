@@ -14,7 +14,8 @@
 //!   `hv-contracts`; hypervibe #135);
 //! * [`execution`] is the one executor port under Work (the one-bus design):
 //!   Work dispatches, controls and observes an attempt; the executor records
-//!   it durably before any effect and is idempotent by attempt id. Its types
+//!   it durably before any effect and is idempotent by attempt id, per
+//!   executor ledger, which an [`execution::ExecutorId`] names. Its types
 //!   are re-exported from [`work`];
 //! * [`inference`] starts one model call through Throttle and reads its
 //!   events, and reads the qualified model catalog through its one catalogue
@@ -33,11 +34,16 @@
 //! * [`messaging`] is the generic inbox of harness model HC-4 item 2, which
 //!   the engine implements and the host side calls (PRD RKT-LN-3);
 //! * [`identity`] registers a session with the one registry that mints
-//!   aliases and reports metadata-only observations (PRD section 5B.19);
+//!   aliases and reports metadata-only observations (PRD section 5B.19),
+//!   and asks a team server who a platform session is
+//!   ([`identity::SessionIntrospectionPort`], over the documents of
+//!   [`crate::identity::introspection`]);
 //! * [`context`] appends the engine's durable records to the context store
 //!   and reads them back for recovery (PRD section 5B.6, RKT-RT-7);
 //! * [`settings`] reads resolved setting values over the descriptor model of
-//!   decision R10; it has no write method;
+//!   decision R10 through a read port with no write method, and writes one
+//!   stored layer through the one settings write port (ruling Q6 of the
+//!   architecture lock), which never carries a device-local layer;
 //! * [`instructions`] reads instruction documents and forwards a
 //!   compare-and-set save to the one base-revision-checked writer;
 //! * [`checkout`] reads and changes one repository file through the
@@ -50,7 +56,15 @@
 //!   nothing over streams, documents and operation records, with
 //!   compare-and-set, operation replay, and a persistence witness that says
 //!   `Durable` only when the commit is on stable storage (BEY-7552 J6).
-//!   `hv-control::store` holds its adapters and its conformance suite.
+//!   `hv-control::store` holds its adapters and its conformance suite;
+//! * [`secrets`] is the envelope vault Throttle keeps every credential value
+//!   in (A33 as amended; the custody ruling on BEY-7627): seal a typed value for
+//!   one row's identity, open it only for a scope that admits its kind,
+//!   rotate its KEK without opening it and wipe it, with no I/O or clock in
+//!   the contract. `throttle-platform`'s `custody` module implements it.
+//! * [`lease`] is Throttle's metadata-only credential lease owner port: it
+//!   mints, renews, revokes and lists records whose material is a redacted
+//!   marker.
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
@@ -72,13 +86,16 @@
 pub mod capability;
 pub mod checkout;
 pub mod context;
+pub mod device_grant;
 pub mod execution;
 pub mod hooks;
 pub mod identity;
 pub mod inference;
 pub mod instructions;
+pub mod lease;
 pub mod messaging;
 pub mod policy;
+pub mod secrets;
 pub mod settings;
 pub mod store;
 pub mod work;

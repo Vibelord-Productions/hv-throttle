@@ -1,0 +1,393 @@
+{
+  "$id": "usage_evidence.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "attribution": {
+          "enum": [
+            "complete",
+            "partial"
+          ],
+          "type": "string"
+        },
+        "hidden_operations": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attribution",
+        "hidden_operations"
+      ],
+      "type": "object"
+    },
+    "facts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "capacity_basis": {
+            "oneOf": [
+              {
+                "enum": [
+                  "subscription",
+                  "api_key",
+                  "overflow",
+                  "reserved"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "catalog_revision": {
+            "oneOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 64
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fact_seq": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "holder": {
+            "oneOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "list_micros": {
+            "oneOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "oneOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 64
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operation_id": {
+            "oneOf": [
+              {
+                "maxLength": 36,
+                "minLength": 36,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 36
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_class": {
+            "oneOf": [
+              {
+                "enum": [
+                  "main",
+                  "subagent",
+                  "workflow",
+                  "command",
+                  "compaction",
+                  "classifier",
+                  "memory",
+                  "title",
+                  "summary",
+                  "side_question",
+                  "suggestion",
+                  "recap",
+                  "webfetch",
+                  "probe",
+                  "profile"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "oneOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settled_micros": {
+            "oneOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settlement": {
+            "oneOf": [
+              {
+                "enum": [
+                  "known",
+                  "pending",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tokens": {
+            "additionalProperties": false,
+            "properties": {
+              "cache_read_tokens": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cache_write_tokens": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "input_tokens": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "output_tokens": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reasoning_tokens": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "input_tokens",
+              "output_tokens",
+              "cache_read_tokens",
+              "cache_write_tokens",
+              "reasoning_tokens"
+            ],
+            "type": "object"
+          },
+          "valuation": {
+            "oneOf": [
+              {
+                "enum": [
+                  "list_price",
+                  "allocated_fee",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "fact_seq",
+          "operation_id",
+          "request_id",
+          "request_class",
+          "model",
+          "tokens",
+          "settled_micros",
+          "list_micros",
+          "valuation",
+          "settlement",
+          "catalog_revision",
+          "capacity_basis",
+          "holder"
+        ],
+        "type": "object"
+      },
+      "maxItems": 4096,
+      "type": "array"
+    },
+    "facts_through": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "journal": {
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "operation_id": {
+                "maxLength": 36,
+                "minLength": 36,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 36
+              },
+              "outcome": {
+                "enum": [
+                  "in_flight",
+                  "completed",
+                  "failed",
+                  "interrupted",
+                  "refused",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "request_id": {
+                "oneOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "started_at_us": {
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "operation_id",
+              "request_id",
+              "started_at_us",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          "maxItems": 4096,
+          "type": "array"
+        },
+        "state": {
+          "enum": [
+            "present",
+            "absent",
+            "unavailable"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "usage_generation": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "usage_generation",
+    "facts_through",
+    "facts",
+    "journal",
+    "coverage",
+    "next"
+  ],
+  "title": "Usage evidence hv.inference/1",
+  "type": "object"
+}

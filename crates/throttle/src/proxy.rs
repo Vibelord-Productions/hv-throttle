@@ -22,11 +22,12 @@ use crate::config::{Config, CredentialsStore};
 use crate::credential::Credential;
 use crate::forwarder::Forwarder;
 use crate::model_catalog::{resolve_model, CatalogService};
+use crate::native_inference::pacing;
 use crate::plan_health::PlanHealth;
 use crate::pricing::TokenSpendFromUsage;
 use crate::provider::{KimiDeviceIdentity, Provider};
 use crate::quota;
-use crate::refusal_taxonomy::{local_429_reason_snapshot, record_local_429_reason, Local429Reason};
+use crate::refusal_taxonomy::{local_429_reason_snapshot, Local429Reason};
 use crate::router;
 use crate::state::{
     BillingStatus, BudgetActualUsage, BudgetSettlement, CreditGrantSpec, PricingDecision,
@@ -455,6 +456,8 @@ pub struct Runtime {
     /// reservations against, so the manifest bounds the process, not each
     /// listener separately. Set by the first app state built.
     ingress: std::sync::OnceLock<Arc<crate::ingress_manifest::IngressGovernor>>,
+    /// Live account binding used by the native route's recorded connect.
+    recorded_account: RecordedAccountBinding,
 }
 
 struct ReservedTaskTracker {
@@ -603,7 +606,17 @@ impl Runtime {
             reserved_tasks: Arc::new(ReservedTaskTracker::new()),
             release_currency: crate::autoupdate::ReleaseCurrencyCache::new(None),
             ingress: std::sync::OnceLock::new(),
+            recorded_account: RecordedAccountBinding::new(),
         }
+    }
+
+    pub fn with_recorded_account(mut self, binding: RecordedAccountBinding) -> Self {
+        self.recorded_account = binding;
+        self
+    }
+
+    pub fn recorded_account(&self) -> RecordedAccountBinding {
+        self.recorded_account.clone()
     }
 
     /// The process-wide ingress governor (INT-09). `[server.ingress]` is a
@@ -1321,9 +1334,8 @@ fn emit_settlement(
     ));
 }
 
-/// The two USD figures paid settlement reports against: the cap actually
-/// enforced (`daily_budget_usd` lowered by any `emergency_ceiling_usd`) and the
-/// advisory `normal_target_usd`. A struct so the two can never be swapped.
+/// Alert thresholds: the lower configured daily budget or emergency ceiling,
+/// plus the advisory target. Admission checks the two liabilities separately.
 #[derive(Clone, Copy, Debug)]
 struct OverflowBudgetView {
     enforced_usd: f64,
@@ -1333,7 +1345,11 @@ struct OverflowBudgetView {
 impl From<&crate::config::ApiOverflowConfig> for OverflowBudgetView {
     fn from(config: &crate::config::ApiOverflowConfig) -> Self {
         Self {
-            enforced_usd: config.effective_daily_budget_usd(),
+            enforced_usd: config
+                .emergency_ceiling_usd
+                .map_or(config.daily_budget_usd, |cap| {
+                    cap.min(config.daily_budget_usd)
+                }),
             soft_target_usd: config.normal_target_usd,
         }
     }
@@ -1463,12 +1479,16 @@ impl From<crate::config::ResolvedBrokerCredential> for LiveCredential {
     }
 }
 
-fn configured_live_credential(account: &crate::config::AccountConfig) -> Option<LiveCredential> {
+pub(crate) fn configured_live_credential(
+    account: &crate::config::AccountConfig,
+) -> Option<LiveCredential> {
     account
         .credential
         .clone()
         .map(|credential| LiveCredential::from_account(account, credential))
 }
+
+pub use crate::recorded_binding::RecordedAccountBinding;
 
 /// Shared live credentials map — can be written to without restarting the proxy.
 pub type LiveCredentials = Arc<RwLock<HashMap<String, LiveCredential>>>;
@@ -1758,7 +1778,7 @@ fn build_app_state_with_resources_and_telemetry(
         )),
         classifier_circuit,
         classifier_runtime,
-        runtime,
+        runtime: Arc::clone(&runtime),
         status_body_cache: Arc::new(StatusBodyCache::new(STATUS_BODY_CACHE_TTL)),
         status_cache_key: "root".to_owned(),
         // Default composition attaches no edge usage-fact sink; the daemon
@@ -1773,6 +1793,10 @@ fn build_app_state_with_resources_and_telemetry(
         #[cfg(feature = "sqlite")]
         context_ingest: None,
     };
+
+    runtime
+        .recorded_account()
+        .attach(Arc::clone(&app_state.config), Arc::clone(&credentials));
 
     Ok((app_state, credentials))
 }
@@ -4128,7 +4152,9 @@ fn metrics_response(body: String) -> Response {
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> Response {
-    metrics_response(render_metrics(&state, true))
+    let mut body = render_metrics(&state, true);
+    body.push_str(&crate::logging::render_metrics(true));
+    metrics_response(body)
 }
 
 async fn aggregate_metrics_handler(State(state): State<AppState>) -> Response {
@@ -7687,6 +7713,12 @@ fn park_budget(s: &AppState) -> u64 {
         .max(s.config.server.max_startup_wait_ms)
 }
 
+/// VIBE-3285: the native route's pacing refusal; see [`crate::native_inference::pacing`].
+fn native_pacing_refusal(s: &AppState, wait_ms: u64) -> ProxyError {
+    let secs = pacing::retry_secs(wait_ms);
+    honest_429(s, secs, false, Local429Reason::NativePacing)
+}
+
 /// An unbound retry may rotate only to a live native subscription. If none
 /// remains, price the failed account's recovery instead of excluding the last
 /// usable account and manufacturing pool exhaustion.
@@ -7815,6 +7847,12 @@ impl RequestParking {
             fairness_key: fairness_key.map(str::to_owned),
         })
     }
+    /// Cut the wait to `budget_ms` from now. It is never lengthened.
+    fn within(mut self, budget_ms: u64) -> Self {
+        let bound = tokio::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+        self.deadline = self.deadline.min(bound);
+        self
+    }
     fn remaining(&self) -> std::time::Duration {
         self.deadline
             .saturating_duration_since(tokio::time::Instant::now())
@@ -7885,7 +7923,8 @@ async fn acquire_pool_permit(
         .acquire_admitted_until(&parking.ticket, trace, parking.deadline)
         .await
         .map_err(|_| {
-            record_local_429_reason(&s.pool_name, Local429Reason::QueueOverload);
+            s.state
+                .record_local_429_reason(&s.pool_name, Local429Reason::QueueOverload);
             s.state.record_throughput_client_error(&s.pool_name);
             ProxyError::AllAccountsUnavailable(Some(3))
         })
@@ -7913,7 +7952,7 @@ fn honest_429(
     if raise_pressure {
         s.pool_controller.record_pool_exhausted();
     }
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::AllAccountsUnavailable(Some(retry_after))
 }
@@ -7937,7 +7976,7 @@ fn codex_honest_429(
     if raise_pressure {
         s.pool_controller.record_pool_exhausted();
     }
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     let now = now_ms();
     let pool_reset_secs = codex_pool_usage_limit_reset(s, now);
@@ -7979,7 +8018,7 @@ fn codex_pool_usage_limit_reset(s: &AppState, now: u64) -> Option<u64> {
 /// terminal counted, but a model-lane-dry pool is not capacity pressure, so
 /// the paid-spill controller is not trained on it.
 fn codex_model_refused(s: &AppState, reason: Local429Reason) -> ProxyError {
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::CodexUnavailable(crate::refusal_taxonomy::CodexLocalRefusal::model_not_found(
         reason,
@@ -8062,7 +8101,8 @@ fn honest_access_blocked(s: &AppState) -> ProxyError {
 /// `None` makes `IntoResponse` omit the header so the client's own retry
 /// budget governs. Wire bytes are unchanged from the pre-taxonomy mint.
 fn honest_429_fast_fail(s: &AppState) -> ProxyError {
-    record_local_429_reason(&s.pool_name, Local429Reason::ClassifierFastFail);
+    s.state
+        .record_local_429_reason(&s.pool_name, Local429Reason::ClassifierFastFail);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::AllAccountsUnavailable(None)
 }
@@ -8180,9 +8220,14 @@ enum OverflowBudget {
     /// has no price for it: an unknown TTL value on any model, or `1h` on a
     /// row without a one-hour column (BEY-7208).
     UnpricedCacheTtl,
+    /// A capped request has liability outside the inline token bound.
+    UnsupportedStrictInput(String),
+    StrictAdmissionRefused(crate::state::CeilingBudgetRefusal),
     /// Today's per-account budget is already committed; carries the estimate that
     /// would have been reserved, for the caller's rejection log.
-    OverBudget { estimated_usd: f64 },
+    OverBudget {
+        estimated_usd: f64,
+    },
 }
 
 fn request_has_cache_ttl_matching(
@@ -8372,36 +8417,53 @@ fn codex_paid_tier_decision(is_post: bool, body: &[u8], model: &str) -> CodexPai
     }
 }
 
-fn reserve_overflow_budget(
-    s: &AppState,
-    account_name: &str,
-    model: &str,
-    fast: bool,
-    body: &[u8],
-    ov: &crate::config::ApiOverflowConfig,
-) -> OverflowBudget {
-    reserve_overflow_budget_for_attempt(s, account_name, model, fast, body, ov, None)
+fn overflow_output_maximum(s: &AppState, model: &str) -> Option<u64> {
+    s.runtime
+        .model_catalog
+        .cached_snapshot(&s.config)
+        .ok()
+        .and_then(|catalog| {
+            catalog
+                .snapshot()
+                .models
+                .iter()
+                .filter(|row| row.pool == s.pool_name && row.request_model == model)
+                .map(|row| row.limits.output)
+                .max()
+                .filter(|maximum| *maximum > 0)
+        })
+        .or_else(|| crate::pricing::bundled_overflow_output_maximum(model))
 }
 
-/// [`reserve_overflow_budget`] for one dispatched attempt of the Anthropic
-/// serve loop (BEY-7179, WP-1 step 5): the hold is persisted with the
-/// attempt's settlement identity (`request_id`, attempt ordinal) before
-/// dispatch, so a restart that books it can still name the attempt. Every
-/// attempt — a replay included — reserves its own hold from what is left of
-/// the enforced budget; a refusal here means that attempt is never sent.
+/// Reserve both liabilities from the exact body before either serve loop dispatches.
+#[allow(clippy::too_many_arguments)]
 fn reserve_overflow_budget_for_attempt(
     s: &AppState,
     account_name: &str,
     model: &str,
     fast: bool,
     body: &[u8],
+    headers: &HeaderMap,
     ov: &crate::config::ApiOverflowConfig,
     attempt: Option<crate::state::ReservationAttempt>,
+    requested_output: Option<u64>,
+    binding: Option<&crate::execution_grant::LanesDispatchBinding>,
 ) -> OverflowBudget {
     // An unpriced model keeps its own refusal (and its per-model counter)
     // whatever TTL it carries.
     if crate::pricing::strict_api_price_rates_at(model, fast).is_none() {
         return OverflowBudget::Unpriced;
+    }
+    if overflow_hard_cap_applies(s, ov, binding) {
+        let provider = if crate::pricing::is_openai_price_row(model) {
+            crate::reserved_capacity::ReservedProvider::OpenAi
+        } else {
+            crate::reserved_capacity::ReservedProvider::Anthropic
+        };
+        let parsed = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+        if let Err(error) = validate_strict_input_controls(provider, &parsed, headers) {
+            return OverflowBudget::UnsupportedStrictInput(error.message);
+        }
     }
     let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
         return OverflowBudget::UnpricedCacheTtl;
@@ -8410,7 +8472,33 @@ fn reserve_overflow_budget_for_attempt(
     else {
         return OverflowBudget::Unpriced;
     };
-    let daily_budget_usd = ov.effective_daily_budget_usd();
+    let max_output_tokens = match requested_output {
+        Some(tokens) => tokens.min(ov.max_output_tokens),
+        None => {
+            let Some(maximum) = overflow_output_maximum(s, model) else {
+                return OverflowBudget::Unpriced;
+            };
+            // A catalogue refresh between the clamp and admission cannot lower
+            // the hold below the output cap already written into the exact body.
+            let forwarded = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("max_output_tokens")
+                        .or_else(|| value.get("max_tokens"))
+                        .and_then(|v| v.as_u64())
+                })
+                .unwrap_or(ov.max_output_tokens);
+            maximum.max(forwarded)
+        }
+    };
+    let strict = crate::paid_ceiling::StrictHoldInputs {
+        model,
+        fast,
+        body_bytes: u64::try_from(body.len()).unwrap_or(u64::MAX),
+        max_output_tokens,
+    };
+    let project = binding.map(crate::paid_ceiling::ProjectRef::of_binding);
     // The declared Anthropic Console grant is a second, non-fungible budget
     // authority. It applies only to the Claude API overflow pool; Codex and
     // other providers keep their existing daily-budget behavior.
@@ -8422,33 +8510,34 @@ fn reserve_overflow_budget_for_attempt(
             grant_usd: grant.grant_usd,
             expires_at_epoch_secs: grant.expires_at_epoch_secs,
         });
-    let reserved = match (attempt, credit) {
-        (Some(attempt), Some(credit)) => s.state.reserve_budget_for_attempt_with_credit(
-            account_name,
-            estimated_usd,
-            daily_budget_usd,
-            attempt,
-            credit,
-        ),
-        (Some(attempt), None) => s.state.reserve_budget_for_attempt(
-            account_name,
-            estimated_usd,
-            daily_budget_usd,
-            attempt,
-        ),
-        (None, Some(credit)) => s.state.reserve_budget_with_credit(
-            account_name,
-            estimated_usd,
-            daily_budget_usd,
-            credit,
-        ),
-        (None, None) => s
-            .state
-            .reserve_budget(account_name, estimated_usd, daily_budget_usd),
+    let limits = crate::state::OverflowBudgetLimits {
+        emergency_ceiling_usd: ov.emergency_ceiling_usd,
+        project: project.as_ref(),
+        attempt,
     };
-    match reserved {
-        Some(id) => OverflowBudget::Reserved { id, cache_ttl },
-        None => OverflowBudget::OverBudget { estimated_usd },
+    let reservation = match credit {
+        Some(credit) => s.state.reserve_budget_within_ceiling_with_credit(
+            account_name,
+            estimated_usd,
+            strict,
+            ov.daily_budget_usd,
+            limits,
+            credit,
+        ),
+        None => s.state.reserve_budget_within_ceiling(
+            account_name,
+            estimated_usd,
+            strict,
+            ov.daily_budget_usd,
+            limits,
+        ),
+    };
+    match reservation {
+        Ok(id) => OverflowBudget::Reserved { id, cache_ttl },
+        Err(crate::state::CeilingBudgetRefusal::OverBudget) => {
+            OverflowBudget::OverBudget { estimated_usd }
+        }
+        Err(error) => OverflowBudget::StrictAdmissionRefused(error),
     }
 }
 
@@ -8998,7 +9087,7 @@ fn validate_reserved_beta_controls(
         let value = header.to_str().map_err(|_| {
             crate::reserved_capacity::ReservedError::new(
                 crate::reserved_capacity::ErrorCode::InvalidRequest,
-                "reserved capacity v1 requires an ASCII provider beta header",
+                "strict paid admission requires an ASCII provider beta header",
             )
         })?;
         for beta in value
@@ -9015,12 +9104,71 @@ fn validate_reserved_beta_controls(
             if !allowed.contains(&beta) {
                 return Err(crate::reserved_capacity::ReservedError::new(
                     crate::reserved_capacity::ErrorCode::InvalidRequest,
-                    "reserved capacity v1 does not support unmodeled provider beta controls",
+                    "strict paid admission does not support unmodeled provider beta controls",
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// Shared by Reserved and capped overflow: the body must bound all prompt liability.
+fn validate_strict_input_controls(
+    provider: crate::reserved_capacity::ReservedProvider,
+    parsed: &serde_json::Value,
+    headers: &HeaderMap,
+) -> Result<(), crate::reserved_capacity::ReservedError> {
+    let object = parsed.as_object().ok_or_else(|| {
+        crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission requires a JSON object",
+        )
+    })?;
+    validate_reserved_beta_controls(provider, headers)?;
+    if reserved_request_has_hosted_tool(provider, object) {
+        return Err(crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission does not support provider-hosted tool pricing",
+        ));
+    }
+    let has_provider_state = match provider {
+        crate::reserved_capacity::ReservedProvider::OpenAi => [
+            "previous_response_id",
+            "conversation",
+            "prompt",
+            "container",
+            "context_management",
+        ]
+        .iter()
+        .any(|field| object.contains_key(*field)),
+        crate::reserved_capacity::ReservedProvider::Anthropic => {
+            object.contains_key("mcp_servers") || object.contains_key("container")
+        }
+    };
+    if has_provider_state || reserved_request_has_provider_reference(provider, parsed) {
+        return Err(crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission requires fully inline provider input",
+        ));
+    }
+    Ok(())
+}
+
+fn overflow_hard_cap_applies(
+    s: &AppState,
+    ov: &crate::config::ApiOverflowConfig,
+    binding: Option<&crate::execution_grant::LanesDispatchBinding>,
+) -> bool {
+    if ov.emergency_ceiling_usd.is_some() {
+        return true;
+    }
+    match (binding, s.state.paid_ceiling()) {
+        (Some(binding), Some(ceiling)) => !matches!(
+            ceiling.policy_for(&crate::paid_ceiling::ProjectRef::of_binding(binding)),
+            Ok(None)
+        ),
+        _ => false,
+    }
 }
 
 /// Reject request controls whose provider price cannot be represented by the
@@ -9045,7 +9193,7 @@ fn validate_reserved_pricing_controls(
             "reserved provider request must be a JSON object",
         )
     })?;
-    validate_reserved_beta_controls(provider, headers)?;
+    validate_strict_input_controls(provider, parsed, headers)?;
     if object.contains_key("speed") {
         return Err(crate::reserved_capacity::ReservedError::new(
             crate::reserved_capacity::ErrorCode::InvalidRequest,
@@ -9104,32 +9252,6 @@ fn validate_reserved_pricing_controls(
                 "reserved capacity v1 does not support server-hosted OpenAI execution controls",
             ));
         }
-    }
-    if reserved_request_has_hosted_tool(provider, object) {
-        return Err(crate::reserved_capacity::ReservedError::new(
-            crate::reserved_capacity::ErrorCode::InvalidRequest,
-            "reserved capacity v1 does not support provider-hosted tool pricing",
-        ));
-    }
-    let has_provider_state = match provider {
-        crate::reserved_capacity::ReservedProvider::OpenAi => [
-            "previous_response_id",
-            "conversation",
-            "prompt",
-            "container",
-            "context_management",
-        ]
-        .iter()
-        .any(|field| object.contains_key(*field)),
-        crate::reserved_capacity::ReservedProvider::Anthropic => {
-            object.contains_key("mcp_servers") || object.contains_key("container")
-        }
-    };
-    if has_provider_state || reserved_request_has_provider_reference(provider, parsed) {
-        return Err(crate::reserved_capacity::ReservedError::new(
-            crate::reserved_capacity::ErrorCode::InvalidRequest,
-            "reserved capacity v1 requires fully inline provider input",
-        ));
     }
     if provider == crate::reserved_capacity::ReservedProvider::Anthropic
         && reserved_request_has_unpriced_cache_ttl(parsed)
@@ -10567,8 +10689,15 @@ async fn run_pipeline_charged<D: Dialect + Send>(
     }
 
     // Keep the full 122-bit UUID payload; an eight-hex display suffix has
-    // birthday collisions at ordinary daily request volumes.
-    let request_id = uuid::Uuid::new_v4().to_string();
+    // birthday collisions at ordinary daily request volumes. A native-route
+    // call keeps the id its route minted once before dispatch, or the team
+    // server's remote listener recorded it under (team wave PR 5), so the
+    // outcome's `request_id` and every row of the call join its request
+    // record (L24 A02).
+    let request_id = native.as_ref().map_or_else(
+        || uuid::Uuid::new_v4().to_string(),
+        |context| context.request_id().to_owned(),
+    );
     let hints = crate::inference_outcome::ClientHints::from_ingress(
         dialect.pool() == "codex",
         &headers,
@@ -11048,7 +11177,7 @@ fn authorize_lanes_binding(
 /// binding and an uncapped `paid_permitted` root pass to the existing owners'
 /// own admission; paid execution under a project ceiling, or naming a spend
 /// authority this edge cannot enforce exactly, is refused — hard-cap
-/// execution is UNAVAILABLE until the per-attempt strict draw is composed.
+/// execution requires a composed authority and the per-attempt strict draw.
 fn lanes_aggregate_ceiling_admission(
     s: &AppState,
     binding: &crate::execution_grant::LanesDispatchBinding,
@@ -11078,7 +11207,8 @@ fn lanes_aggregate_ceiling_admission_under(
             crate::execution_grant::DispatchRefusal::BudgetExhausted
                 | crate::execution_grant::DispatchRefusal::CapacityWait
         ) {
-            record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
+            s.state
+                .record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
         }
         warn!(
             code = refusal.code.code(),
@@ -11404,7 +11534,8 @@ fn render_lanes_refusal(
     refusal: &crate::execution_grant::DispatchRefusalDoc,
 ) -> Response {
     if refusal.code == crate::execution_grant::DispatchRefusal::CapacityWait {
-        record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
+        s.state
+            .record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
     }
     render_dispatch_refusal(refusal)
 }
@@ -12618,6 +12749,16 @@ impl Dialect for CodexDialect {
                 // hold, the settlement and the request's usage records. A
                 // subscription attempt keeps `false`: its tier is not billed
                 // per token.
+                if account.provider == Provider::OpenAIApi
+                    && overflow_hard_cap_applies(&s, &s.config.api_overflow, lanes.as_deref())
+                    && method == "POST"
+                {
+                    let mut value =
+                        serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
+                    crate::paid_ceiling::pin_default_service_tier(&mut value);
+                    body =
+                        Bytes::from(serde_json::to_vec(&value).map_err(|_| ProxyError::BodyRead)?);
+                }
                 let paid_fast = if account.provider == Provider::OpenAIApi {
                     match codex_paid_tier_decision(method == "POST", &body, &model) {
                         CodexPaidTierDecision::Standard => false,
@@ -12715,13 +12856,22 @@ impl Dialect for CodexDialect {
                 let mut paid_cache_ttl = crate::pricing::RequestedCacheTtl::FiveMinute;
                 if account.provider == Provider::OpenAIApi {
                     let cap = s.config.api_overflow.max_output_tokens;
+                    let requested_output = serde_json::from_slice::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|value| value.get("max_output_tokens").and_then(|v| v.as_u64()));
                     if method == "POST" {
                         let mut value: serde_json::Value =
                             serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
                         let requested = value
                             .get("max_output_tokens")
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(cap);
+                            .unwrap_or_else(|| {
+                                overflow_output_maximum(
+                                    &s,
+                                    value.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+                                )
+                                .unwrap_or(cap)
+                            });
                         value["max_output_tokens"] = serde_json::Value::from(requested.min(cap));
                         model = value
                             .get("model")
@@ -12734,13 +12884,20 @@ impl Dialect for CodexDialect {
                     }
                     // BEY-7223: the hold prices the tier decided before the
                     // paid slot (`paid_fast`), which this final body carries.
-                    match reserve_overflow_budget(
+                    match reserve_overflow_budget_for_attempt(
                         &s,
                         &account_name,
                         &model,
                         paid_fast,
                         &body,
+                        &headers,
                         &s.config.api_overflow,
+                        Some(crate::state::ReservationAttempt::new(
+                            &request_id,
+                            upstream_attempts,
+                        )),
+                        requested_output,
+                        lanes.as_deref(),
                     ) {
                         OverflowBudget::Reserved { id, cache_ttl } => {
                             reservation = Some(id);
@@ -12769,6 +12926,17 @@ impl Dialect for CodexDialect {
                                 None,
                                 60,
                             ));
+                        }
+                        OverflowBudget::StrictAdmissionRefused(error) => {
+                            warn!(account = %account_name, ?error, "strict overflow admission refused");
+                            return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
+                                .response(&format!(
+                                    "strict overflow admission refused: {error:?}"
+                                )));
+                        }
+                        OverflowBudget::UnsupportedStrictInput(detail) => {
+                            return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
+                                .response(&detail));
                         }
                         OverflowBudget::OverBudget { estimated_usd } => {
                             warn!(account = %account_name, estimated_usd, "Codex API overflow daily budget reservation rejected");
@@ -13858,7 +14026,8 @@ impl Dialect for AnthropicDialect {
             if !allowed {
                 // DEF-585: typed client-policy provenance; the wire stays the
                 // untouched `RateLimited` render (429 + fixed Retry-After 60).
-                record_local_429_reason(&s.pool_name, Local429Reason::ClientRateLimit);
+                s.state
+                    .record_local_429_reason(&s.pool_name, Local429Reason::ClientRateLimit);
                 return Err(ProxyError::RateLimited);
             }
         }
@@ -14006,8 +14175,14 @@ impl Dialect for AnthropicDialect {
             // Park (don't bounce): the wait budget is the pool's queue_wait_ms — a
             // request-scale budget, not a fail-fast beat. QueueFull/QueueTimeout are
             // genuine overload and surface as an honest 429 + Retry-After.
-            let park_budget_ms = park_budget(&s);
+            // VIBE-3285: a native request is not parked for the queue wait.
+            let park_budget_ms = pacing::park_budget(park_budget(&s), native.is_some());
             let parking = RequestParking::new(&s, timing.clone(), fairness_key.as_deref())?;
+            let parking = if native.is_some() {
+                parking.within(park_budget_ms)
+            } else {
+                parking
+            };
             let wait_deadline_ms = checked_wall_deadline_ms(checked_wall_now_ms()?, park_budget_ms)
                 .ok_or(ProxyError::InvalidClock)?;
             // Containment accounting (Task 7): one client request intent.
@@ -14607,6 +14782,22 @@ impl Dialect for AnthropicDialect {
                         if is_classifier {
                             return Err(honest_429_fast_fail(&s));
                         }
+                        // VIBE-3285: a native caller is answered here, not parked below.
+                        let ask = pacing::Asked {
+                            tried: &tried,
+                            api_lane: overflow_account_name.as_deref(),
+                            family,
+                            only: credit_issuer.as_deref(),
+                            burst_rpm_limit: effective_burst_rpm,
+                        };
+                        if native.is_some()
+                            && (!saturated.is_empty()
+                                || pacing_gap_exists(&s, ask.tried, ask.api_lane, family, ask.only))
+                        {
+                            let wait_ms =
+                                pacing::wait_ms(&s.config.accounts, &s.state, &s.admission, &ask);
+                            return Err(native_pacing_refusal(&s, wait_ms));
+                        }
                         // Admission-saturation: healthy accounts exist but all their AIMD
                         // slots are busy right now. Wait a short beat for a slot to free
                         // (not a full cooldown), then reconsider them. This is the pacing
@@ -14973,7 +15164,12 @@ impl Dialect for AnthropicDialect {
                 let slot: Option<SlotGuard> = if !is_overflow {
                     if let Some(slot) = preacquired_slot.take() {
                         Some(slot.notifying(s.pool_controller.availability()))
-                    } else if s.admission.try_acquire(&admission_lane) {
+                    } else if pacing::try_acquire_lane(
+                        &s.admission,
+                        &account.provider,
+                        s.pool_controller.config().initial_rpm_per_account,
+                        &admission_lane,
+                    ) {
                         Some(
                             SlotGuard::new(s.admission.clone(), admission_lane.clone())
                                 .notifying(s.pool_controller.availability()),
@@ -14989,7 +15185,9 @@ impl Dialect for AnthropicDialect {
                             .and_then(|fp| s.state.get_sticky(fp))
                             .is_some_and(|bound| bound == account_name);
                         let subscription_wait_ms = s.pool_controller.config().subscription_wait_ms;
+                        // VIBE-3285: nor is a native request parked on its bound account.
                         if sticky_bound
+                            && native.is_none()
                             && now_ms() < affinity_yield_deadline_ms
                             && parking.fits(subscription_wait_ms)
                             && checked_wait_fits_before_deadline(
@@ -15169,6 +15367,14 @@ impl Dialect for AnthropicDialect {
                 let response_bridge =
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
+                if let Some(context) = native.as_ref() {
+                    let scope = crate::native_inference::reasoning_scope_token(
+                        &target_model,
+                        hv_contracts::model::Engine::Native,
+                        &account_name,
+                    );
+                    body_bytes = Bytes::from(context.prepare_reasoning_body(&body_bytes, scope));
+                }
                 // A malformed body on a translating bridge is a client error: reject
                 // it at the edge (400) instead of forwarding an empty `{}` upstream and
                 // burning a pooled request the account could never answer (arch #6).
@@ -15358,6 +15564,14 @@ impl Dialect for AnthropicDialect {
                 // The cache-write TTL the paid hold priced (BEY-7208).
                 let mut paid_cache_ttl = crate::pricing::RequestedCacheTtl::FiveMinute;
                 if is_overflow {
+                    let requested_output = serde_json::from_slice::<serde_json::Value>(&fwd_body)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("max_output_tokens")
+                                .or_else(|| value.get("max_tokens"))
+                                .and_then(|v| v.as_u64())
+                        });
                     if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&fwd_body) {
                         let output_field = if value.get("max_output_tokens").is_some() {
                             "max_output_tokens"
@@ -15367,7 +15581,10 @@ impl Dialect for AnthropicDialect {
                         let requested = value
                             .get(output_field)
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(ov.max_output_tokens);
+                            .unwrap_or_else(|| {
+                                overflow_output_maximum(&s, &log_model)
+                                    .unwrap_or(ov.max_output_tokens)
+                            });
                         value[output_field] =
                             serde_json::Value::from(requested.min(ov.max_output_tokens));
                         fwd_body = Bytes::from(
@@ -15380,11 +15597,14 @@ impl Dialect for AnthropicDialect {
                         &log_model,
                         speed_fast,
                         &fwd_body,
+                        &headers,
                         ov,
                         Some(crate::state::ReservationAttempt::new(
                             &request_id,
                             upstream_attempts,
                         )),
+                        requested_output,
+                        lanes.as_deref(),
                     ) {
                         OverflowBudget::Reserved { id, cache_ttl } => {
                             paid_cache_ttl = cache_ttl;
@@ -15417,6 +15637,17 @@ impl Dialect for AnthropicDialect {
                             warn!(model = %log_model, "rejecting Claude API overflow for unpriced prompt-cache TTL");
                             tried.insert(account_name);
                             continue;
+                        }
+                        OverflowBudget::StrictAdmissionRefused(error) => {
+                            warn!(account = %account_name, ?error, "strict overflow admission refused");
+                            return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
+                                .response(&format!(
+                                    "strict overflow admission refused: {error:?}"
+                                )));
+                        }
+                        OverflowBudget::UnsupportedStrictInput(detail) => {
+                            return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
+                                .response(&detail));
                         }
                         OverflowBudget::OverBudget { estimated_usd } => {
                             warn!(account = %account_name, estimated_usd, "Claude API overflow daily budget reservation rejected");
@@ -16915,13 +17146,8 @@ async fn complete_request(
         s.usage_sink.as_ref(),
         meta,
         reservation,
-        // The ENFORCED overflow daily budget (0.0 = lane disabled/unbudgeted) —
-        // the denominator for the 50/80/100% alerts — plus the advisory soft
-        // target so a crossing is visible before the hard cap binds.
-        OverflowBudgetView {
-            enforced_usd: s.config.api_overflow.effective_daily_budget_usd(),
-            soft_target_usd: s.config.api_overflow.normal_target_usd,
-        },
+        // Alert against the lower configured threshold; admission remains separate.
+        (&s.config.api_overflow).into(),
         deferred_success,
         CompletionGuard {
             _pool: pool_permit
@@ -17294,7 +17520,8 @@ enum FailedBodyEmission<'a> {
 /// lane's settlement when the request is over, or a `Refusal` under the
 /// attempt's own id when the request is going to be retried.
 /// The native route's half of a completion record (BEY-7522 wave 1 PR 3):
-/// the controls receipt rides the row's lineage, and the attempt, with its
+/// the controls receipt and the call's ingress identity (L24 A02) ride the
+/// row's lineage, and the attempt, with its
 /// account's utilisation after the response, reaches the route for the
 /// outcome's cost basis. A no-op on every other route.
 fn native_record(state: &StateStore, meta: &TapMeta, log: &mut crate::state::RequestLog) {
@@ -17302,7 +17529,7 @@ fn native_record(state: &StateStore, meta: &TapMeta, log: &mut crate::state::Req
         return;
     };
     if let Some(lineage) = log.lineage.as_mut() {
-        lineage.controls = Some(native.receipt());
+        native.stamp(lineage);
     }
     let after = state.with_rate_limit_info(&log.account, |info| {
         info.map_or((None, None), |info| {
@@ -18961,7 +19188,7 @@ fn uses_generic_openai_refresh(account: &crate::config::AccountConfig) -> bool {
 /// so broker-leased accounts are categorically excluded. Their sole writer is
 /// the broker lease lifecycle (proactive renewal plus request-path re-lease).
 fn uses_background_provider_refresh(account: &crate::config::AccountConfig) -> bool {
-    account.broker_lease.is_none()
+    account.broker_lease.is_none() && !crate::recorded_binding::is_recorded_account(account)
 }
 
 fn background_provider_recovery_account<'a>(
@@ -21208,6 +21435,15 @@ use crate::translate::{
 /// document PR 2b renders once per projection
 /// (`CachedCatalog::inference_catalog_body`), served only on the native
 /// socket under the `hv.inference/1` media type.
+async fn native_state_with_recorded(s: &AppState) -> AppState {
+    let Some(config) = s.runtime.recorded_account().snapshot().await else {
+        return s.clone();
+    };
+    let mut state = s.clone();
+    state.config = config;
+    state
+}
+
 async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Response {
     use crate::native_inference::{self as native, NativeRefusal};
     if req.extensions().get::<native::NativeConnection>().is_none() {
@@ -21234,6 +21470,7 @@ async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Resp
             "accept application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let body = s
         .runtime
         .model_catalog
@@ -21276,6 +21513,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "hv.inference/1 is served only on the native local socket",
         );
     };
+    // The call's request id, assigned before dispatch: the remote listener's
+    // when it admitted the call (team wave PR 5), else a fresh one. The serve
+    // loop takes it, and every row of this call (its attempts, a refusal, a
+    // caller's hang-up before the head) carries it, so they join by key.
+    let request_id = req
+        .extensions()
+        .get::<native::remote::RemoteRequestId>()
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21300,6 +21545,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "content-type application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let timing = req
         .extensions()
         .get::<crate::request_timing::RequestTiming>()
@@ -21315,6 +21561,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         }
     };
+    // The immutable payload digest (L24 A02): over the frame exactly as
+    // received, once, before the request is decoded or changed.
+    let digest = native::payload_digest(&body);
     let request: hv_contracts::ports::inference::InferenceRequest =
         match serde_json::from_slice(&body) {
             Ok(request) => request,
@@ -21331,6 +21580,20 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let now = now_ms();
     let principal = connection.principal.clone();
     let custody = connection.services.custody.clone();
+    let identity = native::NativeIdentity::of(&request, &principal, request_id, digest);
+    // One dispatch per operation (L24 A02, DUR-14): a repeat of an operation
+    // the route holds is answered here, before validation and without the
+    // serve loop: re-served when its original settled, refused typed when
+    // the original is in custody or its payload differs. On an index miss
+    // the durable request record answers (a read only: no external effect,
+    // no model call).
+    let operations = connection.services.operations.clone();
+    let operation = identity.operation_key();
+    if let Some(decision) = operations.peek(&operation, &identity.payload_digest, || {
+        native::durable_match(&s.state, &operation)
+    }) {
+        return native::operation_response(&s.state, &request, &identity, decision, now);
+    }
     // The one catalogue (PR 2b): the projection `GET /hv.inference/1/catalog`
     // serves, its revision and each model's controls.
     let cached = match s.runtime.model_catalog.cached_snapshot(&s.config) {
@@ -21350,6 +21613,23 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         request.model.pool.as_str(),
         request.model.model.as_str(),
     );
+    let scope_model = entry.as_ref().map_or_else(
+        || request.model.model.as_str(),
+        |entry| entry.upstream_model.as_str(),
+    );
+    if let Some(named_scope) = request.reasoning_scope.as_deref() {
+        let can_serve_scope = s.config.accounts.iter().any(|account| {
+            native::serves_native_route(&account.provider)
+                && native::reasoning_scope_token(
+                    scope_model,
+                    hv_contracts::model::Engine::Native,
+                    &account.name,
+                ) == named_scope
+        });
+        if !can_serve_scope {
+            return native::reasoning_scope_changed_response(request.reasoning_scope.clone());
+        }
+    }
     let capability_epoch =
         crate::model_catalog::catalog_revision(snapshot).map(|revision| revision.0);
     let env = native::Env {
@@ -21358,22 +21638,24 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             request.catalog_revision,
             snapshot,
         ),
-        native_account: s
-            .config
-            .accounts
-            .iter()
-            .any(|account| native::serves_native_route(&account.provider)),
+        native_account: s.config.accounts.iter().any(|account| {
+            native::account_serves_native_route(
+                &account.provider,
+                account.credential.is_some(),
+                account.broker_lease.is_some(),
+            )
+        }),
         principal: &principal.principal,
     };
     let planned = native::plan(&request, &env, entry.as_ref(), &mut |block_ref, key| {
         custody
             .as_ref()
-            .and_then(|custody| custody.lookup(block_ref, key, now))
+            .map_or(Ok(None), |custody| custody.lookup(block_ref, key, now))
     });
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
-            record_native_refusal(&s, &request, &refusal, now);
+            record_native_refusal(&s, &request, &refusal, now, &identity);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),
                 refusal.control,
@@ -21398,7 +21680,59 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         native::base_receipt(&plan),
         before,
         capability_epoch,
+        identity.clone(),
     ));
+    context.set_reasoning_replay(
+        request.reasoning_scope.clone(),
+        native::held_reasoning(&request, &plan),
+    );
+    // Team wave PR 6: a team principal's call passes its team's daily budget
+    // here, before any upstream byte; a local person has no team. No gate
+    // mounted for a team principal refuses, fail closed.
+    let mut team_hold = None;
+    if let Some(organization) = principal.organization.as_deref() {
+        let Some(native::team_budget::TeamBudgetMount(gate)) =
+            connection.services.team_budget.clone()
+        else {
+            return native::team_budget::refusal_response(
+                &hv_inference::team_budget::BudgetRefusal::unavailable(
+                    organization,
+                    now,
+                    native::team_budget::GATE_UNMOUNTED_DETAIL,
+                ),
+            );
+        };
+        let reserve =
+            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let lists_model: native::team_budget::ModelListing = {
+            let cached = cached.clone();
+            Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
+        };
+        let admitted = gate
+            .admit_request(
+                organization,
+                reserve,
+                lists_model,
+                hv_inference::team_budget::AdmissionContext {
+                    request_id: identity.request_id.clone(),
+                    operation_id: identity.operation_id.clone(),
+                    principal_id: principal.principal_id.clone(),
+                    catalog_revision: Some(request.catalog_revision.0.to_string()),
+                },
+            )
+            .await;
+        match admitted {
+            Ok(hold) => {
+                team_hold = Some(native::team_budget::TeamHold::new(
+                    gate,
+                    hold,
+                    context.clone(),
+                    native::team_budget::SettledCall::of(&request),
+                ));
+            }
+            Err(refusal) => return native::team_budget::refusal_response(&refusal),
+        }
+    }
     let mut builder = axum::http::Request::builder()
         .method("POST")
         .uri("/v1/messages")
@@ -21436,10 +21770,25 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         }
     };
+    // Claim the operation, in one step with the decision: two identical
+    // requests racing get one dispatch. The claim ends with the call: settled
+    // with the stream's outcome, released when the serve loop answers without
+    // a stream, and its effect unknown when the caller hangs up first.
+    let claim = match native::claim_before_dispatch(&s.state, &operations, &request, &identity, now)
+        .await
+    {
+        Ok(claim) => claim,
+        Err(decision) => {
+            return native::operation_response(&s.state, &request, &identity, decision, now);
+        }
+    };
     // Until the serve loop answers the head, a caller that hangs up leaves
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.
     let head = native::HeadGuard::arm(s.state.clone(), &request, context.clone(), now);
+    if let Some(hold) = team_hold.as_mut() {
+        hold.dispatching();
+    }
     let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
@@ -21450,50 +21799,86 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // carried as the port's `Capacity` start error with its Retry-After:
     // Capacity is 503 on the native route, never 429; the classic edge keeps
     // its 429.
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        return native::capacity_response(
-            response.headers(),
-            "the pool has no capacity for this call now",
-        );
-    }
     if !status.is_success() {
+        // Answered without a stream: nothing was generated. The call's
+        // terminal row carries its identity, and its operation is released.
+        s.state.record_request(native::unserved_row(
+            &request,
+            &context,
+            status.as_u16(),
+            now,
+            now_ms(),
+        ));
+        if let Some(hold) = team_hold {
+            hold.settle(true).await;
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            claim.release_refused();
+            return native::capacity_response(
+                response.headers(),
+                "the pool has no capacity for this call now",
+            );
+        }
+        claim.release();
         return native::failed_response(status, &request, &context);
     }
-    native::stream_response(response, request, context, custody, principal.principal)
+    let streamed = native::stream_response(
+        response,
+        request,
+        context,
+        custody,
+        principal.principal,
+        claim,
+        connection.services.usage.clone(),
+        native::StreamLimits {
+            retained_bytes_max: s.config.inference().stream.retained_bytes_max,
+            events_max: s.config.inference().stream.events_max,
+        },
+    );
+    match team_hold {
+        Some(hold) => native::team_budget::settle_when_body_ends(streamed, hold),
+        None => streamed,
+    }
+}
+
+/// The team budget's reservation for a native-route call (team wave PR 6):
+/// the overflow lane's own conservative hold for the rendered body, in
+/// micro-dollars, so the team's cap holds whatever lane serves the call. An
+/// unpriced model, or a cache TTL the overflow lane refuses, holds 0: the
+/// overflow lane never serves it, so it cannot spend the budget.
+fn native_team_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 {
+    let fast = serde_json::from_slice::<serde_json::Value>(body)
+        .map(|value| body_speed_is_fast(&value))
+        .unwrap_or(false);
+    let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
+        return 0;
+    };
+    overflow_reservation_usd_for_body(model, fast, cache_ttl, body, &s.config.api_overflow)
+        .and_then(|usd| hv_contracts::money::usd_to_micros(usd).ok())
+        .map_or(0, |micros| micros.0)
 }
 
 /// A refused native-route request's durable row (BEY-7522 wave 1 PR 3):
-/// lineage-bearing, route `refused`, with the receipt. It is a request-log
-/// row only: nothing was dispatched, so no usage fact is delivered for it.
+/// lineage-bearing, route `refused`, with the receipt and the call's
+/// identity (L24 A02), never holding its operation. It is a request-log row
+/// only: nothing was dispatched, so no usage fact is delivered for it.
 fn record_native_refusal(
     s: &AppState,
     request: &hv_contracts::ports::inference::InferenceRequest,
     refusal: &crate::native_inference::Refusal,
     now: u64,
+    identity: &crate::native_inference::NativeIdentity,
 ) {
     let status = crate::native_inference::NativeRefusal::Inference(refusal.refusal)
         .site()
         .status;
-    let model = request.model.model.as_str().to_owned();
-    s.state.record_request(crate::state::RequestLog {
-        ts_ms: now,
-        model: model.clone(),
-        requested_model: model,
+    s.state.record_request(crate::native_inference::refused_row(
+        request,
+        identity,
         status,
-        session_id: request
-            .session
-            .as_ref()
-            .map(|session| session.as_str().to_owned())
-            .unwrap_or_default(),
-        lineage: Some(crate::inference_outcome::RequestLineage {
-            version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            route: crate::inference_outcome::RouteReason::Refused,
-            controls: Some(crate::native_inference::refused_receipt(request, refusal)),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+        crate::native_inference::refused_receipt(request, refusal),
+        now,
+    ));
 }
 
 async fn openai_models_handler(
@@ -22648,7 +23033,7 @@ fn codex_lane_available(state: &StateStore, account: &str, model: &str) -> bool 
     }
 }
 
-fn admission_family_for_provider<'a>(provider: &Provider, family: &'a str) -> &'a str {
+pub(crate) fn admission_family_for_provider<'a>(provider: &Provider, family: &'a str) -> &'a str {
     account_wide_admission_family(provider).unwrap_or(family)
 }
 
@@ -22891,7 +23276,7 @@ fn observe_mid_content_cut(response: Response, cut: MidContentCut) -> Response {
 /// account's Fable concurrency/RPM — keying the limiter per family stops one
 /// model's cap from dragging the whole account down to a few RPM (which both
 /// starved healthy Opus/Sonnet capacity and manufactured overflow spill).
-fn admission_key(account: &str, family: &str) -> String {
+pub(crate) fn admission_key(account: &str, family: &str) -> String {
     format!("{account}|{family}")
 }
 
@@ -23749,10 +24134,195 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     rewritten.extend_from_slice(&bytes[copied_through..]);
     Ok(Bytes::from(rewritten))
 }
-
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cp16_strict_admission_refused_debug_redacts_every_payload() {
+        use crate::paid_ceiling::{CeilingError, MicrosConversionError, SpendOwner};
+        use crate::state::CeilingBudgetRefusal;
+
+        const ACCOUNT: &str = "BEY7918-private-account";
+        const POOL: &str = "BEY7918-private-pool";
+        const CREDENTIAL: &str = "BEY7918-synthetic-credential";
+        const PAYLOAD: &str =
+            "BEY7918-private-account BEY7918-private-pool BEY7918-synthetic-credential";
+        let assert_redacted = |text: &str| {
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                assert!(!text.contains(private), "strict refusal leaked {private}");
+            }
+        };
+        let assert_refusal = |refusal, expected| {
+            let budget = OverflowBudget::StrictAdmissionRefused(refusal);
+            let OverflowBudget::StrictAdmissionRefused(error) = budget else {
+                panic!("the fixture must exercise strict admission refusal");
+            };
+            // Both serve loops render this payload with Debug in the response.
+            let text = format!("{error:?}");
+            assert_redacted(&text);
+            assert_eq!(text, expected);
+        };
+        for (refusal, expected) in [
+            (CeilingBudgetRefusal::NoStrictHold, "NoStrictHold"),
+            (CeilingBudgetRefusal::ClockUnavailable, "ClockUnavailable"),
+            (CeilingBudgetRefusal::OverBudget, "OverBudget"),
+            (CeilingBudgetRefusal::HardCap, "HardCap"),
+            (CeilingBudgetRefusal::StoreUnavailable, "StoreUnavailable"),
+        ] {
+            assert_refusal(refusal, expected);
+        }
+        // Conversion errors and SpendOwner are closed enums with no text fields.
+        for (error, expected) in [
+            (MicrosConversionError::NotFinite, "Amount(NotFinite)"),
+            (MicrosConversionError::Negative, "Amount(Negative)"),
+            (MicrosConversionError::OutOfRange, "Amount(OutOfRange)"),
+        ] {
+            assert_refusal(CeilingBudgetRefusal::Amount(error), expected);
+        }
+        for (error, expected) in [
+            (
+                CeilingError::FailedClosed(PAYLOAD.into()),
+                "Ceiling(FailedClosed)",
+            ),
+            (CeilingError::Store(PAYLOAD.into()), "Ceiling(Store)"),
+            (CeilingError::Invalid(PAYLOAD), "Ceiling(Invalid)"),
+            (CeilingError::Conflict(PAYLOAD), "Ceiling(Conflict)"),
+            (CeilingError::Exclusive(PAYLOAD), "Ceiling(Exclusive)"),
+            (CeilingError::Capacity(PAYLOAD), "Ceiling(Capacity)"),
+        ] {
+            // Sabotage twin: the former derived Debug exposes each payload.
+            // Each sentinel independently makes the same detector fail.
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                let sabotaged = format!("{error:?}").replace(PAYLOAD, private);
+                assert!(std::panic::catch_unwind(|| assert_redacted(&sabotaged)).is_err());
+            }
+            let refusal = CeilingBudgetRefusal::Ceiling(error.clone());
+            assert_refusal(refusal.clone(), expected);
+            assert_eq!(refusal, CeilingBudgetRefusal::Ceiling(error));
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::NoPolicy),
+            "Ceiling(NoPolicy)",
+        );
+        for owner in SpendOwner::ALL {
+            assert_refusal(
+                CeilingBudgetRefusal::Ceiling(CeilingError::EnvelopeExhausted {
+                    owner,
+                    committed_micros: 1,
+                    envelope_micros: 2,
+                    requested_micros: 3,
+                }),
+                "Ceiling(EnvelopeExhausted)",
+            );
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::CeilingExhausted {
+                committed_micros: 1,
+                ceiling_micros: 2,
+                requested_micros: 3,
+            }),
+            "Ceiling(CeilingExhausted)",
+        );
+    }
+
+    #[tokio::test]
+    async fn cp16_capped_paid_bodies_preserve_anthropic_auto_and_pin_openai() {
+        use axum::{routing::post, Router};
+
+        for openai in [false, true] {
+            let captured = Arc::new(ParkingMutex::new(Vec::<Bytes>::new()));
+            let received = Arc::clone(&captured);
+            let upstream = Router::new().route(
+                if openai {
+                    "/v1/responses"
+                } else {
+                    "/v1/messages"
+                },
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let received = Arc::clone(&received);
+                    async move {
+                        let paid = openai
+                            || headers
+                                .get("authorization")
+                                .and_then(|h| h.to_str().ok())
+                                .and_then(|h| h.strip_prefix("Bearer "))
+                                == Some(SEC06_PAID_KEY);
+                        if paid {
+                            received.lock().push(body);
+                        }
+                        Response::builder()
+                            .status(if paid { 400 } else { 429 })
+                            .header("content-type", "application/json")
+                            .header("retry-after", "120")
+                            .header("anthropic-ratelimit-unified-5h-utilization", "1.0")
+                            .header("anthropic-ratelimit-unified-5h-status", "exhausted")
+                            .header(
+                                "anthropic-ratelimit-unified-5h-reset",
+                                (now_ms() / 1_000 + 900).to_string(),
+                            )
+                            .body(axum::body::Body::from(
+                                r#"{"type":"error","error":{"type":"fixture_refusal"}}"#,
+                            ))
+                            .unwrap()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server =
+                tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+            let mut config = if openai {
+                codex_paid_config(&url)
+            } else {
+                paid_refusal_config(&url)
+            };
+            config.api_overflow.emergency_ceiling_usd = Some(100.0);
+            config.pools.codex.overflow.emergency_ceiling_usd = Some(100.0);
+            let recorder = Arc::new(SettlementRecorder::default());
+            let state = compose_with_sink(config, StateStore::new_empty(), &recorder);
+            let original = if openai {
+                json!({"model": "gpt-5.4", "input": "hello", "max_output_tokens": 16,
+                    "service_tier": "auto"})
+            } else {
+                json!({"model": "claude-sonnet-4-6", "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hello"}], "service_tier": "auto"})
+            };
+            let request = Request::builder()
+                .method("POST")
+                .uri(if openai {
+                    "/backend-api/codex/responses"
+                } else {
+                    "/v1/messages"
+                })
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&original).unwrap(),
+                ))
+                .unwrap();
+            if openai {
+                let _ = run_pipeline(state, request, CodexDialect).await;
+            } else {
+                let _ = run_pipeline(state, request, AnthropicDialect::CLAUDE).await;
+            }
+            server.abort();
+            let received = captured.lock();
+            assert_eq!(received.len(), 1, "one paid dispatch; openai={openai}");
+            let forwarded: serde_json::Value = serde_json::from_slice(&received[0]).unwrap();
+            let assert_forwarded = |body: &serde_json::Value| {
+                if openai {
+                    assert_eq!(body["service_tier"], "default");
+                } else {
+                    assert_eq!(body, &original, "the Anthropic body remains unchanged");
+                }
+            };
+            assert_forwarded(&forwarded);
+            let mut sabotaged = forwarded.clone();
+            sabotaged["service_tier"] = json!(if openai { "auto" } else { "default" });
+            assert!(std::panic::catch_unwind(|| assert_forwarded(&sabotaged)).is_err());
+        }
+    }
 
     fn parking_test_state() -> AppState {
         let (_, mut state) = status_cache_app();
@@ -23763,6 +24333,184 @@ mod tests {
                 ..Default::default()
             });
         state
+    }
+
+    /// VIBE-3285: the time a native pacing refusal names is the time of an
+    /// account the request can use. The daemon's built-in placeholder stays
+    /// in the account list beside the connected account: it holds no
+    /// credential, was never used and names no time, and it is not what the
+    /// request waits on. Counted, it made every refusal say "one second",
+    /// whatever the connected account's own time was. The same holds for an
+    /// account whose bucket for this model cools and for one whose window
+    /// is used up: neither is what the request waits on.
+    #[test]
+    fn the_native_pacing_wait_is_the_time_of_an_account_the_request_can_use() {
+        let (_, mut s) = status_cache_app();
+        let with_key = |name: &str, key: &str| {
+            let mut entry = account(name, Provider::Anthropic);
+            entry.credential = Some(Credential::Apikey { key: key.into() });
+            entry
+        };
+        let connected = with_key("recorded", "a-test-key");
+        let cooling = with_key("claude/cooling", "a-second-test-key");
+        let used_up = with_key("claude/used-up", "a-third-test-key");
+        let mut config = (*s.config).clone();
+        config.accounts = vec![
+            account("claude/setup-placeholder", Provider::Anthropic),
+            connected.clone(),
+            cooling.clone(),
+            used_up.clone(),
+        ];
+        s.config = Arc::new(config);
+        let family = "sonnet";
+        let tried = HashSet::new();
+        let named_wait = |s: &AppState| {
+            let asked = pacing::Asked {
+                tried: &tried,
+                api_lane: None,
+                family,
+                only: None,
+                burst_rpm_limit: 0,
+            };
+            pacing::wait_ms(&s.config.accounts, &s.state, &s.admission, &asked)
+        };
+        assert_eq!(
+            named_wait(&s),
+            0,
+            "OBSERVED a wait before any account was used; EXPECTED none: an account the \
+             request can use has room"
+        );
+
+        // Two of the three accounts with a credential leave: one cools for
+        // this model, one has used up its window.
+        set_provider_429_cooldown(&s.state, &cooling, family, 600_000);
+        s.state.update_rate_limits(
+            &used_up.name,
+            RateLimitInfo {
+                status_5h: Some("exhausted".to_owned()),
+                reset_5h: Some(now_ms() / 1_000 + 3_600),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !s.state.is_available_for_model(&cooling.name, family),
+            "the cooling account must read as cooling for this test to say anything"
+        );
+        assert!(
+            s.state.is_exhausted(&used_up.name),
+            "the used-up account must read as used up for this test to say anything"
+        );
+        // The connected account spends its rate tokens, one call after the
+        // other, each slot returned.
+        let lane = admission_key(
+            &connected.name,
+            admission_family_for_provider(&connected.provider, family),
+        );
+        let mut served = 0;
+        while s.admission.try_acquire(&lane) {
+            s.admission.release(&lane);
+            served += 1;
+            assert!(served < 1_000, "the lane never ran out of rate tokens");
+        }
+        let before = s
+            .admission
+            .next_token_in_ms(&lane)
+            .expect("a lane out of tokens names the time to its next one");
+        let named = named_wait(&s);
+        let after = s
+            .admission
+            .next_token_in_ms(&lane)
+            .expect("the lane is still out of tokens");
+        assert!(
+            after >= 1 && (after..=before).contains(&named),
+            "OBSERVED a wait of {named} ms named while the connected account's next token was \
+             between {after} and {before} ms away, after {served} calls; EXPECTED the connected \
+             account's own time: the placeholder, the cooling account and the used-up account \
+             are not what the request waits on"
+        );
+    }
+
+    /// VIBE-3285 (coordinator's ruling, 16 November 2026): a pool may start
+    /// its lanes above the cold start; an account billed per call does not
+    /// follow it. Every other account starts where its pool does.
+    #[test]
+    fn an_account_billed_per_call_keeps_the_cold_start_in_a_pool_that_starts_higher() {
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 60),
+            Some(20.0),
+            "OBSERVED the start of an account billed per call in a pool that starts at 60"
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 600),
+            Some(20.0)
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 20),
+            None,
+            "a pool at the cold start needs no other rate"
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::AnthropicApi, 10),
+            None,
+            "a pool that starts lower is never raised"
+        );
+        assert_eq!(
+            pacing::lane_start_rpm(&Provider::Anthropic, 60),
+            None,
+            "a prepaid account starts where its pool does"
+        );
+    }
+
+    /// VIBE-3285: the native pacing refusal names whole seconds from 1 to 60,
+    /// records its own typed reason, and is the capacity refusal the native
+    /// route turns into its typed answer.
+    #[test]
+    fn the_native_pacing_refusal_names_whole_seconds_and_its_own_reason() {
+        let s = parking_test_state();
+        let before = crate::refusal_taxonomy::local_429_reason_snapshot(&s.pool_name)
+            [Local429Reason::NativePacing.index()];
+        let cases = [
+            (0_u64, 1_u64),
+            (1, 1),
+            (1_000, 1),
+            (1_001, 2),
+            (2_500, 3),
+            (59_001, 60),
+            (600_000, 60),
+        ];
+        for (wait_ms, seconds) in cases {
+            match native_pacing_refusal(&s, wait_ms) {
+                ProxyError::AllAccountsUnavailable(Some(named)) => assert_eq!(
+                    named, seconds,
+                    "OBSERVED the seconds named for a wait of {wait_ms} ms"
+                ),
+                _ => panic!(
+                    "OBSERVED another refusal for a wait of {wait_ms} ms; EXPECTED the \
+                     capacity refusal with a retry time"
+                ),
+            }
+        }
+        let after = crate::refusal_taxonomy::local_429_reason_snapshot(&s.pool_name)
+            [Local429Reason::NativePacing.index()];
+        assert!(
+            after - before >= cases.len() as u64,
+            "OBSERVED the native_pacing counter grow by {}; EXPECTED one per refusal",
+            after - before
+        );
+        assert_eq!(
+            pacing::park_budget(park_budget(&s), true),
+            pacing::HOLD_BOUND_MS,
+            "OBSERVED the park budget of a native request; EXPECTED the native hold bound"
+        );
+        assert_eq!(
+            pacing::park_budget(park_budget(&s), false),
+            park_budget(&s),
+            "OBSERVED the park budget of a classic request; EXPECTED the pool's own"
+        );
+        assert!(
+            pacing::HOLD_BOUND_MS <= s.pool_controller.config().subscription_wait_ms,
+            "the native bound is at most one wait step, so no step fits inside it"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -28020,6 +28768,7 @@ mod tests {
             day: "2026-09-19".into(),
             cost_usd: 0.00347,
             account_day_spend_usd: 0.00347,
+            soft_budget_overshoot_micros: None,
             input_tokens: 100,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
@@ -28404,6 +29153,7 @@ mod tests {
             day: "2026-11-04".into(),
             cost_usd: 0.000_042,
             account_day_spend_usd: 0.000_042,
+            soft_budget_overshoot_micros: None,
             input_tokens: 3,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
@@ -29122,6 +29872,76 @@ mod tests {
             .contains("throttle_admission_outstanding{pool=\"claude\"} 0\n"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_line_counter_is_served_on_the_metrics_route() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut producers = Vec::new();
+        for _ in 0..8 {
+            let mut producer_mirror = mirror.clone();
+            let producer_done = done_tx.clone();
+            producers.push(std::thread::spawn(move || {
+                let request_line = vec![b'x'; 4 * 1024];
+                for _ in 0..1_000 {
+                    producer_mirror.write_all(&request_line).unwrap();
+                }
+                producer_done.send(()).unwrap();
+            }));
+        }
+        drop(mirror);
+        for _ in 0..8 {
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .is_ok(),
+                "the request producer stalled on stderr"
+            );
+        }
+        drop(reader);
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        drop(guard);
+        let dropped = dropped_lines.dropped_lines();
+        assert!(dropped > 0, "the pipe test must force at least one drop");
+        crate::logging::install_test_counter(dropped_lines);
+
+        let (_, state) = status_cache_app();
+        let app = Router::new()
+            .route("/metrics", get(metrics_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let response = reqwest::get(format!("http://{address}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("# TYPE throttle_stderr_log_dropped_lines_total counter\n"));
+        assert!(body.contains(&format!(
+            "throttle_stderr_log_dropped_lines_total {dropped}\n"
+        )));
+
+        stop_tx.send(()).unwrap();
+        server.await.unwrap();
+    }
+
     async fn guarded_status_json(
         client: &reqwest::Client,
         addr: std::net::SocketAddr,
@@ -29803,26 +30623,115 @@ mod tests {
     }
 
     #[test]
-    fn classify_status_maps_every_ladder_discriminant() {
-        // The exact discriminants both serve loops previously matched on raw
-        // status numbers — pinned so `StatusClass::of` can never silently drift
-        // from the inline ladders it replaced (arch #6).
-        assert_eq!(StatusClass::of(200), StatusClass::Success);
-        assert_eq!(StatusClass::of(201), StatusClass::Success);
-        assert_eq!(StatusClass::of(299), StatusClass::Success);
-        assert_eq!(StatusClass::of(429), StatusClass::RateLimited);
-        assert_eq!(StatusClass::of(529), StatusClass::Overloaded);
-        assert_eq!(StatusClass::of(401), StatusClass::Unauthorized);
-        assert_eq!(StatusClass::of(403), StatusClass::Forbidden);
-        assert_eq!(StatusClass::of(400), StatusClass::BadRequest);
-        for s in [500u16, 502, 503, 504] {
-            assert_eq!(StatusClass::of(s), StatusClass::ServerError);
+    fn every_status_class_has_one_wire_verdict() {
+        // This match has no wildcard arm. A new legacy class must add a row to
+        // the sorted table and choose its closed wire verdict before it builds.
+        let table = [
+            (
+                "bad_request",
+                StatusClass::BadRequest,
+                "request_rejected",
+                400,
+            ),
+            ("forbidden", StatusClass::Forbidden, "request_rejected", 403),
+            ("other", StatusClass::Other, "terminal_failure", 404),
+            ("overloaded", StatusClass::Overloaded, "overloaded", 529),
+            (
+                "rate_limited",
+                StatusClass::RateLimited,
+                "rate_limited",
+                429,
+            ),
+            (
+                "server_error",
+                StatusClass::ServerError,
+                "retryable_failure",
+                503,
+            ),
+            ("success", StatusClass::Success, "accepted", 200),
+            (
+                "unauthorized",
+                StatusClass::Unauthorized,
+                "authentication_rejected",
+                401,
+            ),
+        ];
+        let keys = table.iter().map(|(key, _, _, _)| *key).collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec![
+                "bad_request",
+                "forbidden",
+                "other",
+                "overloaded",
+                "rate_limited",
+                "server_error",
+                "success",
+                "unauthorized",
+            ]
+        );
+
+        for (_, class, expected, status) in table {
+            assert_eq!(StatusClass::of(status), class);
+            let verdict = match class {
+                StatusClass::BadRequest => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Forbidden => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Other => hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                    status,
+                    None,
+                    b"status class",
+                ),
+                StatusClass::Overloaded => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::RateLimited => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::ServerError => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Success => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Unauthorized => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+            }
+            .expect("status class has a verdict");
+            assert_eq!(verdict.key(), expected);
         }
-        // 404 / 3xx / an uncatalogued 5xx are all "return verbatim".
-        assert_eq!(StatusClass::of(404), StatusClass::Other);
-        assert_eq!(StatusClass::of(302), StatusClass::Other);
-        assert_eq!(StatusClass::of(500), StatusClass::ServerError);
-        assert_eq!(StatusClass::of(501), StatusClass::Other);
     }
 
     /// The exact body observed in production on 2026-08-09, byte for byte, from a
@@ -33105,6 +34014,39 @@ credential_source = "none"
         account
     }
 
+    // req: THR-FR-137 (S5): a recorded account is never probed or refreshed in
+    // the background; a startup prefetch consumed the recording's only
+    // response after a daemon restart (VM job c6f, hv-integrate-1).
+    #[test]
+    fn a_recorded_account_has_no_background_provider_refresh() {
+        let mut account = crate::config::AccountConfig {
+            name: "recorded".to_owned(),
+            plan_type: "recorded".to_owned(),
+            provider: Provider::Anthropic,
+            credential: Some(crate::credential::Credential::Apikey {
+                key: crate::credential::RECORDED_MARKER.to_owned(),
+            }),
+            broker_lease: None,
+            upstream_url: Some("http://127.0.0.1:1".to_owned()),
+            model: Some("claude-sonnet-4-6".to_owned()),
+            fable_subscription_share: crate::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
+            billing_target: Default::default(),
+            fable_credit_budget_usd: None,
+            on_credit_cap: Default::default(),
+            team_id: None,
+        };
+        assert!(
+            !uses_background_provider_refresh(&account),
+            "OBSERVED the recorded account in the background refresh set; EXPECTED it excluded"
+        );
+        account.credential = Some(crate::credential::Credential::Apikey {
+            key: "sk-ant-api03-not-a-recording".to_owned(),
+        });
+        assert!(
+            uses_background_provider_refresh(&account),
+            "OBSERVED an API-key account excluded; EXPECTED only the recorded marker to opt out"
+        );
+    }
     #[tokio::test]
     async fn startup_prefetch_profiles_past_due_and_skips_inference() {
         use axum::{routing::get, routing::post, Json, Router};
@@ -39873,20 +40815,20 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
             let slot = Local429Reason::LanesBindingWait.index();
             let before = local_429_reason_snapshot(&state.pool_name)[slot];
 
-            // This build cannot enforce the cap exactly: 503, not a local 429.
-            let unavailable = lanes_aggregate_ceiling_admission(&state, &paid_binding(None))
-                .expect_err("hard cap unavailable");
+            // An unavailable composition remains a 503, not a local 429.
+            let unavailable = lanes_aggregate_ceiling_admission_under(
+                &state,
+                &paid_binding(None),
+                HardCapEnforcement::Unavailable(crate::paid_ceiling::HARD_CAP_UNAVAILABLE),
+            )
+            .expect_err("hard cap unavailable");
             assert_eq!(unavailable.code.code(), "authority_unavailable");
             assert_eq!(local_429_reason_snapshot(&state.pool_name)[slot], before);
 
             // Under exact enforcement the committed envelope holds the run:
             // a 429 recorded exactly once.
-            let held = lanes_aggregate_ceiling_admission_under(
-                &state,
-                &paid_binding(None),
-                HardCapEnforcement::Exact,
-            )
-            .expect_err("held");
+            let held =
+                lanes_aggregate_ceiling_admission(&state, &paid_binding(None)).expect_err("held");
             assert_eq!(held.code.code(), "budget_exhausted");
             assert_eq!(
                 local_429_reason_snapshot(&state.pool_name)[slot],

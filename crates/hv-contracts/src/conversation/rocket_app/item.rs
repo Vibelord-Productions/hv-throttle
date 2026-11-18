@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::agent::AgentCard;
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
 use super::input::BackgroundOwnerState;
-use super::request::{DecisionKind, OptionRole};
+use super::request::{DecisionKind, OptionRole, WithdrawnCode};
 use super::result::ResultCard;
 use super::telemetry::TokenUsage;
 use super::workflow::{PlanBody, WorkflowStageBody};
@@ -148,7 +148,11 @@ wire_enum! {
         /// Cut before it finished; its durable prefix is kept (PRD section
         /// 5B.17, "Stream cut mid-response").
         Interrupted = "interrupted",
-        /// Refused by policy or by the user (PRD RKT-SF-1).
+        /// Stopped at a person's request.
+        Cancelled = "cancelled",
+        /// A person denied the call or answered with an edit.
+        Denied = "denied",
+        /// Refused by policy (PRD RKT-SF-1).
         Refused = "refused",
         /// The served model differs from the pin; not accepted (PRD section
         /// 5B.17).
@@ -169,6 +173,8 @@ impl ItemStatus {
             ItemStatus::Completed
                 | ItemStatus::Failed
                 | ItemStatus::Interrupted
+                | ItemStatus::Cancelled
+                | ItemStatus::Denied
                 | ItemStatus::Refused
                 | ItemStatus::Substituted
         )
@@ -458,6 +464,9 @@ impl ItemBody {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MessageBody {
+    /// The observed controls of the call that produced this reply.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub controls: Option<ReplyControls>,
     /// Who wrote it.
     pub role: MessageRole,
     /// Its text, or its first chunk; `None` while the first delta is pending.
@@ -465,6 +474,28 @@ pub struct MessageBody {
     pub text: Option<Content>,
     /// Whether the text is longer than this chunk and must be paged.
     pub truncated: bool,
+}
+
+/// Controls sent, withheld, or unreported by the reply's inference call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyControls {
+    /// Controls reported as forwarded.
+    pub forwarded:
+        BoundedVec<crate::ports::inference::Control, { crate::ports::inference::CONTROLS_MAX }>,
+    /// Controls refused, with their typed reasons.
+    pub refused: BoundedVec<
+        crate::ports::inference::RefusedControl,
+        { crate::ports::inference::CONTROLS_MAX },
+    >,
+    /// Controls withheld, with their reasons and policy identifiers.
+    pub stripped: BoundedVec<
+        crate::ports::inference::StrippedControl,
+        { crate::ports::inference::CONTROLS_MAX },
+    >,
+    /// Requested controls absent from the receipt.
+    pub unknown:
+        BoundedVec<crate::ports::inference::Control, { crate::ports::inference::CONTROLS_MAX }>,
 }
 
 /// Where reasoning came from (PRD section 5B.19: reasoning keeps its origin).
@@ -574,11 +605,85 @@ pub struct ApprovalBody {
     pub kind: ApprovalKind,
     /// The one-line form.
     pub summary: Label,
+    /// The resolved working directory.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub cwd: Option<Label>,
+    /// The worktree name, when the effect reports one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub worktree: Option<Label>,
+    /// The resolved isolation mechanism; absent means unreported.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub sandbox: Option<crate::tools::effect::IsolationMechanism>,
+    /// Why recovery withdrew this approval, when the engine generation ended.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub withdrawn: Option<WithdrawnCode>,
+    /// The policy rule and its words, when reported.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub policy: Option<ApprovalPolicy>,
+    /// The exact effect this answer binds.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effect_digest: Option<Digest>,
+    /// The complete session grant an Allow always answer writes.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub always: Option<GrantCeiling>,
     /// The risks it carries (PRD RKT-UX-6).
     pub risk_flags: BoundedVec<RiskFlag, LIST_MAX>,
     /// The committed answer, once there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub decision: Option<ApprovalDecision>,
+}
+
+/// A policy rule reported with an approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalPolicy {
+    /// The rule identifier.
+    pub rule: Name,
+    /// The rule's words.
+    pub words: ShortText,
+    /// The policy revision that supplied the rule.
+    pub revision: Revision,
+}
+
+/// The exact session grant shown before an Allow always answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantCeiling {
+    /// The covered tool.
+    pub tool: Name,
+    /// The covered argument pattern; absent covers every call of the tool.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub specifier: Option<Content>,
+    /// The absolute expiry in milliseconds since the Unix epoch.
+    pub expires_at_unix_ms: u64,
+}
+
+/// A typed refusal of an inference control or reasoning part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceRefusalDetail {
+    /// The refusal row.
+    pub refusal: crate::ports::inference::InferenceRefusal,
+    /// The control, when the refusal names one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub control: Option<crate::ports::inference::Control>,
+    /// The part's index in the submitted request.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub part_index: Option<u32>,
+}
+
+/// The two effects of a refused dispatch after an approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectChange {
+    /// The effect the person allowed.
+    pub allowed: Digest,
+    /// The effect the engine now resolves.
+    pub current: Digest,
 }
 
 /// An error.
@@ -588,10 +693,72 @@ pub struct ErrorBody {
     /// A snake_case reason: a value of the contract value `exec.exit_reasons`
     /// (for example `stream_interrupted`, `throttle_unreachable`,
     /// `pool_refused`), or `policy_refused`, `generation_stale`,
-    /// `effect_unknown` or `work_refused`.
+    /// `effect_unknown`, `effect_digest_mismatch`, or `work_refused`.
     pub code: Name,
     /// What happened, for a person.
     pub message: ShortText,
+    /// For an effect whose result is unknown (`effect_unknown`), who can
+    /// settle it, what stays retained until then, and the recovery the
+    /// engine supports (HV-RB-02/03); `None` for every other error.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub unresolved: Option<UnresolvedState>,
+    /// The refusal detail, without flattening its typed facts into prose.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub inference_refusal: Option<InferenceRefusalDetail>,
+    /// The effects compared after a bound answer, when they differ.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effect_change: Option<EffectChange>,
+}
+
+wire_enum! {
+    /// The recovery the engine supports after a turn or an effect did not
+    /// settle cleanly. A client offers exactly this action, by its word,
+    /// and never invents another.
+    pub enum RecoveryAction {
+        /// Ask the effect's owner by the original operation id before
+        /// anything else; a resubmit follows only the owner's answer, never
+        /// a guess (architecture lock L13).
+        Reconcile = "reconcile",
+        /// Reattach to the retained live session and continue.
+        Attach = "attach",
+        /// Resume the thread from its journal in a new turn.
+        Resume = "resume",
+        /// Fork the thread at its last committed boundary.
+        Fork = "fork",
+        /// No supported recovery: a person decides.
+        Stop = "stop",
+    }
+}
+
+/// One obligation retained while an effect's result is unknown: the
+/// logical operation that may or may not have run, and what it was. It
+/// stays until its owner settles it; it is never dropped or retried blind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedObligation {
+    /// The original logical operation, the key any lookup uses.
+    pub operation_id: OperationId,
+    /// The work attempt, when the effect ran as work (decision A21).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub attempt: Option<Id>,
+    /// The effect's one-line form, for a person.
+    pub summary: Label,
+}
+
+/// An unresolved effect as a person sees it (HV-RB-02/03): the owner that
+/// can settle it, the obligations retained until it does, and the one
+/// recovery action the engine supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnresolvedState {
+    /// The owner that can settle the effect by lookup, as a word: `work`
+    /// for an attempt Work holds, `capability` for a capability owner's
+    /// invocation.
+    pub owner: Name,
+    /// What stays retained until the owner settles it.
+    pub obligations: BoundedVec<RetainedObligation, LIST_MAX>,
+    /// The recovery the engine supports.
+    pub recovery: RecoveryAction,
 }
 
 /// Observed usage of one item (PRD section 5B.6, RKT-CE-7). Unknown counts
@@ -974,20 +1141,8 @@ pub struct CheckpointBody {
     pub head: ItemId,
 }
 
-wire_enum! {
-    /// Why a compaction ran (PRD RKT-CM-3: at the threshold, on `/compact`,
-    /// or compact-and-retry after the context overflowed). The last word is
-    /// `context_limit`, not `overflow`, because `overflow` names paid
-    /// overflow, which never crosses this protocol (`tests/boundary.rs`).
-    pub enum CompactionReason {
-        /// The context passed its threshold.
-        Threshold = "threshold",
-        /// On request (`/compact`).
-        Manual = "manual",
-        /// A call exceeded the context window: compact, then retry.
-        ContextLimit = "context_limit",
-    }
-}
+// Keep one authority type while the node-side hook port stays feature-free.
+pub use crate::ports::hooks::CompactionReason;
 
 /// A compaction: a branch whose head supersedes a span of the active path
 /// (PRD RKT-RT-7, RKT-CM-3). The span stays in history.
@@ -1105,6 +1260,8 @@ wire_enum! {
         EngineChanged = "engine_changed",
         /// The setting `reasoning.carry_over` lowered what is carried.
         CarryOver = "carry_over",
+        /// Throttle no longer holds the referenced reasoning block.
+        ReasoningBlockUnavailable = "reasoning_block_unavailable",
     }
 }
 

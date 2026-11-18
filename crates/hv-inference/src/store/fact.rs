@@ -29,7 +29,7 @@ pub enum Value<'a> {
 /// caller: `ingested_at` (the insert's clock), `ingest_xid8` (the write
 /// transaction's id in PostgreSQL, the commit sequence in SQLite) and
 /// `fact_seq` (the organization's next watermark, from its cursor row, 0004).
-pub const STORE_ASSIGNED: [&str; 3] = ["ingested_at", "ingest_xid8", "fact_seq"];
+pub const STORE_ASSIGNED: [&str; 4] = ["ingested_at", "ingest_xid8", "fact_seq", "scope_key"];
 
 /// One usage fact, as the edge reports it. `None` is "not reported": SQL
 /// NULL, never a zero or a default class.
@@ -40,7 +40,9 @@ pub struct FactRow {
     /// Microseconds since the Unix epoch, UTC.
     pub occurred_at_us: i64,
     pub deployment_id: String,
-    pub organization_id: String,
+    /// The team organization, or `None` for the personal store's `local`
+    /// counting scope.
+    pub organization_id: Option<String>,
     pub team_id: Option<String>,
     pub user_id: Option<String>,
     pub workspace_id: Option<String>,
@@ -106,6 +108,21 @@ pub struct FactRow {
     pub capacity_class: Option<String>,
     pub client_class: Option<String>,
     pub service_tier: Option<String>,
+    // This store's 0006 (team wave PR 6): the cost basis
+    // (`overflow_list_price` | `subscription`; NULL when unknown), the turn
+    // key (display and grouping only), the commission, and the R5 join keys
+    // (`request_id`, Throttle's; `operation_id`, the engine's).
+    pub basis: Option<String>,
+    pub turn_key: Option<String>,
+    pub commission: Option<String>,
+    pub request_id: Option<String>,
+    pub operation_id: Option<String>,
+    /// `known` | `pending` | `unknown`: how much of the fact's valuation is
+    /// settled (L24 A09/A10).
+    pub settlement_coverage: Option<String>,
+    /// The admitted catalogue revision as 13 lowercase hex digits (0008).
+    /// Absent is refused NOT NULL; admission belongs to the runtime writer.
+    pub catalog_revision: Option<String>,
 }
 
 impl FactRow {
@@ -124,7 +141,29 @@ impl FactRow {
             id: id.to_owned(),
             occurred_at_us,
             deployment_id: deployment_id.to_owned(),
-            organization_id: organization_id.to_owned(),
+            organization_id: Some(organization_id.to_owned()),
+            kind: kind.to_owned(),
+            request_count: 1,
+            source: source.to_owned(),
+            source_event_id: source_event_id.to_owned(),
+            ..FactRow::default()
+        }
+    }
+
+    /// A personal fact in the store's reserved `local` counting scope.
+    pub fn new_local(
+        id: &str,
+        occurred_at_us: i64,
+        deployment_id: &str,
+        kind: &str,
+        source: &str,
+        source_event_id: &str,
+    ) -> Self {
+        FactRow {
+            id: id.to_owned(),
+            occurred_at_us,
+            deployment_id: deployment_id.to_owned(),
+            organization_id: None,
             kind: kind.to_owned(),
             request_count: 1,
             source: source.to_owned(),
@@ -146,7 +185,7 @@ impl FactRow {
             ("id", Value::Uuid(Some(&self.id))),
             ("occurred_at", Value::Timestamp(self.occurred_at_us)),
             ("deployment_id", Value::Uuid(Some(&self.deployment_id))),
-            ("organization_id", Value::Uuid(Some(&self.organization_id))),
+            ("organization_id", uuid(&self.organization_id)),
             ("team_id", uuid(&self.team_id)),
             ("user_id", uuid(&self.user_id)),
             ("workspace_id", uuid(&self.workspace_id)),
@@ -244,6 +283,13 @@ impl FactRow {
             ("capacity_class", text(&self.capacity_class)),
             ("client_class", text(&self.client_class)),
             ("service_tier", text(&self.service_tier)),
+            ("basis", text(&self.basis)),
+            ("turn_key", text(&self.turn_key)),
+            ("commission", text(&self.commission)),
+            ("request_id", uuid(&self.request_id)),
+            ("operation_id", uuid(&self.operation_id)),
+            ("settlement_coverage", text(&self.settlement_coverage)),
+            ("catalog_revision", text(&self.catalog_revision)),
         ]
     }
 }
@@ -275,6 +321,42 @@ pub struct FactDimensions {
 mod tests {
     use super::*;
     use crate::store::catalogue::{table, Logical};
+
+    /// VIBE-3173: since 0013 the PostgreSQL cursor is keyed by the
+    /// organization's id as text (`scope_key`), so the adapter no longer
+    /// normalises the id's spelling through a uuid cast. Every fact writer of
+    /// both adapters passes each fact through [`validate_uuids`] before its
+    /// first statement, and that refuses any spelling but the canonical
+    /// lower-case one, by column name.
+    #[test]
+    fn an_upper_case_organization_id_is_refused_before_any_statement() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let deployment = "22222222-2222-4222-8222-222222222222";
+        let organization = "0192a4c2-7d3e-7a10-8b2c-0000000000aa";
+        let canonical = FactRow::new(id, 0, deployment, organization, "request", "s", "e");
+        assert!(
+            validate_uuids(&canonical).is_ok(),
+            "the canonical lower-case organization id passes"
+        );
+        let upper = FactRow::new(
+            id,
+            0,
+            deployment,
+            &organization.to_uppercase(),
+            "request",
+            "s",
+            "e",
+        );
+        match validate_uuids(&upper) {
+            Err(StoreError::InvalidInput(reason)) => assert!(
+                reason.contains("organization_id") && reason.contains("canonical lower-case uuid"),
+                "OBSERVED {reason:?}; EXPECTED the refusal to name organization_id"
+            ),
+            other => panic!(
+                "OBSERVED {other:?}; EXPECTED the upper-case organization id refused before any statement"
+            ),
+        }
+    }
 
     /// The INSERT both adapters build names every pinned column but the two
     /// the store assigns, in the table's order, each with its logical type.

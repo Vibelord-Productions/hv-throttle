@@ -23,8 +23,10 @@
 //! between them, and a second binder is refused with
 //! [`std::io::ErrorKind::AddrInUse`] for as long as the first one's listener
 //! lives. The lock file is left in place when the lock is released (removing
-//! it would reopen the race); the kernel drops the lock with the descriptor,
-//! a crashed holder's included. Under the lock it binds the socket under a
+//! it would reopen the race). Dropping the owner explicitly unlocks before
+//! closing, so a descriptor inherited between fork and exec cannot extend
+//! the owner's lock. The kernel also releases a crashed holder's lock once
+//! every duplicate descriptor closes. Under the lock it binds the socket under a
 //! temporary name in that directory, sets it to `0600`, and renames it over
 //! the final path, so the final path never names a socket with a wider mode
 //! and a client never sees a half-made one. A stale socket at the path (one
@@ -32,10 +34,22 @@
 //! [`std::io::ErrorKind::AddrInUse`]; anything that is not a socket is
 //! refused and left untouched.
 //!
+//! [`LocalListener`] shuts the shared socket down before releasing its lock.
+//! After [`LocalListener::into_parts`], wrap the socket in [`ListenerGuard`]
+//! and retain it until serving stops, before releasing [`PathLock`]. Async
+//! runtimes can own a `try_clone()` duplicate while the guard retains the
+//! shutdown duty. Shutdown affects every duplicate, including a child's
+//! descriptor inherited between fork and exec, so none can keep it listening.
+//!
 //! [`peer_cred`] reads `SO_PEERCRED` on Linux (uid, gid and pid) and
 //! `getpeereid(3)` on macOS (uid and gid; no pid). Other platforms answer
 //! [`std::io::ErrorKind::Unsupported`], so an owner that admits by peer
 //! credentials fails closed there.
+//!
+//! [`peer_closed`] asks whether a connection's other end has gone: one
+//! `recv(2)` that peeks at one byte and never waits. It takes nothing off
+//! the socket and changes nothing about it, so an owner may ask from one
+//! thread while another is blocked reading the same connection.
 
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
@@ -81,18 +95,85 @@ impl LocalListener {
         &self.listener
     }
 
-    /// The socket and its path lock, for an owner that moves the socket into
-    /// an async runtime: keep the lock alive exactly as long as the listener.
+    /// The socket and its path lock. The caller takes over shutdown: wrap
+    /// the socket in [`ListenerGuard`] and keep both owners until serving
+    /// stops. Drop the guard before releasing the path lock.
     pub fn into_parts(self) -> (UnixListener, PathLock) {
-        (self.listener, self.lock)
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, and each field is read exactly
+        // once, so both values move out without a double drop.
+        unsafe { (std::ptr::read(&this.listener), std::ptr::read(&this.lock)) }
     }
 }
 
+impl Drop for LocalListener {
+    /// Shuts the listening socket down before it closes. A forked child in
+    /// its window before `exec`, or any other duplicate of the descriptor,
+    /// shares the same socket and keeps it listening after this process
+    /// closes its own descriptor; `connect` on the path then succeeds, and
+    /// the next binder's stale check reports a live socket. Shutdown acts on
+    /// the shared socket, so a later `connect` is refused whoever still holds
+    /// a copy. The lock releases after this, in field order.
+    fn drop(&mut self) {
+        shutdown_listener(&self.listener);
+    }
+}
+
+/// A listener owner that shuts the shared socket down before closing it.
+/// Keep this guard alive while an async runtime serves a `try_clone()`
+/// duplicate. Dropping the guard also stops that duplicate from listening.
+#[derive(Debug)]
+pub struct ListenerGuard {
+    listener: UnixListener,
+}
+
+impl ListenerGuard {
+    /// Take responsibility for shutting down `listener` when serving stops.
+    pub fn new(listener: UnixListener) -> Self {
+        Self { listener }
+    }
+
+    /// The socket, which can be duplicated for an async runtime.
+    pub fn listener(&self) -> &UnixListener {
+        &self.listener
+    }
+}
+
+impl std::ops::Deref for ListenerGuard {
+    type Target = UnixListener;
+
+    fn deref(&self) -> &Self::Target {
+        self.listener()
+    }
+}
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        shutdown_listener(&self.listener);
+    }
+}
+
+fn shutdown_listener(listener: &UnixListener) {
+    // SAFETY: an owned, open descriptor; a failed shutdown is harmless
+    // because the descriptor closes next.
+    let _ = unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+}
+
 /// The exclusive `flock(2)` on a socket path's sibling lock file. Dropping
-/// it closes the descriptor, which releases the lock.
+/// it explicitly unlocks before closing the descriptor, so an inherited
+/// duplicate cannot extend the owner's lock lifetime.
 #[derive(Debug)]
 pub struct PathLock {
     _file: std::fs::File,
+}
+
+impl Drop for PathLock {
+    fn drop(&mut self) {
+        // SAFETY: the file still owns this live descriptor. flock touches no
+        // memory; LOCK_UN releases the shared open file description's lock,
+        // including any duplicate inherited by a concurrent fork.
+        let _ = unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// Bind a listening stream socket at `path` (see the module documentation
@@ -143,6 +224,16 @@ pub fn bind(path: &Path) -> io::Result<LocalListener> {
         return Err(error);
     }
     Ok(LocalListener { listener, lock })
+}
+
+/// An exclusive, non-blocking `flock(2)` on the file at `path` (created with
+/// mode `0600`, never followed through a symlink), held until the returned
+/// lock drops; another holder answers [`std::io::ErrorKind::AddrInUse`], as
+/// [`bind`]'s own path lock does. For a mutual exclusion that needs no
+/// socket: no `sun_path` bound applies to `path`, where [`bind`]'s temporary
+/// socket name adds `.<pid>.tmp` to an already long name.
+pub fn exclusive_lock(path: &Path) -> io::Result<PathLock> {
+    lock_path(path)
 }
 
 /// Open (creating with mode `0600`) the lock file at `path` and take an
@@ -239,6 +330,57 @@ pub fn peer_cred_fd(fd: RawFd) -> io::Result<PeerCred> {
     }
 }
 
+/// Whether the next read on `stream` would return end of file.
+///
+/// `true` means exactly that: the peer has closed the connection, or has
+/// shut down its writing half, and nothing is waiting to be read. With a
+/// byte waiting the answer is `false`, even when the peer has already
+/// closed behind that byte. That is the safe side for a caller that
+/// releases what a connection holds once its peer has gone: the connection
+/// counts as open until its own reader has taken what the peer sent first.
+///
+/// The question is one `recv(2)` of one byte into a local buffer with
+/// `MSG_PEEK | MSG_DONTWAIT`, on the descriptor borrowed from `stream`. It
+/// takes nothing off the socket, sets no socket option and leaves the
+/// blocking mode alone, so it may be asked while another handle to the same
+/// socket is blocked in a read, and that read still gets what arrives next.
+///
+/// A call that would have to wait answers `false`: nothing is waiting and
+/// the peer is still there. A call a signal interrupted is made again. A
+/// reset connection (`ECONNRESET`) answers `true`: on a local stream socket
+/// a peer that closes while bytes this side sent lie unread on its side
+/// shows here as a reset, and the connection has ended either way. The
+/// kernel reports a pending reset once, so after this answer the
+/// connection's own reader may read end of file where it would have read
+/// the reset. Every other error is returned.
+pub fn peer_closed(stream: &UnixStream) -> io::Result<bool> {
+    let mut byte = 0u8;
+    loop {
+        // SAFETY: `byte` is a live one-byte local and the length passed is 1,
+        // so recv writes at most that byte. MSG_PEEK leaves the socket's
+        // queue as it is and MSG_DONTWAIT applies to this call alone. The
+        // descriptor is borrowed from `stream`, never closed.
+        let n = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                std::ptr::addr_of_mut!(byte).cast::<libc::c_void>(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if n >= 0 {
+            return Ok(n == 0);
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => return Ok(false),
+            io::ErrorKind::ConnectionReset => return Ok(true),
+            _ => return Err(error),
+        }
+    }
+}
+
 /// Create `dir` with [`DIRECTORY_MODE`] when absent; tighten it when this
 /// user owns it; refuse it when another user does or when it is not a
 /// directory.
@@ -320,6 +462,54 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    // exclusive_lock (public since 6a7f962e8; attach's per-session start lock).
+    #[test]
+    fn exclusive_lock_refuses_a_second_holder_with_addr_in_use() {
+        let dir = scratch("xlock-busy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.lock");
+        let first = exclusive_lock(&path).expect("the first holder locks");
+        let second = exclusive_lock(&path);
+        assert_eq!(
+            second.as_ref().map_err(io::Error::kind).err(),
+            Some(io::ErrorKind::AddrInUse),
+            "OBSERVED second lock {second:?}; EXPECTED AddrInUse while the first is held"
+        );
+        drop(first);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_is_free_again_after_the_holder_drops() {
+        let dir = scratch("xlock-free");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.lock");
+        drop(exclusive_lock(&path).expect("the first holder locks"));
+        let again = exclusive_lock(&path);
+        assert!(
+            again.is_ok(),
+            "OBSERVED {again:?}; EXPECTED the path to lock again once the holder dropped"
+        );
+        drop(again);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_refuses_a_symlink_at_the_path() {
+        let dir = scratch("xlock-link");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("elsewhere");
+        std::fs::write(&target, b"").unwrap();
+        let path = dir.join("start.lock");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let locked = exclusive_lock(&path);
+        assert!(
+            locked.is_err(),
+            "OBSERVED {locked:?}; EXPECTED O_NOFOLLOW to refuse a symlink at the lock path"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -411,8 +601,10 @@ mod tests {
     #[test]
     fn two_concurrent_binds_make_one_listener_and_one_addr_in_use() {
         let dir = scratch("race");
-        let path = dir.join("s.sock");
-        for _ in 0..16 {
+        for iteration in 0..16 {
+            // A fork in a sibling test can temporarily inherit descriptors
+            // before exec; no iteration shares a socket path with the last.
+            let path = dir.join(format!("s-{iteration}.sock"));
             let start = std::sync::Arc::new(std::sync::Barrier::new(2));
             let binders: Vec<_> = (0..2)
                 .map(|_| {
@@ -442,10 +634,125 @@ mod tests {
         }
         // While a listener lives, its lock refuses a later binder even
         // before the stale check would; once dropped, the path binds again.
+        let path = dir.join("held.sock");
         let held = bind(&path).unwrap();
         assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         drop(held);
         drop(bind(&path).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_duplicate_descriptor_cannot_extend_the_dropped_owners_lock() {
+        const PROBE: &str = "HV_SYS_DUPLICATE_LOCK_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            // A sibling test can fork while the listener lives. Its child
+            // briefly keeps the socket live even after this owner drops it.
+            // Run the same assertions alone, so only the explicit duplicate
+            // can affect the lock lifetime this test measures.
+            let output = crate::command::child_command(
+                std::env::current_exe().expect("test executable"),
+            )
+            .args([
+                "--exact",
+                "local_socket::tests::a_duplicate_descriptor_cannot_extend_the_dropped_owners_lock",
+                "--nocapture",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("run the duplicate-lock probe");
+            assert!(
+                output.status.success(),
+                "duplicate-lock probe failed: {output:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+                "the duplicate-lock probe must execute its assertions: {output:?}"
+            );
+            return;
+        }
+        let dir = scratch("duplicate-lock");
+        let path = dir.join("s.sock");
+        let owner = bind(&path).unwrap();
+        // dup and fork share the same open file description and flock. Keep
+        // that description alive without scheduling a child or waiting on exec.
+        let inherited = owner.lock._file.try_clone().unwrap();
+        assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        drop(owner);
+        let next = bind(&path).expect("a duplicate cannot retain the dropped owner's lock");
+        assert!(UnixStream::connect(&path).is_ok());
+        // Closing the old duplicate must not release the new owner's lock.
+        drop(inherited);
+        assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        drop(next);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_forked_childs_copy_does_not_keep_the_dropped_listener_live() {
+        let dir = scratch("fork-copy");
+        let path = dir.join("s.sock");
+        let owner = bind(&path).unwrap();
+        // The test binary runs other tests that spawn children in parallel. A
+        // child between fork and exec holds a copy of every descriptor, this
+        // listener included. Model that window with a child that only sleeps.
+        // SAFETY: the child calls only async-signal-safe functions (usleep,
+        // then _exit) and never returns into Rust.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork: {}", io::Error::last_os_error());
+        if child == 0 {
+            // SAFETY: see the fork above; _exit skips every destructor.
+            unsafe {
+                libc::usleep(300_000);
+                libc::_exit(0);
+            }
+        }
+        drop(owner);
+        let next = bind(&path).expect("a forked child's copy does not keep the path live");
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(next);
+        let mut status = 0;
+        // SAFETY: reaping the child this test forked.
+        let reaped = unsafe { libc::waitpid(child, &mut status, 0) };
+        assert_eq!(reaped, child);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_forked_childs_copy_does_not_keep_the_dropped_guard_live() {
+        let dir = scratch("guard-fork");
+        let path = dir.join("s.sock");
+        let (listener, lock) = bind(&path).unwrap().into_parts();
+        let guard = ListenerGuard::new(listener);
+        let runtime_copy = guard.listener().try_clone().unwrap();
+        let (mut release, held) = std::os::unix::net::UnixStream::pair().unwrap();
+        let held_fd = std::os::fd::AsRawFd::as_raw_fd(&held);
+        // SAFETY: the child only calls read and _exit, both async-signal-safe.
+        // It retains the inherited descriptors until the parent releases it.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork: {}", std::io::Error::last_os_error());
+        if child == 0 {
+            let mut byte = 0u8;
+            // SAFETY: held_fd is open and byte is a writable one-byte buffer.
+            // _exit skips Rust destructors and never returns into the test runner.
+            unsafe {
+                let read = libc::read(held_fd, std::ptr::addr_of_mut!(byte).cast(), 1);
+                libc::_exit(if read == 1 { 0 } else { 1 });
+            }
+        }
+        drop(guard);
+        drop(lock);
+        let next = bind(&path);
+        std::io::Write::write_all(&mut release, &[1]).unwrap();
+        let mut status = 0;
+        // SAFETY: reaping the child this test forked, with writable status storage.
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert_eq!(status, 0, "child waited for the parent's release");
+        let next = next.expect("the guard shuts down the child's copy before rebind");
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(runtime_copy);
+        assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        drop(next);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -465,5 +772,182 @@ mod tests {
     fn a_path_without_a_parent_is_refused() {
         let error = bind(Path::new("s.sock")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// The bound of every wait in the `peer_closed` tests: a read of a byte
+    /// that should be there, and the word of the thread that reads.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A connected pair whose reads give up after [`WAIT`]. The bound is the
+    /// tests' own: `peer_closed` sets nothing on a socket.
+    fn pair() -> (UnixStream, UnixStream) {
+        let (near, far) = UnixStream::pair().unwrap();
+        near.set_read_timeout(Some(WAIT)).unwrap();
+        far.set_read_timeout(Some(WAIT)).unwrap();
+        (near, far)
+    }
+
+    /// `peer_closed`'s answer with an error as its kind, so two answers
+    /// compare.
+    fn asked(stream: &UnixStream) -> Result<bool, io::ErrorKind> {
+        peer_closed(stream).map_err(|error| error.kind())
+    }
+
+    #[test]
+    fn peer_closed_is_false_for_an_open_connection_with_nothing_waiting() {
+        let (near, _far) = pair();
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} for an open, idle connection; EXPECTED Ok(false)"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_false_with_a_byte_waiting_and_takes_nothing_off_the_socket() {
+        let (mut near, mut far) = pair();
+        far.write_all(b"x").unwrap();
+        // Asked twice: the first ask left the byte where it was.
+        for ask in 1..=2 {
+            let answer = asked(&near);
+            assert_eq!(
+                answer,
+                Ok(false),
+                "OBSERVED {answer:?} at ask {ask} with a byte waiting and the peer open; EXPECTED Ok(false)"
+            );
+        }
+        let mut got = [0u8; 1];
+        near.read_exact(&mut got).unwrap();
+        assert_eq!(
+            &got, b"x",
+            "OBSERVED {got:?} read after the asks; EXPECTED the byte the peer wrote"
+        );
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} once the byte was read, the peer still open; EXPECTED Ok(false)"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_false_while_a_closed_peers_byte_waits_and_true_once_it_is_read() {
+        let (mut near, mut far) = pair();
+        far.write_all(b"x").unwrap();
+        drop(far);
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} with the peer closed behind one unread byte; EXPECTED Ok(false): the next read returns that byte"
+        );
+        let mut got = [0u8; 1];
+        near.read_exact(&mut got).unwrap();
+        assert_eq!(
+            &got, b"x",
+            "OBSERVED {got:?} read after the ask; EXPECTED the byte the peer wrote"
+        );
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} once the closed peer's byte was read; EXPECTED Ok(true)"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_true_once_the_peer_is_dropped() {
+        let (mut near, far) = pair();
+        drop(far);
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} with the peer dropped and nothing waiting; EXPECTED Ok(true)"
+        );
+        // What the answer says: the next read is the end of file.
+        let mut got = [0u8; 1];
+        let read = near.read(&mut got).map_err(|error| error.kind());
+        assert_eq!(
+            read,
+            Ok(0),
+            "OBSERVED {read:?} from the read after the ask; EXPECTED end of file"
+        );
+    }
+
+    #[test]
+    fn peer_closed_is_true_when_the_peer_shut_down_its_writing_half_only() {
+        let (near, far) = pair();
+        far.shutdown(std::net::Shutdown::Write).unwrap();
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} with the peer's writing half shut down and nothing waiting; EXPECTED Ok(true)"
+        );
+        drop(far);
+    }
+
+    #[test]
+    fn peer_closed_is_true_when_the_peer_closed_with_this_sides_bytes_unread() {
+        let (mut near, far) = pair();
+        near.write_all(b"never read").unwrap();
+        // The peer closes with those bytes unread on its side, which a local
+        // stream socket shows this side as a reset where the platform does.
+        drop(far);
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(true),
+            "OBSERVED {answer:?} with the peer closed and this side's bytes unread on its side; EXPECTED Ok(true), for a reset as for an end of file"
+        );
+        // The connection's own read ends it, as an end of file or as the
+        // reset.
+        let mut got = [0u8; 1];
+        let read = near.read(&mut got).map_err(|error| error.kind());
+        assert!(
+            matches!(read, Ok(0) | Err(io::ErrorKind::ConnectionReset)),
+            "OBSERVED {read:?} from the read after the ask; EXPECTED end of file or the reset"
+        );
+    }
+
+    #[test]
+    fn peer_closed_answers_beside_a_blocked_read_which_still_gets_the_next_byte() {
+        let (near, mut far) = pair();
+        let mut reader = near.try_clone().unwrap();
+        let (entering, entered) = std::sync::mpsc::channel();
+        let (said, read) = std::sync::mpsc::channel();
+        let blocked = std::thread::spawn(move || {
+            let mut got = [0u8; 1];
+            let _ = entering.send(());
+            let byte = reader.read_exact(&mut got).map(|()| got[0]);
+            let _ = said.send(byte.map_err(|error| error.kind()));
+        });
+        entered
+            .recv_timeout(WAIT)
+            .expect("the reading thread started");
+        // The other handle is in its read now, or about to enter it. Either
+        // way nothing waits on the socket and the peer is there.
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} asked beside a handle that reads the same socket; EXPECTED Ok(false)"
+        );
+        far.write_all(b"y").unwrap();
+        let got = read.recv_timeout(WAIT);
+        assert_eq!(
+            got,
+            Ok(Ok(b'y')),
+            "OBSERVED {got:?} from the read on the other handle; EXPECTED the byte the peer wrote after the ask"
+        );
+        blocked.join().unwrap();
+        let answer = asked(&near);
+        assert_eq!(
+            answer,
+            Ok(false),
+            "OBSERVED {answer:?} once the other handle had read the byte; EXPECTED Ok(false)"
+        );
     }
 }

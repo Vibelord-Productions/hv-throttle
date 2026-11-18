@@ -155,6 +155,7 @@ fn step_result(step: &str, outcome: StepOutcome) -> StepResult {
         schema: MIGRATION_SCHEMA.to_owned(),
         operation_id: op_id(),
         store: store(),
+        store_identity: None,
         step_id: id(step),
         outcome,
     }
@@ -205,6 +206,8 @@ fn status() -> StoreStatus {
         operation_id: op_id(),
         store: store(),
         writer_schema: Some(5),
+        owner_epoch: None,
+        content_digest: None,
         last_step: Some(step_result(
             "control-sqlite@5",
             StepOutcome::Applied { writer_schema: 5 },
@@ -289,6 +292,10 @@ fn op_cases() -> Vec<(Value, &'static [&'static str])> {
         (
             json!({"kind": "backup", "plan_digest": DIGEST}),
             &["plan_digest"],
+        ),
+        (
+            json!({"kind": "restore", "plan_digest": DIGEST, "backup": "backup:control-sqlite/x"}),
+            &["plan_digest", "backup"],
         ),
         (
             json!({"kind": "apply", "plan_digest": DIGEST, "step_id": "control-sqlite@5",
@@ -474,6 +481,77 @@ fn decodes(kind: &str, value: &Value) -> bool {
         "probe" => decode_result::<ProbeReport>(&bytes).is_ok(),
         other => panic!("{other}"),
     }
+}
+
+#[test]
+fn step_store_identity_round_trips_as_null_or_an_object_and_requires_the_member() {
+    use hv_contracts::ports::store::{StoreCreation, StoreId};
+
+    let mut result = step_result(
+        "control-postgres@89",
+        StepOutcome::Applied { writer_schema: 89 },
+    );
+    result.store = id("control-postgres");
+    let null = round_trip(&result);
+    assert!(null.as_object().unwrap().contains_key("store_identity"));
+    assert_eq!(null["store_identity"], Value::Null);
+    assert!(decodes("step", &null));
+    let mut missing = null;
+    missing.as_object_mut().unwrap().remove("store_identity");
+    assert!(!decodes("step", &missing), "FC-T1 requires the member");
+
+    result.store_identity = Some(StoreIdentityResult {
+        store_id: StoreId::new("configured-team-instance").unwrap(),
+        creation: StoreCreation::new("0123456789abcdef0123456789abcdef").unwrap(),
+        created: true,
+    });
+    for created in [true, false] {
+        result.store_identity.as_mut().unwrap().created = created;
+        let document = round_trip(&result);
+        assert_eq!(
+            document["store_identity"],
+            json!({
+                "store_id": "configured-team-instance",
+                "creation": "0123456789abcdef0123456789abcdef",
+                "created": created
+            })
+        );
+        let decoded: StepResult = decode_result(&serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(decoded, result);
+        for member in ["store_id", "creation", "created"] {
+            let mut missing = document.clone();
+            missing["store_identity"]
+                .as_object_mut()
+                .unwrap()
+                .remove(member);
+            assert!(!decodes("step", &missing), "identity requires {member}");
+        }
+        let mut extra = document.clone();
+        extra["store_identity"]["unexpected"] = json!(true);
+        assert!(!decodes("step", &extra));
+        for creation in ["", "0123456789abcdef", "0123456789ABCDEF0123456789ABCDEF"] {
+            let mut invalid = document.clone();
+            invalid["store_identity"]["creation"] = json!(creation);
+            assert!(!decodes("step", &invalid));
+        }
+        for store in [
+            String::new(),
+            "s".repeat(hv_contracts::ident::ID_MAX_BYTES + 1),
+        ] {
+            let mut invalid = document.clone();
+            invalid["store_identity"]["store_id"] = json!(store);
+            assert!(!decodes("step", &invalid));
+        }
+    }
+    result.outcome = StepOutcome::AlreadyApplied { writer_schema: 89 };
+    result
+        .check()
+        .expect("an already-applied step at head can report identity");
+    result.outcome = StepOutcome::Refused {
+        reason: RefusalReason::PreconditionFailed,
+        detail: short("another store already exists in this database"),
+    };
+    assert!(result.check().is_err(), "a refusal reports no identity");
 }
 
 #[test]
@@ -768,6 +846,66 @@ fn a_step_result_names_its_target() {
     );
 }
 
+#[test]
+fn a_restore_result_matches_its_backup_and_rejects_each_mismatch() {
+    let plan = three_step_plan();
+    let backup = backup(&plan);
+    let applied = step_result(
+        "control-sqlite@restore",
+        StepOutcome::Applied { writer_schema: 5 },
+    );
+    applied
+        .check_restore(&backup)
+        .expect("an applied restore at the observed schema");
+    assert!(
+        step_result(
+            "control-sqlite@restore",
+            StepOutcome::Refused {
+                reason: RefusalReason::OwnerError,
+                detail: short("restore refused"),
+            }
+        )
+        .check_restore(&backup)
+        .is_ok()
+    );
+    assert!(
+        step_result(
+            "control-sqlite@restore",
+            StepOutcome::Unknown {
+                detail: short("restore outcome unknown"),
+            }
+        )
+        .check_restore(&backup)
+        .is_ok()
+    );
+
+    let mut other_operation = applied.clone();
+    other_operation.operation_id = OperationId::new(OTHER_OP).expect("operation id");
+    assert!(other_operation.check_restore(&backup).is_err());
+    let mut other_store = applied.clone();
+    other_store.store = id("other-store");
+    assert!(other_store.check_restore(&backup).is_err());
+    let wrong_step = step_result("control-sqlite@5", applied.outcome.clone());
+    assert!(wrong_step.check_restore(&backup).is_err());
+    let applied_mismatch = step_result(
+        "control-sqlite@restore",
+        StepOutcome::Applied { writer_schema: 4 },
+    );
+    assert!(applied_mismatch.check_restore(&backup).is_err());
+    let already_mismatch = step_result(
+        "control-sqlite@restore",
+        StepOutcome::AlreadyApplied { writer_schema: 4 },
+    );
+    assert!(already_mismatch.check_restore(&backup).is_err());
+    let needs_decision = step_result(
+        "control-sqlite@restore",
+        StepOutcome::NeedsDecision {
+            decision: decision(2),
+        },
+    );
+    assert!(needs_decision.check_restore(&backup).is_err());
+}
+
 /// A38 keeps the migration exits at A32's 0, 2, 3, 4 and 5: a step is atomic,
 /// so an owner never answers "refused after a change" (7) or "accepted and
 /// still finishing" (6). Those belong to the setup operation around the
@@ -821,6 +959,7 @@ fn migration_exits_stay_within_a38_and_compose_into_a32() {
     );
 }
 
+// req: THR-FR-128
 #[test]
 fn the_exit_code_comes_from_the_document() {
     let plan = three_step_plan();
@@ -1084,6 +1223,44 @@ fn status_belongs_to_its_operation() {
     locked.check().expect("a store whose schema cannot be read");
 }
 
+#[test]
+fn content_digest_is_optional_but_present_values_are_checked() {
+    let absent = status();
+    let encoded = round_trip(&absent);
+    assert!(encoded.get("content_digest").is_none());
+    assert_eq!(absent.content_digest, None);
+
+    let mut measured = status();
+    measured.content_digest = Some(Digest::new(DIGEST).expect("digest"));
+    let encoded = round_trip(&measured);
+    assert_eq!(encoded["content_digest"], json!(DIGEST));
+    let decoded: StoreStatus = serde_json::from_value(encoded).expect("content digest");
+    assert_eq!(decoded.content_digest, measured.content_digest);
+
+    let mut null = round_trip(&status());
+    null["content_digest"] = Value::Null;
+    assert!(decode_result::<StoreStatus>(&serde_json::to_vec(&null).expect("encode")).is_err());
+}
+
+#[test]
+fn a_never_held_epoch_is_zero_and_distinct_from_an_absent_one() {
+    use hv_contracts::ports::store::OwnerEpoch;
+    assert_eq!(OwnerEpoch::NEVER_HELD, OwnerEpoch(0));
+    assert!(OwnerEpoch::NEVER_HELD < OwnerEpoch::FIRST);
+
+    let mut never_held = status();
+    never_held.owner_epoch = Some(OwnerEpoch::NEVER_HELD);
+    let encoded = round_trip(&never_held);
+    assert_eq!(encoded["owner_epoch"], json!(0));
+    let decoded: StoreStatus = serde_json::from_value(encoded).expect("never-held epoch");
+    assert_eq!(decoded.owner_epoch, Some(OwnerEpoch::NEVER_HELD));
+
+    let mut absent = status();
+    absent.owner_epoch = None;
+    let encoded = round_trip(&absent);
+    assert!(encoded.get("owner_epoch").is_none());
+}
+
 // ------------------------------------------------------------------ probes
 
 #[test]
@@ -1215,6 +1392,7 @@ fn every_document_fits_its_bound_at_its_worst() {
         schema: MIGRATION_SCHEMA.to_owned(),
         operation_id: op_id(),
         store: long_id.clone(),
+        store_identity: None,
         step_id: long_id.clone(),
         outcome: StepOutcome::NeedsDecision {
             decision: full_decision(),
@@ -1225,6 +1403,8 @@ fn every_document_fits_its_bound_at_its_worst() {
         operation_id: op_id(),
         store: long_id.clone(),
         writer_schema: Some(u64::MAX),
+        owner_epoch: Some(hv_contracts::ports::store::OwnerEpoch(u64::MAX)),
+        content_digest: Some(Digest::new(DIGEST).expect("digest")),
         last_step: Some(full_step.clone()),
         pending: full(token),
         restore_check: Some(full_restore_check()),
@@ -1275,7 +1455,23 @@ fn every_document_fits_its_bound_at_its_worst() {
         reason: RefusalReason::PreconditionFailed,
         detail: text::<TEXT_MAX_BYTES>(),
     };
+    let full_identity = StepResult {
+        outcome: StepOutcome::Applied {
+            writer_schema: u64::MAX,
+        },
+        store_identity: Some(StoreIdentityResult {
+            store_id: hv_contracts::ports::store::StoreId::new(long_id.as_str()).unwrap(),
+            creation: hv_contracts::ports::store::StoreCreation::new(&"f".repeat(32)).unwrap(),
+            created: false,
+        }),
+        ..full_step.clone()
+    };
     for (name, bytes, valid) in [
+        (
+            "step with identity",
+            size(&full_identity),
+            full_identity.check().is_ok(),
+        ),
         ("plan", size(&plan), plan.check().is_ok()),
         ("status", size(&status), status.check().is_ok()),
         ("step", size(&full_step), full_step.check().is_ok()),
@@ -1310,7 +1506,18 @@ fn every_document_fits_its_bound_at_its_worst() {
         },
         ..apply.clone()
     };
-    for (name, request) in [("apply", &apply), ("status", &status_request)] {
+    let restore_request = MigrationRequest {
+        op: MigrationOp::Restore {
+            plan_digest: Digest::new(DIGEST).expect("digest"),
+            backup: token::<OPAQUE_MAX_BYTES>(0),
+        },
+        ..apply.clone()
+    };
+    for (name, request) in [
+        ("apply", &apply),
+        ("status", &status_request),
+        ("restore", &restore_request),
+    ] {
         let bytes = size(request);
         eprintln!("worst-case {name} request: {bytes} bytes");
         assert!(
@@ -1337,5 +1544,45 @@ fn oversized_input_is_refused_before_parsing() {
     assert!(
         decode_result::<StoreStatus>(&serde_json::to_vec(&too_many).expect("encode")).is_err(),
         "a list past its bound is refused while decoding"
+    );
+}
+
+/// A migration file's digest is the SHA-256 of its text with every `\r\n`
+/// read as `\n`, bare lowercase hex: a CRLF checkout digests as an LF one, a
+/// lone `\r` is text, and the empty file is the empty string's SHA-256.
+#[test]
+fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
+    let lf = "CREATE TABLE a (id bigint);\nCREATE TABLE b (id bigint);\n";
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(migration_sha256(crlf.as_str()), migration_sha256(lf));
+    assert_eq!(migration_sha256(crlf.as_bytes()), migration_sha256(lf));
+    assert_eq!(
+        migration_sha256(""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    // The plain SHA-256 of the text the helper must hash.
+    let plain = |text: &str| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()));
+    for (text, read_as) in [
+        ("a\r\nb", "a\nb"),
+        ("a\rb\r\n", "a\rb\n"),
+        ("\r\r\n", "\r\n"),
+        ("\r\n\r\n", "\n\n"),
+        ("a\r", "a\r"),
+        ("\n\r", "\n\r"),
+    ] {
+        assert_eq!(migration_sha256(text), plain(read_as), "{text:?}");
+        assert_eq!(
+            migration_sha256(text),
+            plain(text.replace("\r\n", "\n").as_str()),
+            "{text:?}: str::replace's normalisation"
+        );
+    }
+    assert_ne!(migration_sha256("a\rb"), migration_sha256("a\nb"));
+    let digest = migration_sha256(lf);
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     );
 }

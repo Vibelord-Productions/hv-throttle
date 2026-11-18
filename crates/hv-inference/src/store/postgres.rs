@@ -24,10 +24,21 @@ use tokio_postgres::Client;
 use super::catalogue::{key_columns, Catalogue, ColumnShape, TableShape};
 use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
+use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
     day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
 };
+use super::sql::insert_sql;
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
+
+// The team usage read (team wave PR 8): the snapshot, the audit row, the
+// quota readings and the economics ledger read, in their own file.
+mod team_usage;
+pub use team_usage::ECONOMICS_READER_ROLE;
+// The team daily budget's transactions (team wave PR 6): a child module, so
+// they share this adapter's error mapping, its organization-scoped
+// transactions and its one fact writer.
+mod team_budget;
 
 /// The fold of one organization-day: `$1` organization, `$2` the day,
 /// `$3`/`$4` its `[start, end)` in microseconds since the epoch.
@@ -92,6 +103,36 @@ pub struct PgStore {
 }
 
 impl PgStore {
+    /// Commit a live proof's spend, retaining it through `iat + window_secs`.
+    /// `false` means the same proving key already spent this identifier.
+    pub async fn spend_jti(
+        &mut self,
+        key_thumbprint: &str,
+        jti: &str,
+        iat: i64,
+        now: i64,
+        window_secs: i64,
+    ) -> Result<bool, StoreError> {
+        let tx = self.client.transaction().await.map_err(map_err)?;
+        let cutoff = now.saturating_sub(window_secs);
+        tx.execute(
+            "DELETE FROM hv_inference.spent_jti WHERE iat < $1",
+            &[&cutoff],
+        )
+        .await
+        .map_err(map_err)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO hv_inference.spent_jti (key_thumbprint, jti, iat)
+             VALUES ($1, $2, $3) ON CONFLICT (key_thumbprint, jti) DO NOTHING",
+                &[&key_thumbprint, &jti, &iat],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(inserted == 1)
+    }
+
     /// Wrap a connected client. It does not migrate.
     pub fn new(client: Client) -> Self {
         PgStore { client }
@@ -171,6 +212,13 @@ impl PgStore {
         Ok(applied)
     }
 
+    // Only the parity test's PostgreSQL half (`pg-tests`) calls this; gate it
+    // the same way so a default-features test build does not warn it unused.
+    #[cfg(all(test, feature = "pg-tests"))]
+    pub(super) fn test_client(&self) -> &tokio_postgres::Client {
+        &self.client
+    }
+
     /// Insert one fact in its own transaction.
     pub async fn insert_fact(&mut self, fact: &FactRow) -> Result<(), StoreError> {
         self.insert_facts(std::slice::from_ref(fact))
@@ -188,6 +236,11 @@ impl PgStore {
         let Some(first) = facts.first() else {
             return Ok(0);
         };
+        let Some(first_organization) = first.organization_id.as_deref() else {
+            return Err(StoreError::InvalidInput(
+                "personal facts use the SQLite local store".to_owned(),
+            ));
+        };
         for fact in facts {
             validate_uuids(fact)?;
             if fact.organization_id != first.organization_id {
@@ -199,61 +252,11 @@ impl PgStore {
         let tx = self.client.transaction().await.map_err(map_err)?;
         tx.execute(
             "SELECT set_config('app.current_org', $1, true)",
-            &[&first.organization_id],
+            &[&first_organization],
         )
         .await
         .map_err(map_err)?;
-        tx.execute(
-            "INSERT INTO hv_inference.fact_seq_cursors (organization_id, next_seq)
-             VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
-            &[&first.organization_id],
-        )
-        .await
-        .map_err(map_err)?;
-        let next_seq: i64 = tx
-            .query_one(
-                "SELECT next_seq FROM hv_inference.fact_seq_cursors
-                  WHERE organization_id = $1::text::uuid
-                  FOR UPDATE",
-                &[&first.organization_id],
-            )
-            .await
-            .map_err(map_err)?
-            .get(0);
-        let count = i64::try_from(facts.len())
-            .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
-        tx.execute(
-            "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
-              WHERE organization_id = $1::text::uuid",
-            &[&first.organization_id, &(next_seq + count)],
-        )
-        .await
-        .map_err(map_err)?;
-        for (offset, fact) in (0_i64..).zip(facts) {
-            let fact_seq = next_seq + offset;
-            let columns = fact.columns();
-            let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-            names.push("fact_seq");
-            let mut placeholders: Vec<String> = columns
-                .iter()
-                .enumerate()
-                .map(|(index, (_, value))| placeholder(index + 1, value))
-                .collect();
-            placeholders.push(format!("${}::bigint", columns.len() + 1));
-            let sql = format!(
-                "INSERT INTO hv_inference.usage_facts ({}) VALUES ({})",
-                names.join(", "),
-                placeholders.join(", ")
-            );
-            let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
-                columns.iter().map(|(_, value)| boxed(*value)).collect();
-            let mut params: Vec<&(dyn ToSql + Sync)> = owned
-                .iter()
-                .map(|value| &**value as &(dyn ToSql + Sync))
-                .collect();
-            params.push(&fact_seq);
-            tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
-        }
+        insert_facts_in(&tx, first_organization, facts).await?;
         tx.commit().await.map_err(map_err)?;
         Ok(facts.len())
     }
@@ -343,7 +346,7 @@ impl PgStore {
         let row = tx
             .query_opt(
                 "SELECT next_seq FROM hv_inference.fact_seq_cursors
-                  WHERE organization_id = $1::text::uuid",
+                  WHERE scope_key = $1::text",
                 &[&organization_id],
             )
             .await
@@ -472,6 +475,283 @@ impl PgStore {
         })
     }
 
+    /// Record one request, and its introspection verdict when it asked the
+    /// socket, in one transaction scoped to the record's organization (an
+    /// empty `app.current_org` for a record with none): both land, or
+    /// neither (0005).
+    pub async fn insert_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
+    ) -> Result<(), StoreError> {
+        self.write_request(request, verdict, admission, false).await
+    }
+
+    /// Claim an existing listener admission without replacing its identity or verdict.
+    /// A missing or already claimed admission is refused. The live index and
+    /// terminal digest check apply in the same transaction as this transition.
+    pub async fn claim_admitted_request(&mut self, request: &RequestRow) -> Result<(), StoreError> {
+        self.write_request(request, None, None, true).await
+    }
+
+    async fn write_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
+        claim_admitted: bool,
+    ) -> Result<(), StoreError> {
+        request.validate()?;
+        if let Some(verdict) = verdict {
+            verdict.validate(request)?;
+        }
+        if let Some(admission) = admission {
+            admission.validate(request)?;
+        }
+        let tx = self
+            .scoped_transaction(request.organization_id.as_deref())
+            .await?;
+        if claim_admitted {
+            if !request.is_live_claim() {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+            let changed = tx.execute(
+                "UPDATE hv_inference.requests SET outcome = NULL
+                 WHERE request_id = $1::text::uuid AND organization_id IS NOT DISTINCT FROM $2::text::uuid
+                   AND operation_id = $3::text::uuid AND payload_digest = $4
+                   AND principal_id = $5 AND outcome = 'admitted' AND route = 'served'",
+                &[&request.request_id, &request.organization_id, &request.operation_id,
+                  &request.payload_digest, &request.principal_id],
+            ).await.map_err(map_err)?;
+            if changed != 1 {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+        } else {
+            insert_row(&tx, "hv_inference.requests", &request.columns()).await?;
+        }
+        // The partial unique index arbitrates concurrent claims before the
+        // terminal digest check. A mismatch rolls this transaction back.
+        if request.is_live_claim() {
+            let conflict: bool = tx
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM hv_inference.requests
+                 WHERE organization_id IS NOT DISTINCT FROM $1::text::uuid
+                   AND operation_id = $2::text::uuid AND request_id <> $3::text::uuid
+                   AND route = 'served' AND outcome = 'terminal' AND payload_digest <> $4)",
+                    &[
+                        &request.organization_id,
+                        &request.operation_id,
+                        &request.request_id,
+                        &request.payload_digest,
+                    ],
+                )
+                .await
+                .map_err(map_err)?
+                .get(0);
+            if conflict {
+                return Err(StoreError::Refused(Refusal::OperationConflict));
+            }
+        }
+        if let Some(verdict) = verdict {
+            insert_row(
+                &tx,
+                "hv_inference.introspection_verdicts",
+                &verdict.columns(),
+            )
+            .await?;
+        }
+        if let Some(admission) = admission {
+            insert_row(&tx, "hv_inference.admissions", &admission.columns()).await?;
+        }
+        tx.commit().await.map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Update only an existing request's route, refusal and capacity projection.
+    /// Identity, custody outcome and introspection evidence remain unchanged.
+    /// A missing request in this organization is refused as `NotFound`.
+    pub async fn update_request_projection(
+        &mut self,
+        request: &RequestRow,
+    ) -> Result<(), StoreError> {
+        request.validate()?;
+        let tx = self
+            .scoped_transaction(request.organization_id.as_deref())
+            .await?;
+        let changed = tx.execute(
+            "UPDATE hv_inference.requests SET route = $1, refusal = $2,
+             capacity_cause = $3, capacity_scope = $4
+             WHERE request_id = $5::text::uuid AND organization_id IS NOT DISTINCT FROM $6::text::uuid",
+            &[&request.route, &request.refusal, &request.capacity_cause,
+              &request.capacity_scope, &request.request_id, &request.organization_id],
+        ).await.map_err(map_err)?;
+        if changed != 1 {
+            return Err(StoreError::Refused(Refusal::NotFound));
+        }
+        tx.commit().await.map_err(map_err)
+    }
+
+    /// Release one request's custody after a known terminal outcome.
+    pub async fn finish_native_claim(
+        &mut self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.scoped_transaction(organization_id).await?;
+        tx.execute(
+            "UPDATE hv_inference.requests SET outcome = 'terminal'
+             WHERE request_id = $1::text::uuid AND outcome IS NULL",
+            &[&request_id],
+        )
+        .await
+        .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)
+    }
+
+    /// One request's admission row, when the per-person cap decided it.
+    pub async fn admission(
+        &mut self,
+        organization_id: &str,
+        request_id: &str,
+    ) -> Result<Option<AdmissionRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        let tx = self.scoped_transaction(Some(organization_id)).await?;
+        let row = tx
+            .query_opt(
+                "SELECT request_id::text, organization_id::text, principal_id,
+                        in_flight_before, cap, cap_source, verdict, cause, scope, detail,
+                        retry_after_ms, budget_domain, reserved_micros, burn_before_micros,
+                        operation_id::text, catalog_revision
+                   FROM hv_inference.admissions
+                  WHERE request_id = $1::text::uuid",
+                &[&request_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| AdmissionRow {
+            request_id: row.get(0),
+            organization_id: row.get(1),
+            principal_id: row.get(2),
+            in_flight_before: row.get(3),
+            cap: row.get(4),
+            cap_source: row.get(5),
+            verdict: row.get(6),
+            cause: row.get(7),
+            scope: row.get(8),
+            detail: row.get(9),
+            retry_after_ms: row.get(10),
+            budget_domain: row.get(11),
+            reserved_micros: row.get(12),
+            burn_before_micros: row.get(13),
+            operation_id: row.get(14),
+            catalog_revision: row.get(15),
+        }))
+    }
+
+    /// One request record of `organization_id` (`None`: a record refused
+    /// before any organization was known). The query filters the nullable
+    /// organization explicitly, independently of row-level security.
+    pub async fn request(
+        &mut self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<RequestRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        let tx = self.scoped_transaction(organization_id).await?;
+        let row = tx
+            .query_opt(
+                "SELECT request_id::text, operation_id::text,
+                        (extract(epoch FROM received_at) * 1000000)::bigint,
+                        ingress, route, refusal, principal_kind, principal_id,
+                        organization_id::text, machine_id, session_method, key_thumbprint,
+                        actor_kind, actor_id, role, lane, attribution, settings_revision,
+                        capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome
+                   FROM hv_inference.requests
+                  WHERE request_id = $1::text::uuid
+                    AND organization_id IS NOT DISTINCT FROM $2::text::uuid",
+                &[&request_id, &organization_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| RequestRow {
+            request_id: row.get(0),
+            operation_id: row.get(1),
+            received_at_us: row.get(2),
+            ingress: row.get(3),
+            route: row.get(4),
+            refusal: row.get(5),
+            principal_kind: row.get(6),
+            principal_id: row.get(7),
+            organization_id: row.get(8),
+            machine_id: row.get(9),
+            session_method: row.get(10),
+            key_thumbprint: row.get(11),
+            actor_kind: row.get(12),
+            actor_id: row.get(13),
+            role: row.get(14),
+            lane: row.get(15),
+            attribution: row.get(16),
+            settings_revision: row.get(17),
+            capacity_cause: row.get(18),
+            capacity_scope: row.get(19),
+            payload_digest: row.get(20),
+            request_class: row.get(21),
+            catalog_revision: row.get(22),
+            outcome: row.get(23),
+        }))
+    }
+
+    /// The request ids one operation of `organization_id` was recorded
+    /// under, oldest first: one per attempt.
+    pub async fn request_ids_for_operation(
+        &mut self,
+        organization_id: Option<&str>,
+        operation_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        require_uuid("operation", operation_id)?;
+        let tx = self.scoped_transaction(organization_id).await?;
+        let rows = tx
+            .query(
+                "SELECT request_id::text FROM hv_inference.requests
+                  WHERE operation_id = $1::text::uuid
+                  ORDER BY received_at, request_id",
+                &[&operation_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
+
+    /// One request's introspection verdict, when it asked the socket.
+    pub async fn introspection_verdict(
+        &mut self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<IntrospectionVerdictRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        let tx = self.scoped_transaction(organization_id).await?;
+        let row = tx
+            .query_opt(
+                "SELECT request_id::text, organization_id::text, verdict, answered_ms
+                   FROM hv_inference.introspection_verdicts
+                  WHERE request_id = $1::text::uuid",
+                &[&request_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| IntrospectionVerdictRow {
+            request_id: row.get(0),
+            organization_id: row.get(1),
+            verdict: row.get(2),
+            answered_ms: row.get(3),
+        }))
+    }
+
     /// The store's introspected catalogue: each `hv_inference` table's columns
     /// (`information_schema.columns`), primary key and unique constraints
     /// (`table_constraints` + `key_column_usage`), indexes that back no
@@ -596,6 +876,18 @@ impl PgStore {
         Ok(catalogue)
     }
 
+    /// A transaction under `organization_id`'s row-level security, or under
+    /// none (an empty `app.current_org`) for a record with no organization.
+    async fn scoped_transaction(
+        &mut self,
+        organization_id: Option<&str>,
+    ) -> Result<tokio_postgres::Transaction<'_>, StoreError> {
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        self.org_transaction(organization_id.unwrap_or("")).await
+    }
+
     async fn org_transaction(
         &mut self,
         organization_id: &str,
@@ -609,6 +901,61 @@ impl PgStore {
         .map_err(map_err)?;
         Ok(tx)
     }
+}
+
+/// Write `facts`, all of `organization_id`, inside the caller's transaction,
+/// which has set `app.current_org` to it: the organization's cursor row,
+/// keyed since 0013 by `scope_key` (the organization's canonical lower-case
+/// uuid as text; the table's scope check and its row-security policy refuse
+/// any other spelling), is taken `FOR UPDATE`, its `n` facts get `next_seq .. next_seq + n - 1`, and
+/// `next_seq + n` is written back in the same transaction (0004). The one
+/// fact writer of this adapter: [`PgStore::insert_facts`] and the team
+/// budget's settlement (team wave PR 6) both write through it.
+async fn insert_facts_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    organization_id: &str,
+    facts: &[FactRow],
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO hv_inference.fact_seq_cursors (scope_key, next_seq)
+         VALUES ($1::text, 1) ON CONFLICT (scope_key) DO NOTHING",
+        &[&organization_id],
+    )
+    .await
+    .map_err(map_err)?;
+    let next_seq: i64 = tx
+        .query_one(
+            "SELECT next_seq FROM hv_inference.fact_seq_cursors
+              WHERE scope_key = $1::text
+              FOR UPDATE",
+            &[&organization_id],
+        )
+        .await
+        .map_err(map_err)?
+        .get(0);
+    let count = i64::try_from(facts.len())
+        .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
+    tx.execute(
+        "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
+          WHERE scope_key = $1::text",
+        &[&organization_id, &(next_seq + count)],
+    )
+    .await
+    .map_err(map_err)?;
+    for (offset, fact) in (0_i64..).zip(facts) {
+        let fact_seq = next_seq + offset;
+        let columns = fact.columns();
+        let sql = fact_insert_sql(&columns)?;
+        let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
+            columns.iter().map(|(_, value)| boxed(*value)).collect();
+        let mut params: Vec<&(dyn ToSql + Sync)> = owned
+            .iter()
+            .map(|value| &**value as &(dyn ToSql + Sync))
+            .collect();
+        params.push(&fact_seq);
+        tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
+    }
+    Ok(())
 }
 
 async fn read_journal<C: tokio_postgres::GenericClient>(
@@ -642,8 +989,26 @@ async fn read_journal<C: tokio_postgres::GenericClient>(
         .collect())
 }
 
+/// Insert one row of `columns` into `table`, inside the caller's transaction.
+async fn insert_row(
+    tx: &tokio_postgres::Transaction<'_>,
+    table: &str,
+    columns: &[(&'static str, Value<'_>)],
+) -> Result<(), StoreError> {
+    let sql = insert_sql(Dialect::Postgres, table, columns)?;
+    let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
+        columns.iter().map(|(_, value)| boxed(*value)).collect();
+    let params: Vec<&(dyn ToSql + Sync)> = owned
+        .iter()
+        .map(|value| &**value as &(dyn ToSql + Sync))
+        .collect();
+    tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
+    Ok(())
+}
+
 /// The placeholder for parameter `index`, cast so the bound Rust type is
 /// text, bigint, integer, smallint or boolean whatever the column's type.
+#[cfg(test)]
 fn placeholder(index: usize, value: &Value<'_>) -> String {
     match value {
         Value::Uuid(_) => format!("${index}::text::uuid"),
@@ -687,6 +1052,14 @@ fn map_err(error: tokio_postgres::Error) -> StoreError {
         if *code == SqlState::UNIQUE_VIOLATION {
             let table = db.table().unwrap_or_default();
             let constraint = db.constraint().unwrap_or_default();
+            if table == "requests"
+                && matches!(
+                    constraint,
+                    "requests_live_operation_key" | "requests_live_local_operation_key"
+                )
+            {
+                return StoreError::Refused(Refusal::OperationInCustody);
+            }
             return StoreError::Refused(match key_columns(table, constraint) {
                 Some(columns) => Refusal::Unique(columns),
                 None => Refusal::Other(format!("unique {constraint} on {table}")),
@@ -695,4 +1068,102 @@ fn map_err(error: tokio_postgres::Error) -> StoreError {
         return StoreError::Backend(format!("{}: {}", code.code(), db.message()));
     }
     StoreError::Backend(error.to_string())
+}
+
+fn fact_insert_sql(columns: &[(&str, Value<'_>)]) -> Result<String, StoreError> {
+    let mut statement_columns = columns.to_vec();
+    statement_columns.push(("fact_seq", Value::Int64(None)));
+    insert_sql(
+        Dialect::Postgres,
+        "hv_inference.usage_facts",
+        &statement_columns,
+    )
+}
+
+#[cfg(test)]
+mod sql_identifier_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn previous_insert(table: &str, columns: &[(&str, Value<'_>)]) -> String {
+        let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
+        let placeholders = columns
+            .iter()
+            .enumerate()
+            .map(|(i, (_, value))| placeholder(i + 1, value))
+            .collect::<Vec<_>>();
+        format!(
+            "INSERT INTO {table} ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        )
+    }
+
+    #[test]
+    fn fact_insert_preserves_previous_bytes_except_identifier_quotes() {
+        let fact = FactRow::default();
+        let columns = fact.columns();
+        let mut previous_columns = columns.clone();
+
+        previous_columns.push(("fact_seq", Value::Int64(None)));
+        let actual = fact_insert_sql(&columns).unwrap();
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference.usage_facts", &previous_columns)
+        );
+        assert!(actual.starts_with("INSERT INTO \"hv_inference\".\"usage_facts\" ("));
+        assert!(matches!(
+            fact_insert_sql(&[("bad\"name", Value::Text(None))]),
+            Err(StoreError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn row_insert_preserves_previous_bytes_except_identifier_quotes() {
+        let columns = [
+            ("id", Value::Uuid(None)),
+            ("at", Value::Timestamp(0)),
+            ("small", Value::Int16(None)),
+            ("medium", Value::Int32(None)),
+            ("large", Value::Int64(None)),
+            ("label", Value::Text(Some("'); DROP TABLE records; --"))),
+            ("flag", Value::Bool(None)),
+        ];
+        let actual = insert_sql(Dialect::Postgres, "hv_inference.usage_facts", &columns).unwrap();
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference.usage_facts", &columns)
+        );
+        assert_eq!(actual, "INSERT INTO \"hv_inference\".\"usage_facts\" (\"id\", \"at\", \"small\", \"medium\", \"large\", \"label\", \"flag\") VALUES ($1::text::uuid, timestamptz 'epoch' + $2::bigint * interval '1 microsecond', $3::smallint, $4::integer, $5::bigint, $6::text, $7::boolean)");
+    }
+
+    #[test]
+    fn refused_identifier_key_set_never_produces_an_executable_insert() {
+        let cases = [
+            ("table_quote", "hv_inference.bad\"", "id"),
+            ("table_empty", "", "id"),
+            ("table_uppercase", "hv_inference.Bad", "id"),
+            ("column_quote", "hv_inference.usage_facts", "id\""),
+            ("column_empty", "hv_inference.usage_facts", ""),
+            ("column_digit", "hv_inference.usage_facts", "1id"),
+        ];
+        let refused: BTreeSet<_> = cases
+            .into_iter()
+            .filter_map(|(key, table, column)| {
+                let result = insert_sql(Dialect::Postgres, table, &[(column, Value::Text(None))]);
+                matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            BTreeSet::from([
+                "column_digit",
+                "column_empty",
+                "column_quote",
+                "table_empty",
+                "table_quote",
+                "table_uppercase",
+            ])
+        );
+    }
 }

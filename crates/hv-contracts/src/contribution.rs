@@ -1,12 +1,24 @@
 //! What an extension package may contribute to the Rocket! engine, by tier
 //! (PRD section 5B.13, RKT-PL-1 to RKT-PL-7; `docs/architecture/extensions.md`,
-//! "Contribution and invocation contracts").
+//! "The engine subset").
 //!
-//! Types only. The manifest that carries contributions, their signing and
-//! digest chain, and their hosts belong to `hv-extension-sdk`,
-//! `hv-capabilities` and `hv-control::registry`, none of which is in this
-//! cut. A contribution grants nothing by existing (decision A11):
-//! installation, enablement, selection and use are distinct.
+//! `hypervibe.extension/1` owns the one contribution vocabulary (decision
+//! A44). [`ContributionKind`] is its engine-hosted subset, and
+//! `hv-extension-sdk`'s `ManifestKind::engine_kind` maps the manifest's kinds
+//! onto it. `mcp_server` is a kind of that vocabulary but not of this subset:
+//! `hv-capabilities` hosts it and imports a server as `external.mcp` actions,
+//! which the engine reaches only through `CapabilityPort`.
+//!
+//! [`Tier::allows`] is the tier table: the declarative and process tiers
+//! allow the kinds it lists, the script tier allows the tools and hooks the
+//! QuickJS compatibility adapter hosts (A45 as amended), and the WASM tier
+//! allows nothing until a decision row of its own admits it.
+//!
+//! Types only. The manifest that carries contributions is
+//! `hv-extension-sdk`'s; signing, the digest chain, the hosts and activation
+//! belong to `hv-capabilities` and `hv-control::registry`. A contribution
+//! grants nothing by existing (decision A11): installation, enablement,
+//! selection and use are distinct.
 //!
 //! The types make three authority rules unrepresentable. No contribution
 //! has a field for a provider endpoint, key, account, capacity class,
@@ -14,13 +26,32 @@
 //! RKT-CE-4). None can name a grant, a money figure or an adoption mode (PRD
 //! RKT-PL-2). A command contribution points at an existing ActionId and
 //! cannot define one. A hook result carries a decision, never an effect.
+//!
+//! Hook events have one enum, the hook port's: `ports::hooks::HookEvent` is
+//! the engine's contract (Rocket!'s ruling). A manifest's [`HookEvent`] is an
+//! alias table onto it: manifest words that decode to the port's events
+//! through [`HookEvent::port_event`], its one definition. The two compaction
+//! words decode to the port's compaction events, and the port events no word
+//! reaches are [`ENGINE_ONLY_PORT_EVENTS`].
+//!
+//! Compaction hooks (correction X9 of the architecture lock) are a class of
+//! their own: [`HookClass::Compaction`] at [`HookEvent::PreCompaction`] or
+//! [`HookEvent::PostCompaction`], and nowhere else. A compaction hook observes,
+//! or before the summary call steers it with bounded instructions
+//! ([`HookDecision::Steer`]). It never blocks or rewrites, so a package cannot
+//! stop compaction. Its input carries references and counts only, never span
+//! or summary bytes (L17). All steers of one compaction share one budget, the
+//! registered setting [`STEER_BYTES_SETTING`]. No hook runs in compaction until
+//! Rocket! builds the hook point (RKT-CM-3, correction X9), which consumes
+//! these types.
 
 use serde::{Deserialize, Serialize};
 
 use crate::command;
-use crate::ident::{Generation, is_payload_digest};
+use crate::ident::{Generation, ShortText, is_payload_digest};
 use crate::model::{ModelRef, RequestClass};
 use crate::ports::capability::ToolDescriptor;
+use crate::ports::hooks::HookEvent as PortHookEvent;
 
 /// The tools the profile agent may use: the contract value
 /// `profile_agent.tools` of the Rocket! settings registry (bw-tools
@@ -53,6 +84,18 @@ pub const ROLES: &[&str] = &[
 /// RKT-PL-1, RKT-PL-7).
 pub const HOOK_BLOCK_EXIT_CODE: i32 = 2;
 
+/// The registered setting that bounds the steers of one compaction:
+/// `hooks.compaction.steer_bytes = 1024`, in bytes, owned by the plugins
+/// lane and stored at workspace scope or wider. Its range ends at
+/// [`crate::ident::TEXT_MAX_BYTES`], the bound of the [`ShortText`] a steer
+/// carries, so one ceiling holds. Its descriptor is in
+/// `docs/contracts/extension/settings-registry.json`, the plugins lane's
+/// descriptor document (HVS-FR-15). The budget is a total per compaction:
+/// steers are taken in contribution id order, and one that does not fit in
+/// what remains is dropped whole, never truncated, and the drop is journaled
+/// on the compaction record (correction X9).
+pub const STEER_BYTES_SETTING: &str = "hooks.compaction.steer_bytes";
+
 /// The slash words a package may not alias: the ones the Rocket! closure
 /// (`docs/implementation/closure/rocket.json`) maps to canonical rows,
 /// spelled as the command registry (0.9.0) names them.
@@ -76,17 +119,59 @@ pub const RESERVED_SLASH_WORDS: &[&str] = &[
 /// The profile agent's name.
 const PROFILE_AGENT: &str = "profile";
 
+/// The closed roles of proposal producers (A62). Context selection stays native.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyRole {
+    /// Propose a decomposition of work.
+    Decomposition,
+    /// Propose the resources work touches.
+    Footprint,
+    /// Propose conflicts between candidates.
+    ConflictDetection,
+    /// Propose groups of candidates.
+    CandidateGrouping,
+    /// Propose diagnostic checks.
+    DiagnosticSelection,
+    /// Propose the order of retrieval results.
+    RetrievalRanking,
+}
+
+impl StrategyRole {
+    /// Every admitted role, in contract order.
+    pub const ALL: [Self; 6] = [
+        Self::Decomposition,
+        Self::Footprint,
+        Self::ConflictDetection,
+        Self::CandidateGrouping,
+        Self::DiagnosticSelection,
+        Self::RetrievalRanking,
+    ];
+}
+
 /// The tier a contribution runs at (PRD section 5B.13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     /// Files are data (PRD RKT-PL-1).
     Declarative,
-    /// A QuickJS isolate with a capability manifest (PRD RKT-PL-2).
+    /// The QuickJS compatibility adapter, and nothing else (PRD RKT-PL-2;
+    /// A45 as amended by decision 20 in #501). The adapter runs in a
+    /// sandboxed host process with a fresh runtime for every run. A script
+    /// has no ambient access: the adapter's host facades over
+    /// `CapabilityPort`, Work and Reactor are the only way it reaches files,
+    /// exec or fetch, and everything else is denied by default. It hosts
+    /// tools and hooks. A command is never script-tier: it aliases an
+    /// existing ActionId and defines none (PLG-FR-03), so it stays
+    /// declarative. No Node host exists; a Node worker tier needs a decision
+    /// row of its own.
     Script,
-    /// A process speaking `rocket.app/1` (PRD RKT-PL-3).
+    /// An isolated process under hv-node containment (PRD RKT-PL-3). A
+    /// process tool speaks `hypervibe.capability/1` and reaches the engine
+    /// only through `CapabilityPort` (ruling R2, A49). Only an engine speaks
+    /// `rocket.app/1`.
     Process,
-    /// WASM components. A decision record comes first (PRD RKT-PL-4); until
+    /// WASM components. A decision row comes first (PRD RKT-PL-4, A45); until
     /// it exists the tier allows nothing.
     Wasm,
 }
@@ -96,7 +181,12 @@ impl Tier {
     pub const ALL: [Tier; 4] = [Tier::Declarative, Tier::Script, Tier::Process, Tier::Wasm];
 
     /// The closed allowance table. A kind outside it is refused at
-    /// registration, never ignored.
+    /// registration, never ignored. A selector preference is data, a reorder
+    /// or narrowing inside the effective policy, so it is declarative. The
+    /// script tier allows the kinds the QuickJS compatibility adapter hosts,
+    /// tools and hooks (A45); [`check_contribution`] still refuses a
+    /// compaction-class hook there (correction X9). The WASM tier allows no kind until its decision
+    /// row exists (RKT-PL-4).
     pub fn allows(self, kind: ContributionKind) -> bool {
         use ContributionKind as K;
         match self {
@@ -107,21 +197,22 @@ impl Tier {
                     | K::Workflow
                     | K::Command
                     | K::Hook
-                    | K::McpServer
                     | K::Theme
                     | K::Keymap
                     | K::StatusLineScript
                     | K::Roles
                     | K::Ratings
+                    | K::SelectorPreference
             ),
-            Tier::Script => matches!(kind, K::Command | K::Tool | K::Hook | K::SelectorPreference),
+            Tier::Script => matches!(kind, K::Tool | K::Hook),
             Tier::Process => matches!(kind, K::Tool | K::Engine | K::Panel),
             Tier::Wasm => false,
         }
     }
 }
 
-/// What a contribution is.
+/// What a contribution is: the engine-hosted kinds of `hypervibe.extension/1`
+/// (A44). An MCP server is not one; `hv-capabilities` hosts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContributionKind {
@@ -135,8 +226,6 @@ pub enum ContributionKind {
     Command,
     /// A hook.
     Hook,
-    /// An MCP server.
-    McpServer,
     /// A theme.
     Theme,
     /// A keymap.
@@ -159,13 +248,12 @@ pub enum ContributionKind {
 
 impl ContributionKind {
     /// Every kind.
-    pub const ALL: [ContributionKind; 15] = [
+    pub const ALL: [ContributionKind; 14] = [
         ContributionKind::Skill,
         ContributionKind::Agent,
         ContributionKind::Workflow,
         ContributionKind::Command,
         ContributionKind::Hook,
-        ContributionKind::McpServer,
         ContributionKind::Theme,
         ContributionKind::Keymap,
         ContributionKind::StatusLineScript,
@@ -181,6 +269,15 @@ impl ContributionKind {
 /// Why a contribution is refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContributionError {
+    /// A strategy producer cannot run at the script tier.
+    #[error("strategy_tier")]
+    StrategyTier,
+    /// This engine-hosted kind cannot produce a strategy proposal.
+    #[error("strategy_role")]
+    StrategyRole,
+    /// A strategy tool must declare read.
+    #[error("strategy_effect")]
+    StrategyEffect,
     /// The tier does not allow the kind.
     #[error("tier {tier:?} does not allow {kind:?}")]
     TierForbids {
@@ -221,6 +318,33 @@ pub enum ContributionError {
     InconsistentHook {
         /// The exit code.
         exit_code: i32,
+    },
+    /// A hook outside the compaction hook bounds (correction X9): a
+    /// compaction event with another class, the compaction class at another
+    /// event, a compaction hook with a matcher, or a blocking post-compaction
+    /// hook.
+    #[error("a {class:?} hook at {event:?} is outside the compaction hook bounds")]
+    CompactionHook {
+        /// The event.
+        event: HookEvent,
+        /// The class.
+        class: HookClass,
+    },
+    /// A hook decision the event does not take: a rewrite or a block at a
+    /// compaction event, or a steer anywhere but before a compaction.
+    #[error("a hook at {event:?} may not return this decision")]
+    HookDecisionRefused {
+        /// The event.
+        event: HookEvent,
+    },
+    /// A steer over its budget. A steer is never empty: its instructions
+    /// are a [`ShortText`].
+    #[error("a steer of {bytes} B is over the {budget} B budget")]
+    BadSteer {
+        /// The steer's size in bytes.
+        bytes: usize,
+        /// The budget in bytes.
+        budget: usize,
     },
 }
 
@@ -272,6 +396,9 @@ pub struct ContributionHeader {
     pub digest: String,
     /// The tier it runs at.
     pub tier: Tier,
+    /// Optional proposal role. It grants no owner authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<StrategyRole>,
 }
 
 impl ContributionHeader {
@@ -367,27 +494,100 @@ impl CommandContribution {
     }
 }
 
-/// When a hook runs (PRD section 5B.13).
+/// When a hook runs, as a manifest word (PRD section 5B.13).
+///
+/// The engine's one hook event enum is `ports::hooks::HookEvent` (Rocket!'s
+/// ruling). These words are aliases that decode to it through
+/// [`HookEvent::port_event`], the one alias table. The wire words are kept,
+/// so existing manifests still parse. The two compaction events take only
+/// [`HookClass::Compaction`] (correction X9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
-    /// Before a tool call.
+    /// Before a tool call: the port's `pre_tool_use`.
     PreTool,
-    /// After a tool call.
+    /// After a tool call: the port's `post_tool_use`.
     PostTool,
-    /// At a turn boundary.
+    /// At a turn boundary, when the model ends a turn: the port's `stop`.
     Turn,
-    /// At a session boundary.
+    /// At a session boundary. The port has no session event, so no hook runs
+    /// for this word ([`PortEvent::Unmapped`]).
     Session,
-    /// Around compaction.
-    Compaction,
-    /// On a notification.
+    /// Before a compaction's summary call, once the pre-compaction branch is
+    /// journaled (PRD RKT-CM-3). A hook may steer the summary. Its input
+    /// carries only references and counts: the pre-compaction branch's head
+    /// record id, item counts by kind, byte totals, the compaction reason
+    /// (rocket.app/1 `CompactionReason`: `threshold`, `manual`, or
+    /// `context_limit`) and the pinned constraints' ids. It
+    /// never carries span or summary bytes (L17). The port's
+    /// `pre_compaction`.
+    PreCompaction,
+    /// After the validated summary is swapped in (PRD RKT-CM-3). A hook
+    /// observes only. Its input carries references and counts, as at
+    /// [`HookEvent::PreCompaction`]. The port's `post_compaction`.
+    PostCompaction,
+    /// On a notification. The port has no notification event, so no hook
+    /// runs for this word ([`PortEvent::Unmapped`]).
     Notification,
 }
 
-/// A hook's class: the contract value `hooks.classes` (PRD RKT-SF-1).
-/// Security and privacy hooks fail closed; advisory hooks may warn and
-/// continue.
+impl HookEvent {
+    /// Every event.
+    pub const ALL: [HookEvent; 7] = [
+        HookEvent::PreTool,
+        HookEvent::PostTool,
+        HookEvent::Turn,
+        HookEvent::Session,
+        HookEvent::PreCompaction,
+        HookEvent::PostCompaction,
+        HookEvent::Notification,
+    ];
+
+    /// Whether the event is one of the two compaction events.
+    pub fn is_compaction(self) -> bool {
+        matches!(self, HookEvent::PreCompaction | HookEvent::PostCompaction)
+    }
+
+    /// The hook port event this manifest word decodes to: the one definition
+    /// of the alias table. Each word decodes to exactly one outcome, and
+    /// `tests/contribution.rs` pins the table.
+    pub fn port_event(self) -> PortEvent {
+        match self {
+            HookEvent::PreTool => PortEvent::Event(PortHookEvent::PreToolUse),
+            HookEvent::PostTool => PortEvent::Event(PortHookEvent::PostToolUse),
+            HookEvent::Turn => PortEvent::Event(PortHookEvent::Stop),
+            HookEvent::PreCompaction => PortEvent::Event(PortHookEvent::PreCompaction),
+            HookEvent::PostCompaction => PortEvent::Event(PortHookEvent::PostCompaction),
+            HookEvent::Session | HookEvent::Notification => PortEvent::Unmapped,
+        }
+    }
+}
+
+/// What a manifest hook word decodes to on the engine's hook port
+/// ([`HookEvent::port_event`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PortEvent {
+    /// The port event the word decodes to.
+    Event(PortHookEvent),
+    /// A pending port event: a word whose port event the hook port has not
+    /// added yet. No word decodes to it since Rocket!'s compaction hook point
+    /// added the port's compaction events (RKT-CM-3, correction X9).
+    Pending,
+    /// No port event, and none pending, so the engine runs no hook for the
+    /// word. The word stays so that a manifest naming it still parses, until
+    /// Rocket! rules whether the port gains the event or the word is retired.
+    Unmapped,
+}
+
+/// The port events no manifest word decodes to: engine-only. A package's
+/// hook contribution never runs at them. `user_prompt_submit` is engine-only
+/// so that no package hook reads a person's prompt before it commits.
+pub const ENGINE_ONLY_PORT_EVENTS: &[PortHookEvent] = &[PortHookEvent::UserPromptSubmit];
+
+/// A hook's class. Security, privacy and advisory are the contract value
+/// `hooks.classes` (PRD RKT-SF-1): security and privacy hooks fail closed;
+/// advisory hooks may warn and continue. Compaction is the class correction
+/// X9 adds for the two compaction events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookClass {
@@ -397,9 +597,21 @@ pub enum HookClass {
     Privacy,
     /// May warn and continue.
     Advisory,
+    /// Runs at the compaction events and only there. It fails open: an
+    /// error, a timeout or no answer contributes nothing, and compaction goes
+    /// on. It never blocks compaction.
+    Compaction,
 }
 
 impl HookClass {
+    /// Every class.
+    pub const ALL: [HookClass; 4] = [
+        HookClass::Security,
+        HookClass::Privacy,
+        HookClass::Advisory,
+        HookClass::Compaction,
+    ];
+
     /// Whether an error, a timeout or no answer blocks.
     pub fn fails_closed(self) -> bool {
         matches!(self, HookClass::Security | HookClass::Privacy)
@@ -416,13 +628,51 @@ pub struct HookContribution {
     pub event: HookEvent,
     /// Its class.
     pub class: HookClass,
-    /// Which tool calls it matches; `None` matches all.
+    /// Which tool calls it matches; `None` matches all. A compaction hook
+    /// has none.
     pub matcher: Option<String>,
     /// Its time limit in milliseconds; `None` takes the hook owner's
     /// setting.
     pub timeout_ms: Option<u64>,
-    /// Whether the call waits for it.
+    /// Whether the call waits for it. Nothing waits for a post-compaction
+    /// hook.
     pub blocking: bool,
+}
+
+impl HookContribution {
+    /// Whether a hook keeps the compaction hook bounds (correction X9),
+    /// given its event, its class, whether it has a matcher and whether the
+    /// call waits for it. A compaction event takes the compaction class, and
+    /// that class runs at no other event. A compaction hook matches no tool
+    /// call, so it has no matcher, by design: it decides from the compaction
+    /// reason in its input. Nothing waits for a post-compaction hook,
+    /// because the summary is already in place. `hv-extension-sdk` checks a
+    /// manifest's hooks with this function, so the rule is stated once.
+    pub fn compaction_bounds_hold(
+        event: HookEvent,
+        class: HookClass,
+        matcher: bool,
+        blocking: bool,
+    ) -> bool {
+        let compaction = event.is_compaction();
+        compaction == (class == HookClass::Compaction)
+            && !(compaction && matcher)
+            && !(event == HookEvent::PostCompaction && blocking)
+    }
+
+    /// Check the compaction hook bounds
+    /// ([`HookContribution::compaction_bounds_hold`]).
+    pub fn check(&self) -> Result<(), ContributionError> {
+        let matcher = self.matcher.is_some();
+        if Self::compaction_bounds_hold(self.event, self.class, matcher, self.blocking) {
+            Ok(())
+        } else {
+            Err(ContributionError::CompactionHook {
+                event: self.event,
+                class: self.class,
+            })
+        }
+    }
 }
 
 /// What a hook is given.
@@ -448,7 +698,9 @@ pub struct HookInput {
 /// A hook's decision. A rewrite re-enters policy with the rewritten
 /// arguments (decision A11; PRD RKT-SF-1: "re-evaluate effective arguments
 /// after hooks"). An allow is advisory until policy and the host's checks
-/// pass, and competing decisions resolve deny first.
+/// pass, and competing decisions resolve deny first. A steer is a proposal
+/// too: the engine adds it to the summary request only inside the budget,
+/// and journals what it did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum HookDecision {
@@ -464,6 +716,34 @@ pub enum HookDecision {
         /// Why, for a person.
         reason: String,
     },
+    /// Add these instructions to the compaction's summary request, as
+    /// `/compact [instructions]` does (PRD RKT-CM-3). Only at
+    /// [`HookEvent::PreCompaction`]. They steer what the summary keeps; they
+    /// are never the summary, and the summary is still validated against the
+    /// pinned constraints before it is swapped in. There is no veto: a
+    /// privacy hook expresses itself as a steer, and an unmet constraint
+    /// fails the compaction, not the hook (correction X9).
+    Steer {
+        /// The instructions: non-empty text of at most
+        /// [`crate::ident::TEXT_MAX_BYTES`], the ceiling of
+        /// [`STEER_BYTES_SETTING`]. [`HookResult::check_at`] applies the
+        /// registered budget.
+        instructions: ShortText,
+    },
+}
+
+impl HookDecision {
+    /// Whether a hook at `event` may return this decision. A compaction hook
+    /// goes on or, before the summary call, steers. It never rewrites or
+    /// blocks, so a package cannot stop compaction, and only a
+    /// pre-compaction hook steers.
+    pub fn allowed_at(&self, event: HookEvent) -> bool {
+        match self {
+            HookDecision::Continue => true,
+            HookDecision::Steer { .. } => event == HookEvent::PreCompaction,
+            HookDecision::Rewrite { .. } | HookDecision::Block { .. } => !event.is_compaction(),
+        }
+    }
 }
 
 /// What a hook returned: a decision, never an effect. A block is exactly
@@ -507,6 +787,29 @@ impl HookResult {
     /// The exit code.
     pub fn exit_code(&self) -> i32 {
         self.exit_code
+    }
+
+    /// Check the result against the event it answers and the steer budget
+    /// in bytes. The budget is what remains of [`STEER_BYTES_SETTING`] for
+    /// this compaction once the steers before this one, in contribution id
+    /// order, are taken: a registered setting (decision A33; one-bus section
+    /// 5), never a constant. A refused result contributes nothing: a steer
+    /// that does not fit is dropped whole, never truncated, and the engine
+    /// journals the drop on the compaction record and goes on.
+    pub fn check_at(&self, event: HookEvent, steer_budget: usize) -> Result<(), ContributionError> {
+        if !self.decision.allowed_at(event) {
+            return Err(ContributionError::HookDecisionRefused { event });
+        }
+        if let HookDecision::Steer { instructions } = &self.decision {
+            let bytes = instructions.as_str().len();
+            if bytes > steer_budget {
+                return Err(ContributionError::BadSteer {
+                    bytes,
+                    budget: steer_budget,
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -552,7 +855,9 @@ pub struct PermissionRule {
 }
 
 /// An agent definition (PRD RKT-CF-6). Model and effort are preferences
-/// inside the allowed set; tools and permissions only tighten.
+/// inside the allowed set; tools and permissions only tighten. It names
+/// actions, never MCP servers: its MCP subset is the `external.mcp` ActionIds
+/// in its tools.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDefinition {
@@ -564,14 +869,15 @@ pub struct AgentDefinition {
     pub model: Option<ModelRef>,
     /// A preferred effort, inside the allowed set.
     pub effort: Option<String>,
-    /// The tools it may use, by name: narrowing only.
+    /// The tools it may use, by name: narrowing only. A per-agent MCP subset
+    /// (PRD RKT-CF-6) is the `external.mcp` ActionIds listed here.
+    /// `hv-capabilities` hosts MCP servers (A44) and resolves which hosted
+    /// contribution serves each action, so the definition names no server.
     pub tools: Vec<String>,
     /// Its permission rules: tightening only.
     pub permissions: Vec<PermissionRule>,
     /// Its instructions.
     pub prompt: String,
-    /// The MCP servers it may use, by contribution id.
-    pub mcp_servers: Vec<String>,
 }
 
 impl AgentDefinition {
@@ -600,9 +906,9 @@ impl ProfileAgent {
     /// The request class of every profile agent call.
     pub const REQUEST_CLASS: RequestClass = RequestClass::Profile;
 
-    /// The built-in definition: role `research`, the contract tool list,
-    /// no permissions of its own, no MCP server. It never gains file, shell
-    /// or network tools.
+    /// The built-in definition: role `research`, the contract tool list and
+    /// no permissions of its own. It never gains file, shell, network or
+    /// `external.mcp` tools.
     pub fn definition() -> AgentDefinition {
         AgentDefinition {
             name: PROFILE_AGENT.to_owned(),
@@ -615,7 +921,6 @@ impl ProfileAgent {
                 .collect(),
             permissions: Vec::new(),
             prompt: "Change configuration through the config tools only.".to_owned(),
-            mcp_servers: Vec::new(),
         }
     }
 }
@@ -630,10 +935,10 @@ pub struct AgentContribution {
     pub definition: AgentDefinition,
 }
 
-/// A selector preference (PRD RKT-PL-2). It may reorder or narrow candidates
-/// inside the effective policy. It cannot add a candidate, relax a gate or
-/// floor, raise a ceiling, change the adoption mode, grant spend or call a
-/// model: it has no field for any of them.
+/// A selector preference (PRD RKT-PL-2): declarative data (A45). It may
+/// reorder or narrow candidates inside the effective policy. It cannot add a
+/// candidate, relax a gate or floor, raise a ceiling, change the adoption
+/// mode, grant spend or call a model: it has no field for any of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SelectorPreference {
@@ -732,31 +1037,6 @@ pub struct FileContribution {
     pub path: String,
 }
 
-/// How an MCP server is reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum McpTransport {
-    /// Standard input and output of a process.
-    Stdio,
-    /// Streamable HTTP.
-    StreamableHttp,
-}
-
-/// A contributed MCP server. It inherits no provider credential and no
-/// Throttle token (PRD RKT-TH-0): the type has no field for one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpServerContribution {
-    /// The header.
-    pub header: ContributionHeader,
-    /// The package-relative path of its declaration.
-    pub path: String,
-    /// How it is reached.
-    pub transport: McpTransport,
-    /// The address for HTTP, or the command line for a process.
-    pub url_or_argv: String,
-}
-
 /// Roles or ratings from a repository or plugin location: narrowing input
 /// only (PRD RKT-CF-1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -788,8 +1068,6 @@ pub enum Contribution {
     Command(CommandContribution),
     /// A hook.
     Hook(HookContribution),
-    /// An MCP server.
-    McpServer(McpServerContribution),
     /// A theme.
     Theme(FileContribution),
     /// A keymap.
@@ -819,7 +1097,6 @@ impl Contribution {
             Contribution::Workflow(_) => ContributionKind::Workflow,
             Contribution::Command(_) => ContributionKind::Command,
             Contribution::Hook(_) => ContributionKind::Hook,
-            Contribution::McpServer(_) => ContributionKind::McpServer,
             Contribution::Theme(_) => ContributionKind::Theme,
             Contribution::Keymap(_) => ContributionKind::Keymap,
             Contribution::StatusLineScript(_) => ContributionKind::StatusLineScript,
@@ -843,7 +1120,6 @@ impl Contribution {
             Contribution::Agent(c) => &c.header,
             Contribution::Command(c) => &c.header,
             Contribution::Hook(c) => &c.header,
-            Contribution::McpServer(c) => &c.header,
             Contribution::Roles(c) | Contribution::Ratings(c) => &c.header,
             Contribution::Tool(c) => &c.header,
             Contribution::SelectorPreference(c) => &c.header,
@@ -859,7 +1135,33 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
     let header = contribution.header();
     header.check()?;
     let kind = contribution.kind();
+    if header.strategy.is_some() {
+        if header.tier == Tier::Script {
+            return Err(ContributionError::StrategyTier);
+        }
+        if !matches!(kind, ContributionKind::Tool | ContributionKind::Workflow) {
+            return Err(ContributionError::StrategyRole);
+        }
+        if let Contribution::Tool(tool) = contribution
+            && tool.descriptor.effect_class != crate::ports::capability::EffectClass::PureRead
+        {
+            return Err(ContributionError::StrategyEffect);
+        }
+    }
     if !header.tier.allows(kind) {
+        return Err(ContributionError::TierForbids {
+            tier: header.tier,
+            kind,
+        });
+    }
+    // The script tier hosts the compatibility adapter's own hook classes,
+    // never the native compaction class (correction X9): foreign script does
+    // not steer a compaction until a hooks profile qualifies it with its own
+    // decision row.
+    if let Contribution::Hook(hook) = contribution
+        && header.tier == Tier::Script
+        && hook.class == HookClass::Compaction
+    {
         return Err(ContributionError::TierForbids {
             tier: header.tier,
             kind,
@@ -873,8 +1175,8 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
         | Contribution::StatusLineScript(c) => check_path(&c.path),
         Contribution::Agent(c) => c.definition.check(),
         Contribution::Command(c) => c.check(),
-        Contribution::Hook(_) | Contribution::Tool(_) | Contribution::Engine(_) => Ok(()),
-        Contribution::McpServer(c) => check_path(&c.path),
+        Contribution::Hook(c) => c.check(),
+        Contribution::Tool(_) | Contribution::Engine(_) => Ok(()),
         Contribution::Roles(c) | Contribution::Ratings(c) => {
             check_path(&c.path)?;
             if c.narrowing_only {

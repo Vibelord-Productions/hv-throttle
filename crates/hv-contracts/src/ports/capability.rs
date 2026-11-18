@@ -26,11 +26,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{CONTENT_MAX_BYTES, OperationId};
+use crate::ident::{CONTENT_MAX_BYTES, Generation, Id, OperationId};
 use crate::model::wire_enum;
 use crate::ports::inference::ToolSpec;
 use crate::ports::policy::Layer;
-use crate::ports::work::ApprovalRef;
+use crate::ports::work::{ApprovalRef, WorkScope};
+use crate::tools::effect::ExecutionContext;
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::result::{
     ArtifactRef, ElicitationAnswer, McpElicitationRequest, StructuredResult,
@@ -51,7 +52,7 @@ use crate::tools::result::{
 /// let tool = ToolDescriptor::conservative("mcp.search", "Search the index.");
 /// assert_eq!(tool.effect_class, EffectClass::Unknown);
 /// assert!(!tool.is_pure_read());
-/// assert_eq!(tool.to_tool_spec().name, "mcp.search");
+/// assert_eq!(tool.to_tool_spec().unwrap().name.as_str(), "mcp.search");
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,13 +230,9 @@ impl ToolDescriptor {
     }
 
     /// The model-facing shape the inference port carries, with the
-    /// descriptor's argument schema.
-    pub fn to_tool_spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            input_schema: self.input_schema.clone(),
-        }
+    /// descriptor's argument schema. Refuse a descriptor outside the port bounds.
+    pub fn to_tool_spec(&self) -> Result<ToolSpec, crate::ident::BoundError> {
+        ToolSpec::new(&self.name, &self.description, self.input_schema.clone())
     }
 
     /// The reference an attempt or a decision records: which descriptor
@@ -283,6 +280,20 @@ pub struct Invocation {
     /// The invocation's operation id, stable across retries (harness model
     /// HC-3 item 7).
     pub operation_id: OperationId,
+    /// The scope the operation id lives in, as in
+    /// [`crate::ports::work::AttemptSpec::scope`]. Required so Work can
+    /// look it up and tell it apart from another caller's.
+    pub scope: WorkScope,
+    /// The engine generation that submitted it, as in
+    /// [`crate::ports::work::AttemptSpec::generation`]. It is not part of
+    /// the scope.
+    pub generation: Generation,
+    /// The bounded `rocket.app/1` thread id, as in
+    /// [`crate::ports::work::AttemptSpec::thread`].
+    pub thread: Id,
+    /// The bounded `rocket.app/1` turn id, as in
+    /// [`crate::ports::work::AttemptSpec::turn`].
+    pub turn: Id,
     /// The descriptor revision that admitted the call.
     pub descriptor: DescriptorRef,
     /// The model's call id.
@@ -302,6 +313,17 @@ pub struct Invocation {
     /// the digest of the raw text otherwise), which the adapter recomputes.
     #[serde(default)]
     pub arguments_digest: Option<String>,
+    /// The execution context the effect declared, as in
+    /// [`crate::ports::work::AttemptSpec::context`]. None when the policy
+    /// snapshot names no workspace root; Work then refuses the read as
+    /// `execution_context_missing`, as it does an attempt. Absence means
+    /// `None`; an explicit `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub context: Option<ExecutionContext>,
     /// The approval that admitted the call, when policy asked: the same
     /// shape as [`crate::ports::work::AttemptSpec::approval`]. With one, a
     /// read outside the workspace root may run when policy allows it;

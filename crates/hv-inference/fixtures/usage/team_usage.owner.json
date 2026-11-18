@@ -1,0 +1,335 @@
+{
+  "team": "00000000-0000-4000-8000-0000000000a1",
+  "window": {
+    "from": "2026-12-04T00:00:00Z",
+    "to": "2026-12-05T00:00:00Z"
+  },
+  "settings_revision": 17,
+  "facts_through": 4,
+  "members": [
+    {
+      "principal": {
+        "kind": "person",
+        "id": "oidc-ana",
+        "org": "00000000-0000-4000-8000-0000000000a1"
+      },
+      "requests": {
+        "served": 2,
+        "refused": 0
+      },
+      "usage": {
+        "input": 3000,
+        "output": 500,
+        "cache_read": 0,
+        "cache_write": 0,
+        "unmeasured_requests": 0
+      },
+      "cost": {
+        "basis": {
+          "subscription_allocated_fee": {
+            "fee_period": "2026-12-01T00:00:00Z/2027-01-01T00:00:00Z",
+            "meter_share": 0.75,
+            "micros": 150000000,
+            "unknown": false
+          },
+          "overflow_list_price": {
+            "known_micros": 234567,
+            "unknown_requests": 0,
+            "micros": 234567
+          }
+        }
+      },
+      "operations": [
+        {
+          "operation_id": "01890000-0000-7000-8000-000000000001",
+          "commission": "run-1",
+          "coverage": {
+            "settlement": {
+              "settled": 2,
+              "pending": 0,
+              "unknown": 0
+            },
+            "valuation": {
+              "list_price": 1,
+              "allocated_fee": 1,
+              "unknown": 0
+            }
+          },
+          "requests": [
+            {
+              "request_id": "00000000-0000-4000-8000-000000000001",
+              "route": "served",
+              "turn_key": "turn-1",
+              "settlement": "settled",
+              "facts": [
+                {
+                  "fact_seq": 1,
+                  "basis": "subscription",
+                  "valuation": "allocated_fee",
+                  "turn_key": "turn-1",
+                  "request_class": "main",
+                  "model": "claude-sonnet-4-5",
+                  "tokens": {
+                    "input_tokens": 1000,
+                    "output_tokens": 200,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": null
+                  },
+                  "list_micros": null,
+                  "settled_micros": null,
+                  "capacity_basis": "subscription",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
+                }
+              ],
+              "unknown": null
+            },
+            {
+              "request_id": "00000000-0000-4000-8000-000000000002",
+              "route": "served",
+              "turn_key": "turn-2",
+              "settlement": "settled",
+              "facts": [
+                {
+                  "fact_seq": 2,
+                  "basis": "overflow_list_price",
+                  "valuation": "list_price",
+                  "turn_key": "turn-2",
+                  "request_class": "main",
+                  "model": "claude-sonnet-4-5",
+                  "tokens": {
+                    "input_tokens": 2000,
+                    "output_tokens": 300,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": null
+                  },
+                  "list_micros": 234567,
+                  "settled_micros": null,
+                  "capacity_basis": "overflow",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
+                }
+              ],
+              "unknown": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "principal": {
+        "kind": "person",
+        "id": "oidc-ben",
+        "org": "00000000-0000-4000-8000-0000000000a1"
+      },
+      "requests": {
+        "served": 3,
+        "refused": 1
+      },
+      "usage": {
+        "input": 600,
+        "output": 60,
+        "cache_read": 0,
+        "cache_write": 0,
+        "unmeasured_requests": 1
+      },
+      "cost": {
+        "basis": {
+          "subscription_allocated_fee": {
+            "fee_period": "2026-12-01T00:00:00Z/2027-01-01T00:00:00Z",
+            "unknown": true
+          },
+          "overflow_list_price": {
+            "known_micros": 0,
+            "unknown_requests": 1,
+            "micros": null
+          }
+        }
+      },
+      "operations": [
+        {
+          "operation_id": null,
+          "commission": null,
+          "coverage": {
+            "settlement": {
+              "settled": 0,
+              "pending": 0,
+              "unknown": 0
+            },
+            "valuation": {
+              "list_price": 0,
+              "allocated_fee": 0,
+              "unknown": 0
+            }
+          },
+          "requests": [
+            {
+              "request_id": "00000000-0000-4000-8000-000000000005",
+              "route": "refused",
+              "turn_key": null,
+              "settlement": null,
+              "facts": [],
+              "unknown": null
+            }
+          ]
+        },
+        {
+          "operation_id": "01890000-0000-7000-8000-000000000002",
+          "commission": "run-2",
+          "coverage": {
+            "settlement": {
+              "settled": 0,
+              "pending": 1,
+              "unknown": 1
+            },
+            "valuation": {
+              "list_price": 0,
+              "allocated_fee": 0,
+              "unknown": 1
+            }
+          },
+          "requests": [
+            {
+              "request_id": "00000000-0000-4000-8000-000000000003",
+              "route": "served",
+              "turn_key": "turn-3",
+              "settlement": "unknown",
+              "facts": [
+                {
+                  "fact_seq": 3,
+                  "basis": "overflow_list_price",
+                  "valuation": "unknown",
+                  "turn_key": "turn-3",
+                  "request_class": "main",
+                  "model": "claude-sonnet-4-5",
+                  "tokens": {
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": null
+                  },
+                  "list_micros": null,
+                  "settled_micros": null,
+                  "capacity_basis": "overflow",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
+                }
+              ],
+              "unknown": null
+            },
+            {
+              "request_id": "00000000-0000-4000-8000-000000000004",
+              "route": "served",
+              "turn_key": "turn-4",
+              "settlement": "pending",
+              "facts": [],
+              "unknown": {
+                "reason": "pending_fact"
+              }
+            }
+          ]
+        },
+        {
+          "operation_id": "01890000-0000-7000-8000-000000000003",
+          "commission": "run-2",
+          "coverage": {
+            "settlement": {
+              "settled": 1,
+              "pending": 0,
+              "unknown": 0
+            },
+            "valuation": {
+              "list_price": 0,
+              "allocated_fee": 1,
+              "unknown": 0
+            }
+          },
+          "requests": [
+            {
+              "request_id": "00000000-0000-4000-8000-000000000006",
+              "route": "served",
+              "turn_key": "turn-6",
+              "settlement": "settled",
+              "facts": [
+                {
+                  "fact_seq": 4,
+                  "basis": "subscription",
+                  "valuation": "allocated_fee",
+                  "turn_key": "turn-6",
+                  "request_class": "main",
+                  "model": "claude-sonnet-4-5",
+                  "tokens": {
+                    "input_tokens": 500,
+                    "output_tokens": 50,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": null
+                  },
+                  "list_micros": null,
+                  "settled_micros": null,
+                  "capacity_basis": "subscription",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
+                }
+              ],
+              "unknown": null
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "requests": {
+      "served": 5,
+      "refused": 1
+    },
+    "usage": {
+      "input": 3600,
+      "output": 560,
+      "cache_read": 0,
+      "cache_write": 0,
+      "unmeasured_requests": 1
+    },
+    "cost": {
+      "basis": {
+        "subscription_allocated_fee": {
+          "fee_period": "2026-12-01T00:00:00Z/2027-01-01T00:00:00Z",
+          "unknown": true
+        },
+        "overflow_list_price": {
+          "known_micros": 234567,
+          "unknown_requests": 1,
+          "micros": null
+        }
+      }
+    }
+  },
+  "quota_movement": [
+    {
+      "pool": "claude",
+      "kind": "five_hour",
+      "observed_from": 0.1,
+      "observed_to": 0.3,
+      "unknown": false
+    },
+    {
+      "pool": "claude",
+      "kind": "seven_day",
+      "observed_to": 0.5,
+      "unknown": true
+    }
+  ],
+  "budget": {
+    "pool": "claude",
+    "kind": "daily",
+    "amount_micros": 50000000,
+    "burn_micros": 1234567,
+    "utc_day": "2026-12-04",
+    "settled_micros": 234567,
+    "held_micros": 400000,
+    "limit_micros": 50000000,
+    "reset": "2026-12-05T00:00:00Z"
+  },
+  "as_of": null,
+  "source": "hv-inference"
+}

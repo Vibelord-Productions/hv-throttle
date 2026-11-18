@@ -2,7 +2,7 @@
 name = "hv-contracts"
 version.workspace = true
 edition = "2024"
-license = "MIT"
+license-file.workspace = true
 publish = false
 description = "Hypervibe shared contracts: the wire, schema and descriptor types every Hypervibe crate shares. Modules are listed in the crate docs."
 
@@ -16,6 +16,17 @@ workspace = true
 # tests/dependency_gate.rs). It adds no dependency: sha2 and hex are
 # unconditional since `account_identity` derives the email-witness key.
 conv-rocket-app = []
+# The reusable GraphStore conformance suite, `graph::store::conformance` (C2,
+# BEY-7715). Test support only: every GraphStore backend runs the same 15
+# cases (the in-memory store in this crate's tests and throttle-observatory's,
+# the PostgreSQL store in throttle-platform's pg tests). throttle-observatory's
+# own `conformance` feature enables it. No production build enables it, and it
+# adds no dependency.
+conformance = []
+# Lets integration-test doubles construct deliberately malformed bounded values
+# so the owner under test can exercise its refusal path. Release builds do not
+# enable this feature.
+test-support = []
 
 # Versions are the ones the committed Cargo.lock already pins (closure-and-import.md,
 # "Workspace-level inputs"); `npm run check:cargo` refuses any other.
@@ -25,6 +36,9 @@ serde_json = "1.0.149"
 thiserror = "2.0.18"
 sha2 = "0.10.9"
 hex = "0.4.3"
+# Secret text types (PastedCode, EnrollmentCode) carry no IO and erase their
+# contents on drop.
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # The installation tests parse the TOML examples under docs/operations/examples.

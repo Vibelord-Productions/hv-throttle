@@ -15,6 +15,12 @@
 //!
 //! This module is feature-free: the ports and the `rocket.app/1` body module
 //! both use it.
+//!
+//! It also holds [`SqlIdent`], the one reviewed SQL identifier helper
+//! (decision L25.6 (b), BEY-7873): a PostgreSQL role, database, schema or
+//! table name that SQL text names, checked against `^[a-z_][a-z0-9_]{0,62}$`
+//! and quoted by [`SqlIdent::quoted`]. Values never enter SQL text: they bind
+//! as `$n` parameters.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -51,6 +57,10 @@ pub const PAGE_MAX_ITEMS: usize = 500;
 /// Largest option list of one server request. Source: `limits.rs`
 /// `PROMPT_OPTIONS_MAX`.
 pub const PROMPT_OPTIONS_MAX: usize = 32;
+/// Largest number of questions of one prompt (Claude Code's AskUserQuestion
+/// asks one to four). Source: `lanes-protocol` `limits.rs`
+/// `PROMPT_QUESTIONS_MAX`.
+pub const PROMPT_QUESTIONS_MAX: usize = 4;
 /// Largest number of columns of an inline table (Rocket! interface spec,
 /// part A, A-D5). Derivation: a cell is a label of at most
 /// [`LABEL_MAX_BYTES`], and JSON escapes can double it (`"` and `\` encode
@@ -71,6 +81,8 @@ pub const ALPHABET_TOKEN: &str = "token";
 pub const ALPHABET_TEXT: &str = "text";
 /// The `x-lanes-alphabet` of a [`Digest`] (lanes2 `schema/mod.rs`).
 pub const ALPHABET_PAYLOAD_DIGEST: &str = "payload-digest";
+/// The lowercase snake_case alphabet of an [`OwnerCode`].
+pub const ALPHABET_OWNER_CODE: &str = "owner-code";
 
 const DIGEST_PREFIX: &str = "sha256:";
 
@@ -122,7 +134,7 @@ pub enum BoundError {
     #[error("bound: {alphabet} alphabet refuses {byte_or_char}")]
     Alphabet {
         /// One of [`ALPHABET_TOKEN`], [`ALPHABET_TEXT`],
-        /// [`ALPHABET_PAYLOAD_DIGEST`].
+        /// [`ALPHABET_PAYLOAD_DIGEST`] or [`ALPHABET_OWNER_CODE`].
         alphabet: &'static str,
         /// The offending character, or `a short value`.
         byte_or_char: String,
@@ -165,9 +177,14 @@ impl BoundError {
             return Some(BoundError::NotAnOperationId);
         }
         if let Some((alphabet, byte_or_char)) = rest.split_once(" alphabet refuses ") {
-            let alphabet = [ALPHABET_TOKEN, ALPHABET_TEXT, ALPHABET_PAYLOAD_DIGEST]
-                .into_iter()
-                .find(|known| *known == alphabet)?;
+            let alphabet = [
+                ALPHABET_TOKEN,
+                ALPHABET_TEXT,
+                ALPHABET_PAYLOAD_DIGEST,
+                ALPHABET_OWNER_CODE,
+            ]
+            .into_iter()
+            .find(|known| *known == alphabet)?;
             return Some(BoundError::Alphabet {
                 alphabet,
                 byte_or_char: byte_or_char.to_owned(),
@@ -224,6 +241,35 @@ fn check_token(value: &str, max: usize) -> Result<(), BoundError> {
             byte_or_char: describe(c),
         }),
         None => Ok(()),
+    }
+}
+
+fn check_owner_code(value: &str) -> Result<(), BoundError> {
+    check_length(value, NAME_MAX_BYTES)?;
+    let bytes = value.as_bytes();
+    let valid = bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_');
+    if valid {
+        Ok(())
+    } else {
+        let offending = bytes
+            .iter()
+            .enumerate()
+            .find_map(|(index, byte)| {
+                let accepted = if index == 0 {
+                    byte.is_ascii_lowercase()
+                } else {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_'
+                };
+                (!accepted).then(|| char::from(*byte))
+            })
+            .unwrap_or('\0');
+        Err(BoundError::Alphabet {
+            alphabet: ALPHABET_OWNER_CODE,
+            byte_or_char: describe(offending),
+        })
     }
 }
 
@@ -379,6 +425,16 @@ impl<const MAX: usize> WireStr for Token<MAX> {
     }
 }
 
+impl WireStr for OwnerCode {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a lowercase snake_case owner code of at most 64 bytes")
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
 impl<const MAX: usize> WireStr for Text<MAX> {
     fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "a text of at most {MAX} bytes")
@@ -417,6 +473,16 @@ pub struct Token<const MAX: usize>(String);
 
 string_type!(Token<const MAX: usize>, |value: &str| check_token(value, MAX));
 
+/// A refusing authority's lowercase snake_case word, at most 64 bytes.
+///
+/// This is separate from [`Token`] because owner words have a narrower
+/// alphabet: they start with a lowercase letter and continue with lowercase
+/// letters, digits or underscores.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OwnerCode(String);
+
+string_type!(OwnerCode, check_owner_code);
+
 /// A non-empty string of at most `MAX` bytes with no control character other
 /// than newline and tab: labels, reasons and content (`x-lanes-alphabet:
 /// text`). Empty content is spelled by absence (`null`), never by an empty
@@ -425,6 +491,19 @@ string_type!(Token<const MAX: usize>, |value: &str| check_token(value, MAX));
 pub struct Text<const MAX: usize>(String);
 
 string_type!(Text<const MAX: usize>, |value: &str| check_text(value, MAX));
+
+#[cfg(feature = "test-support")]
+impl<const MAX: usize> Text<MAX> {
+    /// Wrap a deliberately malformed text value for an integration-test double.
+    ///
+    /// Production callers must use [`Text::new`], which enforces the wire bound
+    /// and alphabet. Test doubles use this only to inject provider data that the
+    /// owner under test must refuse.
+    #[doc(hidden)]
+    pub fn from_unchecked_for_test(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+}
 
 /// A payload digest: `sha256:` and exactly 64 lowercase hex digits
 /// (`x-lanes-alphabet: payload-digest`).
@@ -437,10 +516,79 @@ string_type!(Digest, check_digest);
 /// bytes (harness model HC-3 item 7). It identifies one logical invocation
 /// across retries. The lanes2 subset has no `uuid` alphabet yet, so the
 /// exported schema calls it a 36-byte token and the decoder checks the form.
+///
+/// This is the one definition of an operation id (AR-3, BEY-7629). Lanes
+/// (`lanes_core::ident`), the classic lane bus (`throttle::lane_bus::lookup`)
+/// and the platform lane-message owner
+/// (`throttle_platform::repo::lane_messages`) re-export it and keep only
+/// their own constructors and typed refusals. Equality, hashing and order
+/// are the canonical text's, so ids order by issue time first.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperationId(String);
 
 string_type!(OperationId, check_operation_id);
+
+/// The bits of a UUIDv7 `unix_ts_ms` field: 48.
+const OPERATION_MS_MASK: u64 = (1 << 48) - 1;
+/// The bits of a UUIDv7 `rand_a` field: 12.
+const OPERATION_RAND_A_MASK: u16 = (1 << 12) - 1;
+/// The bits of a UUIDv7 `rand_b` field: 62.
+const OPERATION_RAND_B_MASK: u64 = (1 << 62) - 1;
+
+impl OperationId {
+    /// The UUIDv7 (RFC 9562 section 5.7) whose `unix_ts_ms` is the low 48
+    /// bits of `unix_ms`, whose `rand_a` is the low 12 bits of `rand_a` and
+    /// whose `rand_b` is the low 62 bits of `rand_b`, in canonical form. The
+    /// version and variant bits are set here, so every input is an operation
+    /// id. A caller that must refuse an issue time beyond 48 bits checks it
+    /// before calling.
+    pub fn from_fields(unix_ms: u64, rand_a: u16, rand_b: u64) -> Self {
+        let value = (u128::from(unix_ms & OPERATION_MS_MASK) << 80)
+            | (0x7_u128 << 76)
+            | (u128::from(rand_a & OPERATION_RAND_A_MASK) << 64)
+            | (0b10_u128 << 62)
+            | u128::from(rand_b & OPERATION_RAND_B_MASK);
+        let hex = format!("{value:032x}");
+        Self(format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        ))
+    }
+
+    /// The 16 bytes of the UUID in network order (RFC 9562 section 4), the
+    /// binary form a UUID column stores.
+    pub fn to_bytes(&self) -> [u8; 16] {
+        self.0
+            .bytes()
+            .filter(|byte| *byte != b'-')
+            .fold(0_u128, |value, byte| {
+                (value << 4) | u128::from(operation_hex_digit(byte))
+            })
+            .to_be_bytes()
+    }
+
+    /// The issue time in Unix milliseconds: the first 48 bits.
+    pub fn issued_ms(&self) -> u64 {
+        let bytes = self.to_bytes();
+        u64::from_be_bytes([
+            0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
+        ])
+    }
+}
+
+/// The value of one hex digit of a checked operation id. The check admits
+/// only `0-9` and `a-f` there, so the last arm is never taken.
+fn operation_hex_digit(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => 0,
+    }
+}
 
 /// A list of at most `MAX` items. Decoding refuses the first item beyond the
 /// bound instead of collecting the whole array.
@@ -633,6 +781,162 @@ pub type Content = Text<CONTENT_MAX_BYTES>;
 /// An opaque token, such as a cursor: a token of at most [`OPAQUE_MAX_BYTES`].
 pub type Opaque = Token<OPAQUE_MAX_BYTES>;
 
+/// Largest SQL identifier, in bytes: PostgreSQL's `NAMEDATALEN` (64) minus
+/// one. PostgreSQL truncates a longer name silently, so [`SqlIdent`] refuses
+/// it instead.
+pub const SQL_IDENT_MAX_BYTES: usize = 63;
+
+/// Whether `name` is a SQL identifier that [`SqlIdent::new`] accepts:
+/// `^[a-z_][a-z0-9_]{0,62}$`, 1 to [`SQL_IDENT_MAX_BYTES`] bytes. For a
+/// caller that only tests a name; a caller that puts the name into SQL text
+/// holds a [`SqlIdent`] and writes [`SqlIdent::quoted`].
+pub fn is_sql_identifier(name: &str) -> bool {
+    check_sql_ident(name).is_ok()
+}
+
+/// Why a name is not a [`SqlIdent`]. Each variant has a snake_case word,
+/// [`SqlIdentError::code`]: `empty`, `too_long`, `invalid_start` or
+/// `invalid_byte`. The messages name the offending byte and its offset,
+/// never the refused text.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SqlIdentError {
+    /// The name is empty.
+    #[error("sql identifier: empty")]
+    Empty,
+    /// The name is longer than [`SQL_IDENT_MAX_BYTES`].
+    #[error("sql identifier: {len} bytes exceed the {max}-byte bound")]
+    TooLong {
+        /// The bound, [`SQL_IDENT_MAX_BYTES`].
+        max: usize,
+        /// The refused length, in bytes.
+        len: usize,
+    },
+    /// The first byte is not `a-z` or `_` (an uppercase letter, a digit, a
+    /// quote, a space or a non-ASCII byte).
+    #[error("sql identifier: byte 0x{byte:02x} cannot start a name (a-z or _)")]
+    InvalidStart {
+        /// The first byte.
+        byte: u8,
+    },
+    /// A later byte is not `a-z`, `0-9` or `_`.
+    #[error("sql identifier: byte 0x{byte:02x} at offset {offset} is outside a-z, 0-9 and _")]
+    InvalidByte {
+        /// The byte offset of the first offending byte.
+        offset: usize,
+        /// The offending byte.
+        byte: u8,
+    },
+}
+
+impl SqlIdentError {
+    /// The variant's snake_case word: `empty`, `too_long`, `invalid_start`
+    /// or `invalid_byte`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::TooLong { .. } => "too_long",
+            Self::InvalidStart { .. } => "invalid_start",
+            Self::InvalidByte { .. } => "invalid_byte",
+        }
+    }
+}
+
+fn check_sql_ident(name: &str) -> Result<(), SqlIdentError> {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Err(SqlIdentError::Empty);
+    };
+    if bytes.len() > SQL_IDENT_MAX_BYTES {
+        return Err(SqlIdentError::TooLong {
+            max: SQL_IDENT_MAX_BYTES,
+            len: bytes.len(),
+        });
+    }
+    if !(first.is_ascii_lowercase() || first == b'_') {
+        return Err(SqlIdentError::InvalidStart { byte: first });
+    }
+    for (offset, &byte) in bytes.iter().enumerate().skip(1) {
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+            return Err(SqlIdentError::InvalidByte { offset, byte });
+        }
+    }
+    Ok(())
+}
+
+/// A SQL identifier: a PostgreSQL role, database, schema, table or column
+/// name that SQL text names, the one reviewed quoting helper of decision
+/// L25.6 (b) (BEY-7873).
+///
+/// The rule is `^[a-z_][a-z0-9_]{0,62}$`: 1 to [`SQL_IDENT_MAX_BYTES`] bytes
+/// (PostgreSQL's `NAMEDATALEN` minus one), a lowercase ASCII letter or `_`,
+/// then lowercase ASCII letters, digits or `_`. It refuses an empty name, an
+/// uppercase letter, a leading digit, a quote, a space and every other byte,
+/// so a name never needs an escape and [`SqlIdent::quoted`] only wraps it in
+/// `"`. Quoting keeps a name that is also a keyword (`user`) a name.
+///
+/// Only identifiers enter SQL text, and only through [`SqlIdent::quoted`].
+/// Values never enter SQL text: they bind as `$n` parameters.
+///
+/// ```
+/// use hv_contracts::ident::SqlIdent;
+///
+/// let table = SqlIdent::new("usage_facts")?;
+/// let sql = format!("SELECT count(*) FROM {} WHERE id = $1", table.quoted());
+/// assert_eq!(sql, "SELECT count(*) FROM \"usage_facts\" WHERE id = $1");
+/// # Ok::<(), hv_contracts::ident::SqlIdentError>(())
+/// ```
+///
+/// `SqlIdent` has no `Display`, so the bare name cannot be interpolated by
+/// accident; this does not compile:
+///
+/// ```compile_fail,E0277
+/// use hv_contracts::ident::SqlIdent;
+///
+/// let table = SqlIdent::new("usage_facts")?;
+/// let sql = format!("SELECT count(*) FROM {}", table);
+/// # Ok::<(), hv_contracts::ident::SqlIdentError>(())
+/// ```
+///
+/// Decoding validates (`#[serde(try_from = "String")]`), so no decoded value
+/// breaks the rule.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SqlIdent(String);
+
+impl SqlIdent {
+    /// Check `name` against the rule and wrap it.
+    pub fn new(name: &str) -> Result<SqlIdent, SqlIdentError> {
+        check_sql_ident(name)?;
+        Ok(SqlIdent(name.to_owned()))
+    }
+
+    /// The name as written, unquoted.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name as a quoted SQL identifier, `"name"`: the only form in which
+    /// a name enters SQL text. The rule excludes `"`, so nothing is escaped.
+    pub fn quoted(&self) -> String {
+        format!("\"{}\"", self.0)
+    }
+}
+
+impl TryFrom<String> for SqlIdent {
+    type Error = SqlIdentError;
+
+    fn try_from(name: String) -> Result<SqlIdent, SqlIdentError> {
+        check_sql_ident(&name)?;
+        Ok(SqlIdent(name))
+    }
+}
+
+impl From<SqlIdent> for String {
+    fn from(name: SqlIdent) -> String {
+        name.0
+    }
+}
+
 /// Deserialize an `Option` that must be present on the wire, as `null` or a
 /// value. Serde's default treats a missing `Option` member as `None`; the
 /// lanes2 subset requires every member (FC-T1: a member that may be null is
@@ -643,4 +947,93 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer)
+}
+
+/// Deserialize an additive `Option` member whose one spelling of `None` is
+/// absence: with `#[serde(default, skip_serializing_if = "Option::is_none")]`
+/// a missing member reads `None`, a present member must hold a value, and a
+/// present `null` is refused, so the member has exactly one encoding. A
+/// document written before the member decodes unchanged and re-encodes byte
+/// for byte (the wave-1 contract's additive members on `hv.inference/1`).
+/// Public so a crate that carries a contract type as an additive member
+/// (hv-control's TaskSpec and its admission plan) decodes it the same way.
+pub fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SQL_IDENT_MAX_BYTES, SqlIdent, SqlIdentError, is_sql_identifier};
+
+    #[test]
+    fn sql_ident_accepts_the_rule() {
+        let longest = "a".repeat(SQL_IDENT_MAX_BYTES);
+        for name in ["a", "_", "abc_123", longest.as_str()] {
+            let ident = SqlIdent::new(name).expect(name);
+            assert_eq!(ident.as_str(), name);
+            assert!(is_sql_identifier(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn sql_ident_refuses_everything_else() {
+        let too_long = "a".repeat(SQL_IDENT_MAX_BYTES + 1);
+        let cases = [
+            ("", "empty"),
+            (too_long.as_str(), "too_long"),
+            ("A", "invalid_start"),
+            ("1a", "invalid_start"),
+            ("a-b", "invalid_byte"),
+            ("a\"b", "invalid_byte"),
+            ("a b", "invalid_byte"),
+            ("\u{e4}", "invalid_start"),
+        ];
+        for (name, expected) in cases {
+            let code = SqlIdent::new(name).err().map(|error| error.code());
+            assert_eq!(code, Some(expected), "{name:?}");
+            assert!(!is_sql_identifier(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn sql_ident_errors_name_the_offending_byte() {
+        let too_long = "a".repeat(SQL_IDENT_MAX_BYTES + 1);
+        assert_eq!(
+            SqlIdent::new(&too_long),
+            Err(SqlIdentError::TooLong { max: 63, len: 64 })
+        );
+        assert_eq!(
+            SqlIdent::new("1a"),
+            Err(SqlIdentError::InvalidStart { byte: b'1' })
+        );
+        assert_eq!(
+            SqlIdent::new("ab\"c"),
+            Err(SqlIdentError::InvalidByte {
+                offset: 2,
+                byte: b'"',
+            })
+        );
+    }
+
+    #[test]
+    fn sql_ident_quotes_with_double_quotes() {
+        let quoted = SqlIdent::new("foo").map(|name| name.quoted());
+        assert_eq!(quoted.as_deref(), Ok("\"foo\""));
+    }
+
+    #[test]
+    fn sql_ident_decoding_validates() {
+        let decoded: SqlIdent = serde_json::from_str("\"abc_123\"").expect("a valid name");
+        assert_eq!(decoded.as_str(), "abc_123");
+        let encoded = serde_json::to_string(&decoded).ok();
+        assert_eq!(encoded.as_deref(), Some("\"abc_123\""));
+        for refused in ["\"\"", "\"A\"", "\"a b\"", "\"a\\\"b\""] {
+            let decoded = serde_json::from_str::<SqlIdent>(refused);
+            assert!(decoded.is_err(), "{refused}");
+        }
+    }
 }

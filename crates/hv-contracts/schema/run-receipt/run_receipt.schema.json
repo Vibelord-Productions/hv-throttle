@@ -20,6 +20,36 @@
                 {
                   "additionalProperties": false,
                   "properties": {
+                    "capacity_basis": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "subscription",
+                            "api_key",
+                            "overflow",
+                            "reserved"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "catalog_revision": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "cost": {
                       "oneOf": [
                         {
@@ -45,7 +75,9 @@
                             "basis": {
                               "enum": [
                                 "list_price",
-                                "resource_rate"
+                                "resource_rate",
+                                "conservative",
+                                "held"
                               ],
                               "type": "string"
                             },
@@ -74,7 +106,8 @@
                                 "not_priced",
                                 "no_job_receipt",
                                 "not_rated",
-                                "pending"
+                                "pending",
+                                "pending_settlement"
                               ],
                               "type": "string"
                             },
@@ -95,6 +128,20 @@
                         {
                           "minimum": 0,
                           "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "holder": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
                         },
                         {
                           "type": "null"
@@ -181,7 +228,35 @@
                             "completed",
                             "failed",
                             "interrupted",
-                            "refused"
+                            "refused",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sent_at_us": {
+                      "oneOf": [
+                        {
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "settlement": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "known",
+                            "pending",
+                            "unknown"
                           ],
                           "type": "string"
                         },
@@ -257,6 +332,21 @@
                         "reasoning_tokens"
                       ],
                       "type": "object"
+                    },
+                    "valuation": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "list_price",
+                            "allocated_fee",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -265,8 +355,14 @@
                     "request_id",
                     "fact_seq",
                     "sent",
+                    "sent_at_us",
                     "request_class",
                     "model",
+                    "valuation",
+                    "settlement",
+                    "catalog_revision",
+                    "capacity_basis",
+                    "holder",
                     "tokens",
                     "cost"
                   ],
@@ -300,7 +396,9 @@
                             "basis": {
                               "enum": [
                                 "list_price",
-                                "resource_rate"
+                                "resource_rate",
+                                "conservative",
+                                "held"
                               ],
                               "type": "string"
                             },
@@ -329,7 +427,8 @@
                                 "not_priced",
                                 "no_job_receipt",
                                 "not_rated",
-                                "pending"
+                                "pending",
+                                "pending_settlement"
                               ],
                               "type": "string"
                             },
@@ -363,22 +462,12 @@
                             "error_cause": {
                               "oneOf": [
                                 {
-                                  "enum": [
-                                    "image_unavailable",
-                                    "source_restore_failed",
-                                    "container_create_failed",
-                                    "gpu_unavailable",
-                                    "prepare_timeout",
-                                    "exec_timeout",
-                                    "test_failure",
-                                    "oom",
-                                    "credential_helper_failed",
-                                    "build_failure",
-                                    "infra_download",
-                                    "placement_unacknowledged",
-                                    "worker_internal"
-                                  ],
-                                  "type": "string"
+                                  "description": "receipt-error-cause-v1. Known words: dead_start, gpu_unavailable, image_unavailable, source_restore_failed, container_create_failed, timeout, prepare_timeout, exec_timeout, exit, oom, test_failure, build_failure, infra_download, credential_helper_failed, lost, infra, placement_unacknowledged, worker_internal. A reader keeps any other word and falls back to error_class.",
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
                                 },
                                 {
                                   "type": "null"
@@ -514,12 +603,24 @@
                             "state": {
                               "enum": [
                                 "pending",
+                                "reconciling",
+                                "queued",
+                                "staging",
+                                "ready",
+                                "dispatching",
+                                "starting",
+                                "preparing",
+                                "running",
+                                "cancelling",
+                                "draining",
                                 "passed",
                                 "failed",
-                                "timeout",
                                 "cancelled",
+                                "timeout",
                                 "lost",
-                                "rejected"
+                                "rejected",
+                                "inspected",
+                                "integrity-error"
                               ],
                               "type": "string"
                             }
@@ -640,6 +741,17 @@
                   }
                 ]
               },
+              "tokens": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "unknown_lines": {
                 "maximum": 4294967295,
                 "minimum": 0,
@@ -652,7 +764,8 @@
               "estimated_micros",
               "estimated_lines",
               "unknown_lines",
-              "complete"
+              "complete",
+              "tokens"
             ],
             "type": "object"
           }
@@ -699,6 +812,36 @@
         }
       ]
     },
+    "coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "hidden_operations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "journal": {
+          "enum": [
+            "present",
+            "absent",
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        "usage": {
+          "enum": [
+            "complete",
+            "partial"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "usage",
+        "hidden_operations",
+        "journal"
+      ],
+      "type": "object"
+    },
     "disposition": {
       "oneOf": [
         {
@@ -706,14 +849,30 @@
             {
               "additionalProperties": false,
               "properties": {
+                "answered_via": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "desk",
+                        "phone",
+                        "conversation",
+                        "directory"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "candidate": {
                   "maxLength": 64,
-                  "minLength": 1,
+                  "minLength": 40,
                   "type": "string",
                   "x-lanes-alphabet": "token",
                   "x-lanes-max-bytes": 64
                 },
-                "decision": {
+                "kind": {
                   "const": "accepted"
                 },
                 "receiver": {
@@ -752,35 +911,76 @@
                 }
               },
               "required": [
-                "decision",
+                "kind",
                 "receiver",
-                "candidate"
+                "candidate",
+                "answered_via"
               ],
               "type": "object"
             },
             {
               "additionalProperties": false,
               "properties": {
+                "answered_via": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "desk",
+                        "phone",
+                        "conversation",
+                        "directory"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "candidate": {
                   "maxLength": 64,
-                  "minLength": 1,
+                  "minLength": 40,
                   "type": "string",
                   "x-lanes-alphabet": "token",
                   "x-lanes-max-bytes": 64
                 },
-                "decision": {
+                "kind": {
                   "const": "rejected"
                 },
                 "reason": {
-                  "enum": [
-                    "needs_revision",
-                    "incorrect",
-                    "wrong_target",
-                    "insufficient_evidence",
-                    "not_needed",
-                    "other"
+                  "additionalProperties": false,
+                  "properties": {
+                    "category": {
+                      "enum": [
+                        "needs_revision",
+                        "incorrect",
+                        "wrong_target",
+                        "insufficient_evidence",
+                        "not_needed",
+                        "other"
+                      ],
+                      "type": "string"
+                    },
+                    "text": {
+                      "oneOf": [
+                        {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 4096
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "category",
+                    "text"
                   ],
-                  "type": "string"
+                  "type": "object"
                 },
                 "receiver": {
                   "additionalProperties": false,
@@ -815,28 +1015,14 @@
                     "org"
                   ],
                   "type": "object"
-                },
-                "text": {
-                  "oneOf": [
-                    {
-                      "maxLength": 4096,
-                      "minLength": 1,
-                      "type": "string",
-                      "x-lanes-alphabet": "text",
-                      "x-lanes-max-bytes": 4096
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
                 }
               },
               "required": [
-                "decision",
+                "kind",
                 "receiver",
                 "candidate",
                 "reason",
-                "text"
+                "answered_via"
               ],
               "type": "object"
             }
@@ -857,6 +1043,36 @@
           {
             "additionalProperties": false,
             "properties": {
+              "capacity_basis": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "subscription",
+                      "api_key",
+                      "overflow",
+                      "reserved"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "catalog_revision": {
+                "oneOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 64
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "cost": {
                 "oneOf": [
                   {
@@ -882,7 +1098,9 @@
                       "basis": {
                         "enum": [
                           "list_price",
-                          "resource_rate"
+                          "resource_rate",
+                          "conservative",
+                          "held"
                         ],
                         "type": "string"
                       },
@@ -911,7 +1129,8 @@
                           "not_priced",
                           "no_job_receipt",
                           "not_rated",
-                          "pending"
+                          "pending",
+                          "pending_settlement"
                         ],
                         "type": "string"
                       },
@@ -932,6 +1151,20 @@
                   {
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "holder": {
+                "oneOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
                   },
                   {
                     "type": "null"
@@ -1018,7 +1251,35 @@
                       "completed",
                       "failed",
                       "interrupted",
-                      "refused"
+                      "refused",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sent_at_us": {
+                "oneOf": [
+                  {
+                    "maximum": 9223372036854775807,
+                    "minimum": -9223372036854775808,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "settlement": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "known",
+                      "pending",
+                      "unknown"
                     ],
                     "type": "string"
                   },
@@ -1094,6 +1355,21 @@
                   "reasoning_tokens"
                 ],
                 "type": "object"
+              },
+              "valuation": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "list_price",
+                      "allocated_fee",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -1102,8 +1378,14 @@
               "request_id",
               "fact_seq",
               "sent",
+              "sent_at_us",
               "request_class",
               "model",
+              "valuation",
+              "settlement",
+              "catalog_revision",
+              "capacity_basis",
+              "holder",
               "tokens",
               "cost"
             ],
@@ -1137,7 +1419,9 @@
                       "basis": {
                         "enum": [
                           "list_price",
-                          "resource_rate"
+                          "resource_rate",
+                          "conservative",
+                          "held"
                         ],
                         "type": "string"
                       },
@@ -1166,7 +1450,8 @@
                           "not_priced",
                           "no_job_receipt",
                           "not_rated",
-                          "pending"
+                          "pending",
+                          "pending_settlement"
                         ],
                         "type": "string"
                       },
@@ -1200,22 +1485,12 @@
                       "error_cause": {
                         "oneOf": [
                           {
-                            "enum": [
-                              "image_unavailable",
-                              "source_restore_failed",
-                              "container_create_failed",
-                              "gpu_unavailable",
-                              "prepare_timeout",
-                              "exec_timeout",
-                              "test_failure",
-                              "oom",
-                              "credential_helper_failed",
-                              "build_failure",
-                              "infra_download",
-                              "placement_unacknowledged",
-                              "worker_internal"
-                            ],
-                            "type": "string"
+                            "description": "receipt-error-cause-v1. Known words: dead_start, gpu_unavailable, image_unavailable, source_restore_failed, container_create_failed, timeout, prepare_timeout, exec_timeout, exit, oom, test_failure, build_failure, infra_download, credential_helper_failed, lost, infra, placement_unacknowledged, worker_internal. A reader keeps any other word and falls back to error_class.",
+                            "maxLength": 64,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-lanes-alphabet": "token",
+                            "x-lanes-max-bytes": 64
                           },
                           {
                             "type": "null"
@@ -1351,12 +1626,24 @@
                       "state": {
                         "enum": [
                           "pending",
+                          "reconciling",
+                          "queued",
+                          "staging",
+                          "ready",
+                          "dispatching",
+                          "starting",
+                          "preparing",
+                          "running",
+                          "cancelling",
+                          "draining",
                           "passed",
                           "failed",
-                          "timeout",
                           "cancelled",
+                          "timeout",
                           "lost",
-                          "rejected"
+                          "rejected",
+                          "inspected",
+                          "integrity-error"
                         ],
                         "type": "string"
                       }
@@ -1478,6 +1765,17 @@
             }
           ]
         },
+        "tokens": {
+          "oneOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unknown_lines": {
           "maximum": 4294967295,
           "minimum": 0,
@@ -1490,7 +1788,8 @@
         "estimated_micros",
         "estimated_lines",
         "unknown_lines",
-        "complete"
+        "complete",
+        "tokens"
       ],
       "type": "object"
     },
@@ -1508,6 +1807,10 @@
         }
       ]
     },
+    "usage_generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
     "verdict": {
       "oneOf": [
         {
@@ -1523,6 +1826,24 @@
           "type": "null"
         }
       ]
+    },
+    "work_cut": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation",
+        "commit"
+      ],
+      "type": "object"
     }
   },
   "required": [
@@ -1533,7 +1854,10 @@
     "verdict",
     "unverified_reason",
     "disposition",
+    "work_cut",
+    "usage_generation",
     "facts_through",
+    "coverage",
     "attempts",
     "orphans",
     "totals"

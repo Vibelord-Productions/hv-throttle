@@ -6,6 +6,7 @@
 
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
 
 /// CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4.
@@ -81,6 +82,7 @@ pub fn thread() -> Thread {
         title: Some(label("Rocket start")),
         model: Some(model()),
         effort: Some(name("high")),
+        role: None,
         created_at_unix_ms: T0,
         head: Some(item_id(8)),
         active_turn: None,
@@ -98,6 +100,7 @@ pub fn bare_thread() -> Thread {
         title: None,
         model: None,
         effort: None,
+        role: None,
         created_at_unix_ms: T0,
         head: None,
         active_turn: None,
@@ -240,6 +243,7 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
 
 pub fn message(role: MessageRole, text: Option<&str>) -> ItemBody {
     ItemBody::Message(MessageBody {
+        controls: None,
         role,
         text: text.map(content),
         truncated: false,
@@ -349,6 +353,13 @@ pub fn approval_item_id(n: u32) -> ItemId {
 /// The approval item body of server request `n` of kind `kind`.
 pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision>) -> ItemBody {
     ItemBody::Approval(ApprovalBody {
+        cwd: None,
+        worktree: None,
+        sandbox: None,
+        withdrawn: None,
+        policy: None,
+        effect_digest: None,
+        always: None,
         request: request_id(n),
         operation_id: request_op(n),
         revision: Revision(1),
@@ -366,6 +377,9 @@ pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
 
 pub fn error_item() -> ItemBody {
     ItemBody::Error(ErrorBody {
+        unresolved: None,
+        inference_refusal: None,
+        effect_change: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
     })
@@ -376,8 +390,21 @@ pub fn commit(nibble: char) -> GitObjectId {
     GitObjectId::parse(&nibble.to_string().repeat(40)).expect("fixture commit")
 }
 
+/// The producer every fixture card names: the agent's principal, a lane
+/// agent of the fixture organization (illustrative fixture values).
+pub fn producer() -> PrincipalRef {
+    PrincipalRef::new(PrincipalKind::LaneAgent, "@desk.rocket", "org-hyper").expect("producer")
+}
+
+/// The receiver every fixture card names unless a test says otherwise: a
+/// person of the same organization.
+pub fn receiver() -> PrincipalRef {
+    PrincipalRef::new(PrincipalKind::Person, "usr-host", "org-hyper").expect("receiver")
+}
+
 /// The Result card of Work operation 0x40 with `verdict`: a candidate ref,
-/// two evidence lines, one limitation, a known cost and a paged diff.
+/// two evidence lines, one limitation, a known cost, a paged diff, the
+/// producer and the receiver.
 pub fn result_request(verdict: VerdictSummary) -> ResultRequest {
     ResultRequest {
         work_operation_id: op(0x40),
@@ -408,6 +435,8 @@ pub fn result_request(verdict: VerdictSummary) -> ResultRequest {
             2048,
             Some("@@ fn choose(pool: &Pool, role: Role) -> Engine"),
         )),
+        producer: producer(),
+        receiver: Some(receiver()),
     }
 }
 
@@ -756,6 +785,8 @@ pub fn server_requests() -> Vec<ServerRequest> {
             2,
             ServerRequestPayload::ApprovalFileChange(ApprovalFileChange {
                 path: label("src/pool/select.rs"),
+                paths: BoundedVec::new(vec![label("src/pool/select.rs")]).expect("paths"),
+                preview: true,
                 added: 14,
                 removed: 3,
                 risk_flags: BoundedVec::empty(),
@@ -803,6 +834,7 @@ pub fn server_requests() -> Vec<ServerRequest> {
 
 pub fn answer(n: u32, body: AnswerBody) -> Answer {
     Answer {
+        answered_via: None,
         request: request_id(n),
         revision: Revision(1),
         operation_id: op(10 + n as u8),
@@ -884,22 +916,6 @@ pub fn added_requests() -> Vec<Params> {
             text: content("Then update the monitor golden"),
             model: None,
             effort: None,
-        }),
-        Params::InputAcquire(InputAcquireParams {
-            operation_id: op(9),
-            thread: thread_id(),
-            expected_generation: Generation(1),
-        }),
-        Params::InputRelease(InputAcquireParams {
-            operation_id: op(10),
-            thread: thread_id(),
-            expected_generation: Generation(1),
-        }),
-        Params::InputTransfer(InputTransferParams {
-            operation_id: op(11),
-            thread: thread_id(),
-            expected_generation: Generation(1),
-            to: ConnectionId(id("conn-b")),
         }),
         Params::InputStatus(InputStatusParams {
             operation_id: op(6),
@@ -1155,12 +1171,6 @@ pub fn usage_report() -> UsageReport {
 
 /// The results of the client methods added after the first cut.
 pub fn added_results() -> Vec<ResultBody> {
-    let ownership = |ownership: InputOwnership, holders: u32| InputOwnershipResult {
-        thread: thread_id(),
-        connection: ConnectionId(id("conn-a")),
-        ownership,
-        holders,
-    };
     vec![
         ResultBody::ThreadFork(ThreadForkResult {
             thread: forked_thread(),
@@ -1173,6 +1183,7 @@ pub fn added_results() -> Vec<ResultBody> {
                     item_count: 12,
                     last_activity_unix_ms: T0 + 4_200,
                     open_requests: 1,
+                    attention: ThreadAttention::NeedsApproval,
                     owner_state: None,
                 },
                 ThreadSummary {
@@ -1180,6 +1191,7 @@ pub fn added_results() -> Vec<ResultBody> {
                     item_count: 6,
                     last_activity_unix_ms: T0 + 9_000,
                     open_requests: 0,
+                    attention: ThreadAttention::None,
                     owner_state: Some(BackgroundOwnerState::Completed),
                 },
             ])
@@ -1205,9 +1217,6 @@ pub fn added_results() -> Vec<ResultBody> {
         ResultBody::TurnQueue(TurnQueueResult {
             view: queued_view(),
         }),
-        ResultBody::InputAcquire(ownership(InputOwnership::Input, 2)),
-        ResultBody::InputRelease(ownership(InputOwnership::ReadOnly, 1)),
-        ResultBody::InputTransfer(ownership(InputOwnership::ReadOnly, 1)),
         ResultBody::InputStatus(absorbed_view()),
         ResultBody::ConnectionClose(ConnectionCloseResult {
             connection: ConnectionId(id("conn-a")),
@@ -1346,6 +1355,7 @@ pub fn exec_lines() -> Vec<ExecLine> {
             generation: Generation(1),
             requested_model: Some(model()),
             wait_bound_s: 600,
+            run: None,
         },
         ExecPayload::Event {
             event: Box::new(Event {
@@ -1496,6 +1506,7 @@ pub fn responses() -> Vec<(String, Response)> {
             capabilities: names(&["threads", "turns", "requests", "events", "pages"]),
             max_body_bytes: BODY_MAX as u64,
             pages: true,
+            schema: None,
         }),
         ResultBody::ThreadStart(ThreadResult {
             thread: bare_thread(),
@@ -1660,7 +1671,13 @@ pub fn events() -> Vec<Event> {
                 text: content("Implement now "),
             },
         },
-        durable(4, EventPayload::ItemCheckpoint { item: checkpoint }),
+        durable(
+            4,
+            EventPayload::ItemCheckpoint {
+                item: checkpoint,
+                covered_through: Some(0),
+            },
+        ),
         durable(5, EventPayload::ItemCompleted { item: done }),
         durable(6, EventPayload::RequestOpened { request }),
         durable(
@@ -1712,6 +1729,22 @@ pub fn events() -> Vec<Event> {
                 run: workflow_run_view(),
             },
         ),
+        durable(
+            14,
+            EventPayload::ReplayReported {
+                report: ReplayReport {
+                    turn: turn_id(),
+                    request_id: Some(id("replay-request")),
+                    entries: BoundedVec::new(vec![ReplayEntry {
+                        item: item_id(11),
+                        disposition: ReplayDisposition::DroppedUnreadable {
+                            artefact: Opaque::new("art-fixture").expect("reference"),
+                        },
+                    }])
+                    .expect("entries"),
+                },
+            },
+        ),
         Event {
             cursor: None,
             generation: Generation(1),
@@ -1760,7 +1793,7 @@ pub fn fixtures() -> Vec<(String, Message)> {
     all.extend(
         notifications()
             .into_iter()
-            .map(|(n, m)| (n, Message::Notification(m))),
+            .map(|(n, m)| (n, Message::notification(m))),
     );
     all
 }

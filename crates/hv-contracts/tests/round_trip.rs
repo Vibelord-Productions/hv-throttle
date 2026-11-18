@@ -3,6 +3,7 @@
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
+mod contract_values;
 
 use std::collections::BTreeSet;
 
@@ -10,6 +11,8 @@ use common::{BODY_MAX, fixtures};
 use hv_contracts::conversation::rocket_app::codec::{
     DecodeError, decode, decode_notification, decode_request, decode_response, encode,
 };
+use hv_contracts::conversation::rocket_app::registration;
+use hv_contracts::conversation::rocket_app::schema::WireSchema;
 use hv_contracts::conversation::rocket_app::*;
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -52,6 +55,87 @@ fn every_fixture_decodes_with_sorted_members() {
 }
 
 #[test]
+fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
+    let mut result = InitializeResult {
+        protocol: common::name(PROTOCOL_ID),
+        version: PROTOCOL_VERSION,
+        engine_generation: Generation(1),
+        capabilities: common::names(&[]),
+        max_body_bytes: BODY_MAX as u64,
+        pages: true,
+        schema: None,
+    };
+    let without_schema = serde_json::to_value(&result).expect("initialize result encodes");
+    assert!(
+        without_schema
+            .as_object()
+            .expect("initialize result is an object")
+            .get("schema")
+            .is_none()
+    );
+
+    let current = registration::schema_digest();
+    result.schema = Some(SchemaDigests {
+        current: current.clone(),
+        accepted: BoundedVec::new(vec![current]).expect("one accepted digest fits"),
+    });
+    let with_schema = serde_json::to_value(result).expect("initialize result encodes");
+    assert_eq!(
+        with_schema["schema"]["accepted"][0],
+        with_schema["schema"]["current"]
+    );
+}
+
+fn initialize_schema_response() -> Response {
+    let current = registration::schema_digest();
+    Response::new(
+        1,
+        ResultBody::Initialize(InitializeResult {
+            protocol: common::name(PROTOCOL_ID),
+            version: PROTOCOL_VERSION,
+            engine_generation: Generation(1),
+            capabilities: common::names(&[
+                "threads",
+                "turns",
+                "requests",
+                "events",
+                "pages",
+                CAPABILITY_SCHEMA_DIGESTS,
+            ]),
+            max_body_bytes: BODY_MAX as u64,
+            pages: true,
+            schema: Some(SchemaDigests {
+                current: current.clone(),
+                accepted: BoundedVec::new(vec![current]).expect("one accepted digest fits"),
+            }),
+        }),
+    )
+}
+
+#[test]
+fn initialize_schema_wire_fixture_round_trips() {
+    let response = initialize_schema_response();
+    let bytes = encode(&Message::Response(response.clone()), BODY_MAX).expect("response encodes");
+    assert!(contains(&bytes, br#""schema""#));
+    assert_eq!(
+        decode_response(&bytes, BODY_MAX).expect("response decodes"),
+        response
+    );
+}
+
+#[test]
+fn initialize_schema_rejects_unknown_members() {
+    let fixture = serde_json::to_string(&initialize_schema_response()).expect("fixture JSON");
+    let mut value: serde_json::Value = serde_json::from_str(&fixture).expect("fixture JSON");
+    value["result"]["body"]["schema"]["extra"] = serde_json::json!(true);
+    let bytes = serde_json::to_vec(&value).expect("mutated fixture JSON");
+    assert!(matches!(
+        decode_response(&bytes, BODY_MAX),
+        Err(DecodeError::UnknownField { field, .. }) if field == "extra"
+    ));
+}
+
+#[test]
 fn fixtures_cover_every_method_result_and_event() {
     let mut request_methods = BTreeSet::new();
     let mut result_methods = BTreeSet::new();
@@ -80,19 +164,31 @@ fn fixtures_cover_every_method_result_and_event() {
         .copied()
         .filter(|method| *method != MethodName::Event)
         .collect();
+    assert_eq!(ItemKind::ALL.len(), 18, "eighteen item kinds");
+    assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
+    assert_eq!(
+        MethodName::ALL.len(),
+        43,
+        "36 client methods, 6 server requests, 1 notification"
+    );
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
-    assert_eq!(ItemKind::ALL.len(), 18, "eighteen item kinds");
     assert_eq!(
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
     );
-    assert_eq!(event_kinds.len(), 15, "{event_kinds:?}");
-    assert_eq!(
-        MethodName::ALL.len(),
-        46,
-        "39 client methods, 6 server requests, 1 notification"
-    );
+    let event_kinds_from_schema: BTreeSet<String> = EventPayload::schema()["oneOf"]
+        .as_array()
+        .expect("event variants")
+        .iter()
+        .map(|variant| {
+            variant["properties"]["kind"]["const"]
+                .as_str()
+                .expect("event kind")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(event_kinds, event_kinds_from_schema, "{event_kinds:?}");
 }
 
 #[test]
@@ -173,7 +269,7 @@ fn kind_wrappers_refuse_other_kinds() {
                 );
             }
             Message::Notification(expected) => {
-                assert_eq!(notification.as_ref(), Ok(expected), "{name}");
+                assert_eq!(notification.as_ref(), Ok(&**expected), "{name}");
                 assert_eq!(
                     request,
                     Err(DecodeError::WrongKind {
@@ -464,16 +560,65 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
     );
 }
 
+/// Lowercase ASCII words of letters and digits, joined by single
+/// underscores, starting with a letter.
+fn is_snake_case(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text.split('_').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// Process rule 13: no count. Other PRs add reasons, so each reason is
+/// checked on its own and the list against itself.
 #[test]
 fn error_reasons_are_sorted_unique_names() {
-    assert_eq!(ERROR_REASONS.len(), 28);
+    let words = contract_values::list("rocket.app.error_reasons", "values");
+    assert_eq!(ERROR_REASONS, words);
+    assert_eq!(
+        <ErrorData as schema::WireSchema>::schema()["properties"]["reason"]["type"],
+        "string"
+    );
+    let reason_schema = &<ErrorData as schema::WireSchema>::schema()["properties"]["reason"];
+    assert_eq!(reason_schema["pattern"], "^[a-z][a-z0-9_]*$");
+    assert_eq!(
+        serde_json::to_vec(&reason_schema["x-hv-registered"]).unwrap(),
+        serde_json::to_vec(&ERROR_REASONS).unwrap()
+    );
+    assert!(reason_schema.get("enum").is_none());
     for reason in ERROR_REASONS {
         assert!(Name::new(reason).is_ok(), "{reason}");
     }
+    assert!(!ERROR_REASONS.is_empty(), "ERROR_REASONS is empty");
     assert!(
         ERROR_REASONS.windows(2).all(|pair| pair[0] < pair[1]),
         "ERROR_REASONS is not sorted and unique"
     );
+    for reason in ERROR_REASONS {
+        assert!(is_snake_case(reason), "{reason} is not snake_case");
+        let name = Name::new(reason).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        // The reason survives the wire: an error response carrying it
+        // encodes and decodes back to itself.
+        let message = Message::Error(ErrorResponse::new(
+            Some(1),
+            RpcError {
+                code: ROCKET_ERROR,
+                message: common::short("refused"),
+                data: Some(ErrorData {
+                    reason: name,
+                    generation: None,
+                    revision: None,
+                    operation_id: None,
+                }),
+            },
+        ));
+        let bytes = encode(&message, BODY_MAX).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        let back = decode(&bytes, BODY_MAX).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        assert_eq!(back, message, "{reason}");
+    }
 }
 
 #[test]
@@ -520,7 +665,7 @@ fn every_added_method_is_a_named_capability() {
             assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    assert_eq!(added, 29);
+    assert_eq!(added, 26);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(

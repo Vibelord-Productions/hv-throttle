@@ -20,9 +20,10 @@ use serde_json::Value;
 type Row = (ExitReason, i32, Axis);
 
 /// PRD section 5B.17 and the contract values `exec.exit_codes` and
-/// `exec.outcome_exits`, as data. The four codes marked proposed have no
-/// source yet (owner rocket-cli); the one marked ruled has the coordinator's
-/// ruling of 9 November 2026 as its source.
+/// `exec.outcome_exits`, as data. The five codes marked proposed have no
+/// source yet (owner rocket-cli, and Rocket!'s PRD RKT-OD-38 for
+/// `tool_call_too_large`); the one marked ruled has the coordinator's ruling
+/// of 9 November 2026 as its source.
 const TABLE: &[Row] = &[
     (ExitReason::ThrottleUnreachable, 75, Axis::Execution),
     (ExitReason::PoolRefused, 75, Axis::Execution),
@@ -48,19 +49,31 @@ const TABLE: &[Row] = &[
     (ExitReason::SessionNameTaken, 77, Axis::Execution),
     (ExitReason::InferenceRefused, 77, Axis::Execution),
     (ExitReason::OutputSchemaUnmet, 1, Axis::Validation),
+    (ExitReason::MessagesTooMany, 1, Axis::Execution),
+    (ExitReason::ToolsTooMany, 1, Axis::Execution),
+    (ExitReason::ToolSpecTooLarge, 1, Axis::Execution),
+    (ExitReason::EventTooLarge, 1, Axis::Execution),
+    (ExitReason::ToolCallTooLarge, 1, Axis::Execution),
 ];
 
 /// The reasons whose code is proposed, not registered.
-const PROPOSED: [ExitReason; 4] = [
+const PROPOSED: [ExitReason; 5] = [
     ExitReason::UnresolvedEffects,
     ExitReason::SessionNameTaken,
     ExitReason::OutputSchemaUnmet,
     ExitReason::InferenceRefused,
+    ExitReason::ToolCallTooLarge,
 ];
 
 /// The reasons whose code is ruled, not registered: the word comes from the
 /// amendments overlay and the code from the ruling.
-const RULED: [ExitReason; 1] = [ExitReason::BudgetRefused];
+const RULED: &[ExitReason] = &[
+    ExitReason::BudgetRefused,
+    ExitReason::MessagesTooMany,
+    ExitReason::ToolsTooMany,
+    ExitReason::ToolSpecTooLarge,
+    ExitReason::EventTooLarge,
+];
 
 /// An outcome whose `axis` is unclean and every other axis clean.
 fn outcome_dirtying(axis: Axis, reason: ExitReason) -> TurnOutcome {
@@ -115,7 +128,9 @@ fn table_problems(table: &[Row]) -> Vec<String> {
 
 #[test]
 fn every_reason_has_one_row_and_the_row_holds() {
-    assert_eq!(ExitReason::ALL.len(), 22);
+    let table_reasons: BTreeSet<_> = TABLE.iter().map(|(reason, _, _)| reason.wire()).collect();
+    let enum_reasons: BTreeSet<_> = ExitReason::ALL.iter().map(|reason| reason.wire()).collect();
+    assert_eq!(table_reasons, enum_reasons);
     assert_eq!(table_problems(TABLE), Vec::<String>::new());
 }
 
@@ -134,7 +149,7 @@ fn a_sabotaged_row_is_caught() {
     );
     sabotaged.pop();
     assert!(
-        table_problems(&sabotaged).contains(&"output_schema_unmet is not in the table".to_owned())
+        table_problems(&sabotaged).contains(&"tool_call_too_large is not in the table".to_owned())
     );
 }
 
@@ -179,19 +194,38 @@ fn pinned_copies() -> [(&'static str, Value); 2] {
 fn each_pinned_copy_is_verbatim_without_the_overlay_words() {
     let amendments = contract_values::amendments();
     let words: Vec<&str> = amendments.iter().map(|row| row.add.as_str()).collect();
-    assert_eq!(words, ["inference_refused", "budget_refused"]);
+    let overlay = contract_values::overlay();
+    let expected: Vec<&str> = overlay["amendments"]
+        .as_array()
+        .expect("amendment rows")
+        .iter()
+        .map(|row| row["add"].as_str().expect("an added word"))
+        .collect();
+    assert_eq!(words, expected);
     for (file, values) in pinned_copies() {
-        for amendment in &amendments {
-            let list = contract_values::strings(
-                &values[amendment.value.as_str()][amendment.member.as_str()],
-            );
+        for (index, amendment) in amendments.iter().enumerate() {
+            let full_copy = contract_values::pinned_values();
+            let row = values.get(&amendment.value).unwrap_or_else(|| {
+                assert_eq!(file, "settings-registry.contract.json");
+                assert_eq!(amendment.value, "hooks.classes");
+                &full_copy[&amendment.value]
+            });
+            let list = contract_values::strings(&row[&amendment.member]);
             assert!(
                 !list.contains(&amendment.add),
                 "{file} carries `{}` before the overlay: retire the amendment",
                 amendment.add
             );
+            // The word a row follows is the copy's, or an earlier row's:
+            // `tool_call_too_large` follows `inference_refused`, which the
+            // overlay adds first.
+            let earlier = amendments[..index].iter().any(|row| {
+                row.value == amendment.value
+                    && row.member == amendment.member
+                    && row.add == amendment.after
+            });
             assert!(
-                list.contains(&amendment.after),
+                list.contains(&amendment.after) || earlier,
                 "{file}: {}",
                 amendment.after
             );
@@ -200,7 +234,7 @@ fn each_pinned_copy_is_verbatim_without_the_overlay_words() {
 }
 
 #[test]
-fn the_overlay_reads_pool_budget_inference_over_both_pinned_copies() {
+fn the_overlay_reads_pool_budget_inference_tool_call_over_both_pinned_copies() {
     for (file, mut values) in pinned_copies() {
         contract_values::try_amend(&mut values).expect("the overlay applies");
         let amended = exit_reasons(&values);
@@ -209,10 +243,21 @@ fn the_overlay_reads_pool_budget_inference_over_both_pinned_copies() {
             .position(|word| word == "pool_refused")
             .expect("pool_refused");
         assert_eq!(
-            amended[pool..pool + 3],
-            ["pool_refused", "budget_refused", "inference_refused"],
+            amended[pool..pool + 8],
+            [
+                "pool_refused",
+                "budget_refused",
+                "inference_refused",
+                "tool_call_too_large",
+                "messages_too_many",
+                "tools_too_many",
+                "tool_spec_too_large",
+                "event_too_large"
+            ],
             "{file}"
         );
+        // The pinned word after them still follows them.
+        assert_eq!(amended[pool + 8], "client_not_admitted", "{file}");
         // The order agrees with `ExitReason`'s declaration order.
         let declared: Vec<&str> = ExitReason::ALL
             .iter()
@@ -233,6 +278,7 @@ fn the_overlay_reads_pool_budget_inference_over_both_pinned_copies() {
     // The drift tests' readers apply it.
     assert!(exit_reasons(&contract_values::values()).contains(&"budget_refused".to_owned()));
     assert!(exit_reasons(&registry()["values"]).contains(&"budget_refused".to_owned()));
+    assert!(exit_reasons(&contract_values::values()).contains(&"tool_call_too_large".to_owned()));
     // A copy without the word an amendment follows refuses too.
     let mut moved = contract_values::pinned_registry();
     moved["values"]["exec.exit_reasons"]["values"] = serde_json::json!(["cancelled"]);
@@ -244,14 +290,109 @@ fn the_overlay_reads_pool_budget_inference_over_both_pinned_copies() {
 }
 
 #[test]
+fn compaction_class_amendment_applies_to_both_copy_shapes_and_refuses_drift() {
+    let amendments = contract_values::amendments();
+    let compaction = amendments
+        .iter()
+        .find(|row| {
+            row.value == "hooks.classes" && row.member == "values" && row.add == "compaction"
+        })
+        .expect("the compaction class amendment");
+    let rows = std::slice::from_ref(compaction);
+    for (file, mut values) in pinned_copies() {
+        contract_values::try_amend_with(&mut values, rows).unwrap();
+        assert_eq!(
+            contract_values::strings(&values["hooks.classes"]["values"]),
+            ["security", "privacy", "advisory", "compaction"],
+            "{file}"
+        );
+        let error = contract_values::try_amend_with(&mut values, rows).unwrap_err();
+        assert!(
+            error.contains("already carries `compaction`: retire the amendment"),
+            "{file}: {error}"
+        );
+        values["hooks.classes"]["values"] = serde_json::json!(["security", "privacy"]);
+        assert!(
+            contract_values::try_amend_with(&mut values, rows)
+                .unwrap_err()
+                .contains("has no `advisory` to follow")
+        );
+    }
+}
+
+#[test]
+fn a_row_may_follow_an_earlier_rows_word_and_never_a_later_ones() {
+    // The overlay applies in order, so `tool_call_too_large` follows
+    // `inference_refused`, which an earlier row adds.
+    let amendments = contract_values::amendments();
+    let mut values = contract_values::pinned_values();
+    contract_values::try_amend_with(&mut values, &amendments).expect("in order");
+    let amended = exit_reasons(&values);
+    let inference = amended
+        .iter()
+        .position(|word| word == "inference_refused")
+        .expect("inference_refused");
+    assert_eq!(amended[inference + 1], "tool_call_too_large");
+    // Sabotage: the same rows with the anchor's row last. The row that
+    // follows `inference_refused` now comes before the row that adds it,
+    // and the overlay refuses it instead of guessing a place.
+    let mut reordered = amendments.clone();
+    let first = reordered.remove(0);
+    reordered.push(first);
+    let mut values = contract_values::pinned_values();
+    let refused = contract_values::try_amend_with(&mut values, &reordered).expect_err("order");
+    assert!(
+        refused.contains("has no `inference_refused` to follow"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_tool_call_too_large_exits_one_on_the_execution_axis() {
+    // PRD RKT-OD-38: a tool call past the inference port's arguments bound
+    // ends the stream before the call runs, so the execution axis is
+    // unclean, and the run exits 1 at once: no wait or person changes what
+    // the model wrote.
+    let reason = ExitReason::ToolCallTooLarge;
+    assert_eq!(reason.wire(), "tool_call_too_large");
+    assert_eq!(axis_of(reason), Axis::Execution);
+    let failed = outcome_dirtying(Axis::Execution, reason);
+    let result = ExecResult::new(failed, Some(reason), thread_id(), 1).expect("consistent");
+    assert_eq!(result.exit_code, EXIT_VALIDATION_FAILED);
+    assert_eq!(EXIT_VALIDATION_FAILED, 1);
+    // Its word is in `exec.exit_reasons` as the drift tests read it.
+    assert!(exit_reasons(&registry()["values"]).contains(&"tool_call_too_large".to_owned()));
+    // Sabotage: a failed validation is not spelled as it, though both
+    // exit 1.
+    let validation = outcome_dirtying(Axis::Validation, ExitReason::ValidationFailed);
+    assert_eq!(
+        ExecResult::new(validation, Some(reason), thread_id(), 1),
+        Err(ExecInvariant::ReasonAxis(reason))
+    );
+}
+
+#[test]
 fn a_malformed_amendment_is_refused() {
     let overlay = contract_values::overlay();
-    assert_eq!(
-        contract_values::parse_amendments(&overlay)
-            .expect("the overlay parses")
-            .len(),
-        2
-    );
+    let amendments = contract_values::parse_amendments(&overlay).expect("the overlay parses");
+    let parsed: BTreeSet<_> = amendments
+        .iter()
+        .map(|row| (row.value.as_str(), row.member.as_str(), row.add.as_str()))
+        .collect();
+    let expected: BTreeSet<_> = overlay["amendments"]
+        .as_array()
+        .expect("amendment rows")
+        .iter()
+        .map(|row| {
+            (
+                row["value"].as_str().expect("a contract value"),
+                row["member"].as_str().expect("a member"),
+                row["add"].as_str().expect("an added word"),
+            )
+        })
+        .collect();
+    assert!(parsed.contains(&("hooks.classes", "values", "compaction")));
+    assert_eq!(parsed, expected);
     // A row without a ticket.
     let mut untracked = overlay.clone();
     let removed = untracked["amendments"][1]
@@ -289,11 +430,30 @@ fn every_registry_reason_and_code_has_a_variant() {
         .iter()
         .map(|word| word.as_str().expect("word"))
         .collect();
-    assert_eq!(reasons.len(), 13);
     let outcome_exits = values["exec.outcome_exits"]["values"]
         .as_object()
         .expect("outcome exits");
-    assert_eq!(outcome_exits.len(), 8);
+    let registry_reasons: BTreeSet<_> = reasons.iter().copied().collect();
+    let outcome_words: BTreeSet<_> = outcome_exits.keys().map(String::as_str).collect();
+    let enum_reasons: BTreeSet<_> = ExitReason::ALL.iter().map(|reason| reason.wire()).collect();
+    let expected_registry_reasons: BTreeSet<_> = enum_reasons
+        .difference(&outcome_words)
+        .copied()
+        .filter(|word| *word != "cancelled")
+        .collect();
+    let expected_outcome_words: BTreeSet<_> = enum_reasons
+        .difference(&registry_reasons)
+        .copied()
+        .filter(|word| *word != "cancelled")
+        .collect();
+    assert_eq!(reasons.len(), 18, "the registry has eighteen reasons");
+    assert_eq!(
+        outcome_exits.len(),
+        8,
+        "the registry has eight outcome exits"
+    );
+    assert_eq!(registry_reasons, expected_registry_reasons);
+    assert_eq!(outcome_words, expected_outcome_words);
     let mut sourced = BTreeSet::new();
     for word in &reasons {
         assert!(
@@ -322,7 +482,7 @@ fn every_registry_reason_and_code_has_a_variant() {
     }
     // The proposed and ruled codes belong to reasons the registry names,
     // without a code.
-    for reason in PROPOSED.into_iter().chain(RULED) {
+    for reason in PROPOSED.iter().chain(RULED) {
         assert!(reasons.contains(&reason.wire()), "{reason}");
         assert!(!outcome_exits.contains_key(reason.wire()), "{reason}");
     }

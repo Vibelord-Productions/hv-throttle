@@ -40,7 +40,7 @@ wire_enum! {
 }
 
 /// What starts a run: a saved script, a library template or a composed goal
-/// (Rocket! plan, `/ultracode`). Adjacently tagged (`kind`, `body`).
+/// (Rocket! plan, `/hypercode`). Adjacently tagged (`kind`, `body`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -60,7 +60,7 @@ pub enum WorkflowSource {
         /// The template.
         name: Name,
     },
-    /// A goal to compose a plan for: `/ultracode [@preset:<name>:] <goal>`.
+    /// A goal to compose a plan for: `/hypercode [@preset:<name>:] <goal>`.
     Goal {
         /// The goal.
         text: ShortText,
@@ -192,7 +192,7 @@ pub struct PlanBody {
     /// The stages, in order.
     pub stages: BoundedVec<PlanStage, PAGE_MAX_ITEMS>,
     /// The names of the alternatives (contract value
-    /// `ultracode.card.alternatives`: the leaner and the more thorough one).
+    /// `hypercode.card.alternatives`: the leaner and the more thorough one).
     pub alternatives: BoundedVec<Label, LIST_MAX>,
     /// The risks.
     pub risks: BoundedVec<ShortText, LIST_MAX>,

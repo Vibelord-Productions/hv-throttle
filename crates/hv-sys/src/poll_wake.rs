@@ -435,15 +435,20 @@ fn write_wake(fd: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
 /// Set `FD_CLOEXEC` and `O_NONBLOCK` on `fd` where either is missing.
 fn set_cloexec_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     let raw = fd.as_raw_fd();
-    // SAFETY (each fcntl below): F_GETFD, F_SETFD, F_GETFL and F_SETFL take
-    // integer arguments and read or change only the flags of `fd`, which is
-    // borrowed open for the call.
+    // SAFETY: F_GETFD takes integer arguments and only reads the descriptor
+    // flags of `fd`, which is borrowed open for the call.
     let descriptor = cvt(unsafe { libc::fcntl(raw, libc::F_GETFD) })?;
     if descriptor & libc::FD_CLOEXEC == 0 {
+        // SAFETY: F_SETFD takes integer arguments and changes only the
+        // descriptor flags of `fd`, which is borrowed open for the call.
         cvt(unsafe { libc::fcntl(raw, libc::F_SETFD, descriptor | libc::FD_CLOEXEC) })?;
     }
+    // SAFETY: F_GETFL takes integer arguments and only reads the status
+    // flags of `fd`, which is borrowed open for the call.
     let status = cvt(unsafe { libc::fcntl(raw, libc::F_GETFL) })?;
     if status & libc::O_NONBLOCK == 0 {
+        // SAFETY: F_SETFL takes integer arguments and changes only the status
+        // flags of `fd`, which is borrowed open for the call.
         cvt(unsafe { libc::fcntl(raw, libc::F_SETFL, status | libc::O_NONBLOCK) })?;
     }
     Ok(())
@@ -552,6 +557,7 @@ mod tests {
         }
     }
 
+    // req: LNS-FR-06
     #[test]
     fn input_and_a_wake_together_are_both_and_only_the_wake_is_drained() {
         for (name, wake) in flavours() {
@@ -660,6 +666,7 @@ mod tests {
     /// here and a pointer on Apple targets, and `sigaction`'s layout
     /// differs), and Linux is the one target measured. Elsewhere the retry
     /// is the same code, unmeasured.
+    // req: LNS-FR-06
     #[cfg(target_os = "linux")]
     #[test]
     fn an_interrupted_poll_polls_again_until_the_wake() {
@@ -763,6 +770,7 @@ mod tests {
     /// openpty's descriptors are not close-on-exec, so the test sets the
     /// flag at once: a child a sibling test spawned in between would hold
     /// the master open and delay the hangup past the bounded wait.
+    // req: LNS-FR-06
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_pty_reads_what_its_master_writes_and_the_master_s_close_is_the_end() {
@@ -782,9 +790,9 @@ mod tests {
             )
         })
         .expect("a pseudo-terminal");
-        // SAFETY: openpty has just returned both open descriptors and
-        // nothing else holds them, so each `OwnedFd` is the only owner.
         let (master, slave) =
+            // SAFETY: openpty has just returned both open descriptors and
+            // nothing else holds them, so each `OwnedFd` is the only owner.
             unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
         for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
             // SAFETY: F_SETFD takes integers and changes only the flags of

@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hv_contracts::ident::is_token_byte;
+use hv_contracts::ident::{NAME_MAX_BYTES, is_token_byte};
 use hv_contracts::run_receipt::{RunReceipt, decode, schema};
-use run_receipt_fixtures::{complete_run, incomplete_run, rejected_run};
+use run_receipt_fixtures::{complete_run, incomplete_run, reconciling_run, rejected_run};
 use serde_json::{Value, json};
 
 const SUBDIR: &str = "run-receipt";
@@ -30,6 +30,12 @@ fn schema_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("schema")
         .join(SUBDIR)
+}
+
+fn evidence_schema_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("schema")
+        .join("inference")
 }
 
 fn golden_dir() -> PathBuf {
@@ -50,6 +56,7 @@ fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
         ("complete.json", complete_run()),
         ("incomplete.json", incomplete_run()),
         ("rejected.json", rejected_run()),
+        ("reconciling.json", reconciling_run()),
     ]
     .into_iter()
     .map(|(name, records)| {
@@ -61,9 +68,22 @@ fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
 }
 
 fn export() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            schema::FILE_NAME.to_owned(),
+            schema::render(&schema::document()),
+        ),
+        (
+            "run_receipt_arguments.schema.json".to_owned(),
+            schema::render(&schema::arguments_document()),
+        ),
+    ])
+}
+
+fn evidence_export() -> BTreeMap<String, String> {
     BTreeMap::from([(
-        schema::FILE_NAME.to_owned(),
-        schema::render(&schema::document()),
+        schema::EVIDENCE_FILE_NAME.to_owned(),
+        schema::render(&schema::evidence_document()),
     )])
 }
 
@@ -76,6 +96,19 @@ fn write_all(dir: &Path, files: &BTreeMap<String, String>) {
 
 /// Bless when asked, copy out when asked, then compare `dir` with `files`.
 fn compare(dir: &Path, files: &BTreeMap<String, String>, bless: &str, out: &str) -> Vec<String> {
+    let before: BTreeMap<_, _> = files
+        .keys()
+        .map(|name| (name.clone(), fs::read_to_string(dir.join(name)).ok()))
+        .collect();
+    let differed = files
+        .iter()
+        .any(|(name, text)| before.get(name).and_then(Option::as_deref) != Some(text));
+    let mode = if std::env::var_os(bless).is_some() {
+        "bless"
+    } else {
+        "check"
+    };
+    eprintln!("run receipt export: mode={mode} differed={differed}");
     if std::env::var_os(bless).is_some() {
         if dir.exists() {
             for entry in fs::read_dir(dir).expect("read the directory") {
@@ -126,6 +159,22 @@ fn checked_in_export_matches_the_generated_schema() {
     );
 }
 
+// req: INT-FR-20
+#[test]
+fn checked_in_evidence_export_matches_the_generated_schema() {
+    let problems = compare(
+        &evidence_schema_dir(),
+        &evidence_export(),
+        "HV_SCHEMA_BLESS",
+        "HV_SCHEMA_OUT_EVIDENCE",
+    );
+    assert!(
+        problems.is_empty(),
+        "usage evidence schema drift (bless with HV_SCHEMA_BLESS=1):\n{}",
+        problems.join("\n")
+    );
+}
+
 #[test]
 fn golden_receipts_match_their_builders() {
     let files: BTreeMap<String, String> = goldens()
@@ -147,13 +196,13 @@ fn golden_receipts_match_their_builders() {
 
 /// Every checked-in golden decodes to the receipt its builder gives,
 /// re-encodes to its own bytes and validates against the checked-in export.
+// req: INT-FR-20
 #[test]
 fn golden_receipts_decode_round_trip_and_validate() {
     let schema = schema::document();
     for (name, (receipt, text)) in goldens() {
-        let Ok(found) = fs::read_to_string(golden_dir().join(&name)) else {
-            continue; // golden_receipts_match_their_builders reports it
-        };
+        let found = fs::read_to_string(golden_dir().join(&name))
+            .unwrap_or_else(|error| panic!("{name}: expected golden is missing: {error}"));
         let decoded = decode(found.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(decoded, receipt, "{name}");
         assert_eq!(golden(&decoded), text, "{name}");
@@ -409,15 +458,19 @@ fn as_integer(value: &Value) -> Option<i128> {
 /// must refuse: the golden's file name, the case and the edit.
 type Sabotage = (&'static str, &'static str, fn(&mut Value));
 
+/// A golden's file name and the builder of its fixture records.
+type Fixture = (&'static str, fn() -> run_receipt_fixtures::Records);
+
 /// The validator refuses what the decoder refuses: an amount on an unknown
 /// line, a missing verdict member, a spelling outside the vocabulary, an
-/// over-long id, an unknown member, and a rejection with an unknown category
-/// or an over-bound text.
+/// over-long id, an unknown member, a rejection with an unknown category or
+/// an over-bound text, a disposition tagged by the old `decision`, and a
+/// candidate shorter than a git object id.
 #[test]
 fn the_validator_refuses_what_the_decoder_refuses() {
     let schema = schema::document();
     let goldens = goldens();
-    let edits: [Sabotage; 9] = [
+    let edits: [Sabotage; 14] = [
         ("incomplete.json", "an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),
@@ -444,11 +497,40 @@ fn the_validator_refuses_what_the_decoder_refuses() {
             v["facts_through"] = json!(-1);
         }),
         ("rejected.json", "an unknown rejection category", |v| {
-            v["disposition"]["reason"] = json!("too_slow");
+            v["disposition"]["reason"]["category"] = json!("too_slow");
         }),
         ("rejected.json", "an over-bound rejection text", |v| {
-            v["disposition"]["text"] = json!("a".repeat(4097));
+            v["disposition"]["reason"]["text"] = json!("a".repeat(4097));
         }),
+        ("rejected.json", "a disposition tagged by decision", |v| {
+            let kind = v["disposition"]["kind"].take();
+            let object = v["disposition"].as_object_mut().expect("object");
+            object.remove("kind");
+            object.insert("decision".to_owned(), kind);
+        }),
+        ("complete.json", "a short candidate", |v| {
+            v["disposition"]["candidate"] = json!("9f3e5a1b");
+        }),
+        ("complete.json", "a disposition without answered_via", |v| {
+            v["disposition"]
+                .as_object_mut()
+                .expect("object")
+                .remove("answered_via");
+        }),
+        (
+            "rejected.json",
+            "answered_via outside the vocabulary",
+            |v| {
+                v["disposition"]["answered_via"] = json!("mobile");
+            },
+        ),
+        (
+            "rejected.json",
+            "an unknown member beside answered_via",
+            |v| {
+                v["disposition"]["answered_on"] = json!("phone");
+            },
+        ),
     ];
     for (golden, case, edit) in edits {
         let (receipt, _) = goldens.get(golden).expect("the golden");
@@ -460,4 +542,175 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         let bytes = serde_json::to_vec(&value).expect("bytes");
         assert!(decode(&bytes).is_err(), "the decoder accepts {case}");
     }
+}
+
+/// HV-12, CMP-FR-41: the receipt shows where the receiver answered. Work's
+/// disposition omits `answered_via` when none is recorded; the receipt
+/// writes it as `null` then (FC-T1), and as the word when recorded.
+#[test]
+fn the_receipt_shows_where_the_receiver_answered() {
+    use hv_contracts::conversation::index::AnsweredVia;
+    use hv_contracts::eval::Disposition;
+
+    let schema = schema::document();
+    let fixtures: [Fixture; 2] = [
+        ("complete.json", complete_run),
+        ("rejected.json", rejected_run),
+    ];
+    for (name, fixture) in fixtures {
+        let unrecorded = serde_json::to_value(fixture().assemble().expect("assembles")).unwrap();
+        assert_eq!(
+            unrecorded["disposition"]["answered_via"],
+            Value::Null,
+            "{name}: not recorded is null on the receipt"
+        );
+
+        let mut records = fixture();
+        match records.run.disposition.as_mut().expect("a decided fixture") {
+            Disposition::Accepted { answered_via, .. }
+            | Disposition::Rejected { answered_via, .. } => {
+                *answered_via = Some(AnsweredVia::Phone)
+            }
+        }
+        let receipt = records.assemble().expect("assembles");
+        let value = serde_json::to_value(&receipt).expect("serialize");
+        assert_eq!(
+            value["disposition"]["answered_via"],
+            json!("phone"),
+            "{name}"
+        );
+        assert!(
+            valid(&schema, &value),
+            "{name}: the export accepts a phone answer"
+        );
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        let back = decode(&bytes).expect("the decoder accepts a phone answer");
+        assert_eq!(back, receipt, "{name}: the receipt round-trips");
+        assert_eq!(
+            back.disposition
+                .as_ref()
+                .and_then(Disposition::answered_via),
+            Some(AnsweredVia::Phone)
+        );
+
+        let mut null_kept = value.clone();
+        null_kept["disposition"]["answered_via"] = Value::Null;
+        assert!(valid(&schema, &null_kept), "{name}: null validates");
+        let decoded = decode(&serde_json::to_vec(&null_kept).unwrap()).expect("null decodes");
+        assert_eq!(
+            decoded
+                .disposition
+                .as_ref()
+                .and_then(Disposition::answered_via),
+            None
+        );
+    }
+}
+
+/// BEY-7738: the export and the decoder agree on `error_cause`. A bounded
+/// word this reader does not know validates and decodes, since the reader
+/// keeps it and falls back to the class; a value that is not a bounded word
+/// is refused by both.
+#[test]
+fn the_export_and_the_decoder_keep_an_unknown_cause() {
+    let schema = schema::document();
+    let goldens = goldens();
+    let (receipt, _) = goldens.get("incomplete.json").expect("the golden");
+    let base = serde_json::to_value(receipt).expect("serialize");
+    let with_cause = |cause: Value| {
+        let mut value = base.clone();
+        value["attempts"][0]["lines"][2]["outcome"]["error_cause"] = cause;
+        value
+    };
+    let kept = with_cause(json!("segfault"));
+    assert!(valid(&schema, &kept), "the schema refuses an unknown word");
+    let bytes = serde_json::to_vec(&kept).expect("bytes");
+    assert!(
+        decode(&bytes).is_ok(),
+        "the decoder refuses an unknown word"
+    );
+    for cause in [
+        json!("seg fault"),
+        json!(""),
+        json!("x".repeat(NAME_MAX_BYTES + 1)),
+        json!(7),
+    ] {
+        let value = with_cause(cause.clone());
+        assert!(!valid(&schema, &value), "the schema accepts {cause}");
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        assert!(decode(&bytes).is_err(), "the decoder accepts {cause}");
+    }
+}
+
+/// Every golden receipt is pinned byte for byte for revision 6, so a future
+/// change that moves a golden says so here. The additive words of GraphLake's round 4
+/// (`conservative`, `held`, `pending_settlement`) moved none. The
+/// disposition's `answered_via` (HV-12, CMP-FR-41) adds exactly
+/// `"answered_via": null` to each decided golden (complete and rejected);
+/// `totals.tokens` (J9, CMP-FR-40) re-pinned all four.
+#[test]
+fn every_golden_receipt_is_byte_unchanged() {
+    use sha2::{Digest as _, Sha256};
+    for (name, digest) in [
+        (
+            "complete.json",
+            "3ed922034810d289ff6214e543c2832d28620ea97a898d2bac7464396cf12993",
+        ),
+        (
+            "incomplete.json",
+            "aa24dd63cc124fcdfa4a3eee7d8f65a8b6ecf3cc30013379ec57d909e2b1a6d0",
+        ),
+        (
+            "reconciling.json",
+            "7b41a834682ab9e9f7f868851a36584312371f13dfc23784de60698b0372e65c",
+        ),
+        (
+            "rejected.json",
+            "f86d03f3bb8c6e865d9c860977b80b720955e1edd1b4dab5813459b87ddf38fb",
+        ),
+    ] {
+        let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), digest, "{name}");
+    }
+}
+
+/// A hold's reservation is never a receipt line's cost: `held` is refused on
+/// an inference line and on a job line with its typed error, while
+/// `conservative` is an inference estimate only.
+#[test]
+fn a_held_cost_is_refused_on_every_receipt_line() {
+    use hv_contracts::run_receipt::{EstimateBasis, ReceiptError};
+    let text = fs::read_to_string(golden_dir().join("complete.json")).expect("a golden");
+    assert!(decode(text.as_bytes()).is_ok());
+    let with = |from: &str, to: &str| {
+        let changed = text.replacen(
+            &format!("\"basis\": \"{from}\""),
+            &format!("\"basis\": \"{to}\""),
+            1,
+        );
+        assert_ne!(changed, text, "{from} is in the golden");
+        decode(changed.as_bytes())
+    };
+    for from in ["list_price", "resource_rate"] {
+        let refused = with(from, "held");
+        assert_eq!(
+            refused,
+            Err(ReceiptError::ReservationCost {
+                basis: EstimateBasis::Held
+            }),
+            "held on the {from} line"
+        );
+        assert!(refused.unwrap_err().to_string().contains("held"));
+    }
+    assert!(
+        with("list_price", "conservative").is_ok(),
+        "an inference estimate"
+    );
+    assert!(
+        matches!(
+            with("resource_rate", "conservative"),
+            Err(ReceiptError::Invalid { .. })
+        ),
+        "not a job estimate"
+    );
 }

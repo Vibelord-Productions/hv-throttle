@@ -34,10 +34,20 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// and echoes that id in [`ErrorData::operation_id`]; `operation_not_found`
 /// refuses an operation id another scope holds and carries nothing of it
 /// (BEY-7551; hypervibe #135, "Retry means the same request").
+/// `not_receiver` refuses an answer to a Result card from anyone but its
+/// receiver, before it reaches Work (RK2; Work's own word for the rule).
+/// `queue_full` refuses a `turn/queue` when the thread already holds the
+/// most follow-ups the setting `engine.queue_max_per_thread` allows.
+/// `store_unavailable` refuses a mutating call while the journal cannot
+/// commit: new effects wait for the store, never run unjournaled (PRD
+/// section 5B.20; SPEC-TURN T3).
+/// `cursor_of_another_thread` refuses a cursor that names another thread's
+/// event. It is a routing error, never a replay horizon or a retry signal.
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
     "capability_missing",
+    "cursor_of_another_thread",
     "effort_unknown",
     "generation_stale",
     "input_draining",
@@ -47,16 +57,19 @@ pub const ERROR_REASONS: &[&str] = &[
     "model_unqualified",
     "not_admitted",
     "not_input_owner",
+    "not_receiver",
     "operation_conflict",
     "operation_not_found",
     "page_out_of_range",
     "page_part_missing",
     "policy_refused",
+    "queue_full",
     "read_only",
     "request_closed",
     "revision_conflict",
     "run_not_found",
     "session_name_taken",
+    "store_unavailable",
     "thread_archived",
     "thread_not_found",
     "turn_active",
@@ -234,10 +247,8 @@ impl Notification {
 
 /// Any `rocket.app/1` message.
 ///
-/// A message is built once and moved into the codec, so the size difference
-/// between the event-carrying notification and the other frames is not
-/// worth an allocation per event.
-#[allow(clippy::large_enum_variant)]
+/// The event-carrying notification is boxed so the enum stays small; serde
+/// sees through the box, so the wire form is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// A request.
@@ -247,10 +258,15 @@ pub enum Message {
     /// An error response.
     Error(ErrorResponse),
     /// A notification.
-    Notification(Notification),
+    Notification(Box<Notification>),
 }
 
 impl Message {
+    /// A notification frame.
+    pub fn notification(notification: Notification) -> Self {
+        Message::Notification(Box::new(notification))
+    }
+
     /// The frame kind: `request`, `response`, `error` or `notification`.
     pub fn kind(&self) -> &'static str {
         match self {

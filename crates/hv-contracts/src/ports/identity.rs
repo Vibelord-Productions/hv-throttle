@@ -12,12 +12,20 @@
 //!
 //! Observations are metadata only (DM-SESSION-OBSERVATION, T10): no
 //! [`SessionObservation`] field can carry content.
+//!
+//! [`SessionIntrospectionPort`] is a second, separate question, asked on a
+//! team server: who is the platform session a client presented. The caller
+//! (the inference daemon, `hv-inferenced`) asks it; the service answers it
+//! over its session-introspection socket. Its documents are
+//! [`crate::identity::introspection`]'s (Integration ruling, 9 November
+//! 2026: the types beside `PrincipalRef` and `GrantSubject`, the port here).
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::Generation;
+use crate::ident::{BoundedVec, Generation, Opaque, PAGE_MAX_ITEMS};
+use crate::identity::introspection::{IntrospectionAnswer, IntrospectionRequest};
 use crate::ports::GrammarError;
 use crate::ports::messaging::LaneAddress;
 
@@ -118,6 +126,21 @@ grammar_string! {
     is_crockford_body
 }
 
+impl SessionUlid {
+    /// The registration mint time encoded by the registry owner, in Unix
+    /// milliseconds. The first ten Crockford digits carry the timestamp.
+    pub fn registered_at_unix_ms(&self) -> u64 {
+        const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        self.as_str().bytes().take(10).fold(0, |time, digit| {
+            let value = CROCKFORD
+                .iter()
+                .position(|candidate| *candidate == digit)
+                .expect("a validated Crockford digit");
+            (time << 5) | value as u64
+        })
+    }
+}
+
 grammar_string! {
     /// The generated three-word session alias, `word-word-word`: lowercase
     /// ASCII letters, each word 3 to 12 of them. Minted by `hv-control` only.
@@ -208,6 +231,53 @@ pub struct ResolvedSession {
     pub live_elsewhere: bool,
 }
 
+/// An opaque continuation token, using the shared opaque-token bound.
+/// Callers return it unchanged to the same principal's registry.
+pub type SessionCursor = Opaque;
+
+/// A metadata-only view of an existing registry record. Identity types
+/// are the same ones that registration and resolution use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRow {
+    /// The native session id.
+    pub native_session_id: NativeSessionId,
+    /// The ULID minted by the registry owner.
+    pub session_ulid: SessionUlid,
+    /// The generated alias, absent for a compatibility child.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub alias: Option<SessionAlias>,
+    /// The current custom name, when supplied.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub custom_name: Option<CustomName>,
+    /// Registration mint time from the registry ULID, in Unix milliseconds.
+    /// A resume or metadata update does not change it.
+    pub registered_at_unix_ms: u64,
+}
+
+/// One principal's sessions in ascending registration mint time, then ULID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPage {
+    /// At most the shared page bound of rows, with no foreign rows counted.
+    pub rows: BoundedVec<SessionRow, PAGE_MAX_ITEMS>,
+    /// Continuation after the last returned row, absent at the end.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub next: Option<SessionCursor>,
+}
+
 /// A metadata-only observation of a session (DM-SESSION-OBSERVATION, T10).
 /// It has no field for content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +334,14 @@ pub enum IdentityError {
         /// Why, for a person.
         reason: String,
     },
+    /// The request is malformed: a page limit outside `1..=PAGE_MAX_ITEMS`,
+    /// or a cursor this registry did not issue for this scope. The same
+    /// request always gets the same answer, so a caller never retries it.
+    #[error("invalid registry request: {reason}")]
+    Invalid {
+        /// Why, for a person.
+        reason: String,
+    },
 }
 
 /// The session registry port. The registry mints ULIDs and aliases; the
@@ -281,4 +359,60 @@ pub trait SessionRegistryPort {
 
     /// Resolve a reference to a session.
     fn resolve(&self, reference: &SessionRef) -> Result<ResolvedSession, IdentityError>;
+
+    /// List only `caller`'s principal scope, as bound by the registry owner
+    /// at construction. A different scope returns an empty page.
+    ///
+    /// Rows follow ascending registration mint time, then ULID. The cursor
+    /// is exclusive and remains valid after restart and metadata updates.
+    /// This is a live listing, not a snapshot: later registrations before
+    /// the cursor are outside its continuation. A limit outside
+    /// `1..=PAGE_MAX_ITEMS`, and a cursor this registry did not issue for
+    /// this scope, are refused [`IdentityError::Invalid`].
+    /// A disabled registry answers [`IdentityError::RegistryDisabled`].
+    fn list_own(
+        &self,
+        caller: &str,
+        after: Option<&SessionCursor>,
+        limit: u32,
+    ) -> Result<SessionPage, IdentityError>;
+}
+
+/// Why a caller got no session-introspection answer at all. An answer that
+/// came back, live or refused, is never one of these: a refusal is an
+/// [`IntrospectionAnswer::Refused`], with its reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum IntrospectionError {
+    /// No answer: the answerer is absent, refused the connection, closed
+    /// before answering or did not answer in time. Says nothing about the
+    /// bearer, and the caller may try again.
+    #[error("the session introspection did not answer")]
+    Unreachable,
+    /// Something came back that is not one answer document: longer than
+    /// [`crate::identity::introspection::MAX_ANSWER_BYTES`], not JSON, or
+    /// breaking a rule of the schema (a live answer for a machine actor's
+    /// session among them).
+    #[error("the session introspection answer is not a valid answer")]
+    InvalidAnswer,
+}
+
+/// The session-introspection port, from the caller's side: who is the
+/// platform session a client presented, under the key that signed the
+/// client's proof.
+///
+/// The caller verifies the client's DPoP proof against its own request
+/// before it asks, and passes the RFC 7638 thumbprint of the signing key in
+/// the request; an answer is live only for a session bound to that key. A
+/// live answer names a person session only in v1 (a machine standing or a
+/// device token is refused `scoped_session`), and the caller takes its
+/// principal, role and session method from the answer, never from a field
+/// its own client chose. The answerer on a team server is `hv-service`'s
+/// socket (`apps/hv-service`, `introspection`); a caller's implementation
+/// carries the request there and decodes the one answer.
+pub trait SessionIntrospectionPort {
+    /// Ask who `request`'s session is.
+    fn introspect(
+        &self,
+        request: &IntrospectionRequest,
+    ) -> Result<IntrospectionAnswer, IntrospectionError>;
 }

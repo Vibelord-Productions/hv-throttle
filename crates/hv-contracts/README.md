@@ -6,8 +6,11 @@ command descriptors and handler port (`command`), the money types and
 arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
-(`attempt`), the run receipt and its pure join (`run_receipt`), the
-installation contracts and the version report every root prints (`installation`, `installation::version`), bounded wire
+(`attempt`), the finite build job contracts (`build`), the run receipt
+and its pure join (`run_receipt`), the
+installation contracts, the machine folder's location rule and the version
+report every root prints (`installation`, `installation::home`,
+`installation::version`), the GraphLake contracts (`graph`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -18,9 +21,77 @@ shares), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
-footprint, resolved effect, secret references and results (`tools`), and
-the types an extension package may contribute to the engine
-(`contribution`).
+footprint, resolved effect, secret references and results (`tools`), the
+types an extension package may contribute to the engine (`contribution`), the
+package identities: the package id and the pin a run holds (`package`), and
+the one effect and exposure vocabulary (`effect`). `ident::SqlIdent` is the one
+reviewed SQL identifier helper (decision L25.6 (b), BEY-7873): a name that
+matches `^[a-z_][a-z0-9_]{0,62}$` enters SQL text only as `quoted()`, values
+bind as `$n`, and `build/cargo-check.mjs --sql-scan` lists every other
+non-test site.
+
+## Effects and exposure
+
+`effect` holds the one effect vocabulary and the one exposure vocabulary of
+decision A47. `Effect` has nine classes, snake case on the wire: `read`,
+`local_write`, `owner_record`, `authority`, `work_control`, `send`,
+`external_write`, `execution` and `unknown`, the default. A package declares
+one of the other eight; only the host sets `unknown`, and admission treats it
+as an effect, never as a read. `Exposure` is `common`, `advanced` or
+`internal`, the default.
+
+Every other effect or exposure word is a projection: a total function from
+the class, never read back into one. `Effect::effect_class` gives the
+engine's `EffectClass` (`pure_read`, `workspace`, `external`, `unknown`).
+`Effect::gateway_word` gives the gateway's word (`read`, `exec`, `write`)
+without depending on the gateway. `Exposure::visibility_class` gives
+`VisibilityClass`. `REGISTRY_EFFECT_WORDS` gives each of the command
+registry's 17 effect words its class. `tests/effect.rs` checks every
+projection over every class and that every effect word in
+`docs/brand/command-registry.json` has a row.
+
+## Device grant documents
+
+`identity::device_grant` defines `hypervibe.device-grants/1` and its read errors.
+The export is [device_grants.schema.json](schema/device-grants/device_grants.schema.json),
+rendered by `identity::device_grant::schema::document`.
+`tests/device_grants_export.rs` checks export drift.
+`tests/schema_subset.rs` checks the lanes2 subset and validates all five fixtures.
+Every member is required, including empty `grants` and `withheld` lists.
+Both list bounds follow `DeviceGrantId::ALL.len()`.
+
+The decoder also checks canonical UUID grammar, duplicate JSON members,
+unique and disjoint grant ids, and the aggregate byte bound.
+The subset cannot express those checks.
+`tests/device_grants.rs` compares the service contract's grant table with
+`DeviceGrantId::ALL` and refuses a missing table or an empty table.
+To regenerate the export through buildctl, run
+`HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR cargo test -p hv-contracts --test device_grants_export`.
+Copy the fetched `device-grants/device_grants.schema.json` into the export directory.
+
+## Control command documents
+
+`control` holds feature-free wire types for the local `command.config.show`
+arguments and answer, plus the `command.operation.show` arguments and status.
+It is separate from `command`, which holds command descriptors and dispatch
+ports. The team-layer configuration request remains a separate library contract.
+This crate holds no handler. The `command.operation.show` handler is in
+`apps/hv-service` (`command::operation_show`), and its host half is a seam not
+yet wired.
+
+The four checked-in documents live under `schema/control/`. The shared `schema`
+module holds `WireSchema`, `WireDocument`, and the export helpers. Rocket! keeps
+its original helper paths through re-exports. `tests/control_schema_drift.rs`
+regenerates and compares every control schema, including missing and stale files.
+
+Configuration answers retain explicit nulls for `workspace` and each setting's
+`scope`. The existing argument `workspace: null` remains accepted. New optional
+operation fields use absence for `None` and refuse present nulls. Refusal codes
+are bounded names from the action's authority. A code is required exactly for
+`refused`; only `applied` may include a retained answer. An absent receipt-window
+end means the record stays until released. Setting values remain descriptor-defined
+JSON; retained answers remain action-defined JSON. Configuration answers hold at
+most `CONFIG_SHOW_SETTINGS_MAX` settings (4,096).
 
 ## Ports and contributions
 
@@ -38,6 +109,59 @@ a read-protected floor entry refuses reads as well as writes, and a
 `human_only_requires_person` otherwise (`PolicyRefusal`, the policy's
 typed refusal words).
 
+The Work port also reads and decides commissions (E1b). `WorkPort::verdict`
+answers a commission's current candidate, the latest proposed, as a
+`CandidateVerdict`: the candidate's digest, an optional `eval::Verdict`
+(absent reads "not run", never a word), an unverified reason only beside no
+verdict or an inconclusive one, the `eval::Disposition` that stands and the
+commission it revises. Its `decision_deadline_unix_ms` derives from the
+recorded proposal time plus the acceptance timeout sealed at admission.
+It is `None` when the sealed contract has no decision timeout. Work stores
+no second expiry, and the engine uses this value for its decision request.
+`WorkPort::record_disposition` records the receiver's
+`eval::Disposition` or refuses it with `WorkError::Disposition` and one of
+five words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
+`decision_expired`, `already_decided` and `not_passed` (an acceptance without
+a `pass` on that candidate, a `pass` bound to another candidate included; a rejection is
+allowed whatever the verdict). An identical repeat answers the
+original record, a decision timeout leaves the disposition `None` and the
+verdict unchanged, another scope's commission is `NotFound` from both
+methods, and a rework is a new `CommissionId`.
+`admit_disposition` takes the owner's observation that the decision request
+expired and holds the rules in their order, so a Work owner cannot drift
+from them. Work answers operation replay first, without reading a clock.
+For a live operation, Work reads its own clock once and records the
+observation with the operation. It never trusts a caller's time, and
+recovery never evaluates a disposition (L24 rule 3).
+A new answer after expiry is `decision_expired`, after the scope
+and candidate checks and before `already_decided` and `not_passed` (RKT-LN-12). A decision
+timeout never records an inconclusive verdict (RCT-FR-68).
+`tests/ports_work_ext.rs` proves each refusal and the repeat on a reference
+ledger and shows each probe going red on a ledger that drops its rule.
+
+An elicitation form with a `secret` field
+(`McpElicitationRequest::asks_for_secret`) is never shown: the engine
+answers it with `ElicitationAnswer::Cancel` and then stops the call, since
+an answer lets the executor continue the same call.
+
+Work also holds each commission's run attempts, numbered tries of its run
+whose number is Work's and crosses no port (the E1b follow-up).
+`WorkPort::record_inference` lists a model call's operation id on the
+current run attempt before the engine sends the call, and
+`WorkPort::begin_run_attempt` starts the next run attempt when the engine
+recovers under the commission, before any new model call. Both carry ids
+only and are idempotent by operation id: an identical repeat answers `Ok`
+and records nothing. Each operation id is listed in exactly one run attempt,
+so the same id under another commission, or one that names another Work
+operation, is `WorkError::Conflicting`, and re-recording a tool attempt's own
+id is a no-op. An unknown or foreign commission, and an operation id another
+scope holds, are `NotFound`. A commission that is not admitted, or is
+finished, is `WorkError::Commission` with `commission_not_admitted` or
+`commission_closed` (`CommissionRefusal`). Both FAIL CLOSED: the engine never
+sends a model call whose record failed. `tests/ports_work_ext.rs` proves each
+rule on the reference ledger and shows each probe going red on a ledger that
+drops it.
+
 The inference port's documents are the ones the Throttle adapter and the
 engine exchange. A message of one text part is spelled `{role, text,
 provenance}` and only that way, so every message has one encoding, and a
@@ -51,8 +175,64 @@ model's controls. `tests/ports_inference.rs` round-trips the fixtures under
 legal message, request, receipt, start error and catalogue document against
 their bounds. The fixtures are hand-written, not generated. `contribution` holds the tier table and the
 contribution types only; manifests, signing, hosts and activation belong to
-other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
-interface, its owner and its state.
+other owners. Its `ContributionKind` is the engine-hosted subset of the
+`hypervibe.extension/1` vocabulary (A44): an MCP server is hosted by
+`hv-capabilities`, not the engine. The declarative and process tiers allow
+the kinds the table lists, and a selector preference is declarative. The
+script tier is the QuickJS compatibility adapter only and allows tools and
+hooks; a command stays a declarative alias (A45 as amended, PLG-FR-03). The
+WASM tier allows nothing until its decision row exists.
+An agent definition names actions, never MCP servers: its MCP subset is the
+`external.mcp` ActionIds in its tools (RKT-CF-6).
+`docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
+owner and its state.
+
+`ports::secrets` is Throttle's envelope vault for credential values
+(`SecretVaultPort`: seal, open for a scope, rotate the KEK, wipe). It names
+the closed kinds and providers of migration 0034, the custody-version-1
+row-identity binding with a pure `SecretBinding::aad`, the open scopes a
+kind may leave custody for, and `KekSource`, which takes a KEK's name and
+refuses its bytes. `KekSourceKind::Environment` is for RC and development
+composition only: the composing root reads the named variable once, keeps the
+redacted key, and removes the variable before it can reach a child process.
+The v1 team server refuses `[platform.integrations]` during setup. `tests/ports_secrets.rs`
+pins the binding byte for byte and reads 0034's CHECKs; `throttle-platform`'s
+`custody::EnvelopeVault` implements the port and is proven against the imported
+envelope there.
+
+`ports::lease` is Throttle's metadata-only credential lease owner port. It
+refuses requests above an eight-hour ceiling. Each implementation declares
+`LeaseLimits` with `default <= max <= ceiling`; an undeclared default is
+fifteen minutes. Requests above the implementation's maximum are refused.
+Google declares a 600-second default and maximum, retaining its
+established horizon. The port carries no value: a
+`LeaseRecord`'s `material` is a zero-sized `Redacted` marker with no serde
+implementation. Its timestamps are caller-supplied Unix milliseconds, so the pure
+contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
+`LeasePort::list` takes the shared bounded page limit and an optional opaque
+continuation from the preceding page.
+
+## Package identities and the run pin
+
+`package::RunPin` is the one identity of what a run pins (AR-3): one
+package generation for one run, `{run, package, generation}`. `run` is the
+run as Work names it, the same `Id` that `ports::work::RunAttemptId` holds.
+`package` is a `package::PackageId`: the manifest's reverse-domain id under
+the `hypervibe.extension/1` `package_id` pattern, at most 128 bytes.
+`generation` is the package revision digest, an `ident::Digest`. The pin is
+keyed by the run, not an attempt, and covers every attempt of the run
+(plugins Q4, the R5 grain); `RunPin::covers` answers for a run attempt.
+Pins order by run, then package, then generation, so a pin can key a row.
+
+Rocket!'s journal record `AdoptionRecorded` is the source fact: one fact per
+adoption of a dependency-closed revision vector (RKT-PL-8), carrying every
+pin of the vector. The engine does not record it yet, and its type will be
+the engine's. The registry's `registry.adoptions` row is a projection of
+that fact, one row per pin keyed by the `RunPin`, and never a second pin. A
+Work-only job adopts nothing. The pure state machine around a pin belongs
+to the lifecycle in `hv-extension-sdk`. `tests/run_pin.rs` round-trips the
+golden `tests/fixtures/package/run-pin.json` byte for byte and checks the
+refusals, the order and the attempt grain.
 
 ## Tools
 
@@ -90,6 +270,56 @@ and `tests/fixtures/settings-registry.contract.json`, through
 registry, each with its authority and ticket. The pinned copies stay
 verbatim, and a test checks that neither holds an overlay word.
 
+## Session introspection
+
+`identity::introspection` holds `hypervibe.session-introspection/1`, the
+documents of the socket a team server's inference daemon asks (S2,
+BEY-7637). It has two documents. The request carries a session id and the
+RFC 7638 thumbprint of the key that signed the client's DPoP proof, which the
+caller has verified. The answer is either a live person session or a refusal
+with one of seven reasons. A live session has the principal, the machine,
+the grant subject, the teams, the expiry, the person's `MembershipRole`
+(`member`, `admin` or `owner`) and the `SessionMethod`. The method words are
+the platform's: `browser_pkce`, `device_code`, `web_pkce`,
+`machine_standing` and `device_token`.
+
+v1 answers person sessions only. `LiveSession::new` and the decoder refuse a
+live answer for a `machine_standing` or `device_token` session, and a
+`device_code` session with any role but `member`. `hv-service` serves the
+socket. `ports::identity::SessionIntrospectionPort` is the caller's port.
+
+The golden documents in `tests/fixtures/identity/introspection/` are
+hand-written, and the documents a decoder must refuse are in `refused/`.
+`tests/identity_introspection.rs` does four things:
+
+- round-trips every golden document byte for byte;
+- pins the four wire enums;
+- checks that every member the socket wrote before `role` and
+  `session_method` keeps its bytes (hypervibe #226);
+- plants live answers for machine sessions and checks that they are refused.
+
+## Build contracts
+
+`build` holds BuildCTL's job values as the owner writes them at bw-tools
+`e39a0c18` (HV-REACTOR-03, BEY-7489): validated ids, the shared 19-state job
+union, the custody identity, the store/epoch/sequence cursor with the
+`buildctl.events/1` page and the subscribe-time observation, the cancel and
+priority receipts, and the worker's admission refusal with its saved fence.
+No state collapses into a generic finished flag; a derived `terminal` flag
+that disagrees with its state is refused. Every wire struct refuses unknown
+fields except the worker receipt, which keeps additive keys in `extra`. The
+pure rules over these values are in `hv-work::build`. `run_receipt` re-exports
+this one `JobState` definition. The pinned corpus stays verbatim; the explicit
+`job-state-amendments.json` rows add `pending` and `reconciling` under AR-3.
+Each state has an independent JSON golden in `tests/fixtures/build/job-state/`.
+
+`tests/build_contracts.rs` round-trips `tests/fixtures/build/corpus.jsonl`,
+which `tests/oracle/build_corpus.py` records from the oracle: a real
+coordinator on a temporary store answers priority, cancel, event and
+subscribe requests, and the oracle's own functions write the other receipt
+shapes and the refusals. The gate regenerates the corpus with `python3 -I`
+and passes it in `HV_CONTRACTS_BUILD_CORPUS`.
+
 ## The `conv-rocket-app` feature
 
 `conversation::rocket_app` compiles only with the cargo feature
@@ -122,6 +352,21 @@ the registered contract values `exec.exit_codes` and `exec.outcome_exits`.
 It opens no stream and spawns nothing; the `rocket` binary is not in this
 crate. `tests/exec.rs` holds the table as data.
 
+## The environment scrub
+
+`env_scrub` holds `tools.env.scrub_keys`, the fixed contract default
+of PRD RKT-SF-8 ("The scrub", BEY-7555): the variable names no process an
+agent starts may receive, in eight classes (provider credentials, Throttle
+credentials, socket paths, device-pairing material, grant tokens, product variables, tool credentials and other
+secrets), as glob words with `*` only at either end, and `scrub_class`, the
+one matcher every executor shares (`hv-agent`'s spawn path, and Reactor's
+executor under `ExecutionPort`). The Rocket! settings fragment carries this default. Configured patterns may
+only add to it; the executor stores additions only and refuses malformed
+patterns or a resolved setting missing a default. The drift test compares
+the contract, the fragment and the executor delegation.
+The rule that removes a variable whose value names a protected path stays
+with the process root that knows its paths (`hv_agent::child_env`).
+
 ## The conformance kit
 
 `conformance/rocket.app/<stream>/` holds the golden item streams that web
@@ -140,9 +385,14 @@ through buildctl, then copy the fetched files into place and commit them.
 cost (BEY-7611, HV-06), and `run_receipt::assemble`, the pure join of the
 service store's run and attempts, hv-inference's usage facts and Reactor's
 job receipts. Every cost line is settled, estimated or unknown, and an
-unknown cost never reads as zero. Its verdict is `eval::Outcome`; its
-display maps for the verdict and the disposition are pinned to
-`tokens/glyphs.json`. `docs/architecture/run-receipt.md` states
+unknown cost never reads as zero. Its verdict is `eval::Outcome` and its
+disposition `eval::Disposition`, the one definitions (AR-3); its display
+maps for the verdict and the disposition are pinned to
+`tokens/glyphs.json`. Each attempt is keyed by `ports::work::RunAttemptId`,
+the one run-attempt type: the run and the attempt's number from 1, which
+Work stores as two parts. Its text form `<run>#<number>` exists only on the
+wire and in display; a repeated run and number is
+`ReceiptError::DuplicateAttemptNumber`. `docs/architecture/run-receipt.md` states
 the rules and what each store adapter must expose. The schema export is
 `schema/run-receipt/` and the golden receipts are
 `conformance/run-receipt/`; `tests/run_receipt_export.rs` regenerates both
@@ -150,3 +400,61 @@ and fails on any difference. To regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
+
+## The graph contracts
+
+`graph` holds the GraphLake contracts of L23 and HV-47 (SPEC-GL,
+`docs/architecture/graphlake.md`): types and pure checks only, with no
+engine client, transport or async runtime.
+
+- `graph::vocab` is the closed vocabulary. `FactKind` names every agreed
+  kind as `<domain>.<record>.<transition>` (for example
+  `work.commission.admitted`), plus Reactor's and throttle-platform's
+  proposed ones, and refuses any other spelling. `FACT_KINDS` gives each
+  kind its owner lane, record family and authority, revision or occurrence
+  rule, required identities, node and edge upserts (endpoints as data) and
+  payload shape. Extension namespaces are reserved under `x.` and none is
+  registered. Each kind has a `FactClass`, domain or projection
+  maintenance, and `triggers_projection` is the finite trigger rule (lock
+  A11, L24): maintenance facts (publications, seals, rebuilds and
+  graph-maintenance Work) are kept but never schedule a projection.
+- `graph::fact` is the `GraphFact` envelope. `fact_id` is the SHA-256 of a
+  six-line canonical identity (kind, authority, family, owner id, revision or
+  occurrence). `GraphFact::check` refuses a malformed fact, and
+  `GraphFact::validate` quarantines one that misses a required identity or
+  contradicts its row, naming what is missing, or whose subject or ref
+  target is not the canonical spelling of the identity its family is keyed
+  by. Identities without an hv-contracts type yet travel as a `PendingId`
+  under their AR-3 home.
+- `graph::spelling` is the one canonical spelling of each typed identity as
+  the owner-issued id of the record it keys (`CanonicalSubject`): wire text
+  for an operation and a run attempt (`<run>#<number>`),
+  `<kind>:<id>@<org>` with an escaped org for a principal, and the owner's
+  text as is for the session, the turn, a job and every pending home.
+  Producers spell their subject ids with it and the projector its edge
+  endpoints, so edges meet their nodes.
+- `graph::feed` is the `FactFeed` port: the outbox tail by cursor, with a
+  resync that names the owner's retained floor, and a snapshot the owner
+  generates from its records at one read point, which the tail resumes
+  after. `FactFeed::cursor_order` is the owner's cursor order; its default,
+  `None`, is "coverage unknown", never covered.
+- `graph::seal` is the `ProjectionSeal`: the watermark vector
+  (`snapshot_complete` apart from `tail_through`; a never-read source names
+  no store and is `not_started`), content versions, revisions, read basis
+  and digest. `ProjectionSeal::cut_coverage` says whether a seal covers one
+  component of a required source cut, given the owner's order.
+- `graph::read` and `graph::products` are the derived-read envelope and
+  the v1 products `graph.work.explain`, `graph.cost.explain` and
+  `graph.context.discover`, whose rows carry pointers and coverage, never
+  content. Money has one home: line costs are the run receipt's
+  `LineCost` (extended with the `conservative` and `held` estimate bases
+  and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed
+  continuation token; the host fills the rest. The bounds are the
+  registered `graph.read.*` settings (5 s, 1,000 rows, 1 MiB for the whole
+  serialized result, 10,000 edges, each also the ceiling), in
+  `docs/contracts/graphlake/settings-registry.json`.
+
+`tests/graph_vocab.rs`, `tests/graph_fact.rs`, `tests/graph_feed_seal.rs`
+and `tests/graph_read.rs` hold the table completeness checks, the
+`fact_id` test vectors and the pinned wire form, the quarantine cases for
+every required identity of every kind, and the bound refusals.

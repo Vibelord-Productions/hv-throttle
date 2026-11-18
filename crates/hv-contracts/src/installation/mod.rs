@@ -9,6 +9,9 @@
 //! ([`ActivationReceipt`]), the doctor report ([`DoctorReport`], `doctor/1`)
 //! and what `hyper setup` reports ([`SetupOutcome`]). The owner migration
 //! contract (`hypervibe.migration/1`, installer gate 3) is in [`migration`].
+//! The service's bootstrap record (`hypervibe.service-bootstrap/1`), which
+//! server setup writes and the service and the inference migration read, is
+//! in [`service_bootstrap`].
 //!
 //! Sources: `docs/operations/setup-and-profiles.md`,
 //! `docs/operations/installation-experience.md` and the examples under
@@ -29,23 +32,33 @@
 //!     outside the replaced generation;
 //!   - no upgrade of unrequested roles (A18);
 //!   - disconnection never creates authority (A02);
-//!   - local desired state is written only by `hyper setup` (D4).
+//!   - local desired state is written only by `hyper setup` (D4);
+//!   - artifact state declarations use the installed path vocabulary (L24 A01);
+//!     gate 3 checks them against the set's state owners.
 //!
-//! Signing format and canonicalization are open (decision D1); the types hold
-//! the fields, not the cryptography. Until D1, an internal release set is
-//! unsigned and says so: every signing field holds [`UNSIGNED`], it carries no
-//! [`Publication`] envelope, and [`ReleaseSet::check_unsigned`] is its check
+//! OD-65 selects Minisign signatures and root-certified release keys. The types
+//! hold certificate payloads and signatures; the runtime verifies cryptography.
+//! An internal release set can remain unsigned. Every signing field then holds
+//! [`UNSIGNED`], and it carries no [`Publication`] envelope.
+//! [`ReleaseSet::check_unsigned`] checks that route
 //! (`docs/operations/release-packaging.md`). The crate does no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
+pub mod enrollment;
+pub mod home;
 pub mod migration;
+pub mod service_bootstrap;
 pub mod version;
 
 use migration::MigrationResultKind;
+
+use crate::identity::SigningPurpose;
+use crate::model::WireEnum as _;
 
 /// The marker every open proposal value contains.
 pub const UNRESOLVED: &str = "UNRESOLVED";
@@ -54,7 +67,11 @@ pub const UNRESOLVED: &str = "UNRESOLVED";
 /// records that no signature exists and is never one: a signature-verifying
 /// installer refuses it, and an unsigned set is trusted only through a
 /// manifest digest pinned out of band (`docs/operations/release-packaging.md`).
-pub const UNSIGNED: &str = "none";
+pub const UNSIGNED: &str = NONE;
+
+/// States an absence and is never a placeholder. [`UNSIGNED`] is the same
+/// word, so every stated absence has one spelling.
+pub const NONE: &str = "none";
 
 /// The prefix of an artifact digest: `sha256:` and 64 lowercase hex digits.
 pub const SHA256_DIGEST_PREFIX: &str = "sha256:";
@@ -83,7 +100,7 @@ pub enum ContractError {
     #[error("{document}: {} unresolved values block it (first at {})", .paths.len(), .paths.first().map_or("", String::as_str))]
     Unresolved {
         document: &'static str,
-        /// JSON-pointer paths of every value holding [`UNRESOLVED`].
+        /// JSON-pointer paths of unresolved values or required evidence stated absent.
         paths: Vec<String>,
     },
     #[error("{document}: {detail}")]
@@ -194,7 +211,9 @@ pub enum InstallationScope {
 
 // ---------------------------------------------------------------- ReleaseSet
 
-/// The immutable, signed release catalog (`hypervibe.release-set/1`). It binds
+/// The immutable release catalog (`hypervibe.release-set/1`). Its signature
+/// is checked only on the signed route; the v1 internal route takes an
+/// unsigned set (`check_unsigned`, decision D1 open). It binds
 /// exact artifact digests, build features, platforms, dependency contracts,
 /// migrations and qualification references. A catalog never requires every
 /// listed role to run on every installation.
@@ -214,9 +233,134 @@ pub struct ReleaseSet {
     pub compatibility: Compatibility,
     #[serde(default)]
     pub peer_contracts: Vec<PeerContract>,
+    /// The exact artifact closure selected for each offered deployment profile.
+    #[serde(default)]
+    pub closures: Vec<Closure>,
+    /// External artifacts are described here before a concrete row is offered.
+    /// The first J13 set keeps this list empty while the GraphLake licence is held.
+    #[serde(default)]
+    pub external_artifacts: Vec<ExternalArtifact>,
     pub artifacts: Vec<Artifact>,
     #[serde(default)]
     pub state_owners: Vec<StateOwner>,
+    /// The product settings layer each listed profile's processes read
+    /// (`hypervibe.release-set/1` revision 3, S6). Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings_layers: Vec<SettingsLayer>,
+}
+
+/// The folder, beside a release manifest and inside a generation, that holds
+/// the shipped settings layers.
+pub const SETTINGS_LAYER_DIR: &str = "settings";
+
+/// The schema of a shipped settings layer document.
+pub const SETTINGS_LAYER_SCHEMA: &str = "hypervibe.settings-layer/1";
+
+/// One shipped product settings layer of a release set (revision 3, S6). Setup
+/// stages the installed profile's file into its generation, where Rocket!'s
+/// loader reads it as `current/settings/<deployment_profile>.layer.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsLayer {
+    /// One of the set's `deployment_profiles`, listed once.
+    pub deployment_profile: String,
+    /// Relative to the manifest's folder: exactly
+    /// [`SettingsLayer::file_for`] of the profile.
+    pub file: String,
+    /// `sha256:` and 64 lowercase hex digits of the file's bytes.
+    pub digest: String,
+}
+
+impl SettingsLayer {
+    /// The one file name a profile's layer may have.
+    pub fn file_for(deployment_profile: &str) -> String {
+        format!("{SETTINGS_LAYER_DIR}/{deployment_profile}.layer.json")
+    }
+}
+
+/// A shipped settings layer document (`hypervibe.settings-layer/1`): the
+/// envelope the release check and Rocket!'s loader read. `values` maps a
+/// setting key to its plain JSON value; whether a key is registered, allowed
+/// at the product scope and in range is the loader's settings book's check,
+/// not this type's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsLayerDocument {
+    pub schema: String,
+    pub scope: String,
+    pub subject: String,
+    pub revision: u64,
+    pub values: BTreeMap<String, Value>,
+}
+
+impl SettingsLayerDocument {
+    /// The envelope of `deployment_profile`'s shipped product layer: the
+    /// schema, scope `product`, the profile as its subject, a revision of at
+    /// least 1, and keys in the setting-key grammar.
+    pub fn check_for(&self, deployment_profile: &str) -> Result<(), String> {
+        if self.schema != SETTINGS_LAYER_SCHEMA {
+            return Err(format!(
+                "settings layer schema {:?} is not {SETTINGS_LAYER_SCHEMA:?}",
+                self.schema
+            ));
+        }
+        if self.scope != "product" {
+            return Err(format!(
+                "settings layer scope {:?} is not \"product\"",
+                self.scope
+            ));
+        }
+        if self.subject != deployment_profile {
+            return Err(format!(
+                "settings layer subject {:?} is not the profile {deployment_profile:?}",
+                self.subject
+            ));
+        }
+        if self.revision == 0 {
+            return Err(
+                "settings layer revision 0 is not a revision; a layer's revisions start at 1"
+                    .to_owned(),
+            );
+        }
+        for key in self.values.keys() {
+            crate::settings::SettingKey::parse(key)
+                .map_err(|e| format!("settings layer key {key:?} is not a setting key: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// `bytes`' sha256 in the manifest's spelling: `sha256:` and 64 lowercase hex
+/// digits.
+pub fn sha256_digest(bytes: &[u8]) -> String {
+    format!(
+        "{SHA256_DIGEST_PREFIX}{}",
+        hex::encode(Sha256::digest(bytes))
+    )
+}
+
+/// Check a shipped layer's `bytes` against its entry: they match `layer`'s
+/// digest and decode as the profile's layer envelope. Pure (the crate does
+/// no I/O): the release recipe (`release_set_check`) and the stager read the
+/// file beside the manifest and pass its bytes, so a malformed layer fails at
+/// the cut, not at install.
+pub fn check_settings_layer(
+    layer: &SettingsLayer,
+    bytes: &[u8],
+) -> Result<SettingsLayerDocument, String> {
+    let digest = sha256_digest(bytes);
+    if digest != layer.digest {
+        return Err(format!(
+            "{}: digest {digest} is not the pinned {}",
+            layer.file, layer.digest
+        ));
+    }
+    let document: SettingsLayerDocument =
+        serde_json::from_slice(bytes).map_err(|e| format!("{}: {e}", layer.file))?;
+    document
+        .check_for(&layer.deployment_profile)
+        .map_err(|e| format!("{}: {e}", layer.file))?;
+    Ok(document)
 }
 
 /// Signed fields that name the signer and validity window. A key reference
@@ -293,6 +437,33 @@ pub struct PeerContract {
     pub qualification: String,
 }
 
+/// The artifacts a deployment profile stages together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Closure {
+    pub deployment_profile: String,
+    pub artifacts: Vec<String>,
+    pub basis: String,
+}
+
+/// Shape of an external artifact carried by a release set.
+///
+/// J13 records the shape in `/1`; the first set leaves the list empty until
+/// the GraphLake licence and published artifact are available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalArtifact {
+    pub id: String,
+    pub source_repository: String,
+    pub client: String,
+    pub protocol: String,
+    pub provider: String,
+    pub schema_revision: String,
+    pub projector_revision: String,
+    pub resource_profile: String,
+    pub retention_profile: String,
+}
+
 /// One built unit, identified by its exact digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,13 +476,61 @@ pub struct Artifact {
     /// The runtime role the artifact serves (`hv-node`), when it serves one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// A helper executable a root runs from `$HYPER_HOME/libexec/`, such as
+    /// `throttle-rc` (A43), when the artifact is one. An artifact names at
+    /// most one of `public_executable`, `role` and `helper`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<String>,
     pub target: String,
     pub digest: String,
+    /// The byte length of the artifact, when recorded by a release producer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     pub source_revision: String,
     #[serde(default)]
     pub build_features: Vec<String>,
     pub platform_requirements: String,
     pub provenance: String,
+    /// The purposes Throttle's local signer admits this executable for
+    /// (decision A48): the signer identifies a caller by its executable's
+    /// digest and admits a purpose only when the artifact with that digest
+    /// lists it. Empty, the default, admits the artifact for none. Each
+    /// purpose appears once, and only an executable (one with a
+    /// `public_executable`, a `role` or a `helper`) may list any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signer_purposes: Vec<SigningPurpose>,
+    /// Whether the artifact keeps state of its own. A stateful artifact's
+    /// stores are named in the set's `state_owners`; an empty `state_owners`
+    /// list is valid only when every artifact is stateless (L24 A01). The
+    /// release job (J13) declares it. Absent on sets built before the
+    /// declaration: a rollback refuses them, as it refuses a stateful
+    /// artifact that no `state_owners` entry names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ArtifactState>,
+}
+
+/// Whether an artifact keeps state of its own ([`Artifact::state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactState {
+    /// It owns a store, which a `state_owners` entry names.
+    Stateful,
+    /// It keeps no state across runs.
+    Stateless,
+}
+
+crate::model::wire_enum! {
+    /// How rollback treats a store. Unknown wire values are refused.
+    #[derive(Default)]
+    pub enum StoreClass {
+        /// Ask the owner's compatibility contract and fence its writer.
+        #[default]
+        Authoritative = "authoritative",
+        /// Discard the projection. The owner rebuilds it within its bound.
+        Derived = "derived",
+        /// Discard the store. The owner records the loss on next use.
+        Disposable = "disposable",
+    }
 }
 
 /// A store and the migration that moves it to this release. Only the owning
@@ -327,12 +546,48 @@ pub struct StateOwner {
     /// `migration compat` (`ReaderRange`). Absent is false.
     #[serde(default)]
     pub reader_tolerates_expand_ahead: bool,
+    /// The highest migration version of this store's chain that this
+    /// release's writer applies, as a decimal number.
     pub writer_schema: String,
     pub migration: String,
     pub migration_digest: String,
     pub preconditions: String,
     pub recovery_reader: String,
     pub rollback_contract: String,
+    /// Absent declarations keep the authoritative compatibility and fencing rules.
+    #[serde(default)]
+    pub store_class: StoreClass,
+    /// The migration introducing the owner's epoch record. Additive to /1.
+    /// Absence means unknown. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub owner_epoch_schema: Option<u64>,
+    /// The deployment profiles whose installs hold this store
+    /// (`hypervibe.release-set/1` revision 2, BEY-8427). Absence means every
+    /// profile, the meaning every earlier row keeps. When present it is a
+    /// non-empty list of distinct profiles, each one of the set's own
+    /// `deployment_profiles`. A present null is refused. Setup's owner
+    /// composer and rollback's gate 3 ask a row only when the installed
+    /// profile is in it ([`StateOwner::applies_to`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub deployment_profiles: Option<Vec<String>>,
+}
+
+impl StateOwner {
+    /// Whether an install of `profile` holds this owner's store: true when
+    /// the row names no profiles, or names `profile`.
+    pub fn applies_to(&self, profile: &str) -> bool {
+        self.deployment_profiles
+            .as_ref()
+            .is_none_or(|profiles| profiles.iter().any(|p| p == profile))
+    }
 }
 
 impl ReleaseSet {
@@ -343,6 +598,38 @@ impl ReleaseSet {
             publication: None,
             ..self.clone()
         }
+    }
+
+    /// Return the closure selected for `deployment_profile`, if one is
+    /// declared by this set.
+    pub fn closure(&self, deployment_profile: &str) -> Option<&Closure> {
+        self.closures
+            .iter()
+            .find(|closure| closure.deployment_profile == deployment_profile)
+    }
+
+    /// Digest the closure's sorted `<artifact id> <digest>` lines.
+    pub fn closure_digest(&self, deployment_profile: &str) -> Option<String> {
+        let closure = self.closure(deployment_profile)?;
+        let by_id = self
+            .artifacts
+            .iter()
+            .map(|artifact| (artifact.id.as_str(), artifact.digest.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        let mut lines = closure
+            .artifacts
+            .iter()
+            .map(|id| by_id.get(id.as_str()).map(|digest| (id.as_str(), *digest)))
+            .collect::<Option<Vec<_>>>()?;
+        lines.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let bytes = lines
+            .into_iter()
+            .map(|(id, digest)| format!("{id} {digest}\n"))
+            .collect::<String>();
+        Some(format!(
+            "{SHA256_DIGEST_PREFIX}{}",
+            hex::encode(Sha256::digest(bytes))
+        ))
     }
 
     /// The check for an unsigned release set, which v1 installs only through
@@ -377,6 +664,17 @@ impl ReleaseSet {
                     format!(
                         "artifact {:?}: source revision {:?} is not a full Git commit id",
                         artifact.id, artifact.source_revision
+                    ),
+                ));
+            }
+        }
+        for layer in &self.settings_layers {
+            if !is_sha256_digest(&layer.digest) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "settings layer of {}: digest {:?} is not {SHA256_DIGEST_PREFIX} and 64 lowercase hex digits",
+                        layer.deployment_profile, layer.digest
                     ),
                 ));
             }
@@ -438,12 +736,194 @@ impl Document for ReleaseSet {
             "artifact id",
             self.artifacts.iter().map(|a| a.id.as_str()),
         )?;
+        unique(
+            Self::NAME,
+            "closure deployment profile",
+            self.closures
+                .iter()
+                .map(|closure| closure.deployment_profile.as_str()),
+        )?;
+        let artifact_ids = self
+            .artifacts
+            .iter()
+            .map(|artifact| artifact.id.as_str())
+            .collect::<BTreeSet<_>>();
+        for closure in &self.closures {
+            if !self
+                .deployment_profiles
+                .iter()
+                .any(|profile| profile == &closure.deployment_profile)
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "closure {} is not for an offered deployment profile",
+                        closure.deployment_profile
+                    ),
+                ));
+            }
+            if closure.artifacts.is_empty() {
+                return Err(invalid(
+                    Self::NAME,
+                    format!("closure {} names no artifact", closure.deployment_profile),
+                ));
+            }
+            unique(
+                Self::NAME,
+                &format!("artifact in closure {}", closure.deployment_profile),
+                closure.artifacts.iter().map(String::as_str),
+            )?;
+            let mut names = BTreeSet::new();
+            for id in &closure.artifacts {
+                if !artifact_ids.contains(id.as_str()) {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "closure {} names artifact {} that is not in the set",
+                            closure.deployment_profile, id
+                        ),
+                    ));
+                }
+                let artifact = self
+                    .artifacts
+                    .iter()
+                    .find(|artifact| artifact.id == *id)
+                    .expect("artifact id checked above");
+                let name = artifact
+                    .public_executable
+                    .as_deref()
+                    .or(artifact.role.as_deref())
+                    .or(artifact.helper.as_deref());
+                if let Some(name) = name
+                    && !names.insert(name)
+                {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "closure {} names more than one artifact for executable {}",
+                            closure.deployment_profile, name
+                        ),
+                    ));
+                }
+            }
+        }
+        unique(
+            Self::NAME,
+            "external artifact id",
+            self.external_artifacts
+                .iter()
+                .map(|artifact| artifact.id.as_str()),
+        )?;
+        for artifact in &self.artifacts {
+            let kinds = [
+                artifact.public_executable.is_some(),
+                artifact.role.is_some(),
+                artifact.helper.is_some(),
+            ]
+            .into_iter()
+            .filter(|named| *named)
+            .count();
+            if kinds > 1 {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {} names more than one of public_executable, role and helper",
+                        artifact.id
+                    ),
+                ));
+            }
+            if artifact.signer_purposes.is_empty() {
+                continue;
+            }
+            if kinds == 0 {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {} lists signer purposes but is no executable (no public_executable, role or helper)",
+                        artifact.id
+                    ),
+                ));
+            }
+            let words: Vec<&str> = artifact
+                .signer_purposes
+                .iter()
+                .map(|purpose| purpose.wire())
+                .collect();
+            unique(
+                Self::NAME,
+                &format!("signer purpose of artifact {}", artifact.id),
+                words,
+            )?;
+        }
         let stores: Vec<String> = self
             .state_owners
             .iter()
             .map(|s| format!("{}/{}", s.owner, s.store))
             .collect();
-        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))
+        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))?;
+        for owner in &self.state_owners {
+            let Some(profiles) = &owner.deployment_profiles else {
+                continue;
+            };
+            if profiles.is_empty() {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "state owner {}/{}: deployment_profiles is empty; omit it to mean every profile",
+                        owner.owner, owner.store
+                    ),
+                ));
+            }
+            if let Some(unknown) = profiles
+                .iter()
+                .find(|profile| !self.deployment_profiles.contains(profile))
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "state owner {}/{}: deployment profile {unknown:?} is not one of the set's deployment_profiles",
+                        owner.owner, owner.store
+                    ),
+                ));
+            }
+            unique(
+                Self::NAME,
+                &format!(
+                    "deployment profile of state owner {}/{}",
+                    owner.owner, owner.store
+                ),
+                profiles.iter().map(String::as_str),
+            )?;
+        }
+        for layer in &self.settings_layers {
+            if !self.deployment_profiles.contains(&layer.deployment_profile) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "settings layer: deployment profile {:?} is not one of the set's deployment_profiles",
+                        layer.deployment_profile
+                    ),
+                ));
+            }
+            let expected = SettingsLayer::file_for(&layer.deployment_profile);
+            if layer.file != expected {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "settings layer of {}: file {:?} is not {expected:?}",
+                        layer.deployment_profile, layer.file
+                    ),
+                ));
+            }
+        }
+        unique(
+            Self::NAME,
+            "settings layer profile",
+            self.settings_layers
+                .iter()
+                .map(|layer| layer.deployment_profile.as_str()),
+        )?;
+        Ok(())
     }
 }
 
@@ -453,8 +933,10 @@ impl Document for ReleaseSet {
 /// which publisher keys it accepts, the minimum security generation, and where
 /// revocations come from. A release cannot claim to trust itself.
 ///
-/// The key format and certification chain are decision D1; this type holds
-/// the fields the checks need.
+/// OD-65 uses an offline root to certify release and revocation keys.
+/// V1 permits one level of certification. Roots may also sign revocation lists.
+/// Certificates bind `schema`, `key_id`, `algorithm`, `public_key`,
+/// `certified_by`, `purpose`, and optional `not_after`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustPolicy {
@@ -475,11 +957,95 @@ pub struct PublisherKey {
     pub key_id: String,
     pub algorithm: String,
     pub public_key: String,
-    /// The key that certified this one, when a root key certifies release keys.
+    /// The root key that certified this key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certified_by: Option<String>,
+    /// A certified key's purpose, signed by its root inside the certificate.
+    /// A root key carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<KeyPurpose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<KeyCertificate>,
+    /// The last second this key is valid, inclusive. The trust documents'
+    /// one exception to the RFC 3339 time convention: Unix seconds as a
+    /// decimal string of 1 to 12 ASCII digits (`^[0-9]{1,12}$`), so the
+    /// signed certificate bytes are the same from every producer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after: Option<String>,
+}
+
+/// The payload role that a root authorizes for a certified key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyPurpose {
+    Release,
+    Revocation,
+}
+
+impl KeyPurpose {
+    pub fn wire(&self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Revocation => "revocation",
+        }
+    }
+}
+
+/// Whether `value` is a trust-document `not_after`: 1 to 12 ASCII digits.
+pub fn is_unix_seconds_text(value: &str) -> bool {
+    (1..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `value` may appear in a certificate payload: printable ASCII
+/// only, so every producer (Node's `JSON.stringify`, serde_json) renders the
+/// same bytes.
+pub fn is_certificate_text(value: &str) -> bool {
+    value.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// The schema of a root-signed publisher certificate.
+pub const KEY_CERTIFICATE_SCHEMA: &str = "hypervibe.key-certificate/1";
+/// Maximum UTF-8 bytes in either certificate field.
+pub const KEY_CERTIFICATE_MAX_BYTES: usize = crate::ident::TEXT_MAX_BYTES;
+
+/// A Minisign detached signature over the exact canonical JSON payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyCertificate {
+    #[serde(deserialize_with = "certificate_text")]
+    pub payload: String,
+    #[serde(deserialize_with = "certificate_text")]
+    pub signature: String,
+}
+
+fn certificate_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = crate::ident::ShortText::deserialize(d)?;
+    Ok(text.as_str().to_owned())
+}
+
+impl PublisherKey {
+    /// Compact JSON with lexicographically sorted fields and no trailing newline.
+    /// Strings use serde_json escaping and UTF-8. An absent expiry is omitted.
+    /// `not_after` is a string containing Unix seconds, inclusive of that second.
+    /// Fields are `schema`, `key_id`, `algorithm`, `public_key`, `certified_by`,
+    /// `purpose` when present, and optional `not_after`.
+    pub fn certificate_payload(&self) -> Option<String> {
+        let parent = self.certified_by.as_deref()?;
+        let mut fields = BTreeMap::from([
+            ("schema", KEY_CERTIFICATE_SCHEMA),
+            ("key_id", self.key_id.as_str()),
+            ("algorithm", self.algorithm.as_str()),
+            ("public_key", self.public_key.as_str()),
+            ("certified_by", parent),
+        ]);
+        if let Some(purpose) = &self.purpose {
+            fields.insert("purpose", purpose.wire());
+        }
+        if let Some(not_after) = &self.not_after {
+            fields.insert("not_after", not_after.as_str());
+        }
+        Some(serde_json::to_string(&fields).expect("string fields serialize"))
+    }
 }
 
 /// Where the signed revocation list comes from and how old it may be at
@@ -508,16 +1074,49 @@ impl Document for TrustPolicy {
             "publisher key",
             self.publishers.iter().map(|k| k.key_id.as_str()),
         )?;
-        let known: BTreeSet<&str> = self.publishers.iter().map(|k| k.key_id.as_str()).collect();
+        let known: BTreeMap<&str, &PublisherKey> = self
+            .publishers
+            .iter()
+            .map(|k| (k.key_id.as_str(), k))
+            .collect();
         for key in &self.publishers {
+            if let Some(not_after) = &key.not_after
+                && !is_unix_seconds_text(not_after)
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "key {:?} not_after must be Unix seconds as 1 to 12 ASCII digits",
+                        key.key_id
+                    ),
+                ));
+            }
             if let Some(parent) = &key.certified_by {
+                if key.purpose.is_none() {
+                    return Err(invalid(Self::NAME, "a certified key must carry a purpose"));
+                }
+                let values = [
+                    key.key_id.as_str(),
+                    key.algorithm.as_str(),
+                    key.public_key.as_str(),
+                    parent.as_str(),
+                ];
+                if !values.iter().all(|v| is_certificate_text(v)) {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "certified key {:?} has a certificate value outside printable ASCII",
+                            key.key_id
+                        ),
+                    ));
+                }
                 if parent == &key.key_id {
                     return Err(invalid(
                         Self::NAME,
                         format!("key {:?} certifies itself", key.key_id),
                     ));
                 }
-                if !known.contains(parent.as_str()) {
+                if !known.contains_key(parent.as_str()) {
                     return Err(invalid(
                         Self::NAME,
                         format!(
@@ -526,6 +1125,40 @@ impl Document for TrustPolicy {
                         ),
                     ));
                 }
+                if known[parent.as_str()].certified_by.is_some() {
+                    return Err(invalid(
+                        Self::NAME,
+                        "a certifying key must be a root; v1 permits one level of certification",
+                    ));
+                }
+                let certificate = key.certificate.as_ref().ok_or_else(|| {
+                    invalid(
+                        Self::NAME,
+                        format!("certified key {:?} has no certificate", key.key_id),
+                    )
+                })?;
+                if certificate.payload.len() > KEY_CERTIFICATE_MAX_BYTES
+                    || certificate.signature.is_empty()
+                    || certificate.signature.len() > KEY_CERTIFICATE_MAX_BYTES
+                {
+                    return Err(invalid(
+                        Self::NAME,
+                        "certificate fields must be nonempty and within the byte limit",
+                    ));
+                }
+                if Some(&certificate.payload) != key.certificate_payload().as_ref() {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "certificate payload for {:?} must equal the key entry's canonical JSON",
+                            key.key_id
+                        ),
+                    ));
+                }
+            } else if key.purpose.is_some() {
+                return Err(invalid(Self::NAME, "a root key must carry no purpose"));
+            } else if key.certificate.is_some() {
+                return Err(invalid(Self::NAME, "a root key must carry no certificate"));
             }
         }
         if self.revocation.max_age_seconds == 0 {
@@ -844,6 +1477,22 @@ pub struct ActivationReceipt {
     /// Absent for an unenrolled installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    /// The WorkerHost id. Absent for non-node installs.
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub worker_host: Option<crate::ident::Id>,
+    /// Machine-team membership evidence. Absent for non-node installs.
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub machine_team: Option<enrollment::MachineTeamMembership>,
     pub installation_id: String,
     pub installation_scope: InstallationScope,
     pub desired_generation: String,
@@ -860,6 +1509,7 @@ pub struct ActivationReceipt {
     /// See [`ActivationState`]; kept as text so a newer state still parses.
     pub state: String,
     pub preflight: Preflight,
+    /// Per-role evidence and typed readiness, in step order.
     #[serde(default)]
     pub role_steps: Vec<RoleStep>,
     pub outcome: ActivationOutcome,
@@ -897,7 +1547,23 @@ pub struct Preflight {
     pub handoff_or_drain: String,
 }
 
-/// One role's step. A retry observes and reconciles this same
+crate::model::wire_enum! {
+    /// The readiness result of one role's activation probe.
+    pub enum ReadinessResult {
+        /// The role passed its readiness probe.
+        Ready = "ready",
+        /// The role failed its readiness probe.
+        Failed = "failed",
+        /// The run ended before the role's readiness probe.
+        NotProbed = "not_probed",
+    }
+}
+
+/// One role's step, with readiness evidence and a typed result.
+/// An artifact that declares state with a named owner is refused until the owner's
+/// migration step is composed into activation, so no role step ever carries an
+/// unobserved schema; the PR that first adds artifact `state` must also compose that migration step.
+/// A retry observes and reconciles this same
 /// `step_operation_id` before dispatching another effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -915,7 +1581,15 @@ pub struct RoleStep {
     pub to_schema: u64,
     /// What the owner's `apply` answered (`hypervibe.migration/1`).
     pub migration_result: MigrationResultKind,
+    /// The probe's evidence text, retained independently of its typed result.
     pub readiness: String,
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub readiness_result: Option<ReadinessResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -929,6 +1603,14 @@ pub struct ActivationOutcome {
 }
 
 impl ActivationReceipt {
+    /// Roles whose probes failed, in step order. Older untyped steps are omitted.
+    pub fn failed_roles(&self) -> impl Iterator<Item = &str> {
+        self.role_steps
+            .iter()
+            .filter(|step| step.readiness_result == Some(ReadinessResult::Failed))
+            .map(|step| step.role.as_str())
+    }
+
     /// The receipt's state, when it is one this contract knows.
     pub fn activation_state(&self) -> Option<ActivationState> {
         ActivationState::parse(&self.state)
@@ -939,6 +1621,43 @@ impl ActivationReceipt {
     /// custody and evidence; it is never reported as success.
     pub fn usable_claim(&self) -> Result<(), ContractError> {
         self.check_resolved()?;
+        let paths: Vec<String> = [
+            (
+                "/selected_closure_digest",
+                self.selected_closure_digest.as_str(),
+            ),
+            (
+                "/resolved_bindings_digest",
+                self.resolved_bindings_digest.as_str(),
+            ),
+            (
+                "/preflight/publisher_verification",
+                self.preflight.publisher_verification.as_str(),
+            ),
+            (
+                "/preflight/active_peer_compatibility",
+                self.preflight.active_peer_compatibility.as_str(),
+            ),
+            (
+                "/preflight/dependency_readiness",
+                self.preflight.dependency_readiness.as_str(),
+            ),
+            ("/preflight/checkpoint", self.preflight.checkpoint.as_str()),
+            (
+                "/preflight/checkpoint_watermark",
+                self.preflight.checkpoint_watermark.as_str(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, value)| *value == NONE)
+        .map(|(path, _)| path.to_owned())
+        .collect();
+        if !paths.is_empty() {
+            return Err(ContractError::Unresolved {
+                document: Self::NAME,
+                paths,
+            });
+        }
         match self.activation_state() {
             Some(ActivationState::Usable) => Ok(()),
             _ => Err(invalid(
@@ -1073,6 +1792,12 @@ pub enum SetupResult {
     /// work holds the activation, or a held target is being repaired
     /// forward), and `hyper setup status` reports when it has.
     NotReady,
+    /// `hyper setup status` found no installation record in the root: a
+    /// known state, not an unknown one, and `hyper setup` is the fix. It
+    /// exits 4, the registered `command.setup.status` exit for nothing
+    /// installed; the CLI error kind is `not_installed` (owner Reactor,
+    /// class `profile_unqualified`).
+    NotInstalled,
 }
 
 /// One effect the operation made, so a report never claims "nothing changed"
@@ -1124,7 +1849,9 @@ impl SetupOutcome {
     /// receipt lists what changed; a script stops)."
     ///
     /// A refusal is 3 only when [`changes`](Self::changes) is empty; with any
-    /// recorded change it is 7, never 3 or 5.
+    /// recorded change it is 7, never 3 or 5. [`SetupResult::NotInstalled`]
+    /// exits 4: `command.setup.status` is registered to exit "4 when nothing
+    /// is installed (run hyper setup)".
     pub fn exit_code(&self) -> u8 {
         match self.result {
             SetupResult::Ready => Self::EXIT_READY,
@@ -1134,6 +1861,7 @@ impl SetupOutcome {
             SetupResult::Unknown => Self::EXIT_UNKNOWN,
             SetupResult::NeedsDecision => Self::EXIT_NEEDS_DECISION,
             SetupResult::NotReady => Self::EXIT_NOT_READY,
+            SetupResult::NotInstalled => Self::EXIT_UNKNOWN,
         }
     }
 

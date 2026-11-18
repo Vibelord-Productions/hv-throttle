@@ -1,15 +1,136 @@
 //! The installation contracts (HV-INST-01) against the examples under
 //! `docs/operations/examples/`, plus the safety rules each document carries.
 
+use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
-    ActivationReceipt, Bootstrap, Change, ChangeKind, ContractError, DoctorReport, DoctorState,
-    Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication, ReleaseSet,
-    ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
+    DoctorReport, DoctorState, Document, ExternalArtifact, InstallationPolicy, KeyPurpose,
+    LocalInstallation, NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning,
+    SETTINGS_LAYER_SCHEMA, SettingsLayer, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED,
+    UNSIGNED, check_settings_layer, sha256_digest,
 };
 use serde::de::DeserializeOwned;
 
 fn example(name: &str) -> String {
     example_file(&format!("{name}.toml.example"))
+}
+
+const RECEIPT_BEFORE_READINESS: &str =
+    include_str!("fixtures/installation/activation-receipt-before-readiness.json");
+
+#[test]
+fn a_receipt_without_typed_readiness_round_trips_byte_for_byte() {
+    let receipt: ActivationReceipt = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    assert_eq!(receipt.schema, "hypervibe.activation-receipt/1");
+    assert_eq!(receipt.role_steps.len(), 1);
+    assert_eq!(receipt.role_steps[0].readiness_result, None);
+    assert_eq!(receipt.worker_host, None);
+    assert_eq!(receipt.machine_team, None);
+    assert_eq!(
+        serde_json::to_string(&receipt).unwrap(),
+        RECEIPT_BEFORE_READINESS
+    );
+}
+
+#[test]
+fn worker_host_and_machine_team_round_trip_on_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("worker-host-1");
+    value["machine_team"] = serde_json::json!({
+        "machine_team_id": "machine-team-1",
+        "revision": 7
+    });
+    let receipt: ActivationReceipt = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        receipt.worker_host.as_ref().unwrap().as_str(),
+        "worker-host-1"
+    );
+    let membership = receipt.machine_team.as_ref().unwrap();
+    assert_eq!(membership.machine_team_id.as_str(), "machine-team-1");
+    assert_eq!(membership.revision, hv_contracts::ident::Revision(7));
+    assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+    assert_eq!(
+        serde_json::from_str::<ActivationReceipt>(&serde_json::to_string(&receipt).unwrap())
+            .unwrap(),
+        receipt
+    );
+}
+
+#[test]
+fn present_null_and_unknown_receipt_members_are_refused() {
+    for member in ["worker_host", "machine_team"] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value[member] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["unknown_member"] = serde_json::json!("surprise");
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+}
+
+#[test]
+fn worker_host_id_is_bounded_in_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("h".repeat(hv_contracts::ident::ID_MAX_BYTES + 1));
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+}
+
+#[test]
+fn typed_readiness_round_trips_with_each_wire_word() {
+    for (word, result) in [
+        ("ready", ReadinessResult::Ready),
+        ("failed", ReadinessResult::Failed),
+        ("not_probed", ReadinessResult::NotProbed),
+    ] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value["role_steps"][0]["readiness_result"] = word.into();
+        let receipt: ActivationReceipt = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(receipt.role_steps[0].readiness_result, Some(result));
+        assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+        let encoded = serde_json::to_string(&receipt).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ActivationReceipt>(&encoded).unwrap(),
+            receipt
+        );
+    }
+}
+
+#[test]
+fn present_null_and_unknown_readiness_are_refused() {
+    for invalid in [serde_json::Value::Null, serde_json::json!("unknown")] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value["role_steps"][0]["readiness_result"] = invalid;
+        assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+    }
+}
+
+#[test]
+fn failed_roles_reads_only_failed_steps_in_step_order() {
+    let mut receipt: ActivationReceipt = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    let template = receipt.role_steps[0].clone();
+    receipt.role_steps = [
+        ("ready-role", Some(ReadinessResult::Ready)),
+        ("second-role", Some(ReadinessResult::Failed)),
+        ("unprobed-role", Some(ReadinessResult::NotProbed)),
+        ("legacy-role", None),
+        ("first-role", Some(ReadinessResult::Failed)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(
+        |(index, (role, readiness_result))| hv_contracts::installation::RoleStep {
+            role: role.into(),
+            step_operation_id: format!("step:{index}"),
+            readiness_result,
+            ..template.clone()
+        },
+    )
+    .collect();
+    receipt.check().unwrap();
+    assert_eq!(
+        receipt.failed_roles().collect::<Vec<_>>(),
+        ["second-role", "first-role"]
+    );
 }
 
 fn example_file(file: &str) -> String {
@@ -166,6 +287,181 @@ fn a_release_set_names_artifacts_once() {
     assert!(invalid(empty.check()).contains("no artifact"));
 }
 
+/// A48: Throttle's local signer admits a purpose only for an executable whose
+/// artifact lists it; each purpose once, only on an executable, and an
+/// artifact is at most one kind of executable.
+#[test]
+fn an_executable_lists_each_signer_purpose_once() {
+    let text = resolve_all(&example("release-set"));
+    let release: ReleaseSet = parse(&text);
+    let find = |pick: &dyn Fn(&Artifact) -> bool| {
+        release
+            .artifacts
+            .iter()
+            .position(pick)
+            .expect("the example artifact")
+    };
+    let hyper = find(&|a| a.public_executable.as_deref() == Some("hyper"));
+    assert_eq!(
+        release.artifacts[hyper].signer_purposes,
+        [SigningPurpose::AttachRemote, SigningPurpose::Usage]
+    );
+    let helper = find(&|a| a.helper.as_deref() == Some("throttle-rc"));
+    assert_eq!(
+        release.artifacts[helper].signer_purposes,
+        [SigningPurpose::PlatformAdmin, SigningPurpose::Session]
+    );
+    let node = find(&|a| a.role.as_deref() == Some("hv-node"));
+    assert!(
+        release.artifacts[node].signer_purposes.is_empty(),
+        "absent is none"
+    );
+
+    let mut twice = release.clone();
+    twice.artifacts[hyper].signer_purposes = vec![SigningPurpose::Usage, SigningPurpose::Usage];
+    assert!(invalid(twice.check()).contains("appears twice"));
+    let mut not_executable = release.clone();
+    not_executable.artifacts[helper].helper = None;
+    assert!(invalid(not_executable.check()).contains("is no executable"));
+    let mut two_kinds = release.clone();
+    two_kinds.artifacts[helper].role = Some("hv-node".into());
+    assert!(invalid(two_kinds.check()).contains("more than one of"));
+
+    let unknown = edit(
+        &text,
+        r#"signer_purposes = ["attach-remote", "usage"]"#,
+        r#"signer_purposes = ["helper"]"#,
+    );
+    assert!(
+        toml::from_str::<ReleaseSet>(&unknown).is_err(),
+        "an unknown purpose"
+    );
+    let wire = [
+        (SigningPurpose::Inference, "inference"),
+        (SigningPurpose::AttachRemote, "attach-remote"),
+        (SigningPurpose::Usage, "usage"),
+        (SigningPurpose::PlatformAdmin, "platform-admin"),
+        (SigningPurpose::Session, "session"),
+        (SigningPurpose::Worker, "worker"),
+    ];
+    for (purpose, word) in wire {
+        let json = serde_json::to_string(&purpose).expect("serialize");
+        assert_eq!(json, format!("\"{word}\""));
+        assert_eq!(
+            serde_json::from_str::<SigningPurpose>(&json).expect("round trip"),
+            purpose
+        );
+    }
+}
+
+#[test]
+fn release_set_closure_digest_is_order_independent_and_binds_digests() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    release.artifacts[0].id = "artifact:hyper".into();
+    release.artifacts[0].digest = "sha256:".to_owned() + &"a".repeat(64);
+    release.artifacts[1].id = "artifact:agent".into();
+    release.artifacts[1].digest = "sha256:".to_owned() + &"b".repeat(64);
+    release.artifacts[2].id = "artifact:inferenced".into();
+    release.artifacts[2].digest = "sha256:".to_owned() + &"c".repeat(64);
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
+        basis: "decision:docs/architecture/decisions.md@revision#L7".into(),
+    }];
+    release.check().expect("closure structure");
+    let first = release.closure_digest("integrated-local").expect("digest");
+    release.closures[0].artifacts.reverse();
+    assert_eq!(
+        release.closure_digest("integrated-local"),
+        Some(first.clone())
+    );
+    release.artifacts[1].digest = "sha256:".to_owned() + &"d".repeat(64);
+    assert_ne!(release.closure_digest("integrated-local"), Some(first));
+}
+
+#[test]
+fn release_set_closure_rejects_unknown_artifacts_and_unoffered_profiles() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.closures = vec![Closure {
+        deployment_profile: "other".into(),
+        artifacts: vec![release.artifacts[0].id.clone()],
+        basis: "decision:test".into(),
+    }];
+    assert!(invalid(release.check()).contains("not for an offered deployment profile"));
+    release.closures[0].deployment_profile = "integrated-local".into();
+    release.closures[0].artifacts = vec!["artifact:missing".into()];
+    assert!(invalid(release.check()).contains("not in the set"));
+}
+
+/// The recipe's `closureDigest` (build/release-set.mjs, CLOSURE_DIGEST_FIXTURE)
+/// digests the same fixture to the same value: one line format, one byte order.
+#[test]
+fn release_set_closure_digest_matches_the_recipe() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    for (artifact, (id, fill)) in release.artifacts.iter_mut().zip([
+        ("artifact:hyper", "a"),
+        ("artifact:agent", "b"),
+        ("artifact:inferenced", "c"),
+    ]) {
+        artifact.id = id.into();
+        artifact.digest = "sha256:".to_owned() + &fill.repeat(64);
+    }
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
+        basis: "decision:test".into(),
+    }];
+    assert_eq!(
+        release.closure_digest("integrated-local").as_deref(),
+        Some("sha256:056455ae91a7339e95c580002402725028cf7a8e00d705adce126d99f658ae1d")
+    );
+}
+
+#[test]
+fn release_set_closure_rejects_an_empty_or_repeating_closure() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![],
+        basis: "decision:test".into(),
+    }];
+    assert!(invalid(release.check()).contains("names no artifact"));
+    let id = release.artifacts[0].id.clone();
+    release.closures[0].artifacts = vec![id.clone(), id];
+    assert!(
+        release.check().is_err(),
+        "a closure naming one artifact twice is refused"
+    );
+}
+
+#[test]
+fn closure_and_external_artifact_refuse_unknown_fields() {
+    // Each document parses as written, so the refusal below is the extra field's.
+    let closure = r#"{"deployment_profile":"p","artifacts":["a"],"basis":"b""#;
+    serde_json::from_str::<Closure>(&format!("{closure}}}")).expect("a closure parses");
+    assert!(serde_json::from_str::<Closure>(&format!("{closure},\"extra\":1}}")).is_err());
+    let external = r#"{"id":"x","source_repository":"r","client":"c","protocol":"p","provider":"v","schema_revision":"s","projector_revision":"j","resource_profile":"rp","retention_profile":"tp""#;
+    serde_json::from_str::<ExternalArtifact>(&format!("{external}}}"))
+        .expect("an external artifact parses");
+    assert!(
+        serde_json::from_str::<ExternalArtifact>(&format!("{external},\"extra\":1}}")).is_err()
+    );
+}
+
 /// The internal (unsigned) release-set example with its build-time values
 /// filled in, as the packaging recipe writes them.
 fn internal_release_set() -> (String, ReleaseSet) {
@@ -211,6 +507,182 @@ fn the_internal_example_is_not_a_release_until_its_build_fills_it() {
         .expect("a built internal release set");
     assert_eq!(built.signing, ReleaseSigning::unsigned());
     assert!(built.publication.is_none());
+}
+
+/// `StateOwner.deployment_profiles` (`hypervibe.release-set/1` revision 2,
+/// BEY-8427). Absence means every profile and is omitted on the wire. A list
+/// is non-empty, distinct, and names only the set's own profiles. A present
+/// null is refused.
+#[test]
+fn a_state_owner_may_name_the_deployment_profiles_that_hold_its_store() {
+    let (_, set) = internal_release_set();
+    let row = set
+        .state_owners
+        .iter()
+        .position(|owner| owner.store == "inference-postgres")
+        .expect("the example declares inference-postgres");
+    // The example scopes the team-only store to the team profiles.
+    assert_eq!(
+        set.state_owners[row].deployment_profiles.as_deref(),
+        Some(&["team-server".to_owned(), "hosted-server".to_owned()][..])
+    );
+    assert!(!set.state_owners[row].applies_to("integrated-local"));
+
+    let mut every = set.clone();
+    every.state_owners[row].deployment_profiles = None;
+    every.check_unsigned().expect("an unscoped row");
+    assert!(every.state_owners[row].applies_to("integrated-local"));
+    let wire = serde_json::to_value(&every.state_owners[row]).expect("serialize");
+    assert!(
+        wire.get("deployment_profiles").is_none(),
+        "absence is omitted: {wire}"
+    );
+
+    let mut scoped = set.clone();
+    scoped.state_owners[row].deployment_profiles =
+        Some(vec!["team-server".into(), "hosted-server".into()]);
+    scoped.check_unsigned().expect("a scoped row");
+    assert!(scoped.state_owners[row].applies_to("team-server"));
+    assert!(!scoped.state_owners[row].applies_to("integrated-local"));
+    let wire = serde_json::to_value(&scoped.state_owners[row]).expect("serialize");
+    assert_eq!(
+        wire["deployment_profiles"],
+        serde_json::json!(["team-server", "hosted-server"])
+    );
+    let back: hv_contracts::installation::StateOwner =
+        serde_json::from_value(wire.clone()).expect("round trip");
+    assert_eq!(back, scoped.state_owners[row]);
+
+    let mut empty = set.clone();
+    empty.state_owners[row].deployment_profiles = Some(Vec::new());
+    assert!(invalid(empty.check_unsigned()).contains("deployment_profiles is empty"));
+
+    let mut unknown = set.clone();
+    unknown.state_owners[row].deployment_profiles = Some(vec!["team-servers".into()]);
+    assert!(
+        invalid(unknown.check_unsigned())
+            .contains("\"team-servers\" is not one of the set's deployment_profiles")
+    );
+
+    let mut twice = set.clone();
+    twice.state_owners[row].deployment_profiles =
+        Some(vec!["team-server".into(), "team-server".into()]);
+    assert!(invalid(twice.check_unsigned()).contains("appears twice"));
+
+    let mut null = wire;
+    null["deployment_profiles"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<hv_contracts::installation::StateOwner>(null).is_err(),
+        "a present null is refused"
+    );
+}
+
+/// `ReleaseSet.settings_layers` (`hypervibe.release-set/1` revision 3, S6):
+/// at most one shipped product layer per offered profile, at
+/// `settings/<profile>.layer.json`, pinned by digest; omitted when empty.
+/// [`check_settings_layer`] checks a layer's bytes: the digest and the
+/// `hypervibe.settings-layer/1` envelope (scope product, the profile as
+/// subject, keys in the setting-key grammar, no other field).
+#[test]
+fn a_release_set_ships_at_most_one_product_settings_layer_per_profile() {
+    // The example manifest ships Just me's layer, as the release job writes it.
+    let (_, example) = internal_release_set();
+    assert_eq!(
+        example
+            .settings_layers
+            .iter()
+            .map(|layer| (layer.deployment_profile.as_str(), layer.file.as_str()))
+            .collect::<Vec<_>>(),
+        [("integrated-local", "settings/integrated-local.layer.json")]
+    );
+    example.check_unsigned().expect("the example's layer entry");
+    let mut set = example;
+    set.settings_layers.clear();
+    assert!(
+        serde_json::to_value(&set)
+            .expect("serialize")
+            .get("settings_layers")
+            .is_none(),
+        "an empty list is omitted"
+    );
+    let document = serde_json::json!({
+        "schema": SETTINGS_LAYER_SCHEMA,
+        "scope": "product",
+        "subject": "integrated-local",
+        "revision": 1,
+        "values": {"policy.rules": []}
+    });
+    let bytes = serde_json::to_vec(&document).expect("bytes");
+    let layer = SettingsLayer {
+        deployment_profile: "integrated-local".into(),
+        file: SettingsLayer::file_for("integrated-local"),
+        digest: sha256_digest(&bytes),
+    };
+    assert_eq!(layer.file, "settings/integrated-local.layer.json");
+    let mut shipped = set.clone();
+    shipped.settings_layers.push(layer.clone());
+    shipped.check_unsigned().expect("a shipped layer");
+
+    let mut unknown = shipped.clone();
+    unknown.settings_layers[0].deployment_profile = "team-servers".into();
+    unknown.settings_layers[0].file = SettingsLayer::file_for("team-servers");
+    assert!(
+        invalid(unknown.check_unsigned()).contains("is not one of the set's deployment_profiles")
+    );
+    let mut misnamed = shipped.clone();
+    misnamed.settings_layers[0].file = "settings/../integrated-local.layer.json".into();
+    assert!(
+        invalid(misnamed.check_unsigned())
+            .contains("is not \"settings/integrated-local.layer.json\"")
+    );
+    let mut twice = shipped.clone();
+    twice.settings_layers.push(layer.clone());
+    assert!(invalid(twice.check_unsigned()).contains("appears twice"));
+    let mut undigested = shipped.clone();
+    undigested.settings_layers[0].digest = "sha256:ABC".into();
+    assert!(invalid(undigested.check_unsigned()).contains("64 lowercase hex"));
+
+    let checked = check_settings_layer(&layer, &bytes).expect("the shipped layer");
+    assert_eq!(checked.subject, "integrated-local");
+    assert!(
+        check_settings_layer(&layer, b"{}")
+            .expect_err("other bytes")
+            .contains("is not the pinned")
+    );
+    for (field, value, expected) in [
+        (
+            "schema",
+            serde_json::json!("hypervibe.settings-layer/2"),
+            "is not \"hypervibe.settings-layer/1\"",
+        ),
+        ("scope", serde_json::json!("account"), "is not \"product\""),
+        (
+            "subject",
+            serde_json::json!("team-server"),
+            "is not the profile",
+        ),
+        (
+            "values",
+            serde_json::json!({"Policy Rules": []}),
+            "is not a setting key",
+        ),
+        ("extra", serde_json::json!(1), "unknown field"),
+        (
+            "revision",
+            serde_json::json!(0),
+            "revision 0 is not a revision",
+        ),
+    ] {
+        let mut changed = document.clone();
+        changed[field] = value;
+        let bytes = serde_json::to_vec(&changed).expect("bytes");
+        let pinned = SettingsLayer {
+            digest: sha256_digest(&bytes),
+            ..layer.clone()
+        };
+        let refusal = check_settings_layer(&pinned, &bytes).expect_err(field);
+        assert!(refusal.contains(expected), "{field}: {refusal}");
+    }
 }
 
 #[test]
@@ -269,6 +741,46 @@ fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
     sha256_repo
         .check_unsigned()
         .expect("a SHA-256 repository's commit id");
+}
+
+/// The installed path declares state with the closed artifact vocabulary.
+#[test]
+fn artifacts_keep_the_installed_path_state_declaration() {
+    use hv_contracts::installation::ArtifactState;
+    let (_, mut set) = internal_release_set();
+    for artifact in &set.artifacts {
+        let expected = if artifact.component == "hyper-cli" {
+            ArtifactState::Stateless
+        } else {
+            ArtifactState::Stateful
+        };
+        assert_eq!(artifact.state, Some(expected), "{}", artifact.id);
+    }
+    // Older manifests omit the declaration; decoding and re-encoding preserves that absence.
+    let mut legacy = serde_json::to_value(&set).expect("encode");
+    for artifact in legacy["artifacts"].as_array_mut().expect("artifacts") {
+        artifact.as_object_mut().expect("artifact").remove("state");
+    }
+    let legacy: ReleaseSet = serde_json::from_value(legacy).expect("decode without state");
+    assert!(legacy.artifacts.iter().all(|a| a.state.is_none()));
+    legacy
+        .check_unsigned()
+        .expect("legacy structure still installs");
+    assert!(
+        !serde_json::to_value(&legacy).expect("encode")["artifacts"][0]
+            .as_object()
+            .expect("artifact")
+            .contains_key("state")
+    );
+    for state in [ArtifactState::Stateful, ArtifactState::Stateless] {
+        set.artifacts[0].state = Some(state);
+        let value = serde_json::to_value(&set).expect("encode");
+        let decoded: ReleaseSet = serde_json::from_value(value).expect("decode");
+        assert_eq!(decoded.artifacts[0].state, Some(state));
+        decoded
+            .check_unsigned()
+            .expect("the structure still installs");
+    }
 }
 
 #[test]
@@ -352,6 +864,32 @@ fn a_bootstrap_selects_one_of_its_own_contexts() {
 }
 
 #[test]
+fn absent_required_evidence_never_supports_a_usable_claim() {
+    let resolved = resolve_all(&example("activation-receipt"));
+    let mut receipt: ActivationReceipt = parse(&resolved);
+    receipt.state = "usable".into();
+    receipt.usable_claim().expect("complete evidence");
+    let original = serde_json::to_value(&receipt).unwrap();
+    for path in [
+        "/selected_closure_digest",
+        "/resolved_bindings_digest",
+        "/preflight/publisher_verification",
+        "/preflight/active_peer_compatibility",
+        "/preflight/dependency_readiness",
+        "/preflight/checkpoint",
+        "/preflight/checkpoint_watermark",
+    ] {
+        let mut value = original.clone();
+        *value.pointer_mut(path).unwrap() = hv_contracts::installation::NONE.into();
+        let receipt: ActivationReceipt = serde_json::from_value(value).unwrap();
+        receipt.check_resolved().expect("absence is a fact");
+        assert!(
+            matches!(receipt.usable_claim(), Err(ContractError::Unresolved { paths, .. }) if paths == [path])
+        );
+    }
+}
+
+#[test]
 fn a_receipt_supports_a_usable_claim_only_when_resolved_and_usable() {
     let receipt = example("activation-receipt");
     let open: ActivationReceipt = parse(&receipt);
@@ -426,7 +964,11 @@ key_id = "release-2026-11"
 algorithm = "ed25519"
 public_key = "BBBB"
 certified_by = "root-2026"
-not_after = "2027-02-01T00:00:00Z"
+purpose = "release"
+not_after = "1803000000"
+[publishers.certificate]
+payload = '{"algorithm":"ed25519","certified_by":"root-2026","key_id":"release-2026-11","not_after":"1803000000","public_key":"BBBB","purpose":"release","schema":"hypervibe.key-certificate/1"}'
+signature = "structural fixture"
 
 [revocation]
 list_ref = "https://get.hypervibe.example/revocations.json"
@@ -522,6 +1064,8 @@ fn setup_exit_codes_and_what_changed() {
     assert_eq!(outcome(SetupResult::Unknown, vec![]).exit_code(), 4);
     assert_eq!(outcome(SetupResult::NeedsDecision, vec![]).exit_code(), 5);
     assert_eq!(outcome(SetupResult::NotReady, vec![]).exit_code(), 6);
+    // command.setup.status: 4 when nothing is installed (run hyper setup).
+    assert_eq!(outcome(SetupResult::NotInstalled, vec![]).exit_code(), 4);
 }
 
 /// Decision A32's seven exits, one per ending, and the constants that name
@@ -585,6 +1129,7 @@ fn every_a32_exit_has_exactly_one_ending() {
     assert_eq!(seen.len(), 7);
 }
 
+// req: EXP-FR-34
 #[test]
 fn a_refusal_after_any_change_is_never_3_or_5() {
     for kind in [
@@ -610,6 +1155,19 @@ fn a_refusal_after_any_change_is_never_3_or_5() {
 }
 
 #[test]
+fn not_installed_is_a_kebab_case_word_on_the_wire() {
+    let outcome = SetupOutcome {
+        result: SetupResult::NotInstalled,
+        operation_id: "operation:none".into(),
+        changes: vec![],
+    };
+    let text = serde_json::to_string(&outcome).expect("encode");
+    assert!(text.contains(r#""result":"not-installed""#), "{text}");
+    let back: SetupOutcome = serde_json::from_str(&text).expect("decode");
+    assert_eq!(back, outcome);
+}
+
+#[test]
 fn not_ready_is_a_kebab_case_word_on_the_wire() {
     let outcome = SetupOutcome {
         result: SetupResult::NotReady,
@@ -625,4 +1183,225 @@ fn not_ready_is_a_kebab_case_word_on_the_wire() {
     )
     .expect("decode");
     assert_eq!(refused.exit_code(), 7);
+}
+
+#[test]
+fn publisher_certificates_are_required_only_for_one_level_of_certified_keys() {
+    let policy: TrustPolicy = parse(TRUST);
+    let mut missing = policy.clone();
+    missing.publishers[1].certificate = None;
+    let encoded = serde_json::to_value(&missing).unwrap();
+    assert!(encoded["publishers"][1].get("certificate").is_none());
+    let decoded: TrustPolicy = serde_json::from_value(encoded).unwrap();
+    assert!(invalid(decoded.check_structure()).contains("has no certificate"));
+
+    let mut root = policy.clone();
+    root.publishers[0].certificate = policy.publishers[1].certificate.clone();
+    assert!(invalid(root.check_structure()).contains("root key must carry no certificate"));
+
+    let mut deeper = policy.clone();
+    let mut child = deeper.publishers[1].clone();
+    child.key_id = "third-level".into();
+    child.certified_by = Some(deeper.publishers[1].key_id.clone());
+    child.certificate.as_mut().unwrap().payload = child.certificate_payload().unwrap();
+    deeper.publishers.push(child);
+    assert!(invalid(deeper.check_structure()).contains("one level"));
+
+    let mut roots_only = policy.clone();
+    roots_only.publishers.pop();
+    roots_only.check_resolved().unwrap();
+    let json = serde_json::to_value(&roots_only).unwrap();
+    assert!(json["publishers"][0].get("certificate").is_none());
+    assert_eq!(
+        serde_json::from_value::<TrustPolicy>(json).unwrap(),
+        roots_only
+    );
+}
+
+#[test]
+fn certificate_payloads_match_every_key_field_and_have_one_encoding() {
+    let policy: TrustPolicy = parse(TRUST);
+    let original = policy.publishers[1].certificate.as_ref().unwrap();
+    assert_eq!(
+        policy.publishers[1].certificate_payload().as_deref(),
+        Some(original.payload.as_str())
+    );
+    for field in [
+        "schema",
+        "key_id",
+        "algorithm",
+        "public_key",
+        "not_after",
+        "certified_by",
+        "purpose",
+    ] {
+        let mut changed = policy.clone();
+        let mut payload: serde_json::Value = serde_json::from_str(&original.payload).unwrap();
+        payload[field] = "another value".into();
+        changed.publishers[1].certificate.as_mut().unwrap().payload =
+            serde_json::to_string(&payload).unwrap();
+        assert!(
+            invalid(changed.check_structure()).contains("canonical JSON"),
+            "{field}"
+        );
+    }
+    for payload in [
+        format!("{}\n", original.payload),
+        "{}".into(),
+        "not JSON".into(),
+        original.payload.replace("{", "{\"extra\":true,"),
+    ] {
+        let mut changed = policy.clone();
+        changed.publishers[1].certificate.as_mut().unwrap().payload = payload;
+        assert!(invalid(changed.check_structure()).contains("canonical JSON"));
+    }
+    let mut unlimited = policy.clone();
+    unlimited.publishers[1].not_after = None;
+    unlimited.publishers[1]
+        .certificate
+        .as_mut()
+        .unwrap()
+        .payload = unlimited.publishers[1].certificate_payload().unwrap();
+    unlimited.check_structure().unwrap();
+    let payload = &unlimited.publishers[1]
+        .certificate
+        .as_ref()
+        .unwrap()
+        .payload;
+    assert!(!payload.contains("not_after"));
+    assert_eq!(
+        serde_json::from_str::<TrustPolicy>(&serde_json::to_string(&unlimited).unwrap()).unwrap(),
+        unlimited
+    );
+}
+
+#[test]
+fn certified_keys_require_a_purpose_and_roots_forbid_one() {
+    let mut missing: TrustPolicy = parse(TRUST);
+    missing.publishers[1].purpose = None;
+    let encoded = serde_json::to_value(&missing).unwrap();
+    assert!(encoded["publishers"][1].get("purpose").is_none());
+    let decoded: TrustPolicy = serde_json::from_value(encoded).unwrap();
+    assert!(invalid(decoded.check_structure()).contains("certified key must carry a purpose"));
+
+    let mut root: TrustPolicy = parse(TRUST);
+    assert!(
+        serde_json::to_value(&root).unwrap()["publishers"][0]
+            .get("purpose")
+            .is_none()
+    );
+    root.publishers[0].purpose = Some(KeyPurpose::Release);
+    assert!(invalid(root.check_structure()).contains("root key must carry no purpose"));
+}
+
+#[test]
+fn certificate_payload_binds_the_key_purpose() {
+    for purpose in [KeyPurpose::Release, KeyPurpose::Revocation] {
+        let encoded = serde_json::to_value(purpose).unwrap();
+        assert_eq!(encoded.as_str(), Some(purpose.wire()));
+        assert_eq!(
+            serde_json::from_value::<KeyPurpose>(encoded).unwrap(),
+            purpose
+        );
+    }
+    let mut policy: TrustPolicy = parse(TRUST);
+    let release = policy.publishers[1].certificate_payload().unwrap();
+    assert!(release.contains(r#""purpose":"release""#));
+    policy.publishers[1].purpose = Some(KeyPurpose::Revocation);
+    let revocation = policy.publishers[1].certificate_payload().unwrap();
+    assert!(revocation.contains(r#""purpose":"revocation""#));
+    assert_ne!(release, revocation);
+    assert!(invalid(policy.check_structure()).contains("canonical JSON"));
+    policy.publishers[1].certificate.as_mut().unwrap().payload = revocation;
+    policy.check_structure().unwrap();
+}
+
+#[test]
+fn not_after_is_unix_seconds_as_one_to_twelve_ascii_digits() {
+    let policy: TrustPolicy = parse(TRUST);
+    // The trust documents' one exception to RFC 3339: `^[0-9]{1,12}$`.
+    for good in ["0", "1803000000", "999999999999"] {
+        let mut changed = policy.clone();
+        changed.publishers[1].not_after = Some(good.into());
+        changed.publishers[1].certificate.as_mut().unwrap().payload =
+            changed.publishers[1].certificate_payload().unwrap();
+        changed.check_structure().unwrap();
+    }
+    for bad in [
+        "",
+        "1000000000000",
+        "-1",
+        "+1",
+        "1e9",
+        "1803000000 ",
+        "2027-01-01T00:00:00Z",
+        "\u{0661}",
+    ] {
+        for key in [0, 1] {
+            let mut changed = policy.clone();
+            changed.publishers[key].not_after = Some(bad.into());
+            if changed.publishers[key].certified_by.is_some() {
+                changed.publishers[key]
+                    .certificate
+                    .as_mut()
+                    .unwrap()
+                    .payload = changed.publishers[key].certificate_payload().unwrap();
+            }
+            assert!(
+                invalid(changed.check_structure()).contains("1 to 12 ASCII digits"),
+                "{bad:?} on key {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn certificate_values_are_printable_ascii_so_every_producer_signs_the_same_bytes() {
+    let policy: TrustPolicy = parse(TRUST);
+    // A non-ASCII value would be rendered differently by Node's
+    // JSON.stringify and serde_json only through escaping choices; refusing
+    // it keeps one byte form. Each payload member is checked.
+    for (member, value) in [
+        ("key_id", "release-2026-11-\u{e9}"),
+        ("algorithm", "ed25519\u{2028}"),
+        ("public_key", "BBBB\u{7f}"),
+        ("key_id", "tab\there"),
+    ] {
+        let mut changed = policy.clone();
+        let key = &mut changed.publishers[1];
+        match member {
+            "key_id" => key.key_id = value.into(),
+            "algorithm" => key.algorithm = value.into(),
+            _ => key.public_key = value.into(),
+        }
+        key.certificate.as_mut().unwrap().payload = key.certificate_payload().unwrap();
+        assert!(
+            invalid(changed.check_structure()).contains("printable ASCII"),
+            "{member}: {value:?}"
+        );
+    }
+    // The fixture's certified key is printable ASCII and passes.
+    policy.check_structure().unwrap();
+}
+
+#[test]
+fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
+    use hv_contracts::installation::{KEY_CERTIFICATE_MAX_BYTES, KeyCertificate};
+    for field in ["payload", "signature"] {
+        let mut value = serde_json::json!({"payload": "{}", "signature": "signature"});
+        value[field] = "x".repeat(KEY_CERTIFICATE_MAX_BYTES).into();
+        serde_json::from_value::<KeyCertificate>(value.clone()).unwrap();
+        value[field] = "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1).into();
+        assert!(serde_json::from_value::<KeyCertificate>(value).is_err());
+    }
+    assert!(
+        serde_json::from_value::<KeyCertificate>(serde_json::json!({
+            "payload": "{}", "signature": "signature", "extra": true,
+        }))
+        .is_err()
+    );
+    let mut policy: TrustPolicy = parse(TRUST);
+    policy.publishers[1].certificate.as_mut().unwrap().signature =
+        "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1);
+    assert!(invalid(policy.check_structure()).contains("byte limit"));
 }

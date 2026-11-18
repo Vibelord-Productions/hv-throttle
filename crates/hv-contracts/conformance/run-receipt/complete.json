@@ -10,18 +10,29 @@
   "verdict": "pass",
   "unverified_reason": null,
   "disposition": {
-    "decision": "accepted",
+    "kind": "accepted",
     "receiver": {
       "kind": "person",
       "id": "p-7611",
       "org": "org-1"
     },
-    "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5"
+    "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
+    "answered_via": null
   },
+  "work_cut": {
+    "generation": 1,
+    "commit": 1
+  },
+  "usage_generation": 0,
   "facts_through": 2,
+  "coverage": {
+    "usage": "complete",
+    "hidden_operations": 0,
+    "journal": "present"
+  },
   "attempts": [
     {
-      "attempt": "att-1",
+      "attempt": "run-1#1",
       "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
       "number": 1,
       "state": "completed",
@@ -36,8 +47,14 @@
           "request_id": "req-0001",
           "fact_seq": 1,
           "sent": null,
+          "sent_at_us": null,
           "request_class": "main",
           "model": "fable-5.1",
+          "valuation": "list_price",
+          "settlement": "known",
+          "catalog_revision": "pre-catalog",
+          "capacity_basis": "subscription",
+          "holder": "holder",
           "tokens": {
             "input_tokens": 1200,
             "output_tokens": 340,
@@ -56,8 +73,14 @@
           "request_id": "req-0002",
           "fact_seq": 2,
           "sent": null,
+          "sent_at_us": null,
           "request_class": "subagent",
           "model": "fable-5.1",
+          "valuation": "list_price",
+          "settlement": "pending",
+          "catalog_revision": "pre-catalog",
+          "capacity_basis": "subscription",
+          "holder": "holder",
           "tokens": {
             "input_tokens": 1200,
             "output_tokens": 340,
@@ -128,7 +151,8 @@
         "estimated_micros": 55650,
         "estimated_lines": 3,
         "unknown_lines": 0,
-        "complete": true
+        "complete": true,
+        "tokens": 103280
       }
     }
   ],
@@ -139,6 +163,7 @@
     "estimated_micros": 55650,
     "estimated_lines": 3,
     "unknown_lines": 0,
-    "complete": true
+    "complete": true,
+    "tokens": 103280
   }
 }
