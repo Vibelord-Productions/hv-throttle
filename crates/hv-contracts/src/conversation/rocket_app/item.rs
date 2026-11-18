@@ -701,9 +701,15 @@ pub struct ErrorBody {
     /// A snake_case reason: a value of the contract value `exec.exit_reasons`
     /// (for example `stream_interrupted`, `throttle_unreachable`,
     /// `pool_refused`), or `policy_refused`, `generation_stale`,
-    /// `effect_unknown`, `effect_digest_mismatch`, `work_refused`, or
-    /// `execution_holder_gone`
+    /// `effect_unknown`, `effect_settled`, `effect_digest_mismatch`,
+    /// `work_refused`, or `execution_holder_gone`
     /// ([`EXECUTION_HOLDER_GONE`](super::outcome::EXECUTION_HOLDER_GONE)).
+    /// For `effect_settled` the item's status says what Work answered for a
+    /// call that was parked when an interrupt ended its turn (`refused`:
+    /// Work refused the operation, nothing ran; `completed`: the attempt ran
+    /// to its end; `cancelled`: stopped by a cancel, whether it had started
+    /// is not known; `failed`: Work's attempt failed, with Work's reason),
+    /// and `unresolved` is null.
     pub code: Name,
     /// What happened, for a person.
     pub message: ShortText,
