@@ -49,6 +49,10 @@
 //! [`std::io::ErrorKind::Unsupported`], so an owner that admits by peer
 //! credentials fails closed there.
 //!
+//! [`connect_within`] is a client's connect with a bound on Linux: the
+//! kernel ends a connect that finds the listener's queue full for the whole
+//! bound, and the stream it returns carries no time limit of its own.
+//!
 //! [`peer_closed`] asks whether a connection's other end has gone: one
 //! `recv(2)` that peeks at one byte and never waits. It takes nothing off
 //! the socket and changes nothing about it, so an owner may ask from one
@@ -388,13 +392,155 @@ pub fn peer_cred_fd(fd: RawFd) -> io::Result<PeerCred> {
     }
 }
 
-/// Connect to the local stream socket at `path` within `within`.
+/// Connect to the local stream socket at `path`. On Linux the connect
+/// waits at most `within`; on every other target it is the standard
+/// library's connect and is not bounded by this function.
 ///
-/// Tests first (bug hunt 19, VIBE-3530): this is the standard library's
-/// connect, with no bound; the repair gives it the bound its tests ask for.
+/// The standard library's connect has no bound: against a listener whose
+/// queue is full it waits for as long as the queue stays full. Here, on
+/// Linux, the kernel bounds the one connect: the socket's send time limit
+/// (`SO_SNDTIMEO`) is set to `within` before `connect(2)`, and the kernel
+/// answers a connect that found no room for that long with `EAGAIN`. That
+/// answer is returned as [`io::ErrorKind::TimedOut`], so a caller can tell
+/// it from a refused connect ([`io::ErrorKind::ConnectionRefused`]: nobody
+/// listens) and from a path that is not there
+/// ([`io::ErrorKind::NotFound`]). There is one connect and no second try:
+/// a signal that interrupts the wait ends the call with
+/// [`io::ErrorKind::Interrupted`], before the bound.
+///
+/// The limit is the connect's alone. It is taken off the socket again
+/// before the stream is returned, so no later write of the caller is
+/// bounded by it.
+///
+/// A `within` of zero is refused with [`io::ErrorKind::InvalidInput`]:
+/// zero is the kernel's word for "no limit", and a caller that asked for a
+/// bound must not get none. A bound below a microsecond is one microsecond.
+/// A path that is empty, holds a NUL byte or does not fit a socket address
+/// is refused the same way.
+///
+/// Measured on Linux only (the tests below run on the build's own kernel).
+/// What another kernel does with a full queue is not measured on that
+/// kernel, and no bound is claimed there.
 pub fn connect_within(path: &Path, within: Duration) -> io::Result<UnixStream> {
-    let _ = within;
-    UnixStream::connect(path)
+    if within.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a connect bound of zero is no bound",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        connect_bounded(path, within)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        UnixStream::connect(path)
+    }
+}
+
+/// [`connect_within`] where the kernel bounds the connect.
+#[cfg(target_os = "linux")]
+fn connect_bounded(path: &Path, within: Duration) -> io::Result<UnixStream> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    let address = unix_address(path)?;
+    let length = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_un>())
+        .map_err(|_| io::Error::other("sockaddr_un size does not fit socklen_t"))?;
+    // SAFETY: socket(2) takes no pointer. A descriptor it returns is new
+    // and owned by nobody else.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is the open descriptor socket(2) just returned, and
+    // nothing else owns it. `OwnedFd` closes it on every way out.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    set_send_time_limit(socket.as_raw_fd(), Some(within))?;
+    // SAFETY: `address` is a live, initialised `sockaddr_un` and `length`
+    // is its size; connect(2) only reads it. The descriptor is `socket`'s,
+    // borrowed for the call.
+    let rc = unsafe {
+        libc::connect(
+            socket.as_raw_fd(),
+            std::ptr::addr_of!(address).cast::<libc::sockaddr>(),
+            length,
+        )
+    };
+    if rc != 0 {
+        let error = io::Error::last_os_error();
+        // The kernel's word for a connect that found the listener's queue
+        // full for the whole send time limit.
+        return Err(if error.raw_os_error() == Some(libc::EAGAIN) {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the listener's queue stayed full for the whole connect bound",
+            )
+        } else {
+            error
+        });
+    }
+    set_send_time_limit(socket.as_raw_fd(), None)?;
+    Ok(UnixStream::from(socket))
+}
+
+/// The address of the pathname socket at `path`.
+#[cfg(target_os = "linux")]
+fn unix_address(path: &Path) -> io::Result<libc::sockaddr_un> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: `sockaddr_un` is plain data for which all-zero bytes are a
+    // valid value.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    // One byte stays zero after the path: the kernel reads a pathname
+    // address up to its first NUL.
+    if bytes.is_empty() || bytes.contains(&0) || bytes.len() >= address.sun_path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the socket path is empty, holds a NUL byte or does not fit a socket address",
+        ));
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (slot, byte) in address.sun_path.iter_mut().zip(bytes) {
+        *slot = *byte as libc::c_char;
+    }
+    Ok(address)
+}
+
+/// Set the send time limit of the socket `fd` (`SO_SNDTIMEO`), or take it
+/// off with `None`. The descriptor stays owned by the caller.
+#[cfg(target_os = "linux")]
+fn set_send_time_limit(fd: RawFd, limit: Option<Duration>) -> io::Result<()> {
+    // SAFETY: `timeval` is plain data for which all-zero bytes are a valid
+    // value: no limit.
+    let mut value: libc::timeval = unsafe { std::mem::zeroed() };
+    if let Some(limit) = limit {
+        value.tv_sec = limit.as_secs().try_into().unwrap_or(i32::MAX.into());
+        value.tv_usec = limit.subsec_micros() as _;
+        // The kernel reads a limit of nothing as "no limit": a bound below
+        // a microsecond stays a bound.
+        if value.tv_sec == 0 && value.tv_usec == 0 {
+            value.tv_usec = 1;
+        }
+    }
+    let length = libc::socklen_t::try_from(std::mem::size_of::<libc::timeval>())
+        .map_err(|_| io::Error::other("timeval size does not fit socklen_t"))?;
+    // SAFETY: `value` is a live, initialised `timeval` and `length` is its
+    // size; setsockopt(2) only reads it. The descriptor is borrowed, never
+    // closed.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            std::ptr::addr_of!(value).cast::<libc::c_void>(),
+            length,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Whether the next read on `stream` would return end of file.
