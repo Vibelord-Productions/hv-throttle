@@ -766,7 +766,9 @@ mod tests {
     fn a_step_that_fails_places_no_socket_frees_the_lock_and_its_error_comes_back_unchanged() {
         let dir = scratch("after-refused");
         let path = dir.join("s.sock");
-        let refused = bind_after(&path, || Err::<(), _>(StepError::Refused("the store is held")));
+        let refused = bind_after(&path, || {
+            Err::<(), _>(StepError::Refused("the store is held"))
+        });
         assert_eq!(
             refused.as_ref().map(|_| ()),
             Err(&StepError::Refused("the store is held")),
