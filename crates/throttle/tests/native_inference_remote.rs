@@ -720,7 +720,12 @@ fn budgeted(revision: CatalogRevision, operation: &str, text: &str, ceiling: u64
 
 /// The figures of a commission-budget refusal with the budget's own word.
 fn budget_refusal(reply: &Reply) -> hv_contracts::ports::inference::RunBudgetState {
-    assert_eq!(reply.status, 503, "{}", String::from_utf8_lossy(&reply.body));
+    assert_eq!(
+        reply.status,
+        503,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
     match error_of(reply) {
         InferenceError::Capacity {
             cause,
@@ -1192,7 +1197,12 @@ async fn a_budgeted_remote_call_holds_its_reservation_in_flight_and_keeps_nothin
         AMPLE_CEILING,
     );
     let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &served)).await;
-    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
     assert!(
         matches!(events(&reply).last(), Some(InferenceEvent::Completed(_))),
         "the budgeted call was not served to its end"
@@ -1242,7 +1252,11 @@ async fn a_budgeted_remote_call_holds_its_reservation_in_flight_and_keeps_nothin
     assert_eq!(state.ceiling_micro_usd.0, open);
     assert_eq!(state.reserved_micro_usd.0, open);
     assert_eq!(state.settled_micro_usd.0, 0);
-    assert_eq!(daemon.upstream.len(), 2, "the refused call reached no provider");
+    assert_eq!(
+        daemon.upstream.len(),
+        2,
+        "the refused call reached no provider"
+    );
 
     // 4. The caller of the held call goes away: nothing stays open or kept.
     drop(stream);
