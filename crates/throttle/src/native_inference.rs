@@ -754,7 +754,8 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     ) -> UsageFact;
 
     /// Persist one interrupted native call (the provider's stream ended
-    /// before its end): the usage seen so far, unknown where none was seen,
+    /// before its end, its caller hung up mid-stream, or the stream ended
+    /// with its own `failed` line): the usage seen so far, unknown where none was seen,
     /// never absent, so a receipt can show a call the provider bills
     /// (VIBE-3092 K6). `served_model` is the model the stream named, when it
     /// got that far, and `capacity` the capacity that served the call, when
@@ -2450,8 +2451,12 @@ pub fn stream_response(
         // From here the stream decides the call's fact itself: a caller that
         // hangs up during a write below does not get a second one.
         guard.set_aside();
-        let terminal = match emitter.failed.take() {
-            Some(failed) => failed,
+        // A stream that ends with its own `failed` line (the line bound, a
+        // retention bound, a provider's error event) leaves the interrupted
+        // fact below, as a stream the provider cut does: the provider bills
+        // what it wrote before the failure (VIBE-3458).
+        let failed = emitter.failed.take();
+        let terminal = match failed {
             None if decoder.stopped() => {
                 let completed = outcome(
                     &request,
@@ -2478,7 +2483,7 @@ pub fn stream_response(
                 }
                 InferenceEvent::Completed(completed)
             }
-            None => {
+            failed => {
                 // An interrupted call leaves its fact too (VIBE-3092 K6):
                 // the usage the stream carried, unknown where it did not.
                 if let Some(sink) = usage.clone() {
@@ -2507,7 +2512,7 @@ pub fn stream_response(
                     .unwrap_or(UsageFact::NotWritten);
                     context.note_usage_fact(fact);
                 }
-                InferenceEvent::Interrupted
+                failed.unwrap_or(InferenceEvent::Interrupted)
             }
         };
         let last = match emitter.encode(&terminal) {
