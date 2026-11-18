@@ -32,7 +32,7 @@ fn fixture(name: &str, host: &str, overflow: bool) -> Fixture {
         ""
     };
     let text = format!(
-        r#"schema_version = 5
+        r#"schema_version = 6
 
 [server]
 host = "{host}"
@@ -125,7 +125,7 @@ fn expected_rows(config: &Path, host: &str, overflow: bool) -> Vec<(String, bool
         (
             "schema".to_owned(),
             true,
-            "configured v5; supported v6".to_owned(),
+            "configured v6; supported v6".to_owned(),
         ),
         (
             "credential-separation".to_owned(),
