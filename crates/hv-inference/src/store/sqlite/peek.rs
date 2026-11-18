@@ -281,7 +281,12 @@ pub fn beside_live_writer(
 }
 
 /// Open the store read-only so that reads follow its write-ahead log.
+///
+/// Every opener initialises libcrypto in its own body (the crypto-init
+/// rule judges each function alone), so this one does too, although its
+/// caller has done it: the call is idempotent.
 fn open_following_log(path: &Path) -> Result<Connection, SchemaUnknown> {
+    ensure().map_err(|_| SchemaUnknown::Unobserved)?;
     let meta = fs::symlink_metadata(path).map_err(|_| SchemaUnknown::Unobserved)?;
     if !meta.is_file() {
         return Err(SchemaUnknown::Unobserved);
