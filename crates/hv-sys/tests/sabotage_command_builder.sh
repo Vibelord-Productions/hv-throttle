@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Run only in a managed job. Two plants in the opaque std builder of
+# Run only in a managed job. Three plants in the opaque builders of
 # crates/hv-sys/src/command.rs, each watched by its detector in that file's
-# test module by exact name. Every plant takes the same steps:
+# test module by exact name. The detectors run with every feature on, because
+# the Tokio builder and its tests exist only behind the `tokio` feature.
+# Every plant takes the same steps:
 #   1. the detector passes on the clean source, and exactly one test runs;
 #   2. its anchor occurs exactly once, and the plant changes the file;
 #   3. the detector is reported FAILED by its exact name, as the only
@@ -20,7 +22,7 @@ restore() { cp "$out/command.rs.original" "$source_file"; }
 trap restore EXIT
 
 run_detector() {
-  cargo test --locked -p hv-sys --lib "$1" -- --exact
+  cargo test --locked -p hv-sys --all-features --lib "$1" -- --exact
 }
 
 green() {
@@ -68,5 +70,10 @@ plant exec-unscrubbed command::tests::exec_scrubs_reserved_names_before_it_repla
 plant new-session-not-installed command::tests::a_child_with_a_new_session_leads_it \
   $'        crate::process::ChildCommandExt::create_new_session(&mut self.command);\n        self' \
   $'        let _ = &mut self.command;\n        self'
+# (c) the Tokio builder's `inherit_liveness_lock` forwards nothing: the lock
+# stays close-on-exec and never reaches the child.
+plant tokio-liveness-lock-not-forwarded command::tests::an_ordinary_tokio_child_inherits_the_liveness_lock \
+  $'        crate::process::ChildCommandExt::inherit_liveness_lock(self.command.as_std_mut(), file)?;\n        Ok(self)' \
+  $'        let _ = file;\n        Ok(self)'
 
 echo "command builder sabotage: all plants detected and the source restored"
