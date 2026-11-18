@@ -459,6 +459,38 @@ mod tests {
         fs::remove_dir_all(dir).expect("remove scratch directory");
     }
 
+    /// The answer is the store's record at the read, never a number the
+    /// function makes: a writer that opened and migrated the store and did
+    /// NOT take it leaves the seeded epoch, and that is what is read.
+    #[test]
+    fn a_writer_that_never_took_the_store_reads_the_seeded_epoch_and_no_other() {
+        let dir = std::env::temp_dir().join(format!(
+            "hv-inference-live-read-seeded-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch directory");
+        let path = dir.join("hv-inference.sqlite");
+        let mut writer = SqliteStore::open(&path).expect("open writer");
+        writer.migrate().expect("migrate");
+        assert!(
+            fs::metadata(sidecar(&path, "-wal")).expect("the log").len() > 0,
+            "the fixture's log is empty: nothing would be read through it"
+        );
+
+        assert_eq!(
+            beside_live_writer(&path, INFERENCE_SQLITE, &|| true),
+            Ok(LiveReading {
+                writer_schema: INFERENCE_SQLITE.writer_schema(),
+                owner_epoch: OwnerEpoch::FIRST,
+            }),
+            "OBSERVED another epoch for a store its writer never took; EXPECTED the seeded \
+             record as it stands"
+        );
+        drop(writer);
+        fs::remove_dir_all(dir).expect("remove scratch directory");
+    }
+
     /// No live writer, a log above zero: the refusal as before, after one
     /// look and with no read attempted. Nothing of the store is created or
     /// changed, the shared index included.
