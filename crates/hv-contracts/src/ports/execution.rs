@@ -28,6 +28,17 @@
 //!   so Work never does it. A wiped ledger answers `NotHeld` for an attempt
 //!   that may have run; that case is outside the guarantee, so Work bounds its
 //!   re-dispatches.
+//! - **One kind of attempt is entered again.** "Runs nothing new" has one
+//!   exception, and it is the executor's own: a verification attempt whose
+//!   record an earlier start of the executor took and never settled is
+//!   entered again by a repeated `dispatch`, so that a later start can finish
+//!   the check. The verifier is safe to enter twice: its job is named by the
+//!   attempt, and it reads its own journal before it submits anything. No
+//!   other attempt is: every other unsettled record of an earlier start stays
+//!   unknown and is never run again. Work hands such a verification over once
+//!   more at a start of the session whose executor has it, a bounded number
+//!   of times and never because of a read; for a routed attempt the
+//!   hand-over's contract says when ([`handoff`]).
 //! - **Nothing is made up after a restart.** An attempt the executor took
 //!   but never settled observes as `Status(AttemptStatus::Unknown)`, never as
 //!   a completion and never as [`Observation::NotHeld`]. `NotHeld` means the
