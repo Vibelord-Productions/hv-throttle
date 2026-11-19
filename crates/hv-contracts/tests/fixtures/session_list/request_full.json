@@ -1,0 +1,10 @@
+{
+  "rows": "session",
+  "group": "needs_you",
+  "role": "hyper",
+  "after": "c1.MDFLQTVYN005TjFQM1E1UjdTOVQxVjNXNVg",
+  "limit": 100,
+  "include_archived": true,
+  "title_contains": "journal",
+  "if_revision": "sl1.6f3a9c2e41d7b805"
+}

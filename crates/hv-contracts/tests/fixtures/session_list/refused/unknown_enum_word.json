@@ -1,0 +1,34 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795077900000,
+  "answer": {
+    "kind": "page",
+    "body": {
+      "revision": "sl1.0000000000000000",
+      "complete": true,
+      "counts": {
+        "needs_you": 0,
+        "working": 0,
+        "ended": 0,
+        "total": 1
+      },
+      "rows": [
+        {
+          "readable": "yes",
+          "session": "rk_01KA7P1A3B5C7D9E1F3G5H7J9K",
+          "thread": null,
+          "created_at_unix_ms": 1795077840000,
+          "last_activity_unix_ms": 1795077840000,
+          "archived_at_unix_ms": null,
+          "live": "maybe",
+          "turn": null,
+          "last_turn": null,
+          "attention": {
+            "state": "none"
+          },
+          "role": null
+        }
+      ]
+    }
+  }
+}
