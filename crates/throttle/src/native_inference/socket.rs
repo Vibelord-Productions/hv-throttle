@@ -859,6 +859,16 @@ mod tests {
         released: Arc<(std::sync::Mutex<bool>, Condvar)>,
     }
 
+    struct ReleaseOnDrop(Arc<(std::sync::Mutex<bool>, Condvar)>);
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            let (released, changed) = &*self.0;
+            *released.lock().unwrap() = true;
+            changed.notify_all();
+        }
+    }
+
     impl std::fmt::Debug for BlockingUsage {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             formatter.write_str("BlockingUsage")
@@ -1459,6 +1469,7 @@ mod tests {
         let active = Arc::new(AtomicUsize::new(0));
         let maximum = Arc::new(AtomicUsize::new(0));
         let released = Arc::new((std::sync::Mutex::new(false), Condvar::new()));
+        let release_on_failure = ReleaseOnDrop(released.clone());
         let usage = Arc::new(BlockingUsage {
             active: active.clone(),
             maximum: maximum.clone(),
@@ -1507,6 +1518,7 @@ mod tests {
             changed.notify_all();
         }
         wait_until(|| active.load(Ordering::SeqCst) == 0).await;
+        drop(release_on_failure);
         shutdown.cancel();
     }
 }
