@@ -146,6 +146,66 @@
               "kind": {
                 "const": "package"
               },
+              "last_check": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "verdict": {
+                        "const": "not_checked"
+                      }
+                    },
+                    "required": [
+                      "verdict"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at_unix_ms": {
+                        "maximum": 18446744073709551615,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "verdict": {
+                        "const": "passed"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "at_unix_ms"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at_unix_ms": {
+                        "maximum": 18446744073709551615,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 64
+                      },
+                      "verdict": {
+                        "const": "failed"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "at_unix_ms",
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
               "manifest_digest": {
                 "maxLength": 71,
                 "minLength": 71,
@@ -179,7 +239,8 @@
               "enabled",
               "authorized",
               "generation",
-              "blocked"
+              "blocked",
+              "last_check"
             ],
             "type": "object"
           },
