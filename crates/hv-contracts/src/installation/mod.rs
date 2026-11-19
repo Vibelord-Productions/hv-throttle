@@ -641,8 +641,11 @@ impl ReleaseSet {
     /// set's order: what an installing program that knows `known` cannot do
     /// for this set. Empty means the program can install it.
     pub fn installer_needs_unknown<'a>(&'a self, known: &[&str]) -> Vec<&'a str> {
-        let _ = known;
-        Vec::new()
+        self.installer_needs
+            .iter()
+            .map(String::as_str)
+            .filter(|need| !known.contains(need))
+            .collect()
     }
 
     /// Return the closure selected for `deployment_profile`, if one is
@@ -967,6 +970,25 @@ impl Document for ReleaseSet {
             self.settings_layers
                 .iter()
                 .map(|layer| layer.deployment_profile.as_str()),
+        )?;
+        // The form only: whether a word is known is the installing
+        // program's own refusal, with its own sentence.
+        if let Some(word) = self
+            .installer_needs
+            .iter()
+            .find(|word| !is_installer_need(word))
+        {
+            return Err(invalid(
+                Self::NAME,
+                format!(
+                    "installer need {word:?} is not lower-case letters, digits and single hyphens, at most {INSTALLER_NEED_MAX_BYTES} bytes"
+                ),
+            ));
+        }
+        unique(
+            Self::NAME,
+            "installer need",
+            self.installer_needs.iter().map(String::as_str),
         )?;
         Ok(())
     }
