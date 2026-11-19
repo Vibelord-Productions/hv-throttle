@@ -4972,6 +4972,9 @@ pub struct PoolsConfig {
     /// and `AccountConfig` literals; an account absent from the map was built
     /// programmatically with an explicit value and reads as declared.
     pub plan_type_sources: BTreeMap<String, PlanTypeSource>,
+    /// Accounts explicitly configured with no credential source. An account
+    /// whose configured credential could not be resolved is still recoverable.
+    pub accounts_without_credential_source: BTreeSet<String>,
     /// Strict root `[router]` (SEC-10, D9), stored here to preserve public
     /// `Config` literals; read through [`Config::router`].
     pub router: RouterConfig,
@@ -5237,6 +5240,7 @@ impl Default for PoolsConfig {
             model_catalog: crate::model_catalog::ModelCatalogConfig::default(),
             profiles: ProviderProfilesConfig::default(),
             plan_type_sources: BTreeMap::new(),
+            accounts_without_credential_source: BTreeSet::new(),
             router: RouterConfig::default(),
             inference: InferenceConfig::default(),
         }
@@ -6343,6 +6347,7 @@ fn load_config_text_with_broker(
         model_catalog: raw.model_catalog.clone(),
         profiles: raw.profiles.clone(),
         plan_type_sources: BTreeMap::new(),
+        accounts_without_credential_source: BTreeSet::new(),
         router: resolve_router(raw.router.as_ref()),
         inference: resolve_inference(raw.inference.as_ref())?,
     };
@@ -6855,7 +6860,12 @@ fn load_config_text_with_broker(
                 .as_deref()
                 .and_then(|var| selected_secret(&env_values, var))
                 .map(|key| Credential::Apikey { key }),
-            CredentialSourceKind::None => None,
+            CredentialSourceKind::None => {
+                pools
+                    .accounts_without_credential_source
+                    .insert(resolved_name.clone());
+                None
+            }
             CredentialSourceKind::Recorded => Some(Credential::Apikey {
                 key: crate::credential::RECORDED_MARKER.to_owned(),
             }),

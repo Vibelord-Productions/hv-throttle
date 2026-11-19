@@ -666,9 +666,12 @@ impl CatalogService {
         let path = cache_path.to_owned();
         // One bounded boot read, not per-poll work. The blocking pool also hosts
         // DNS; no history scan or request-rate producer is placed on it here.
-        let cache = tokio::task::spawn_blocking(move || read_cache(&path))
+        let Some(cache) = tokio::task::spawn_blocking(move || read_cache(&path))
             .await
-            .map_err(|_| anyhow::anyhow!("model inventory cache reader failed"))??;
+            .map_err(|_| anyhow::anyhow!("model inventory cache reader failed"))??
+        else {
+            return Ok(());
+        };
         let mut candidate = self.state.read().clone();
         candidate.persistence_dirty = false;
         candidate.contributions = cache
@@ -1850,10 +1853,12 @@ mod private_cache {
         Ok(metadata)
     }
 
-    pub(super) fn read(path: &Path) -> Result<Cache> {
+    pub(super) fn read(path: &Path) -> Result<Option<Cache>> {
         let (directory, name) = directory(path)?;
-        let file =
-            open_at(&directory, &name, libc::O_RDONLY).context("inventory cache unavailable")?;
+        let file = match open_at(&directory, &name, libc::O_RDONLY) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => result.context("inventory cache unavailable")?,
+        };
         if check(&file)?.len() > MAX_CACHE_BYTES as u64 {
             bail!("inventory cache exceeds 8 MiB");
         }
@@ -1866,7 +1871,7 @@ mod private_cache {
         let cache: Cache = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("invalid inventory cache JSON"))?;
         cache.validate()?;
-        Ok(cache)
+        Ok(Some(cache))
     }
 
     fn check_destination(directory: &File, name: &CString) -> Result<()> {
@@ -1926,7 +1931,7 @@ mod private_cache {
     }
 }
 
-fn read_cache(path: &Path) -> Result<Cache> {
+fn read_cache(path: &Path) -> Result<Option<Cache>> {
     #[cfg(unix)]
     {
         private_cache::read(path)
@@ -2788,7 +2793,10 @@ mod tests {
             assert_eq!(now.models[0].limits.context, maximum);
             assert_eq!(now.models[0].limits.output, 128_000);
             assert_eq!(now.models[0].limits.input, Some(maximum));
-            assert_eq!(read_cache(&path).unwrap().version, 1);
+            assert_eq!(
+                read_cache(&path).unwrap().expect("existing cache").version,
+                1
+            );
         }
         let generation = service.state.read().generation;
         service
@@ -4178,7 +4186,14 @@ mod tests {
             old_bytes, old,
             "atomic replacement must not mutate an open predecessor inode"
         );
-        assert_eq!(read_cache(&path).unwrap().sources.len(), 1);
+        assert_eq!(
+            read_cache(&path)
+                .unwrap()
+                .expect("existing cache")
+                .sources
+                .len(),
+            1
+        );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_cache(&path).is_err());
         assert!(write_cache(&path, &empty).is_err());
@@ -4217,13 +4232,18 @@ mod tests {
         write_cache(&nested.join("cache"), &empty).unwrap();
         write_cache(&parent_link.join("nested/cache"), &next).unwrap();
         assert_eq!(
-            read_cache(&nested.join("cache")).unwrap().sources.len(),
+            read_cache(&nested.join("cache"))
+                .unwrap()
+                .expect("existing cache")
+                .sources
+                .len(),
             1,
             "a write through an ancestor symlink must replace the canonical file"
         );
         assert_eq!(
             read_cache(&parent_link.join("nested/cache"))
                 .unwrap()
+                .expect("existing cache")
                 .sources
                 .len(),
             1
@@ -4285,7 +4305,7 @@ mod tests {
         symlink(&real, &alias).unwrap();
         let path = alias.join("data").join("model-catalog-v1.json");
         write_cache(&path, &empty_cache()).unwrap();
-        read_cache(&path).unwrap();
+        read_cache(&path).unwrap().expect("existing cache");
         let canonical = real.join("data").join("model-catalog-v1.json");
         let metadata = std::fs::symlink_metadata(&canonical).unwrap();
         assert!(metadata.file_type().is_file());
@@ -4293,7 +4313,9 @@ mod tests {
         // A symlinked FINAL data directory is the same injected-path case.
         let data_alias = root.path().join("data-alias");
         symlink(real.join("data"), &data_alias).unwrap();
-        read_cache(&data_alias.join("model-catalog-v1.json")).unwrap();
+        read_cache(&data_alias.join("model-catalog-v1.json"))
+            .unwrap()
+            .expect("existing cache");
         write_cache(&data_alias.join("model-catalog-v1.json"), &empty_cache()).unwrap();
         assert!(std::fs::symlink_metadata(&data_alias)
             .unwrap()
@@ -4322,7 +4344,7 @@ mod tests {
         private_dir(&group, 0o770);
         let path = group.join("model-catalog-v1.json");
         write_cache(&path, &empty_cache()).unwrap();
-        read_cache(&path).unwrap();
+        read_cache(&path).unwrap().expect("existing cache");
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600,
@@ -4335,7 +4357,7 @@ mod tests {
         private_dir(&shared.join("owned"), 0o700);
         let nested = shared.join("owned").join("model-catalog-v1.json");
         write_cache(&nested, &empty_cache()).unwrap();
-        read_cache(&nested).unwrap();
+        read_cache(&nested).unwrap().expect("existing cache");
         for mode in [0o777, 0o1777, 0o702] {
             let world = root.path().join(format!("world-{mode:o}"));
             private_dir(&world, mode);
@@ -4519,6 +4541,52 @@ mod tests {
         assert_eq!(projections(), 7);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_recovery_absent_catalog_cache_needs_no_warning() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model-catalog-v1.json");
+        let config = config(&[Provider::DeepSeek]);
+        let service = CatalogService::default();
+        let before = service.snapshot(&config).unwrap();
+        let result = service.restore(&config, &path).await;
+        assert!(
+            result.is_ok(),
+            "OBSERVED {result:?}; EXPECTED a missing cache to need no warning"
+        );
+        assert_eq!(
+            service.snapshot(&config).unwrap(),
+            before,
+            "OBSERVED a changed snapshot; EXPECTED the same fallback after a cache miss"
+        );
+        assert!(
+            !path.exists(),
+            "OBSERVED a created cache; EXPECTED restore to leave the file absent"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_recovery_unreadable_catalog_cache_still_needs_the_warning() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model-catalog-v1.json");
+        // A directory cannot be read as a cache, even by a privileged test worker.
+        std::fs::create_dir(&path).unwrap();
+        let config = config(&[Provider::DeepSeek]);
+        let service = CatalogService::default();
+        let before = service.snapshot(&config).unwrap();
+        let result = service.restore(&config, &path).await;
+        assert!(
+            result.is_err(),
+            "OBSERVED {result:?}; EXPECTED a refused cache to trigger the fallback warning"
+        );
+        assert_eq!(
+            service.snapshot(&config).unwrap(),
+            before,
+            "OBSERVED a changed snapshot; EXPECTED the same fallback after refusal"
+        );
+    }
+
     #[tokio::test]
     async fn cache_missing_corrupt_incompatible_and_wrong_scope_are_non_authority() {
         let directory = tempfile::tempdir().unwrap();
@@ -4526,7 +4594,14 @@ mod tests {
         let config = config(&[Provider::DeepSeek]);
         let service = CatalogService::default();
         let initial = service.snapshot(&config).unwrap();
+        #[cfg(unix)]
+        service
+            .restore(&config, &path)
+            .await
+            .expect("a missing cache uses static fallback");
+        #[cfg(not(unix))]
         assert!(service.restore(&config, &path).await.is_err());
+        assert_eq!(service.snapshot(&config).unwrap(), initial);
         std::fs::write(&path, b"malformed").unwrap();
         #[cfg(unix)]
         {

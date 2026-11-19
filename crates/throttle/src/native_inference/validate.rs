@@ -48,6 +48,13 @@ type CustodyLookup<'a> =
 /// The pool whose native route wave 1 serves.
 pub const NATIVE_POOL: &str = "claude";
 
+/// The detail word of a request refused because it names no output limit
+/// the route can send (VIBE-3433). The Anthropic Messages wire requires
+/// `max_tokens` of every request, and Throttle fills in nothing a request
+/// leaves unset: such a request is refused here, never sent to be rejected
+/// by the provider. A closed word; nothing follows it.
+pub const OUTPUT_LIMIT_REQUIRED: &str = "output_limit_required";
+
 /// What the validator needs from the daemon.
 #[derive(Clone, Copy, Debug)]
 pub struct Env<'a> {
@@ -283,6 +290,17 @@ pub fn plan(
             }
             plan.forwarded.push(control);
         }
+    }
+    // The provider requires an output limit of every Messages request. A
+    // request that set none, or whose limit was stripped because the
+    // catalogue row does not declare the control, cannot be rendered into a
+    // body the provider accepts (VIBE-3433).
+    if !plan.forwarded.contains(&Control::MaxOutputTokens) {
+        return Err(Refusal::control(
+            InferenceRefusal::RequestInvalid,
+            Control::MaxOutputTokens,
+            OUTPUT_LIMIT_REQUIRED,
+        ));
     }
     resolve_reasoning(request, env, lookup, &mut plan)?;
     Ok(plan)
@@ -555,7 +573,7 @@ mod tests {
             "tools": [],
             "controls": {"effort": null, "thinking_budget": null, "reasoning_summary": null,
                 "verbosity": null, "temperature_milli": null, "top_p_milli": null, "top_k": null,
-                "max_output_tokens": null, "stop": [], "tool_choice": null,
+                "max_output_tokens": 4096, "stop": [], "tool_choice": null,
                 "parallel_tool_calls": null, "response_format": null, "service_tier": null,
                 "betas": [], "family_options": []},
             "catalog_revision": 7,
@@ -674,11 +692,15 @@ mod tests {
         // A model the catalogue does not serve takes no control.
         let refused = plan(&stale, &env(), None, &mut |_, _| Ok(None)).unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
-        // With no control set, neither refuses: the request's model is sent.
-        let plain = request(vec![text(PromptRole::User, "go")]);
-        let plan = plan(&plain, &env(), None, &mut |_, _| Ok(None)).unwrap();
-        assert_eq!(plan.upstream_model, None);
-        assert!(plan.forwarded.is_empty());
+        // With no control set, neither of those refuses. Such a request
+        // names no output limit, and that refuses it (VIBE-3433): before
+        // that rule it was admitted and the request's own model was sent.
+        let mut plain = request(vec![text(PromptRole::User, "go")]);
+        plain.controls.max_output_tokens = None;
+        let refused = plan(&plain, &env(), None, &mut |_, _| Ok(None)).unwrap_err();
+        assert_eq!(refused.refusal, InferenceRefusal::RequestInvalid);
+        assert_eq!(refused.control, Some(Control::MaxOutputTokens));
+        assert_eq!(refused.detail, OUTPUT_LIMIT_REQUIRED);
     }
 
     #[test]
@@ -721,6 +743,29 @@ mod tests {
             .iter()
             .all(|entry| entry.reason == StripReason::CatalogueUnknown));
         assert_eq!(plan.upstream_model.as_deref(), Some("claude-sonnet-4-6"));
+    }
+
+    /// VIBE-3433: the Anthropic Messages wire requires an output limit, and
+    /// Throttle fills in nothing a request leaves unset. A request that names
+    /// none is refused before dispatch with the typed row and a closed
+    /// detail word; the same request with a limit is admitted and forwards
+    /// it.
+    #[test]
+    fn native_inference_validator_refuses_a_request_with_no_output_limit() {
+        let mut plain = request(vec![text(PromptRole::User, "go")]);
+        plain.controls.max_output_tokens = None;
+        let refused = run(&plain, &[])
+            .0
+            .expect_err("a request with no output limit is not dispatched");
+        assert_eq!(refused.refusal, InferenceRefusal::RequestInvalid);
+        assert_eq!(refused.control, Some(Control::MaxOutputTokens));
+        assert_eq!(refused.detail, "output_limit_required");
+        let mut limited = plain.clone();
+        limited.controls.max_output_tokens = Some(4096);
+        let plan = run(&limited, &[])
+            .0
+            .expect("a request with an output limit is admitted");
+        assert!(plan.forwarded.contains(&Control::MaxOutputTokens));
     }
 
     #[test]
@@ -772,7 +817,11 @@ mod tests {
         .unwrap();
         let plan = plan(&request, &env(), Some(&entry), &mut |_, _| Ok(None)).unwrap();
         assert_eq!(plan.effort, Some(Effort::High));
-        assert_eq!(plan.forwarded, vec![Control::Effort]);
+        // The effort, and the output limit every admitted request names.
+        assert_eq!(
+            plan.forwarded,
+            vec![Control::Effort, Control::MaxOutputTokens]
+        );
         let rendered = super::super::render::render(&request, &plan).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&rendered.body).unwrap();
         assert_eq!(body["output_config"]["effort"], "high");
@@ -799,7 +848,11 @@ mod tests {
         // Opus 4.8 declares `speed`, choice `fast`.
         options.model = model("claude", "claude-opus-4-8");
         let plan = run(&options, &[]).0.unwrap();
-        assert_eq!(plan.forwarded, vec![Control::FamilyOptions]);
+        // The output limit every admitted request names, and the option.
+        assert_eq!(
+            plan.forwarded,
+            vec![Control::MaxOutputTokens, Control::FamilyOptions]
+        );
         options.controls.family_options =
             BoundedVec::new(vec![(name("speed"), OptionScalar::Name(name("slow")))]).unwrap();
         assert_eq!(
