@@ -63,7 +63,7 @@ use crate::ident::{Digest, Id, OperationId, Revision};
 use crate::model::wire_enum;
 use crate::ports::checkout::GitObjectId;
 use crate::ports::identity::NativeSessionId;
-use crate::ports::inference::Usage;
+use crate::ports::inference::{ReplayDispositionWord, Usage};
 use crate::ports::work::RunAttemptId;
 use crate::run_receipt::{AttemptState, CostTotals, JobPurpose, JobState, LineCost, ReceiptError};
 
@@ -551,8 +551,12 @@ wire_enum! {
 }
 
 /// One row of `graph.context.discover`: a ranked reference, never the content.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// A row has a disposition exactly when it is a reasoning reference
+/// ([`ContextRefRow::check`]): `rocket.reasoning.referenced` always carries
+/// its ReplayDisposition word (G0). Decoding goes through the same check,
+/// so a row that breaks the rule is refused on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ContextRefRow {
     /// The evidence.
     pub pointer: EvidencePointer,
@@ -562,12 +566,74 @@ pub struct ContextRefRow {
     pub rank: u32,
     /// Why it was offered.
     pub reason: ContextReason,
-    /// The manifest digest, for a snapshot or an injection.
-    #[serde(deserialize_with = "crate::ident::nullable")]
+    /// The digest of this row's own record, for a snapshot or an injection:
+    /// a snapshot row holds the sealed snapshot's digest and an injection
+    /// row the digest of what its one call was given. The two are never
+    /// compared with each other; an injection is joined to its snapshot by
+    /// the edges its fact carries.
     pub manifest: Option<Digest>,
     /// The tokens the reference would use, when measured.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub tokens: Option<u64>,
+    /// For a reasoning reference, the replay disposition its
+    /// `rocket.reasoning.referenced` fact carries: whether Throttle sent the
+    /// block or dropped it. Required on a reasoning row, `null` on every
+    /// other kind. A word, never the block or its custody handle.
+    pub disposition: Option<ReplayDispositionWord>,
+}
+
+/// Why a [`ContextRefRow`] was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ContextRefError {
+    /// A reasoning reference without its replay disposition.
+    #[error("a reasoning reference without its replay disposition")]
+    MissingDisposition,
+    /// A reference of another kind with a replay disposition.
+    #[error("a {0} reference with a replay disposition")]
+    UnexpectedDisposition(ContextRefKind),
+}
+
+impl ContextRefRow {
+    /// Refuse a row whose disposition does not follow its kind: a reasoning
+    /// row must carry one, and no other row may.
+    pub fn check(&self) -> Result<(), ContextRefError> {
+        match (self.kind, self.disposition) {
+            (ContextRefKind::Reasoning, None) => Err(ContextRefError::MissingDisposition),
+            (ContextRefKind::Reasoning, Some(_)) | (_, None) => Ok(()),
+            (kind, Some(_)) => Err(ContextRefError::UnexpectedDisposition(kind)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ContextRefRow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The wire form: every member present, nothing else.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            pointer: EvidencePointer,
+            kind: ContextRefKind,
+            rank: u32,
+            reason: ContextReason,
+            #[serde(deserialize_with = "crate::ident::nullable")]
+            manifest: Option<Digest>,
+            #[serde(deserialize_with = "crate::ident::nullable")]
+            tokens: Option<u64>,
+            #[serde(deserialize_with = "crate::ident::nullable")]
+            disposition: Option<ReplayDispositionWord>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let row = ContextRefRow {
+            pointer: wire.pointer,
+            kind: wire.kind,
+            rank: wire.rank,
+            reason: wire.reason,
+            manifest: wire.manifest,
+            tokens: wire.tokens,
+            disposition: wire.disposition,
+        };
+        row.check().map_err(serde::de::Error::custom)?;
+        Ok(row)
+    }
 }
 
 /// `graph.work.explain`'s result.
