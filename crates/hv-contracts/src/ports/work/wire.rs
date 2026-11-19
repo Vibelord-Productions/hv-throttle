@@ -31,7 +31,7 @@ use crate::ports::identity::NativeSessionId;
 use crate::ports::work::{
     AttemptControl, AttemptId, AttemptPayload, AttemptSpec, AttemptStatus, CandidateRef,
     CandidateVerdict, CommissionAdmission, CommissionId, CommissionView, Lookup, Proposed,
-    VerificationOffer, WorkError,
+    RunAttemptEnding, VerificationOffer, WorkError,
 };
 use crate::tools::effect::ExecutionContext;
 use crate::tools::footprint::RequestFootprint;
@@ -260,6 +260,20 @@ request!(WorkBeginRunAttemptRequest {
     commission: CommissionId,
     operation: OperationId,
 });
+/// The ending of a run attempt ([`WorkPort::end_run_attempt`](super::WorkPort::end_run_attempt)):
+/// the port method's own arguments, the principal from the peer as for the
+/// rest. It is a document of the service's command socket only (the
+/// arguments of `action.work.port.end-run-attempt`; cutover member (a2),
+/// integration's yes and the coordinator's admission of 19 November 2026) and
+/// NOT a variant of [`WorkRequest`]: the bridge's protocol gains no word, and
+/// the routed road keeps `Unavailable` for this method.
+request!(WorkEndRunAttemptRequest {
+    scope: WorkScopeRequest,
+    commission: CommissionId,
+    begun_by: OperationId,
+    operation: OperationId,
+    ending: RunAttemptEnding,
+});
 request!(WorkExecutionClaimRequest {
     request: ClaimRequest
 });
@@ -347,6 +361,7 @@ pub type WorkOfferVerificationReply = WorkReply<VerificationOffer>;
 pub type WorkRecordDispositionReply = WorkReply<Disposition>;
 pub type WorkRecordInferenceReply = WorkReply<()>;
 pub type WorkBeginRunAttemptReply = WorkReply<()>;
+pub type WorkEndRunAttemptReply = WorkReply<RunAttemptEnding>;
 pub type WorkExecutionClaimReply = WorkReply<ClaimAnswer>;
 pub type WorkExecutionReportReply = WorkReply<ReportAck>;
 pub type WorkspaceEnrollReply = WorkReply<WorkspaceEnrollAnswer>;
@@ -443,6 +458,80 @@ mod tests {
         assert!(
             text.contains("principal"),
             "OBSERVED {text}; EXPECTED the refusal to name the principal member"
+        );
+    }
+    /// The ending's document as recorded: the service's command socket's
+    /// arguments for `action.work.port.end-run-attempt`.
+    const END_RUN_ATTEMPT: &str = r#"{"scope":{"session":"rk_01JC3X9V8Q7M5N4P2R1T0W6YZA"},"commission":"commission-1","begun_by":"00000000-0000-7001-8000-000000000001","operation":"00000000-0000-7001-8000-000000000002","ending":"completed"}"#;
+
+    /// The recorded ending decodes to the port method's own arguments and
+    /// encodes back to the same bytes; its reply round-trips.
+    #[test]
+    fn the_end_run_attempt_document_reads_its_recorded_form() {
+        let request: WorkEndRunAttemptRequest =
+            serde_json::from_str(END_RUN_ATTEMPT).expect("the recorded ending decodes");
+        assert_eq!(request.scope.session, session());
+        assert_eq!(request.commission.as_str(), "commission-1");
+        assert_eq!(
+            request.begun_by.as_str(),
+            "00000000-0000-7001-8000-000000000001"
+        );
+        assert_eq!(
+            request.operation.as_str(),
+            "00000000-0000-7001-8000-000000000002"
+        );
+        assert_eq!(request.ending, RunAttemptEnding::Completed);
+        assert_eq!(
+            serde_json::to_string(&request).expect("encode"),
+            END_RUN_ATTEMPT,
+            "the document encodes back to its recorded bytes"
+        );
+        let reply: WorkEndRunAttemptReply = WorkReply::from_result(Ok(RunAttemptEnding::Completed));
+        let bytes = serde_json::to_string(&reply).expect("encode reply");
+        assert_eq!(bytes, r#"{"kind":"ok","body":{"value":"completed"}}"#);
+        let back: WorkEndRunAttemptReply = serde_json::from_str(&bytes).expect("decode reply");
+        assert_eq!(back, reply);
+        let refused: WorkEndRunAttemptReply = WorkReply::from_result(Err(WorkError::Commission(
+            super::super::CommissionRefusal::AlreadyEnded,
+        )));
+        let back: WorkEndRunAttemptReply =
+            serde_json::from_slice(&serde_json::to_vec(&refused).expect("encode")).expect("decode");
+        assert_eq!(back, refused);
+    }
+
+    /// As strict as its siblings: an unknown member, a missing member and a
+    /// principal member are each refused by the document.
+    #[test]
+    fn the_end_run_attempt_document_is_closed_and_complete() {
+        let unknown = END_RUN_ATTEMPT.replacen("\"ending\"", "\"extra\":true,\"ending\"", 1);
+        let text = serde_json::from_str::<WorkEndRunAttemptRequest>(&unknown)
+            .expect_err("an unknown member is refused")
+            .to_string();
+        assert!(text.contains("unknown field `extra`"), "OBSERVED {text}");
+        let missing = END_RUN_ATTEMPT.replacen(",\"ending\":\"completed\"", "", 1);
+        let text = serde_json::from_str::<WorkEndRunAttemptRequest>(&missing)
+            .expect_err("a missing member is refused")
+            .to_string();
+        assert!(text.contains("missing field `ending`"), "OBSERVED {text}");
+        let principal = END_RUN_ATTEMPT.replacen(
+            "\"session\":\"rk_01JC3X9V8Q7M5N4P2R1T0W6YZA\"",
+            "\"session\":\"rk_01JC3X9V8Q7M5N4P2R1T0W6YZA\",\"principal\":\"local:1000\"",
+            1,
+        );
+        let text = serde_json::from_str::<WorkEndRunAttemptRequest>(&principal)
+            .expect_err("a principal member is refused")
+            .to_string();
+        assert!(text.contains("principal"), "OBSERVED {text}");
+    }
+
+    /// The bridge's request family gains no word: the ending is not a
+    /// `WorkRequest` (the freeze; integration's custody of 19 November 2026).
+    #[test]
+    fn the_end_run_attempt_is_no_word_of_the_bridges_request_family() {
+        let tagged = format!(r#"{{"method":"work/end_run_attempt","body":{END_RUN_ATTEMPT}}}"#);
+        assert!(
+            serde_json::from_str::<WorkRequest>(&tagged).is_err(),
+            "OBSERVED work/end_run_attempt read as a WorkRequest; EXPECTED no such variant"
         );
     }
 }
