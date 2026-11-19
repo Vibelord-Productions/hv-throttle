@@ -200,6 +200,21 @@ impl Drop for PathLock {
     }
 }
 
+/// Set how many connections `listener` holds that it has not accepted yet,
+/// by a second `listen(2)` on the bound socket. For tests: the standard
+/// library asks for the kernel's largest queue, which a test cannot fill
+/// inside a process's descriptor limit. With a length of 0 the kernel holds
+/// one waiting connection and the next connect finds no room (measured on
+/// Linux only; no other kernel's count is claimed).
+///
+/// Built for this crate's own tests and behind the `test-support` feature,
+/// which no shipped build enables.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_backlog(listener: &UnixListener, backlog: i32) -> io::Result<()> {
+    let _ = (listener, backlog);
+    Ok(())
+}
+
 /// Bind a listening stream socket at `path` (see the module documentation
 /// for the lock, directory, mode and stale-socket rules).
 pub fn bind(path: &Path) -> io::Result<LocalListener> {
@@ -1386,6 +1401,43 @@ mod tests {
             None => "no answer in ten seconds".to_owned(),
             Some((outcome, took)) => format!("{:?} after {took:?}", kind_of(outcome)),
         }
+    }
+
+    /// The queue's length as tests of other crates set it: with a length
+    /// of nothing the listener holds one connection it has not accepted and
+    /// the next bounded connect ends timed out; set wider again, the next
+    /// connect gets in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_queue_set_to_nothing_holds_one_connection_and_gives_the_next_no_room() {
+        let dir = scratch("backlog");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        set_backlog(&listener, 0).expect("the queue's length is set");
+
+        let first = connect_on_a_thread(&path, Duration::from_secs(2));
+        let first_seen = seen(&first);
+        let within = Duration::from_millis(300);
+        let second = connect_on_a_thread(&path, within);
+        let second_seen = seen(&second);
+        set_backlog(&listener, 8).expect("the queue's length is set again");
+        let third = connect_on_a_thread(&path, Duration::from_secs(2));
+        let third_seen = seen(&third);
+        drop(listener);
+        assert!(
+            matches!(&first, Some((Ok(_), _))),
+            "OBSERVED {first_seen}; EXPECTED the one connection a queue of nothing holds"
+        );
+        assert!(
+            matches!(&second, Some((Err(error), _)) if error.kind() == io::ErrorKind::TimedOut),
+            "OBSERVED {second_seen}; EXPECTED the timed-out kind after {within:?}: the queue is full"
+        );
+        assert!(
+            matches!(&third, Some((Ok(_), _))),
+            "OBSERVED {third_seen}; EXPECTED a connection once the queue is eight long"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The bound, on the kernel this test runs on: the listener's queue is
