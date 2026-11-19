@@ -1,0 +1,72 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "throttle/pools",
+      "value": {
+        "rows": [
+          [
+            "claude",
+            2,
+            3,
+            "five_hour",
+            6100
+          ],
+          [
+            "codex",
+            {
+              "absent": "not_measured"
+            },
+            2,
+            {
+              "absent": "not_served"
+            },
+            {
+              "absent": "not_served"
+            }
+          ]
+        ],
+        "more": true
+      }
+    },
+    {
+      "id": "throttle/paid",
+      "absent": {
+        "code": "not_served",
+        "word": "the personal profile has no pool limit"
+      }
+    },
+    {
+      "id": "lanes/host.cpu_stall",
+      "scope": {
+        "node": "workstation"
+      },
+      "value": 12
+    },
+    {
+      "id": "lanes/host.level",
+      "scope": {
+        "node": "workstation"
+      },
+      "value": {
+        "key": "busy",
+        "reason": "memory",
+        "since_unix_ms": 1794999990000
+      },
+      "stale_age_ms": 61000
+    },
+    {
+      "id": "platform/hosts.connected",
+      "absent": {
+        "code": "no_reading"
+      }
+    },
+    {
+      "id": "reactor/installation.readiness",
+      "value": {
+        "key": "ready"
+      }
+    }
+  ]
+}

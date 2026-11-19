@@ -98,6 +98,7 @@ exports_files(
         "no_value_in_production.rs",
         "node_enrollment.rs",
         "operation_id.rs",
+        "operations.rs",
         "ownership.rs",
         "ports_capability.rs",
         "ports_context.rs",
@@ -479,6 +480,7 @@ hv_integration_test(
         "//crates/hv-inference:Cargo.toml",
         "//crates/hv-node-build:Cargo.toml",
         "//crates/hv-node-runtime:Cargo.toml",
+        "//crates/hv-operations:Cargo.toml",
         "//crates/hv-policy:Cargo.toml",
         "//crates/hv-sys:Cargo.toml",
         "//crates/hv-terminal:Cargo.toml",
@@ -1196,6 +1198,25 @@ hv_integration_test(
     crate_name = "operation_id",
     crate_root = "operation_id.rs",
     srcs = ["operation_id.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "operations",
+    package = "crates/hv-contracts",
+    crate_name = "operations",
+    crate_root = "operations.rs",
+    srcs = ["operations.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
