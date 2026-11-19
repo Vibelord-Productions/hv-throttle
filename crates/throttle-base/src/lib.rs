@@ -32,7 +32,7 @@
 use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 
 pub mod clock;
 pub mod fake_executable;
@@ -69,7 +69,11 @@ pub const API_PREFIX: &str = "/api/throttle";
 /// exported value into custody once, and [`reserved_provider_env_residue`]
 /// lets doctor flag presence-only residue. The repository isolation gate owns
 /// the exact accessor allowlist.
-pub const RESERVED_PROVIDER_ENV_NAMES: [&str; 2] = ["ANTHROPIC_API_KEY2", "OPENAI_API_KEY"];
+///
+/// The table itself is `hv-sys`'s, whose builder does the scrub; this constant
+/// is that table under this crate's name, and
+/// `tests/constructor_environment.rs` pins the two names as literals.
+pub const RESERVED_PROVIDER_ENV_NAMES: [&str; 2] = hv_sys::command::RESERVED_PROVIDER_ENV;
 
 /// The one sanctioned reserved env-name read for `throttle setup` migration:
 /// presence-and-value import from the setup CLI's own environment into the
@@ -101,154 +105,21 @@ pub fn scrub_reserved_provider_environment(command: &mut Command) {
     }
 }
 
-/// Opaque synchronous ordinary-child builder.
-///
-/// The wrapped [`Command`] is deliberately not exposed through `Deref`,
-/// `AsMut`, `into_inner`, or an arbitrary `pre_exec` callback. Every terminal
-/// operation removes reserved-provider authority again immediately before the
-/// standard library launches the child. Caller environment edits therefore
-/// cannot undo custody, even through `envs(std::env::vars_os())`. This type also
-/// deliberately has no `Debug` implementation: `Command` debug output includes
-/// configured environment values, which may still be present before launch.
-pub struct OrdinaryChildCommand {
-    command: Command,
-}
-
-impl OrdinaryChildCommand {
-    // RC11: the opaque wrapper owns one of three compiler-linted raw boundary
-    // constructors; the isolation gate pins this allow and the full body.
-    #[allow(clippy::disallowed_methods)]
-    fn new(program: impl AsRef<OsStr>) -> Self {
-        let mut command = Command::new(program);
-        scrub_reserved_provider_environment(&mut command);
-        Self { command }
-    }
-
-    fn scrub_before_launch(&mut self) {
-        scrub_reserved_provider_environment(&mut self.command);
-    }
-
-    pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
-        self.command.arg(arg);
-        self
-    }
-
-    pub fn args<I, S>(&mut self, args: I) -> &mut Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.command.args(args);
-        self
-    }
-
-    pub fn env<K, V>(&mut self, key: K, value: V) -> &mut Self
-    where
-        K: AsRef<OsStr>,
-        V: AsRef<OsStr>,
-    {
-        self.command.env(key, value);
-        self
-    }
-
-    pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: AsRef<OsStr>,
-        V: AsRef<OsStr>,
-    {
-        self.command.envs(vars);
-        self
-    }
-
-    pub fn env_remove(&mut self, key: impl AsRef<OsStr>) -> &mut Self {
-        self.command.env_remove(key);
-        self
-    }
-
-    pub fn env_clear(&mut self) -> &mut Self {
-        self.command.env_clear();
-        self
-    }
-
-    pub fn current_dir(&mut self, directory: impl AsRef<Path>) -> &mut Self {
-        self.command.current_dir(directory);
-        self
-    }
-
-    pub fn stdin(&mut self, configuration: Stdio) -> &mut Self {
-        self.command.stdin(configuration);
-        self
-    }
-
-    pub fn stdout(&mut self, configuration: Stdio) -> &mut Self {
-        self.command.stdout(configuration);
-        self
-    }
-
-    pub fn stderr(&mut self, configuration: Stdio) -> &mut Self {
-        self.command.stderr(configuration);
-        self
-    }
-
-    #[cfg(unix)]
-    pub fn process_group(&mut self, process_group: i32) -> &mut Self {
-        use std::os::unix::process::CommandExt as _;
-        self.command.process_group(process_group);
-        self
-    }
-
-    /// Install the one reviewed pre-exec policy needed by detached ordinary
-    /// workers. Arbitrary caller callbacks are intentionally not exposed. The
-    /// `setsid` primitive is
-    /// [`hv_sys::process::ChildCommandExt::create_new_session`].
-    #[cfg(unix)]
-    pub fn create_new_session(&mut self) -> &mut Self {
-        hv_sys::process::ChildCommandExt::create_new_session(&mut self.command);
-        self
-    }
-
-    /// Install the reviewed parent-death policy of an owned helper (Lanes
-    /// FC-C3; AR 12.3 O-8): the child asks the kernel for `SIGKILL` when the
-    /// thread that spawned it ends, so a helper never outlives a host that
-    /// was killed outright. Linux only; elsewhere this installs nothing.
-    ///
-    /// The signal follows the spawning *thread*, not the process: callers
-    /// spawn helpers from a thread that outlives them (a Lanes job worker
-    /// reaps every helper it owns before it ends). PDEATHSIG protects the
-    /// direct child only, subject to signal delivery; it proves nothing about
-    /// descendants the child forked, which the caller contains (process
-    /// group) and proves gone separately. The primitive, including its check
-    /// for a parent that died between fork and `prctl`, is
-    /// [`hv_sys::process::ChildCommandExt::die_with_parent`].
-    #[cfg(unix)]
-    pub fn die_with_parent(&mut self) -> &mut Self {
-        hv_sys::process::ChildCommandExt::die_with_parent(&mut self.command);
-        self
-    }
-
-    pub fn spawn(&mut self) -> std::io::Result<Child> {
-        self.scrub_before_launch();
-        self.command.spawn()
-    }
-
-    pub fn status(&mut self) -> std::io::Result<ExitStatus> {
-        self.scrub_before_launch();
-        self.command.status()
-    }
-
-    pub fn output(&mut self) -> std::io::Result<Output> {
-        self.scrub_before_launch();
-        self.command.output()
-    }
-
-    #[cfg(unix)]
-    pub fn exec(&mut self) -> std::io::Error {
-        use std::os::unix::process::CommandExt as _;
-        self.scrub_before_launch();
-        self.command.exec()
-    }
-}
+// The opaque synchronous ordinary-child builder and its constructor are
+// `hv-sys`'s (A25, step 2), reached here under the names this crate has
+// always exported. The type keeps what it withholds on purpose: no `Debug`,
+// no `Deref`, no `AsMut`, no `into_inner`, no arbitrary `pre_exec` callback,
+// and every terminal operation (`spawn`, `status`, `output`, `exec`) removes
+// the reserved-provider names again immediately before the launch, so a
+// caller's environment edits cannot undo custody, even through
+// `envs(std::env::vars_os())`. `tests/constructor_environment.rs` pins the
+// kept key sets through these names.
+//
+// The Tokio builder below stays this crate's own: `hv-sys` has the same
+// builder behind its `tokio` feature, and no manifest in the `hyper` root's
+// declared closure, where this crate stands, may request that feature (the
+// manifest gate of build/cargo-check.mjs).
+pub use hv_sys::command::{ordinary_child_command, OrdinaryChildCommand};
 
 /// Opaque Tokio ordinary-child builder with the same terminal scrub and
 /// no-`Debug` contract as [`OrdinaryChildCommand`].
@@ -373,12 +244,6 @@ impl OrdinaryTokioChildCommand {
         self.scrub_before_launch();
         self.command.output().await
     }
-}
-
-/// Construct an ordinary synchronous child whose opaque terminal methods
-/// enforce reserved-environment custody immediately before launch.
-pub fn ordinary_child_command(program: impl AsRef<OsStr>) -> OrdinaryChildCommand {
-    OrdinaryChildCommand::new(program)
 }
 
 /// Construct an ordinary Tokio child whose opaque terminal methods enforce
