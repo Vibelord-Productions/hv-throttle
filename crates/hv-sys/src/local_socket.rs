@@ -211,8 +211,14 @@ impl Drop for PathLock {
 /// which no shipped build enables.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_backlog(listener: &UnixListener, backlog: i32) -> io::Result<()> {
-    let _ = (listener, backlog);
-    Ok(())
+    // SAFETY: the descriptor is the live listener's, borrowed for the call;
+    // listen(2) on a listening socket changes its queue length only.
+    let rc = unsafe { libc::listen(listener.as_raw_fd(), backlog) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Bind a listening stream socket at `path` (see the module documentation
@@ -1362,11 +1368,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        // SAFETY: the descriptor is the live listener's, borrowed for the
-        // call; listen(2) on a listening socket changes its queue length
-        // only.
-        let rc = unsafe { libc::listen(listener.as_raw_fd(), 0) };
-        assert_eq!(rc, 0, "listen(fd, 0): {}", io::Error::last_os_error());
+        set_backlog(&listener, 0).expect("listen(fd, 0)");
         let filler = UnixStream::connect(&path);
         assert!(
             filler.is_ok(),
