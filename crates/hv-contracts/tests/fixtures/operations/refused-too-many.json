@@ -1,0 +1,1548 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "fixture/item.0",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.1",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.2",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.3",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.4",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.5",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.6",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.7",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.8",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.9",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.10",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.11",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.12",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.13",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.14",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.15",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.16",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.17",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.18",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.19",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.20",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.21",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.22",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.23",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.24",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.25",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.26",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.27",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.28",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.29",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.30",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.31",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.32",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.33",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.34",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.35",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.36",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.37",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.38",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.39",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.40",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.41",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.42",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.43",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.44",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.45",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.46",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.47",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.48",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.49",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.50",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.51",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.52",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.53",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.54",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.55",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.56",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.57",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.58",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.59",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.60",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.61",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.62",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.63",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.64",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.65",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.66",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.67",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.68",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.69",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.70",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.71",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.72",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.73",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.74",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.75",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.76",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.77",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.78",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.79",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.80",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.81",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.82",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.83",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.84",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.85",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.86",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.87",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.88",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.89",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.90",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.91",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.92",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.93",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.94",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.95",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.96",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.97",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.98",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.99",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.100",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.101",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.102",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.103",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.104",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.105",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.106",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.107",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.108",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.109",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.110",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.111",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.112",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.113",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.114",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.115",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.116",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.117",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.118",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.119",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.120",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.121",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.122",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.123",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.124",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.125",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.126",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.127",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.128",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.129",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.130",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.131",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.132",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.133",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.134",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.135",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.136",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.137",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.138",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.139",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.140",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.141",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.142",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.143",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.144",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.145",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.146",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.147",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.148",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.149",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.150",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.151",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.152",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.153",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.154",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.155",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.156",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.157",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.158",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.159",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.160",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.161",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.162",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.163",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.164",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.165",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.166",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.167",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.168",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.169",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.170",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.171",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.172",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.173",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.174",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.175",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.176",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.177",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.178",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.179",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.180",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.181",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.182",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.183",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.184",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.185",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.186",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.187",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.188",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.189",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.190",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.191",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.192",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.193",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.194",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.195",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.196",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.197",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.198",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.199",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.200",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.201",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.202",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.203",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.204",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.205",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.206",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.207",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.208",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.209",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.210",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.211",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.212",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.213",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.214",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.215",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.216",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.217",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.218",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.219",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.220",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.221",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.222",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.223",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.224",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.225",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.226",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.227",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.228",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.229",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.230",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.231",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.232",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.233",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.234",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.235",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.236",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.237",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.238",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.239",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.240",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.241",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.242",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.243",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.244",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.245",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.246",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.247",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.248",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.249",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.250",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.251",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.252",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.253",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.254",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.255",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "fixture/item.256",
+      "absent": {
+        "code": "not_served"
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "lanes/host.cpu_stall",
+      "value": 12,
+      "absent": {
+        "code": "no_reading"
+      }
+    }
+  ]
+}
