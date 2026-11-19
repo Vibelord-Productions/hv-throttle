@@ -21814,10 +21814,19 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         if let Some(hold) = team_hold {
             hold.settle(true).await;
         }
-        // Nothing was generated, so nothing is billed: the run's reservation
-        // is released, not kept.
+        // The run's reservation. A provider that answered with a status
+        // generated nothing and bills nothing, and a call the serve loop
+        // refused was never sent: released. A call that was SENT and never
+        // answered (its header stage ended by a timeout or a transport end,
+        // or an attempt was parked) may still be billed: the hold is dropped
+        // as it is, and where an API key can serve its drop keeps it (the
+        // security reviewer's R1 on VIBE-3167).
         if let Some(hold) = run_hold.take() {
-            hold.release();
+            if native::run_budget::sent_and_unanswered(&context.attempts()) {
+                drop(hold);
+            } else {
+                hold.release();
+            }
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             claim.release_refused();
