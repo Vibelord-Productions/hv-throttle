@@ -118,6 +118,17 @@ commission it revises. Its `decision_deadline_unix_ms` derives from the
 recorded proposal time plus the acceptance timeout sealed at admission.
 It is `None` when the sealed contract has no decision timeout. Work stores
 no second expiry, and the engine uses this value for its decision request.
+Proposing a candidate records its verification attempt and hands it to no
+executor. `WorkPort::offer_verification` offers that attempt to the calling
+session's executor, which the host names, and answers a `VerificationOffer`:
+`taken`, `in_flight` (another executor has it) or `settled`. It refuses
+another candidate than the current one with `candidate_mismatch`, an
+executor the holder has no route to with `executor_not_registered`, and an
+executor that did not take the attempt with `verification_not_taken`; that
+attempt stays recorded. While the attempt is not settled the verdict read's
+unverified reason is one of `VERIFICATION_PENDING` (`verification_recorded`,
+`verification_handed_over`); a reader that waits keeps waiting on these and
+stops on one of `VERIFICATION_ENDS`.
 `WorkPort::record_disposition` records the receiver's
 `eval::Disposition` or refuses it with `WorkError::Disposition` and one of
 five words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
@@ -448,7 +459,10 @@ engine client, transport or async runtime.
   `graph.context.discover`, whose rows carry pointers and coverage, never
   content. Money has one home: line costs are the run receipt's
   `LineCost` (extended with the `conservative` and `held` estimate bases
-  and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed
+  and the `pending_settlement` unknown reason) and totals its `CostTotals`.
+  ExplainCost's totals also carry its acceptance cohort (`AcceptanceCohort`:
+  every run attempt in scope, pending and unknown outcomes apart, and no
+  accepted count while any outcome is unknown). A tool call (`ProductCall`) carries only parameters and a sealed
   continuation token; the host fills the rest. The bounds are the
   registered `graph.read.*` settings (5 s, 1,000 rows, 1 MiB for the whole
   serialized result, 10,000 edges, each also the ceiling), in

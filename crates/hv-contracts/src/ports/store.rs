@@ -233,10 +233,14 @@ impl Generation {
 pub struct OwnerEpoch(pub u64);
 
 impl OwnerEpoch {
-    /// A store that exists but that no writer has ever taken (H1 v2): its
-    /// owner reports this in `migration status`. No writer's epoch is ever 0,
-    /// because a store's first writer takes [`FIRST`](Self::FIRST). An absent
-    /// epoch is different: it means the owner could not read its record.
+    /// A store that no writer has ever taken, whether or not its file exists
+    /// yet (H1 v2, as amended on 18 November 2026): its owner reports this in
+    /// `migration status`, also for a store absent at its path. No writer's
+    /// epoch is ever 0, because a store's first writer takes
+    /// [`FIRST`](Self::FIRST). An absent epoch is different: it means the
+    /// owner could not read its record. A present store below the migration
+    /// that brings the record never reports an epoch: its owner answers
+    /// none or refuses the read.
     pub const NEVER_HELD: OwnerEpoch = OwnerEpoch(0);
 
     /// The epoch of a newly created store.

@@ -651,7 +651,7 @@ fn a_lower_watermark_receipt_is_superseded_never_edited() {
     ));
     assert_eq!(later.supersedes(&earlier), Ok(true));
     // The earlier receipt is unchanged: still pending at its watermark.
-    assert_eq!(earlier.facts_through, 4);
+    assert_eq!(earlier.facts_through.seq, 4);
     assert!(line_cost(&earlier, 4).is_unknown());
 }
 

@@ -699,7 +699,9 @@
               "completed",
               "failed",
               "cancelled",
-              "unknown"
+              "unknown",
+              "timed_out",
+              "lost"
             ],
             "type": "string"
           },
@@ -815,6 +817,13 @@
     "coverage": {
       "additionalProperties": false,
       "properties": {
+        "attribution": {
+          "enum": [
+            "complete",
+            "partial"
+          ],
+          "type": "string"
+        },
         "hidden_operations": {
           "minimum": 0,
           "type": "integer"
@@ -826,17 +835,10 @@
             "unavailable"
           ],
           "type": "string"
-        },
-        "usage": {
-          "enum": [
-            "complete",
-            "partial"
-          ],
-          "type": "string"
         }
       },
       "required": [
-        "usage",
+        "attribution",
         "hidden_operations",
         "journal"
       ],
@@ -1034,8 +1036,25 @@
       ]
     },
     "facts_through": {
-      "minimum": 0,
-      "type": "integer"
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scope",
+        "seq"
+      ],
+      "type": "object"
     },
     "orphans": {
       "items": {

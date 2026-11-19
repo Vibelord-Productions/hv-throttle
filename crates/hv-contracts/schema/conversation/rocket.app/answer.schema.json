@@ -234,6 +234,90 @@
             "body"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "body": {
+                      "additionalProperties": false,
+                      "properties": {},
+                      "required": [],
+                      "type": "object"
+                    },
+                    "kind": {
+                      "const": "commit"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "body"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "body": {
+                      "additionalProperties": false,
+                      "properties": {},
+                      "required": [],
+                      "type": "object"
+                    },
+                    "kind": {
+                      "const": "revise"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "body"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "kind": {
+              "const": "commission"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "instruction": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 4096
+                }
+              },
+              "required": [
+                "instruction"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "edit"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
         }
       ]
     },

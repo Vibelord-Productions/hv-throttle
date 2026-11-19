@@ -137,6 +137,52 @@ fn no_document_names_a_lanes_surface_or_economics() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// `session/commission_defaults` (hv-agent's own `hv.session/1` read, the
+/// coordinator's ruling of 14 November 2026) is NOT a `rocket.app/1`
+/// method and its view is NOT a `rocket.app/1` document: the view names a
+/// budget (`inference_micro_usd`), and this boundary refuses that word. The
+/// method list and the document list are pinned without it, and the
+/// detector is shown to catch the view, so registering it in
+/// `rocket_app::schema::documents()` turns this gate red (the sabotage leg
+/// `sabotage_session_read_boundary.sh` plants exactly that).
+// req: EXP-FR-40
+#[test]
+fn the_session_read_is_outside_rocket_app_and_its_view_would_be_caught() {
+    use hv_contracts::conversation::rocket_app::{MethodName, WireEnum as _};
+    use hv_contracts::conversation::session_read::{self, METHOD_COMMISSION_DEFAULTS};
+    let methods: Vec<&str> = MethodName::ALL.iter().map(|method| method.wire()).collect();
+    assert!(
+        !methods.contains(&METHOD_COMMISSION_DEFAULTS),
+        "OBSERVED {METHOD_COMMISSION_DEFAULTS} in the rocket.app/1 method list; EXPECTED it absent"
+    );
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method.contains("commission_defaults")),
+        "{methods:?}"
+    );
+    let names: Vec<String> = schema::documents()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.contains("commission_defaults") || name.contains("session_read")),
+        "OBSERVED a session read document among rocket.app/1's: {names:?}; EXPECTED none"
+    );
+    let mut found = Vec::new();
+    for (name, document) in session_read::schema::documents() {
+        hits(&document, &name, &mut found);
+    }
+    assert!(
+        found
+            .iter()
+            .any(|hit| hit.contains("inference_micro_usd names usd")),
+        "OBSERVED {found:?}; EXPECTED the detector to catch the view's budget word"
+    );
+}
+
 #[test]
 fn the_detector_catches_a_planted_schema() {
     let planted = json!({

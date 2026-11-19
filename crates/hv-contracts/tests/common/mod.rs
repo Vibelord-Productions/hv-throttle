@@ -5,9 +5,27 @@
 #![allow(dead_code)]
 
 use hv_contracts::conversation::rocket_app::*;
-use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
+use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
+use hv_contracts::ports::execution::ExecutorId;
+use hv_contracts::ports::execution::handoff::{
+    ClaimRequest, ClaimWait, ExecutionFence, Report, ReportObservation,
+};
+use hv_contracts::ports::identity::NativeSessionId;
+use hv_contracts::ports::store::OwnerEpoch;
+use hv_contracts::ports::work::wire::{
+    AttemptSpecRequest, WorkAdmitRequest, WorkBeginRunAttemptRequest, WorkCommissionViewRequest,
+    WorkControlRequest, WorkExecutionClaimRequest, WorkExecutionReportRequest, WorkLookupRequest,
+    WorkOfferVerificationRequest, WorkProposeRequest, WorkRecordDispositionRequest,
+    WorkRecordInferenceRequest, WorkScopeRequest, WorkStatusRequest, WorkSubmitRequest,
+    WorkVerdictRequest, WorkspaceEnrollRequest,
+};
+use hv_contracts::ports::work::{
+    AcceptanceContract, AttemptControl, AttemptId, CandidateRef, CommissionAdmission, CommissionId,
+    TaskSpec,
+};
+use hv_contracts::workspace::WorkspaceEnrollment;
 
 /// CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4.
 pub const BODY_MAX: usize = 1_032_192; // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
@@ -467,6 +485,49 @@ pub fn result_card(n: u32, decision: Option<ResultAnswer>) -> ItemBody {
     })
 }
 
+/// The draft terms of a `/hypercode` commission (S15): the recipe pinned at
+/// settings revision 17, the workspace not checked, no instant yet.
+pub fn commission_terms() -> CommissionTerms {
+    CommissionTerms {
+        objective: short("Fix the anchor parser so select:: keeps nested anchors."),
+        source: CommissionSource {
+            repository: None,
+            base: Some(commit('3')),
+            dirty: None,
+        },
+        recipe: CommissionRecipe::pinned(
+            name("rust-node"),
+            BoundedVec::new(vec![short("scripts/check.sh"), short("--fast")]).expect("argv"),
+            Some(17),
+        ),
+        deadline: hv_contracts::ports::work::CommissionDeadline {
+            minutes: std::num::NonZeroU32::new(2880).expect("minutes"),
+        },
+        deadline_at_unix_ms: None,
+    }
+}
+
+/// A commission id fixture.
+pub fn commission_id(text: &str) -> hv_contracts::ports::work::CommissionId {
+    hv_contracts::ports::work::CommissionId::new(text).expect("a commission id")
+}
+
+/// The commission card item body of server request `n` in `state`.
+pub fn commission_card(n: u32, state: CommissionState) -> ItemBody {
+    let mut commission = commission_terms();
+    if !matches!(state, CommissionState::Draft {}) {
+        commission.deadline_at_unix_ms = Some(T0 + 2880 * 60_000);
+    }
+    ItemBody::Commission(CommissionCard {
+        request: request_id(n),
+        operation_id: request_op(n),
+        revision: Revision(1),
+        generation: Generation(1),
+        commission: Box::new(commission),
+        state,
+    })
+}
+
 /// A digest fixture: `sha256:` and 64 hex digits of `nibble`.
 pub fn digest(nibble: char) -> Digest {
     Digest::new(&format!("sha256:{}", nibble.to_string().repeat(64))).expect("fixture digest")
@@ -734,6 +795,34 @@ pub fn items_every_kind() -> Vec<Item> {
         item(22, ItemStatus::Completed, omission()),
         item(23, ItemStatus::Failed, artifact()),
         item(24, ItemStatus::AwaitingApproval, result_card(6, None)),
+        // The commission card (S15) in its three states; the draft is the
+        // `work/commission` server request's item.
+        item(
+            25,
+            ItemStatus::AwaitingApproval,
+            commission_card(7, CommissionState::Draft {}),
+        ),
+        item(
+            26,
+            ItemStatus::Completed,
+            commission_card(
+                7,
+                CommissionState::Commissioned {
+                    commission: commission_id("c-7f3a2"),
+                },
+            ),
+        ),
+        item(
+            27,
+            ItemStatus::Completed,
+            commission_card(
+                7,
+                CommissionState::Superseded {
+                    commission: commission_id("c-7f3a2"),
+                    by: commission_id("c-8b1d4"),
+                },
+            ),
+        ),
     ]
 }
 
@@ -829,6 +918,15 @@ pub fn server_requests() -> Vec<ServerRequest> {
             result.item = item_id(24);
             result
         },
+        {
+            // The commission's draft card is item 25 of `items_every_kind`.
+            let mut draft = server_request(
+                7,
+                ServerRequestPayload::Commission(Box::new(commission_terms())),
+            );
+            draft.item = item_id(25);
+            draft
+        },
     ]
 }
 
@@ -867,9 +965,157 @@ pub fn absorbed_view() -> InputDispositionView {
     }
 }
 
+/// One real request for every Work method, used by the wire and bridge tests.
+pub fn work_requests() -> Vec<Params> {
+    let session = NativeSessionId::parse("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA").expect("session");
+    let scope = || WorkScopeRequest {
+        session: session.clone(),
+    };
+    let commission = || CommissionId::new("commission-fixture").expect("commission");
+    let attempt = || AttemptId("attempt-fixture".to_owned());
+    let operation = |n: u8| op(30 + n);
+    let principal =
+        PrincipalRef::new(PrincipalKind::Person, "fixture-user", "fixture-org").expect("principal");
+    let admission = CommissionAdmission {
+        operation_id: operation(1),
+        spec: TaskSpec {
+            repository: Some(id("repo-fixture")),
+            base: Some(GitObjectId::parse(&"b".repeat(40)).expect("base")),
+            outcome: "verify Work routing".to_owned(),
+            description: "verify Work routing".to_owned(),
+            allowed_effects: vec!["read".to_owned()],
+            acceptance: AcceptanceContract {
+                check: None,
+                criteria: vec!["the Work grant is explicit".to_owned()],
+                verifier: principal.clone(),
+                receiver: principal.clone(),
+                decision_timeout_ms: None,
+            },
+            plan: None,
+            budget: None,
+            deadline: None,
+            recipe_pin: None,
+            deadline_at_unix_ms: None,
+        },
+        revision_of: None,
+    };
+    let candidate = CandidateRef {
+        attempt: attempt(),
+        digest: GitObjectId::parse(&"a".repeat(40)).expect("candidate digest"),
+        candidate_ref: hv_contracts::eval::CandidateRef::parse("refs/heads/candidate")
+            .expect("candidate ref"),
+    };
+    let submit = AttemptSpecRequest {
+        operation_id: operation(2),
+        session: session.clone(),
+        generation: Generation(1),
+        thread: id("thread-fixture"),
+        turn: id("turn-fixture"),
+        call_id: "call-fixture".to_owned(),
+        tool: "read".to_owned(),
+        command: "cat README.md".to_owned(),
+        cwd: Some("/workspace".to_owned()),
+        descriptor: None,
+        payload: None,
+        footprint: None,
+        arguments_digest: None,
+        context: None,
+        env_refs: Vec::new(),
+        credential_refs: Vec::new(),
+        effect_digest: None,
+        approval: None,
+        policy_revision: None,
+        inline_output_max_bytes: Some(1024),
+    };
+    let enrollment: WorkspaceEnrollment =
+        serde_json::from_str(include_str!("../fixtures/workspace/enrollment.json"))
+            .expect("workspace enrollment fixture");
+    vec![
+        Params::WorkLookup(WorkLookupRequest {
+            scope: scope(),
+            operation: operation(3),
+        }),
+        Params::WorkCommissionView(WorkCommissionViewRequest {
+            scope: scope(),
+            commission: commission(),
+        }),
+        Params::WorkStatus(WorkStatusRequest { attempt: attempt() }),
+        Params::WorkVerdict(WorkVerdictRequest {
+            scope: scope(),
+            commission: commission(),
+        }),
+        Params::WorkOfferVerification(WorkOfferVerificationRequest {
+            scope: scope(),
+            commission: commission(),
+            candidate: candidate.digest.clone(),
+        }),
+        Params::WorkPropose(WorkProposeRequest {
+            scope: scope(),
+            commission: commission(),
+            candidate,
+        }),
+        Params::WorkAdmit(Box::new(WorkAdmitRequest {
+            scope: scope(),
+            admission,
+        })),
+        Params::WorkSubmit(Box::new(WorkSubmitRequest { spec: submit })),
+        Params::WorkControl(WorkControlRequest {
+            attempt: attempt(),
+            control: AttemptControl::Cancel,
+        }),
+        Params::WorkRecordDisposition(WorkRecordDispositionRequest {
+            scope: scope(),
+            commission: commission(),
+            operation: operation(4),
+            disposition: Disposition::Accepted {
+                receiver: principal,
+                candidate: GitObjectId::parse(&"c".repeat(40)).expect("candidate"),
+                answered_via: None,
+            },
+        }),
+        Params::WorkRecordInference(WorkRecordInferenceRequest {
+            scope: scope(),
+            commission: commission(),
+            operation: operation(5),
+        }),
+        Params::WorkBeginRunAttempt(WorkBeginRunAttemptRequest {
+            scope: scope(),
+            commission: commission(),
+            operation: operation(6),
+        }),
+        Params::WorkExecutionClaim(WorkExecutionClaimRequest {
+            request: ClaimRequest {
+                executor_id: executor(),
+                owner_epoch: OwnerEpoch::FIRST,
+                cursor: None,
+                max_attempts: hv_contracts::ident::Limit::new(8).unwrap(),
+                wait_ms: ClaimWait::new(0).unwrap(),
+            },
+        }),
+        Params::WorkExecutionReport(Box::new(WorkExecutionReportRequest {
+            report: Report {
+                attempt_id: AttemptId("attempt-1".to_owned()),
+                fence: ExecutionFence {
+                    owner_epoch: OwnerEpoch::FIRST,
+                    executor_id: executor(),
+                    dispatch_generation: hv_contracts::ident::Generation(1),
+                },
+                seq: 1,
+                observation: ReportObservation::NotHeld {},
+            },
+        })),
+        Params::WorkspaceEnroll(WorkspaceEnrollRequest { enrollment }),
+    ]
+}
+
+/// The executor ledger id the execution hand-over fixtures name.
+fn executor() -> ExecutorId {
+    ExecutorId::new("session-ledger-1").unwrap()
+}
+
 /// The client methods added after the first cut, one request each.
 pub fn added_requests() -> Vec<Params> {
-    vec![
+    let requests = vec![
         Params::ThreadFork(ThreadForkParams {
             operation_id: op(5),
             thread: thread_id(),
@@ -1011,7 +1257,8 @@ pub fn added_requests() -> Vec<Params> {
         Params::HooksList(ThreadScopeParams {
             thread: thread_id(),
         }),
-    ]
+    ];
+    requests
 }
 
 /// A `review/start` of `scope`.
@@ -1055,6 +1302,17 @@ pub fn variant_requests() -> Vec<Params> {
         workflow_start(WorkflowSource::Template {
             name: name("fix-and-verify"),
         }),
+        // C-23's `edit ‹words›` on an approval and S15's revise on a card.
+        Params::RequestAnswer(answer(
+            1,
+            AnswerBody::Edit {
+                instruction: short("use the fast suite"),
+            },
+        )),
+        Params::RequestAnswer(answer(
+            7,
+            AnswerBody::Commission(CommissionAnswer::Revise {}),
+        )),
     ]
 }
 
@@ -1136,6 +1394,19 @@ pub fn model_capabilities() -> ModelCapabilities {
 
 /// A turn's usage with one unknown count: coverage is partial, and the
 /// unknown cache-write count stays unknown, never zero.
+/// A `turn_waiting` body: a team's concurrency limit refused the call, the
+/// engine tries again in four seconds and gives up in 280 seconds. The
+/// figures are illustrative fixture values, not defaults of anything.
+pub fn turn_waiting() -> TurnWaiting {
+    TurnWaiting {
+        turn: turn_id(),
+        cause: name("concurrency"),
+        scope: name("team"),
+        retry_in_ms: 4_000,
+        gives_up_in_ms: 280_000,
+    }
+}
+
 pub fn usage_report() -> UsageReport {
     UsageReport {
         thread: thread_id(),
@@ -1400,7 +1671,7 @@ pub fn exec_result() -> ExecResult {
     .expect("still consistent")
 }
 
-/// One request per method: the client methods and the six server
+/// One request per method: the client methods and the seven server
 /// requests.
 pub fn requests() -> Vec<(String, Request)> {
     let mut requests = vec![
@@ -1497,6 +1768,7 @@ pub fn responses() -> Vec<(String, Response)> {
             .expect("values"),
         },
         AnswerBody::Result(ResultAnswer::Accept {}),
+        AnswerBody::Commission(CommissionAnswer::Commit {}),
     ];
     let mut results = vec![
         ResultBody::Initialize(InitializeResult {
@@ -1555,7 +1827,8 @@ pub fn responses() -> Vec<(String, Response)> {
             "req-3" => 3,
             "req-4" => 4,
             "req-5" => 5,
-            _ => 6,
+            "req-6" => 6,
+            _ => 7,
         };
         let reply = answer(n, body);
         results.push(match request.payload {
@@ -1565,6 +1838,7 @@ pub fn responses() -> Vec<(String, Response)> {
             ServerRequestPayload::InputRequest(_) => ResultBody::InputRequest(reply),
             ServerRequestPayload::McpElicitation(_) => ResultBody::McpElicitation(reply),
             ServerRequestPayload::Result(_) => ResultBody::WorkResult(reply),
+            ServerRequestPayload::Commission(_) => ResultBody::WorkCommission(reply),
         });
     }
     for outcome in [
@@ -1755,6 +2029,14 @@ pub fn events() -> Vec<Event> {
                     ..usage_report()
                 },
             },
+        },
+        // Live-only, like the usage snapshot above. It stays the last
+        // entry: the fixture names carry each event's place in this list.
+        Event {
+            cursor: None,
+            generation: Generation(1),
+            thread: thread_id(),
+            payload: EventPayload::TurnWaiting(turn_waiting()),
         },
     ]
 }

@@ -60,9 +60,11 @@
 
 pub mod admission;
 mod commission;
+pub mod wire;
 
 pub use commission::{
-    AcceptanceContract, CommissionAdmission, CommissionState, CommissionView, TaskSpec,
+    AcceptanceContract, CommissionAdmission, CommissionBudget, CommissionDeadline, CommissionState,
+    CommissionView, RecipePin, TaskSpec,
 };
 
 use std::fmt;
@@ -708,6 +710,11 @@ pub enum AttemptControl {
 /// is stale, and `not_text`, an edit or a patch whose target is not UTF-8.
 /// `io_failed`, a file operation that failed for a reason other than permission,
 /// a missing path or a directory (Reactor, ops-economics-10).
+/// [`ATTEMPT_CONFLICT`], the hand-over's coded first `Failed` (integration,
+/// 16 November). [`DECLINED_TURN_ENDED`], the decline of an attempt whose
+/// turn a person had ended, by the claim driver or by the tool executor's
+/// own dispatch (hypervibe-service's name, the coordinator's ruling R305
+/// (14) and (20), 18 November).
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -729,7 +736,26 @@ pub const FAILURE_CODES: &[&str] = &[
     "preimage_mismatch",
     "not_text",
     "io_failed",
+    ATTEMPT_CONFLICT,
+    DECLINED_TURN_ENDED,
 ];
+
+/// The code of the hand-over's coded first `Failed` report
+/// ([`ReportObservation::Status`](crate::ports::execution::handoff::ReportObservation::Status)):
+/// the executor's ledger already holds the attempt id with another spec, and
+/// the delivered spec did not run there. The one source of the word: the
+/// node's claim driver names this constant and no literal of its own.
+pub const ATTEMPT_CONFLICT: &str = "attempt_conflict";
+
+/// The code of a decline for an ended turn: the attempt belongs to a turn a
+/// person had ended and the executor's ledger holds no record of it, so it
+/// was refused before it started. By the ledger's rule (a record is written
+/// durably before any effect runs) it did not run. Two roads give the code,
+/// by one function of the node: the claim driver, which then does not ask
+/// its executor's port, and the tool executor's own dispatch, on the road
+/// with no driver. The one source of the word: that function names this
+/// constant and no literal of its own, and nothing else writes it.
+pub const DECLINED_TURN_ENDED: &str = "declined_turn_ended";
 
 /// Where an attempt is, as Work reports it.
 ///
@@ -1001,6 +1027,124 @@ impl fmt::Display for CommissionId {
     }
 }
 
+/// The verification of the candidate ended failed: the executor refused the
+/// hand-over or reported a failure, or Work settled it failed itself
+/// because no start was left that would be handed the check: its
+/// hand-overs were spent, or a cancel was asked for one its executor no
+/// longer held (VIBE-3375). One of [`VERIFICATION_ENDS`].
+pub const VERIFICATION_FAILED: &str = "verification_failed";
+
+/// The verification of the candidate was cancelled. One of
+/// [`VERIFICATION_ENDS`].
+pub const VERIFICATION_CANCELLED: &str = "verification_cancelled";
+
+/// The verification of the candidate completed and its result carried no
+/// verdict. One of [`VERIFICATION_ENDS`].
+pub const VERIFICATION_WITHOUT_VERDICT: &str = "verification_without_verdict";
+
+/// The verification of the candidate completed with a verdict that Work
+/// refused to record (VIBE-3366): the result is kept on the attempt and is
+/// never a verdict on the candidate. The cause is returned once, to the
+/// call that met the refusal, and is not stored. One of
+/// [`VERIFICATION_ENDS`].
+pub const VERIFICATION_VERDICT_REFUSED: &str = "verification_verdict_refused";
+
+/// How a verification can end without a verdict: the words Work's verdict
+/// read carries in [`CandidateVerdict::unverified_reason`], beside no
+/// verdict, once the candidate's verification attempt has settled
+/// (VIBE-3357, VIBE-3366). A closed set of Work's own, in this order. A
+/// surface prints from these constants and holds no literal of its own. The
+/// executor's sentence is never one of them.
+pub const VERIFICATION_ENDS: &[&str] = &[
+    VERIFICATION_FAILED,
+    VERIFICATION_CANCELLED,
+    VERIFICATION_WITHOUT_VERDICT,
+    VERIFICATION_VERDICT_REFUSED,
+];
+
+/// The candidate's verification attempt is recorded and handed to no
+/// executor: nothing is running, and it starts when a session asks to
+/// verify ([`WorkPort::offer_verification`]; VIBE-3404). One of
+/// [`VERIFICATION_PENDING`]; not an end.
+pub const VERIFICATION_RECORDED: &str = "verification_recorded";
+
+/// The candidate's verification attempt is handed to an executor and has no
+/// result recorded. The word says only what is recorded: Work cannot know
+/// from its store whether the executor that took it is running, so no
+/// surface may read it as "being checked". One of
+/// [`VERIFICATION_PENDING`]; not an end.
+pub const VERIFICATION_HANDED_OVER: &str = "verification_handed_over";
+
+/// What Work's verdict read carries in
+/// [`CandidateVerdict::unverified_reason`], beside no verdict, while the
+/// candidate's verification attempt is not settled (VIBE-3404). A closed
+/// set of Work's own, in this order, disjoint from [`VERIFICATION_ENDS`]: a
+/// reader that waits for a verdict keeps waiting on these two and stops on
+/// an end.
+pub const VERIFICATION_PENDING: &[&str] = &[VERIFICATION_RECORDED, VERIFICATION_HANDED_OVER];
+
+/// The reason of [`WorkError::Refused`] when an offer names another
+/// candidate than the commission's current one
+/// ([`WorkPort::offer_verification`]). The same word the disposition
+/// refusals use for the same fact ([`DispositionRefusal::CandidateMismatch`]).
+pub const OFFER_CANDIDATE_MISMATCH: &str = "candidate_mismatch";
+
+/// The reason of [`WorkError::Refused`] when the asking session's executor
+/// did not take the verification attempt an offer handed it
+/// ([`WorkPort::offer_verification`]). One word of Work's own: the
+/// executor's sentence is the executor's to give in its own process and
+/// never crosses Work. The attempt is recorded again, handed to nobody, and
+/// a later offer may hand it out.
+pub const VERIFICATION_NOT_TAKEN: &str = "verification_not_taken";
+
+/// The reason of [`WorkError::Refused`] when a call is made for an executor
+/// that the holder of the Work store has no route to: a submission for a
+/// session's executor, and an offer of a verification attempt to it
+/// ([`WorkPort::offer_verification`]). Nothing was written. A holder's
+/// routes are its process memory, so a holder that started again has none
+/// until the session registers with it again.
+pub const EXECUTOR_NOT_REGISTERED: &str = "executor_not_registered";
+
+/// What an offer of a commission's verification attempt answered
+/// ([`WorkPort::offer_verification`]; VIBE-3404). Each answer carries the
+/// attempt's id, so nobody derives it a second time. A closed set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VerificationOffer {
+    /// The attempt is handed to the asking session's executor: by this
+    /// offer, or by an earlier one to the same executor, which this offer
+    /// handed the same attempt again. Under another session's store it
+    /// means "placed in the asking executor's queue".
+    Taken {
+        /// The verification attempt.
+        attempt: AttemptId,
+    },
+    /// The attempt is handed to another executor and is not settled. The
+    /// caller waits on the verdict read.
+    InFlight {
+        /// The verification attempt.
+        attempt: AttemptId,
+    },
+    /// The attempt is settled. The verdict read says how: a verdict, or one
+    /// of [`VERIFICATION_ENDS`].
+    Settled {
+        /// The verification attempt.
+        attempt: AttemptId,
+    },
+}
+
+impl VerificationOffer {
+    /// The verification attempt the offer answered for.
+    #[must_use]
+    pub fn attempt(&self) -> &AttemptId {
+        match self {
+            Self::Taken { attempt } | Self::InFlight { attempt } | Self::Settled { attempt } => {
+                attempt
+            }
+        }
+    }
+}
+
 /// What Work holds for a commission's current candidate: the verdict on it
 /// and the receiver's disposition of it ([`WorkPort::verdict`]; E1b, agreed
 /// with hypervibe-service). The field rules, which
@@ -1014,6 +1158,10 @@ impl fmt::Display for CommissionId {
 /// - When a verdict is present, `verdict.candidate == candidate`.
 /// - `unverified_reason` is present only when `verdict` is `None` or its
 ///   outcome is [`Outcome::Inconclusive`].
+///   Beside no verdict, Work's read carries a sealed reason for a candidate
+///   it recorded as unverifiable, one of [`VERIFICATION_PENDING`] while the
+///   candidate's verification attempt is not settled, or one of
+///   [`VERIFICATION_ENDS`] when it has ended without a verdict.
 /// - `disposition: None` reads "awaiting acceptance"
 ///   ([`Disposition::reading_of`]). A present disposition names this
 ///   candidate, and an `Accepted` one stands only on a `pass`.
@@ -1216,6 +1364,29 @@ wire_enum! {
         /// ([`CandidateVerdict`]), and a rework runs under a new
         /// [`CommissionId`].
         Closed = "commission_closed",
+        /// The run attempt already has a recorded ending, and this is a new
+        /// operation ([`WorkPort::end_run_attempt`]): an ending is recorded
+        /// once, and only its own operation replays it.
+        AlreadyEnded = "already_ended",
+    }
+}
+
+wire_enum! {
+    /// How a run attempt ended, recorded by the session that ran it when
+    /// its turn ends (HV-02, VIBE-3084; [`WorkPort::end_run_attempt`]). A
+    /// killed run records nothing; the next resume's settlement records
+    /// `lost`. The run receipt reads the recorded word.
+    pub enum RunAttemptEnding {
+        /// The turn finished.
+        Completed = "completed",
+        /// The turn ended on an error.
+        Failed = "failed",
+        /// A person or the host cancelled the run.
+        Cancelled = "cancelled",
+        /// The run's deadline passed.
+        TimedOut = "timed_out",
+        /// The run stopped without ending, as the next resume found it.
+        Lost = "lost",
     }
 }
 
@@ -1297,10 +1468,11 @@ pub trait WorkPort {
     /// The current candidate of `commission` in `scope`, with its recorded
     /// verdict and the receiver's disposition ([`CandidateVerdict`], whose
     /// documentation holds the field rules). `Ok(None)` means no candidate
-    /// has a completed typed verification yet. A legacy verification record
-    /// without that typed verdict refuses with `verdict_unrecorded`; Work
-    /// never invents the case, base, or executor evidence. An accepted
-    /// disposition without a typed verdict uses the same refusal. An unknown
+    /// yet; a candidate without a completed typed verification reads
+    /// `verdict: None`, and an accepted disposition without a typed verdict
+    /// refuses `verdict_unrecorded`. A legacy verification record without
+    /// that typed verdict uses the same refusal; Work never invents the case,
+    /// base, or executor evidence. An unknown
     /// commission, and one another scope holds, are both
     /// [`WorkError::NotFound`], so the answer leaks nothing (the rule of
     /// [`WorkPort::lookup`]).
@@ -1309,6 +1481,50 @@ pub trait WorkPort {
         scope: &WorkScope,
         commission: &CommissionId,
     ) -> Result<Option<CandidateVerdict>, WorkError>;
+
+    /// Offer the verification attempt of `commission`'s current candidate
+    /// to the calling session's executor (VIBE-3404). Proposing a candidate
+    /// records its verification attempt and hands it to nobody; the session
+    /// that asks to verify gets it through this call. The executor is named
+    /// by the host from the calling session, as for a submission: a request
+    /// never names one.
+    ///
+    /// The checks, in this order, each before anything is written:
+    ///
+    /// * Scope: an unknown commission, and one another scope or principal
+    ///   holds, are [`WorkError::NotFound`], so the answer leaks nothing
+    ///   (the rule of [`WorkPort::lookup`]).
+    /// * Candidate: no candidate proposed yet, and a candidate with no
+    ///   verification attempt on record, are [`WorkError::NotFound`].
+    ///   `candidate` must be the commission's current candidate; another
+    ///   digest is [`WorkError::Refused`] with [`OFFER_CANDIDATE_MISMATCH`].
+    ///   A candidate Work recorded as unverifiable is [`WorkError::Refused`]
+    ///   with its sealed reason ([`UnverifiableReason`]'s word), as the
+    ///   verdict read gives it.
+    /// * The attempt's state decides the answer ([`VerificationOffer`]):
+    ///   recorded and handed to nobody, it is handed to the asking executor
+    ///   (`taken`); handed to the asking executor already, it is handed the
+    ///   same attempt again and what the executor does with it is the
+    ///   executor's (`taken`), except that an attempt a cancel is asked for
+    ///   is never handed again; handed to another executor, nothing is done
+    ///   (`in_flight`); settled, nothing is done (`settled`).
+    ///
+    /// The offer never makes an attempt and never rewrites the recorded
+    /// specification. An executor that does not take the attempt does not
+    /// settle it: the attempt is recorded again, handed to nobody, and the
+    /// call answers [`WorkError::Refused`] with [`VERIFICATION_NOT_TAKEN`].
+    /// A store that cannot answer is [`WorkError::Unavailable`], and so are
+    /// a hand-over that got no answer (nothing says the executor has the
+    /// attempt; a later offer finds out) and an attempt its executor holds
+    /// under another specification. An asking executor the holder has no
+    /// route to is [`WorkError::Refused`] with [`EXECUTOR_NOT_REGISTERED`],
+    /// as a submission for it is.
+    fn offer_verification(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        candidate: &GitObjectId,
+    ) -> Result<VerificationOffer, WorkError>;
 
     /// Record the receiver's disposition of `commission`'s current
     /// candidate, and answer the record that stands.
@@ -1442,4 +1658,33 @@ pub trait WorkPort {
         commission: &CommissionId,
         operation: &OperationId,
     ) -> Result<(), WorkError>;
+
+    /// Record how the run attempt that `begun_by` began under `commission`
+    /// ended, and answer the ending that stands (HV-02, VIBE-3084). The
+    /// session that ran it calls this when its turn ends; Work writes the
+    /// ending and its `work.run_attempt.ended` fact in one unit.
+    ///
+    /// * Operation replay (rule 1, as for dispositions): `operation` that
+    ///   recorded this ending answers it again with no new write; with
+    ///   another ending it is [`WorkError::Conflicting`].
+    /// * Scope: an unknown commission or attempt, one another scope holds,
+    ///   and an attempt another native session ran are [`WorkError::NotFound`].
+    /// * `already_ended` ([`CommissionRefusal::AlreadyEnded`]): a new
+    ///   operation on an attempt that has an ending. Content never stands in
+    ///   for the operation.
+    ///
+    /// A refusal records nothing. The default answers
+    /// [`WorkError::Unavailable`], so a port that does not record endings
+    /// fails closed; Work's owner implements it.
+    fn end_run_attempt(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        begun_by: &OperationId,
+        operation: &OperationId,
+        ending: RunAttemptEnding,
+    ) -> Result<RunAttemptEnding, WorkError> {
+        let _ = (scope, commission, begun_by, operation, ending);
+        Err(WorkError::Unavailable)
+    }
 }

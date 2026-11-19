@@ -146,6 +146,30 @@ pub struct ClaimResponse {
 #[allow(clippy::large_enum_variant)]
 pub enum ClaimItem {
     /// Deliver the complete spec, including its canonical operation identity.
+    /// A `Dispatch` is delivered again, for the same executor and dispatch
+    /// generation under the current owner epoch, until its custody or its
+    /// refusal is reported, or until a person cancels the attempt.
+    ///
+    /// One case delivers it after custody. A verification attempt whose
+    /// `Taken` Work has recorded, whose status is not settled and for which
+    /// no cancel is asked, is delivered once more in a pass that a claim
+    /// without a cursor opens, so that a later start of its executor can
+    /// finish it. Work does this a bounded number of times for one attempt.
+    /// The item is the same attempt, fence and spec (the fence under the
+    /// current owner epoch), and the executor answers as for any repeated
+    /// `Dispatch` of an attempt its ledger holds.
+    ///
+    /// One case stops the delivery before custody. A verification attempt
+    /// whose executor answers `NotHeld` to its `Dispatch` has declined it:
+    /// Work does not deliver it again by itself, and delivers the same
+    /// `Dispatch` again only when the attempt is offered to that executor
+    /// again. Every other attempt answered `NotHeld` before custody keeps
+    /// being delivered.
+    ///
+    /// A cancelled `Dispatch` is not delivered again; Work asks for it with
+    /// `Reconcile`. A `Taken` for it is still accepted, and the cancel then
+    /// follows as a `Control`. `NotHeld` for it is final: the ledger holds no
+    /// record of it.
     Dispatch {
         /// Work's attempt identity, bounded as an Id on this boundary.
         #[serde(with = "attempt_id")]
@@ -169,6 +193,20 @@ pub enum ClaimItem {
         control: AttemptControl,
     },
     /// Ask the ledger for Status or NotHeld, without repeating an effect.
+    /// A ledger that holds the attempt and has no acknowledged `Taken` answers
+    /// with `Taken` first, from its own record. A status is never the first
+    /// report of a held attempt, and `NotHeld` is never the answer for one.
+    /// Work sends a `Reconcile` for an attempt whose `Taken` it has recorded,
+    /// and for one whose `Dispatch` it delivered and a person then cancelled.
+    /// A verification attempt of the first kind may also get its `Dispatch`
+    /// once more in the same pass (see `Dispatch`); every `Reconcile` item of
+    /// the pass still comes first.
+    /// Any other attempt handed over and not taken gets its `Dispatch` again,
+    /// for the same executor and dispatch generation, under the current owner
+    /// epoch.
+    /// While a reconcile pass is open, Work places every `Reconcile` item
+    /// before any other item and returns no response without one until none
+    /// is owed; the first response without a `Reconcile` item ends the pass.
     Reconcile {
         /// The attempt to reconcile.
         #[serde(with = "attempt_id")]
@@ -186,13 +224,19 @@ pub enum ClaimItem {
 /// A lower sequence is stale and cannot replace the highest accepted report.
 /// The server checks the authoritative fence first, even for duplicates.
 /// Reports retry unchanged until acknowledged; they never trigger an effect.
+/// A report whose fence names an older owner epoch is retried until a
+/// reconcile pass under the current epoch has ended without a `Reconcile` for
+/// its attempt. The node then drops the pending report. Its ledger keeps the
+/// record, and a later `Reconcile` or a repeated `Dispatch` is answered from
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     /// The attempt whose ledger produced the observation.
     #[serde(with = "attempt_id")]
     pub attempt_id: AttemptId,
-    /// The exact fence durably recorded before Taken.
+    /// The exact fence durably recorded before Taken. In a refusal, the fence
+    /// of the delivered item.
     pub fence: ExecutionFence,
     /// A monotonic sequence in 0..=u64::MAX. No arithmetic wraps this value.
     pub seq: u64,
@@ -212,6 +256,18 @@ pub enum ReportObservation {
         isolation: IsolationMechanism,
     },
     /// The ledger holds this attempt with the existing status vocabulary.
+    /// One exception: a `Failed` status sent as the attempt's first report, in
+    /// place of `Taken`, is the executor's refusal of the hand-over. Nothing
+    /// ran and the ledger holds no record. A node that recorded the attempt
+    /// reports `Taken` first and reports nothing later until `Taken` is
+    /// acknowledged, so the receiver reads a `Failed` with no accepted `Taken`
+    /// as this refusal. Unlike `NotHeld`, it settles the attempt. A repeated
+    /// delivery of the same item repeats the same report.
+    /// A first `Failed` report with the code `attempt_conflict` is a different
+    /// refusal: the executor's ledger already holds this attempt id with
+    /// another spec. The delivered spec did not run here, and the ledger keeps
+    /// its record of the other. It settles the attempt, like the refusal
+    /// above.
     Status {
         /// Unsettled work after restart reports Unknown, never a guessed result.
         #[serde(with = "bounded")]
@@ -336,6 +392,12 @@ wire_enum! {
 /// A stale sequence receives the current highest sequence without changing it.
 /// A refusal never accepts the incoming report. If Work has no accepted report
 /// under this fence, `highest_seq` is absent, not zero. Null is refused.
+///
+/// An acknowledgement without a refusal accepts the report it answers only
+/// when `highest_seq` equals that report's sequence. A node sends an attempt's
+/// reports in order, each after the one before is acknowledged, so a higher
+/// `highest_seq` names reports its record never assigned: the node numbers its
+/// pending reports above it and sends them again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportAck {

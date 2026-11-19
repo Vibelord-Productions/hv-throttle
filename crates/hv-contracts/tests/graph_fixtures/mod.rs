@@ -14,7 +14,9 @@ use hv_contracts::graph::seal::{
 };
 use hv_contracts::graph::spelling::is_canonical_spelling;
 use hv_contracts::graph::vocab::*;
-use hv_contracts::ident::{BoundedVec, Digest, Generation, Id, Name, OperationId, Revision};
+use hv_contracts::ident::{
+    BoundedVec, Digest, Generation, Id, Name, Opaque, OperationId, Revision, ShortText,
+};
 use hv_contracts::identity::{
     GrantSubject, MembershipRole, PrincipalKind, PrincipalRef, SubjectKind,
 };
@@ -84,6 +86,23 @@ pub fn outbox(fact: &GraphFact, at: &str) -> OutboxFact {
     }
 }
 
+/// The authority of the sample feed gap's emitting store: Reactor, the
+/// first exporter.
+pub const GAP_AUTHORITY: Authority = Authority::Reactor;
+
+/// The sample feed gap: Reactor's build receipts 100 to 180 were pruned
+/// before export, losing jobs and artifacts.
+pub fn feed_gap() -> FeedGapPayload {
+    FeedGapPayload {
+        source: ShortText::new("build_receipts").expect("fixture source"),
+        from: Some(Opaque::new("receipt:100").expect("fixture position")),
+        to: Some(Opaque::new("receipt:180").expect("fixture position")),
+        reason: FeedGapReason::SourcePruned,
+        families: BoundedVec::new(vec![RecordFamily::BuildJob, RecordFamily::BuildArtifact])
+            .expect("fixture families"),
+    }
+}
+
 pub fn principal() -> PrincipalRef {
     PrincipalRef::new(PrincipalKind::Person, "u-1", "org-1").expect("fixture principal")
 }
@@ -96,7 +115,7 @@ pub fn all_ids() -> FactIds {
         .filter(|home| home.is_pending_home())
         .map(|home| PendingId {
             home,
-            id: id(&format!("{home}-1")),
+            id: pending_id(home),
         })
         .collect();
     FactIds {
@@ -109,6 +128,20 @@ pub fn all_ids() -> FactIds {
         catalog_revision: Some(CatalogRevision(7)),
         job: Some(JobId::new("job-0001").expect("fixture job id")),
         pending: BoundedVec::new(pending).expect("fixture pending ids"),
+    }
+}
+
+fn pending_id(home: RequiredId) -> Id {
+    match home {
+        RequiredId::ContextSnapshot => {
+            id("sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+        }
+        RequiredId::ContextItemRevision => id("ctxi:item-1@3"),
+        RequiredId::ContextSpan => id("ctxs:item-1@3#byte:0-4"),
+        RequiredId::ContextView => id("ctxv:view-1"),
+        RequiredId::RecallReceipt => id("ctxr:receipt-1"),
+        RequiredId::AccessScope => id("ctxa:scope-class-1"),
+        _ => id(&format!("{home}-1")),
     }
 }
 
@@ -246,9 +279,55 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             served_model: Some(name("fable")),
         }),
         PayloadShape::ContextSnapshot => FactPayload::ContextSnapshot(ContextSnapshotPayload {
-            manifest: digest('e'),
-            members: 3,
-            bytes: 4_096,
+            owner_watermarks: BoundedVec::new(vec![ContextWatermark {
+                owner: name("owner-1"),
+                cursor: id("cursor-1"),
+            }])
+            .expect("fixture watermarks"),
+            completeness: ContextSnapshotCompleteness::Complete,
+            retention_hold_references: BoundedVec::new(vec![id("hold-1")]).expect("fixture holds"),
+            snapshot_digest: digest('e'),
+        }),
+        PayloadShape::ContextItemRevision => {
+            FactPayload::ContextItemRevision(ContextItemRevisionPayload {
+                kind: ContextItemKind::Document,
+                source_owner: name("owner-1"),
+                source_record: Some(id("record-1")),
+                source_revision: Some(Revision(3)),
+                content_digest: digest('a'),
+                trust_class: ContextTrustClass::Observed,
+                observed_at_unix_ms: T0,
+                valid_at_unix_ms: Some(T0),
+                retention_class: ContextRetentionClass::Standard,
+                coverage: ContextCoverage::Complete,
+                recipe: Some(name("recipe-1")),
+                recipe_revision: Some(Revision(1)),
+                transformation_model_revision: Some(name("model-1")),
+                omissions: BoundedVec::new(vec![id("omission-1")]).expect("fixture omissions"),
+            })
+        }
+        PayloadShape::ContextSpan => FactPayload::ContextSpan(ContextSpanPayload {
+            range_kind: ContextRangeKind::Byte,
+            start: 0,
+            end: 4,
+            span_digest: digest('b'),
+        }),
+        PayloadShape::ContextView => FactPayload::ContextView(ContextViewPayload {
+            principal: principal(),
+            role: ContextViewRole::Agent,
+            purpose: ContextViewPurpose::Task,
+            budget_setting_id: id("budget-1"),
+            recipe_revision: Revision(1),
+            refresh_predecessor: None,
+        }),
+        PayloadShape::RecallReceipt => FactPayload::RecallReceipt(RecallReceiptPayload {
+            scope_reference: id("scope-1"),
+            source_cut: id("source-cut-1"),
+            index_cut: id("index-cut-1"),
+            ranking_revision: Revision(1),
+            unavailable_categories: BoundedVec::new(vec![ContextUnavailableCategory::Missing])
+                .expect("fixture unavailable categories"),
+            truncation: false,
         }),
         PayloadShape::ContextInjection => FactPayload::ContextInjection(ContextInjectionPayload {
             manifest: digest('e'),
@@ -296,6 +375,7 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
         PayloadShape::MaintenanceJob => FactPayload::MaintenanceJob(MaintenanceJobPayload {
             purpose: MaintenancePurpose::Rebuild,
         }),
+        PayloadShape::FeedGap => FactPayload::FeedGap(feed_gap()),
         PayloadShape::ResourceGeneration => {
             FactPayload::ResourceGeneration(ResourceGenerationPayload {
                 observed: Generation(4),
@@ -306,11 +386,12 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
 }
 
 /// The sample subject id of a fact of `kind`: store-prefixed for a money
-/// hold, `<request>/a<ordinal>` for a delivery attempt, the canonical
-/// spelling of [`all_ids`]' identity for a family keyed by one, `subj-0001`
-/// otherwise.
+/// hold, `<request>/a<ordinal>` for a delivery attempt, the [`feed_gap_id`]
+/// of [`feed_gap`] for a feed gap, the canonical spelling of [`all_ids`]'
+/// identity for a family keyed by one, `subj-0001` otherwise.
 pub fn subject_id(kind: FactKind) -> String {
     match kind {
+        FactKind::FeedGapRecorded => feed_gap().subject(GAP_AUTHORITY).id.as_str().to_owned(),
         FactKind::MoneyHoldPlaced | FactKind::MoneyHoldSettled | FactKind::MoneyHoldReleased => {
             "reservation:subj-0001".to_owned()
         }
@@ -373,11 +454,17 @@ pub fn sequence(rule: SequenceRule) -> Sequence {
 }
 
 /// A valid fact of `kind`: its row's family, sequence and payload, one ref
-/// per ref edge, every identity, and its own `fact_id`.
+/// per ref edge, every identity, and its own `fact_id`. A feed gap is
+/// [`feed_gap`] under [`GAP_AUTHORITY`], at occurrence 1.
 pub fn fact(kind: FactKind) -> GraphFact {
     let row = kind.row();
-    let sequence = sequence(row.sequence);
-    let subject = Subject::new(row.family, &subject_id(kind)).expect("fixture subject");
+    let (subject, sequence) = match kind {
+        FactKind::FeedGapRecorded => (feed_gap().subject(GAP_AUTHORITY), Sequence::Occurrence(1)),
+        _ => (
+            Subject::new(row.family, &subject_id(kind)).expect("fixture subject"),
+            sequence(row.sequence),
+        ),
+    };
     let refs = row
         .edges
         .iter()
@@ -439,6 +526,7 @@ pub fn seal() -> ProjectionSeal {
                 store: Some(store()),
                 cursor: Some(cursor("000042")),
                 completeness: Completeness::TailThrough,
+                lost_families: BoundedVec::empty(),
             },
             Watermark {
                 authority: Authority::Throttle,
@@ -448,6 +536,7 @@ pub fn seal() -> ProjectionSeal {
                 store: None,
                 cursor: None,
                 completeness: Completeness::NotStarted,
+                lost_families: BoundedVec::empty(),
             },
             Watermark {
                 authority: Authority::Reactor,
@@ -462,6 +551,7 @@ pub fn seal() -> ProjectionSeal {
                 }),
                 cursor: Some(cursor("reactor-seq:77")),
                 completeness: Completeness::SnapshotComplete,
+                lost_families: BoundedVec::empty(),
             },
         ])
         .expect("fixture watermarks"),

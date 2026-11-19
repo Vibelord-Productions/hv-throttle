@@ -713,6 +713,7 @@ fn no_capacity_is_its_own_error() {
             cause: CapacityCause::Pool,
             scope: CapacityScope::Person,
             retry_after_ms: Some(60_000),
+            run_budget: None,
             detail: ShortText::new("5h window full until 16:00 UTC").expect("text"),
         }
     );
@@ -734,6 +735,7 @@ fn a_capacity_refusal_names_its_cause_and_scope() {
             cause: CapacityCause::Budget,
             scope: CapacityScope::Team,
             retry_after_ms: None,
+            run_budget: None,
             detail: ShortText::new("team daily budget reached").expect("text"),
         }
     );
@@ -764,6 +766,7 @@ fn a_capacity_refusal_names_its_cause_and_scope() {
                 cause: *cause,
                 scope: *scope,
                 retry_after_ms: Some(1),
+                run_budget: None,
                 detail: ShortText::new("x").expect("text"),
             };
             let json = serde_json::to_string(&error).expect("encode");
@@ -1219,7 +1222,10 @@ fn every_new_wire_enum_has_its_frozen_table() {
     agrees::<RedeliveredContent>();
     assert_eq!(wires::<RedeliveredContent>(), ["metadata_only"]);
     agrees::<CapacityCause>();
-    assert_eq!(wires::<CapacityCause>(), ["pool", "concurrency", "budget"]);
+    assert_eq!(
+        wires::<CapacityCause>(),
+        ["pool", "concurrency", "budget", "commission_budget"]
+    );
     agrees::<CapacityScope>();
     assert_eq!(wires::<CapacityScope>(), ["team", "person"]);
     agrees::<OptionKind>();
@@ -1688,6 +1694,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         controls,
         catalog_revision: CatalogRevision(u64::MAX),
         session: Some(token(0)),
+        run_budget: None,
     };
     decodes_back(&request);
     assert_eq!(size(&request), 397_932);
@@ -1736,6 +1743,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         cause: CapacityCause::Concurrency,
         scope: CapacityScope::Person,
         retry_after_ms: Some(u64::MAX),
+        run_budget: None,
         detail: text::<TEXT_MAX_BYTES>(),
     };
     decodes_back(&capacity);
@@ -2671,12 +2679,66 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
         serde_json::json!({"operation_id":op,"confirmed_unix_ms":1_800_000_000_001_u64});
     let decoded: PersonPresentConfirmation = serde_json::from_value(confirmation.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), confirmation);
-    let receipt = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"acct-local-1","email":"ana@example.com","revision":1},"availability":"unknown","custody":"Throttle holds it on this machine"});
+    let receipt = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"acct-local-1","email":"ana@example.com","revision":1},"availability":"unknown","custody":{"mode":"claude-account","text":"Throttle holds it on this machine"}});
     let decoded: AccountConnectReceipt = serde_json::from_value(receipt.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), receipt);
-    let recorded = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"recorded/fixture","email":null,"revision":1},"availability":"unknown","custody":"recorded"});
+    let recorded = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"recorded/fixture","email":null,"revision":1},"availability":"unknown","custody":{"mode":"recorded","text":"recorded"}});
     let decoded: AccountConnectReceipt = serde_json::from_value(recorded.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
+}
+
+/// The custody statement is a closed pair: exactly `mode` and `text`, in one
+/// of the two combinations the daemon writes. Anything else is refused, so a
+/// reader never takes a third member, a crossed pair or a different text for
+/// a custody claim. The scan test `no_value_in_production` keeps the decoder
+/// typed; this test keeps it closed.
+#[test]
+fn account_connect_custody_is_a_closed_pair() {
+    let encrypted =
+        serde_json::json!({"mode":"claude-account","text":"Throttle holds it on this machine"});
+    let decoded: AccountConnectCustody = serde_json::from_value(encrypted.clone()).unwrap();
+    assert_eq!(decoded, AccountConnectCustody::Encrypted);
+    assert_eq!(serde_json::to_value(decoded).unwrap(), encrypted);
+    let recorded = serde_json::json!({"mode":"recorded","text":"recorded"});
+    let decoded: AccountConnectCustody = serde_json::from_value(recorded.clone()).unwrap();
+    assert_eq!(decoded, AccountConnectCustody::Recorded);
+    assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
+    let refused = [
+        (
+            "an unknown third member",
+            serde_json::json!({"mode":"recorded","text":"recorded","extra":1}),
+        ),
+        ("a missing text", serde_json::json!({"mode":"recorded"})),
+        ("a missing mode", serde_json::json!({"text":"recorded"})),
+        ("an empty object", serde_json::json!({})),
+        (
+            "a crossed pair, recorded mode with the claude-account text",
+            serde_json::json!({"mode":"recorded","text":"Throttle holds it on this machine"}),
+        ),
+        (
+            "a crossed pair, claude-account mode with the recorded text",
+            serde_json::json!({"mode":"claude-account","text":"recorded"}),
+        ),
+        (
+            "a wrong text",
+            serde_json::json!({"mode":"claude-account","text":"encrypted"}),
+        ),
+        (
+            "an unknown mode",
+            serde_json::json!({"mode":"vault","text":"recorded"}),
+        ),
+        (
+            "a null text",
+            serde_json::json!({"mode":"recorded","text":null}),
+        ),
+        ("a bare string", serde_json::json!("recorded")),
+    ];
+    for (name, value) in refused {
+        assert!(
+            serde_json::from_value::<AccountConnectCustody>(value).is_err(),
+            "OBSERVED {name} decoded as a custody statement; EXPECTED a refusal"
+        );
+    }
 }
 
 fn bound_decode<T: DeserializeOwned + Debug>(value: serde_json::Value, expected: BoundError) {
@@ -2926,4 +2988,33 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
             bytes.strip_suffix(b"\n").unwrap()
         );
     }
+}
+
+/// The paid start answers no `auth_url`: the member is absent on the wire,
+/// never null, and a null refuses on decode (AR-3).
+#[test]
+fn account_connect_started_auth_url_is_absent_never_null() {
+    use hv_contracts::ports::inference::AccountConnectStarted;
+    let op = OperationId::from_fields(1_800_000_000_000, 7, 11);
+    let paid: AccountConnectStarted =
+        serde_json::from_value(serde_json::json!({"operation_id": op})).unwrap();
+    assert!(paid.auth_url.is_none());
+    let encoded = serde_json::to_value(&paid).unwrap();
+    assert!(
+        encoded.get("auth_url").is_none(),
+        "OBSERVED {encoded}; EXPECTED no auth_url member"
+    );
+    let subscription: AccountConnectStarted = serde_json::from_value(serde_json::json!({
+        "operation_id": op,
+        "auth_url": "https://claude.ai/oauth/authorize?state=fixture-state"
+    }))
+    .unwrap();
+    assert!(subscription.auth_url.is_some());
+    assert!(
+        serde_json::from_value::<AccountConnectStarted>(
+            serde_json::json!({"operation_id": op, "auth_url": null})
+        )
+        .is_err(),
+        "OBSERVED a null auth_url accepted; EXPECTED a decode refusal"
+    );
 }

@@ -59,6 +59,15 @@
 //! the owner's own spelling of the id as a bounded token. When an owner
 //! lands the type, its home moves from `pending` to a typed field in a new
 //! vocabulary revision.
+//!
+//! **Feed gaps.** A store that cannot produce a fact for a source record,
+//! because the record is gone, emits a `feed.gap.recorded` fact instead
+//! ([`FeedGapPayload`]; SPEC-GL "Post-commit exporter", conditions 5 and 6).
+//! Its subject is under the emitting store's authority, in the `feed.gap`
+//! family, and its id is [`feed_gap_id`] of the payload's source and range,
+//! so a re-export reproduces the same `fact_id`. Its occurrence is 1. Every
+//! family it names must be of its subject's authority: [`decode`] refuses
+//! one that is not, and an empty or repeated list.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -70,7 +79,10 @@ use crate::graph::vocab::{
     Authority, EdgeKind, Endpoint, FactKind, GRAPH_VOCAB_REVISION, PayloadShape, RecordFamily,
     RequiredId, SequenceRule,
 };
-use crate::ident::{BoundError, BoundedVec, Digest, Generation, Id, Name, OperationId, Revision};
+use crate::ident::{
+    BoundError, BoundedVec, Digest, Generation, Id, LIST_MAX, Name, Opaque, OperationId, Revision,
+    ShortText,
+};
 use crate::identity::{GrantSubject, MembershipRole, PrincipalRef};
 use crate::model::{RequestClass, wire_enum};
 use crate::money::MicroDollars;
@@ -91,6 +103,11 @@ pub const PENDING_IDS_MAX: usize = 16;
 pub const GRAPH_FACT_MAX_BYTES: usize = FACT_MAX_BYTES_DEFAULT;
 /// The version line of the canonical identity encoding.
 pub const FACT_ID_ENCODING: &str = "hv.graph.fact-id/1";
+/// The version line of a feed gap's subject id encoding ([`feed_gap_id`]).
+pub const FEED_GAP_ID_ENCODING: &str = "hv.graph.feed-gap-id/1";
+/// The most record families one feed gap names. The largest authority,
+/// `service`, has fewer families than this.
+pub const FEED_GAP_FAMILIES_MAX: usize = 32;
 
 /// A subject's identity tuple (SPEC-GL GL-03): the authority namespace, the
 /// record family and the owner-issued id. A display name, alias, path or
@@ -108,12 +125,20 @@ pub struct Subject {
 }
 
 impl Subject {
-    /// A subject of `family` under the family's own authority.
-    pub fn new(family: RecordFamily, id: &str) -> Result<Self, BoundError> {
+    /// A subject of `family` under the family's own authority. A `feed.gap`
+    /// subject has no family authority and is refused here: build it with
+    /// [`FeedGapPayload::subject`].
+    pub fn new(family: RecordFamily, id: &str) -> Result<Self, FactError> {
+        let Some(authority) = family.authority() else {
+            return Err(FactError::NoFamilyAuthority(family));
+        };
         Ok(Self {
-            authority: family.authority(),
+            authority,
             family,
-            id: Id::new(id)?,
+            id: Id::new(id).map_err(|error| FactError::Bound {
+                field: "subject.id",
+                error,
+            })?,
         })
     }
 }
@@ -583,17 +608,234 @@ pub struct ReasoningPayload {
     pub served_model: Option<Name>,
 }
 
+wire_enum! {
+    /// The kind of retained context item.
+    pub enum ContextItemKind {
+        Document = "document",
+        Code = "code",
+        Conversation = "conversation",
+        Instruction = "instruction",
+        Tool = "tool",
+        Derived = "derived",
+    }
+}
+
+wire_enum! {
+    /// The trust class assigned to a retained item.
+    pub enum ContextTrustClass {
+        Unverified = "unverified",
+        Observed = "observed",
+        Verified = "verified",
+        Derived = "derived",
+    }
+}
+
+wire_enum! {
+    /// The retention class assigned to a retained item.
+    pub enum ContextRetentionClass {
+        Ephemeral = "ephemeral",
+        Standard = "standard",
+        Durable = "durable",
+        Held = "held",
+    }
+}
+
+wire_enum! {
+    /// The range coordinate system of a context span.
+    pub enum ContextRangeKind {
+        Byte = "byte",
+        Page = "page",
+        Time = "time",
+        Code = "code",
+    }
+}
+
+wire_enum! {
+    /// Whether a sealed snapshot includes all required records.
+    pub enum ContextSnapshotCompleteness {
+        Complete = "complete",
+        Incomplete = "incomplete",
+    }
+}
+
+wire_enum! {
+    /// The role for which a context view was compiled.
+    pub enum ContextViewRole {
+        System = "system",
+        User = "user",
+        Agent = "agent",
+        Tool = "tool",
+    }
+}
+
+wire_enum! {
+    /// The purpose for which a context view was compiled.
+    pub enum ContextViewPurpose {
+        Task = "task",
+        Role = "role",
+        Phase = "phase",
+        Recall = "recall",
+    }
+}
+
+wire_enum! {
+    /// A category that was unavailable to a recall request.
+    pub enum ContextUnavailableCategory {
+        Withheld = "withheld",
+        Missing = "missing",
+        Expired = "expired",
+        Unindexed = "unindexed",
+    }
+}
+
+wire_enum! {
+    /// The source coverage declared by a retained item revision.
+    pub enum ContextCoverage {
+        Complete = "complete",
+        Partial = "partial",
+        Unavailable = "unavailable",
+    }
+}
+
+/// One owner watermark in a sealed snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextWatermark {
+    /// The owner that supplied the watermark.
+    pub owner: Name,
+    /// The owner's opaque cut.
+    pub cursor: Id,
+}
+
+/// A retained immutable context item revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextItemRevisionPayload {
+    /// The retained item kind.
+    pub kind: ContextItemKind,
+    /// The owner of the source record.
+    pub source_owner: Name,
+    /// The owner's source record id, when published.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub source_record: Option<Id>,
+    /// The source record revision, when published.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub source_revision: Option<Revision>,
+    /// The digest of the retained item.
+    pub content_digest: Digest,
+    /// The producer's trust class.
+    pub trust_class: ContextTrustClass,
+    /// The time the producer observed the item.
+    pub observed_at_unix_ms: u64,
+    /// The item's valid time, when known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub valid_at_unix_ms: Option<u64>,
+    /// The retention class.
+    pub retention_class: ContextRetentionClass,
+    /// The source coverage.
+    pub coverage: ContextCoverage,
+    /// The recipe that produced a derived revision, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub recipe: Option<Name>,
+    /// The recipe revision, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub recipe_revision: Option<Revision>,
+    /// The transformation model revision, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub transformation_model_revision: Option<Name>,
+    /// Omission classes recorded for a derived revision.
+    pub omissions: BoundedVec<Id, LIST_MAX>,
+}
+
+/// A byte, page, time or code range of one item revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextSpanPayload {
+    /// The span coordinate system.
+    pub range_kind: ContextRangeKind,
+    /// The inclusive start coordinate.
+    pub start: u64,
+    /// The exclusive end coordinate.
+    pub end: u64,
+    /// The digest of the selected span.
+    pub span_digest: Digest,
+}
+
 /// A sealed context snapshot manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextSnapshotPayload {
-    /// The manifest digest.
-    pub manifest: Digest,
-    /// How many members the manifest lists.
-    pub members: u32,
-    /// The members' total size in bytes.
-    pub bytes: u64,
+    /// The source-owner watermark vector.
+    pub owner_watermarks: BoundedVec<ContextWatermark, LIST_MAX>,
+    /// Whether all required records were present.
+    pub completeness: ContextSnapshotCompleteness,
+    /// Retention holds that protect the snapshot's records.
+    pub retention_hold_references: BoundedVec<Id, LIST_MAX>,
+    /// The snapshot digest.
+    pub snapshot_digest: Digest,
 }
+
+/// A compiled context view over a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextViewPayload {
+    /// The principal for whom the view was compiled.
+    pub principal: PrincipalRef,
+    /// The view's role.
+    pub role: ContextViewRole,
+    /// The view's purpose.
+    pub purpose: ContextViewPurpose,
+    /// The registered budget setting id.
+    pub budget_setting_id: Id,
+    /// The compiler recipe revision.
+    pub recipe_revision: Revision,
+    /// The predecessor view refreshed into this view, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub refresh_predecessor: Option<Id>,
+}
+
+/// A receipt for one bounded recall response.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallReceiptPayload {
+    /// The scope used for the recall.
+    pub scope_reference: Id,
+    /// The source cut used for the recall.
+    pub source_cut: Id,
+    /// The index cut used for the recall.
+    pub index_cut: Id,
+    /// The ranking revision.
+    pub ranking_revision: Revision,
+    /// Categories that were unavailable.
+    pub unavailable_categories: BoundedVec<ContextUnavailableCategory, LIST_MAX>,
+    /// Whether the response was truncated.
+    pub truncation: bool,
+}
+
+/// The vocabulary name for [`ContextItemRevisionPayload`].
+pub type ContextItemRevision = ContextItemRevisionPayload;
+/// The vocabulary name for [`ContextSpanPayload`].
+pub type ContextSpan = ContextSpanPayload;
+/// The vocabulary name for [`ContextViewPayload`].
+pub type ContextView = ContextViewPayload;
+/// The vocabulary name for [`RecallReceiptPayload`].
+pub type RecallReceipt = RecallReceiptPayload;
+/// The vocabulary name for [`ContextSnapshotPayload`].
+pub type ContextSnapshot = ContextSnapshotPayload;
+/// Short vocabulary aliases used by producer fixtures.
+pub type TrustClass = ContextTrustClass;
+/// Short vocabulary alias used by producer fixtures.
+pub type RetentionClass = ContextRetentionClass;
+/// Short vocabulary alias used by producer fixtures.
+pub type SpanRangeKind = ContextRangeKind;
+/// Short vocabulary alias used by producer fixtures.
+pub type Completeness = ContextSnapshotCompleteness;
+/// Short vocabulary alias used by producer fixtures.
+pub type ViewRole = ContextViewRole;
+/// Short vocabulary alias used by producer fixtures.
+pub type ViewPurpose = ContextViewPurpose;
+/// Short vocabulary alias used by producer fixtures.
+pub type UnavailableCategory = ContextUnavailableCategory;
 
 /// A context injection receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -752,6 +994,89 @@ pub struct MaintenanceJobPayload {
     pub purpose: MaintenancePurpose,
 }
 
+wire_enum! {
+    /// Why a store's source records are gone (SPEC-GL "Post-commit
+    /// exporter", conditions 5 and 6).
+    pub enum FeedGapReason {
+        /// The owner pruned the records before the store produced their
+        /// facts, or after it did and before a snapshot regenerated them.
+        SourcePruned = "source_pruned",
+        /// The source was reset or restored, and the records before the
+        /// reset are gone.
+        SourceReset = "source_reset",
+        /// The source cannot be read, and its records cannot be recovered.
+        SourceUnavailable = "source_unavailable",
+    }
+}
+
+/// A gap a store reported in its own source records: the feed contract's
+/// way to say "these records are gone", so the projector reports the loss as
+/// coverage and never as an empty answer. Its subject is under the emitting
+/// store's authority, in the `feed.gap` family, with the id [`feed_gap_id`]
+/// of `source`, `from` and `to`; its occurrence is 1.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedGapPayload {
+    /// The source whose records are gone, as the owner names it: a table,
+    /// a journal or a stream.
+    pub source: ShortText,
+    /// The first lost position in the source, as the owner spells it;
+    /// `null` when the gap starts at the source's beginning or the owner
+    /// cannot say.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub from: Option<Opaque>,
+    /// The last lost position in the source, as the owner spells it;
+    /// `null` when the gap runs to the source's end or the owner cannot say.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub to: Option<Opaque>,
+    /// Why the records are gone.
+    pub reason: FeedGapReason,
+    /// The record families whose records the gap covers: at least one, none
+    /// twice, each of the subject's authority.
+    pub families: BoundedVec<RecordFamily, FEED_GAP_FAMILIES_MAX>,
+}
+
+impl FeedGapPayload {
+    /// The subject a store of `authority` reports this gap under: the
+    /// `feed.gap` family and [`feed_gap_id`] of the gap's source and range.
+    pub fn subject(&self, authority: Authority) -> Subject {
+        Subject {
+            authority,
+            family: RecordFamily::FeedGap,
+            id: feed_gap_id(&self.source, self.from.as_ref(), self.to.as_ref()),
+        }
+    }
+}
+
+/// The input of [`feed_gap_id`], in wire order.
+#[derive(Serialize)]
+struct FeedGapIdBody<'a> {
+    source: &'a ShortText,
+    from: Option<&'a Opaque>,
+    to: Option<&'a Opaque>,
+}
+
+/// A feed gap's subject id: `sha256:` and the hex SHA-256 of
+/// [`FEED_GAP_ID_ENCODING`], a line break and the compact JSON object
+/// `{"source":…,"from":…,"to":…}` (an absent end is `null`). JSON escapes
+/// every character that could make two inputs one encoding, so the id is
+/// unambiguous, and it depends on nothing but the gap's source and range: a
+/// re-export of the same gap reproduces the same id and the same `fact_id`.
+/// The subject's authority scopes it, so two owners' equal ranges are two
+/// subjects.
+pub fn feed_gap_id(source: &ShortText, from: Option<&Opaque>, to: Option<&Opaque>) -> Id {
+    let mut bytes = format!("{FEED_GAP_ID_ENCODING}\n").into_bytes();
+    match serde_json::to_vec(&FeedGapIdBody { source, from, to }) {
+        Ok(json) => bytes.extend_from_slice(&json),
+        Err(error) => unreachable!("a feed gap id body always encodes: {error}"),
+    }
+    let digest = sha256_digest(&bytes);
+    match Id::new(digest.as_str()) {
+        Ok(id) => id,
+        Err(error) => unreachable!("a payload digest is an id: {error}"),
+    }
+}
+
 /// A fact's typed payload, tagged by its [`PayloadShape`] in `shape`. The
 /// kind's row names the shape it must carry. Every shape refuses unknown
 /// members, `none` included.
@@ -792,6 +1117,14 @@ pub enum FactPayload {
     Reasoning(ReasoningPayload),
     /// A context snapshot.
     ContextSnapshot(ContextSnapshotPayload),
+    /// A retained context item revision.
+    ContextItemRevision(ContextItemRevisionPayload),
+    /// A context span.
+    ContextSpan(ContextSpanPayload),
+    /// A compiled context view.
+    ContextView(ContextViewPayload),
+    /// A recall receipt.
+    RecallReceipt(RecallReceiptPayload),
     /// A context injection.
     ContextInjection(ContextInjectionPayload),
     /// A profile selection.
@@ -818,12 +1151,15 @@ pub enum FactPayload {
     Rebuild(RebuildPayload),
     /// A graph-maintenance job.
     MaintenanceJob(MaintenanceJobPayload),
+    /// A feed gap.
+    FeedGap(FeedGapPayload),
 }
 
 impl FactPayload {
     /// Refuse a payload that contradicts itself: a disposition whose
-    /// category is present on an acceptance or absent on a rejection, or a
-    /// hold settlement that is a held amount.
+    /// category is present on an acceptance or absent on a rejection, a
+    /// hold settlement that is a held amount, or a feed gap that names no
+    /// family or one family twice.
     pub fn check(&self) -> Result<(), FactError> {
         match self {
             FactPayload::Disposition(disposition) => {
@@ -846,6 +1182,16 @@ impl FactPayload {
                     }
                 ) {
                     return Err(FactError::Payload("a settlement is never a held amount"));
+                }
+            }
+            FactPayload::FeedGap(gap) => {
+                if gap.families.is_empty() {
+                    return Err(FactError::Payload("a feed gap names at least one family"));
+                }
+                for (index, family) in gap.families.iter().enumerate() {
+                    if gap.families[..index].contains(family) {
+                        return Err(FactError::Payload("a feed gap names a family twice"));
+                    }
                 }
             }
             _ => {}
@@ -873,6 +1219,10 @@ impl FactPayload {
             FactPayload::MoneyHold(_) => PayloadShape::MoneyHold,
             FactPayload::Reasoning(_) => PayloadShape::Reasoning,
             FactPayload::ContextSnapshot(_) => PayloadShape::ContextSnapshot,
+            FactPayload::ContextItemRevision(_) => PayloadShape::ContextItemRevision,
+            FactPayload::ContextSpan(_) => PayloadShape::ContextSpan,
+            FactPayload::ContextView(_) => PayloadShape::ContextView,
+            FactPayload::RecallReceipt(_) => PayloadShape::RecallReceipt,
             FactPayload::ContextInjection(_) => PayloadShape::ContextInjection,
             FactPayload::ProfileSelection(_) => PayloadShape::ProfileSelection,
             FactPayload::ReplayReport(_) => PayloadShape::ReplayReport,
@@ -886,6 +1236,7 @@ impl FactPayload {
             FactPayload::SealRecord(_) => PayloadShape::SealRecord,
             FactPayload::Rebuild(_) => PayloadShape::Rebuild,
             FactPayload::MaintenanceJob(_) => PayloadShape::MaintenanceJob,
+            FactPayload::FeedGap(_) => PayloadShape::FeedGap,
         }
     }
 }
@@ -964,6 +1315,10 @@ pub fn inference_attempt_id(request_id: &str, ordinal: u64) -> String {
 /// Why a fact was refused before validation.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FactError {
+    /// A subject of a family with no authority of its own (`feed.gap`) was
+    /// built without one ([`Subject::new`]).
+    #[error("graph fact: family {0} has no authority of its own")]
+    NoFamilyAuthority(RecordFamily),
     /// The fact names another vocabulary revision.
     #[error("graph fact: vocabulary revision {found}, expected {expected}", expected = GRAPH_VOCAB_REVISION)]
     Vocab {
@@ -1026,7 +1381,11 @@ wire_enum! {
     pub enum QuarantineReason {
         /// A required identity is missing.
         MissingRequiredId = "missing_required_id",
-        /// The subject's authority or family is not the kind's.
+        /// The subject's authority or family is not the kind's, or its id
+        /// is not the one the kind derives (a hold's prefix, a delivery
+        /// attempt's ordinal, a feed gap's [`feed_gap_id`] at occurrence 1).
+        /// The projector also quarantines a feed gap whose subject's
+        /// authority is not the emitting store's.
         SubjectMismatch = "subject_mismatch",
         /// A revision where the kind takes an occurrence, or the reverse.
         SequenceMismatch = "sequence_mismatch",
@@ -1086,8 +1445,9 @@ impl GraphFact {
     /// Refuse a malformed fact: another vocabulary revision, a `fact_id`
     /// that is not its identity's digest, a tool attempt id outside the
     /// [`Id`] bound, a pending id with a typed home or listed twice, or
-    /// a ref listed twice, or a payload that contradicts itself
-    /// ([`FactPayload::check`]).
+    /// a ref listed twice, a payload that contradicts itself
+    /// ([`FactPayload::check`]), or a feed gap that names a family of
+    /// another authority than its subject's: the emitting store's.
     pub fn check(&self) -> Result<(), FactError> {
         if self.vocab != GRAPH_VOCAB_REVISION {
             return Err(FactError::Vocab { found: self.vocab });
@@ -1117,7 +1477,18 @@ impl GraphFact {
                 return Err(FactError::DuplicateRef);
             }
         }
-        self.payload.check()
+        self.payload.check()?;
+        if let FactPayload::FeedGap(gap) = &self.payload
+            && gap
+                .families
+                .iter()
+                .any(|family| family.authority() != Some(self.subject.authority))
+        {
+            return Err(FactError::Payload(
+                "a feed gap names a family of another authority than the emitting store's",
+            ));
+        }
+        Ok(())
     }
 
     /// Whether the payload's state fits the kind: a money hold's settlement
@@ -1135,7 +1506,8 @@ impl GraphFact {
     }
 
     /// Whether the subject id has the form its kind defines: a store-prefixed
-    /// hold id, or `<request_id>/a<ordinal>` for a delivery attempt.
+    /// hold id, `<request_id>/a<ordinal>` for a delivery attempt, or a feed
+    /// gap's [`feed_gap_id`] at occurrence 1.
     fn subject_id_fits_kind(&self) -> bool {
         let id = self.subject.id.as_str();
         match self.kind {
@@ -1151,6 +1523,13 @@ impl GraphFact {
                     return false;
                 };
                 ordinal >= 1 && id == inference_attempt_id(request.as_str(), ordinal)
+            }
+            FactKind::FeedGapRecorded => {
+                let FactPayload::FeedGap(gap) = &self.payload else {
+                    return false;
+                };
+                self.sequence == Sequence::Occurrence(1)
+                    && id == feed_gap_id(&gap.source, gap.from.as_ref(), gap.to.as_ref()).as_str()
             }
             _ => true,
         }
@@ -1191,7 +1570,7 @@ impl GraphFact {
     /// subject id and the ref targets' ids, and the required ref edges.
     pub fn validate(&self) -> Validation {
         let row = self.kind.row();
-        if self.subject.family != row.family || self.subject.authority != row.authority() {
+        if self.subject.family != row.family || !row.family.admits(self.subject.authority) {
             return Validation::quarantine(QuarantineReason::SubjectMismatch);
         }
         if self.sequence.rule() != row.sequence {
@@ -1210,7 +1589,7 @@ impl GraphFact {
             };
             let (_, target) = rule.edge.endpoints();
             let family = reference.target.family;
-            if family.node() != Some(target) || reference.target.authority != family.authority() {
+            if family.node() != Some(target) || !family.admits(reference.target.authority) {
                 return Validation::quarantine(QuarantineReason::EdgeEndpointMismatch);
             }
         }

@@ -87,6 +87,7 @@
 
 use std::path::Path;
 
+use hv_sys::crypto_init::ensure;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
@@ -945,6 +946,8 @@ fn db_u64(value: i64, what: &'static str) -> Result<u64, ApplyError> {
 
 #[derive(Debug)]
 pub enum StoreOpenError {
+    /// OpenSSL initialization was refused before SQLite opened the store.
+    CryptoInit(String),
     /// The on-disk schema version is newer than this binary understands.
     SchemaAhead {
         on_disk: u32,
@@ -966,6 +969,10 @@ pub enum StoreOpenError {
 impl std::fmt::Display for StoreOpenError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CryptoInit(detail) => write!(
+                formatter,
+                "state-engine crypto initialization refused: {detail}"
+            ),
             Self::SchemaAhead { on_disk, supported } => write!(
                 formatter,
                 "state-engine schema {on_disk} is ahead of supported {supported}; refusing"
@@ -1005,6 +1012,7 @@ impl StateEngineStore {
     /// version 1 on a fresh file, refusing a future on-disk version, and
     /// probing every required index and hot statement before returning.
     pub fn open(path: &Path) -> Result<Self, StoreOpenError> {
+        ensure().map_err(|error| StoreOpenError::CryptoInit(error.to_string()))?;
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "wal")?;
         conn.pragma_update(None, "synchronous", "normal")?;

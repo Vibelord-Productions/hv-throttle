@@ -35,7 +35,12 @@
 //! | the turn `Id` | `rocket.turn` | as is: the engine's bounded turn id |
 //! | `JobId` | `build.job` | as is: the BuildCTL identifier |
 //! | CommissionId (pending home) | `work.commission` | as is: the service's commission id |
-//! | ManifestDigest (pending home) | `rocket.context_snapshot` | as is: `sha256:` and 64 lowercase hex digits |
+//! | ManifestDigest (pending home) | `ctx.snapshot` | as is: `sha256:` and 64 lowercase hex digits |
+//! | `context_item_revision` | `ctx.item_revision` | `ctxi:<item id>@<revision>` |
+//! | `context_span` | `ctx.span` | `ctxs:<item id>@<revision>#<range kind>:<start>-<end>` |
+//! | `context_view` | `ctx.view` | `ctxv:<view id>` |
+//! | `recall_receipt` | `ctx.recall` | `ctxr:<receipt id>` |
+//! | `access_scope` | CTX facts | `ctxa:<scope class>` |
 //! | ProfileRef (pending home) | `profile` | as is: the registry's profile id |
 //! | LaneIdentity (pending home) | `lanes.lane` | as is: the Lanes lane id |
 //! | workspace, host (pending homes) | `lanes.workspace`, `lanes.host` | as is: as Lanes names them |
@@ -205,8 +210,57 @@ pub fn is_canonical_spelling(id: RequiredId, text: &str) -> bool {
         }
         RequiredId::Job => JobId::new(text).is_ok_and(|job| job.as_str() == text),
         RequiredId::CatalogRevision => false,
+        RequiredId::ContextItemRevision => context_item_revision_spelling(text),
+        RequiredId::ContextSpan => context_span_spelling(text),
+        RequiredId::ContextView => prefixed_id_spelling(text, "ctxv:"),
+        RequiredId::RecallReceipt => prefixed_id_spelling(text, "ctxr:"),
+        RequiredId::AccessScope => prefixed_id_spelling(text, "ctxa:"),
         _ => Id::new(text).is_ok(),
     }
+}
+
+fn prefixed_id_spelling(text: &str, prefix: &str) -> bool {
+    text.strip_prefix(prefix)
+        .is_some_and(|rest| Id::new(rest).is_ok())
+}
+
+fn canonical_number(text: &str) -> bool {
+    !text.is_empty()
+        && (text == "0" || !text.starts_with('0'))
+        && text.chars().all(|c| c.is_ascii_digit())
+        && text.parse::<u64>().is_ok()
+}
+
+fn context_item_revision_spelling(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("ctxi:") else {
+        return false;
+    };
+    let Some((item, revision)) = rest.rsplit_once('@') else {
+        return false;
+    };
+    Id::new(item).is_ok() && canonical_number(revision)
+}
+
+fn context_span_spelling(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("ctxs:") else {
+        return false;
+    };
+    let Some((item_revision, range)) = rest.split_once('#') else {
+        return false;
+    };
+    if !context_item_revision_spelling(&format!("ctxi:{item_revision}")) {
+        return false;
+    }
+    let Some((kind, coordinates)) = range.split_once(':') else {
+        return false;
+    };
+    if !matches!(kind, "byte" | "page" | "time" | "code") {
+        return false;
+    }
+    let Some((start, end)) = coordinates.split_once('-') else {
+        return false;
+    };
+    canonical_number(start) && canonical_number(end)
 }
 
 impl FactIds {

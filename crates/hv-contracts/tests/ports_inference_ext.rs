@@ -9,11 +9,13 @@ mod contract_values;
 use contract_values::{forbidden_keys, keys_of, list, set, variant_name};
 use hv_contracts::ident::{Content, Id, Name, OperationId};
 use hv_contracts::model::{ModelRef, RequestClass, WireEnum};
+use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::{
     AttemptFact, AttemptOwner, Attribution, CacheDecisionReceipt, CacheIntent, CacheIntentError,
-    CacheScope, CacheWriteBucket, CapacityClass, CatalogRevision, ControlsReceipt, InferenceError,
-    InferenceEvent, InferenceOutcome, InferenceRequest, NativeCounters, PromptMessage, PromptRole,
-    Provenance, RequestControls, RetentionCeiling, ReuseHorizon, ServedRoute, Settlement,
+    CacheScope, CacheWriteBucket, CapacityCause, CapacityClass, CapacityScope, CatalogRevision,
+    ControlsReceipt, InferenceError, InferenceEvent, InferenceOutcome, InferenceRequest,
+    NativeCounters, PromptMessage, PromptRole, Provenance, RequestControls, RetentionCeiling,
+    ReuseHorizon, RunBudget, RunBudgetState, RunUnpriced, ServedRoute, Settlement,
     SettlementStatus, StabilityClass, Substitution, ToolInputSchema, ToolSpec, Usage,
 };
 use hv_contracts::ports::work::CommissionId;
@@ -138,7 +140,87 @@ fn full_request() -> InferenceRequest {
         controls: RequestControls::default(),
         catalog_revision: CatalogRevision::default(),
         session: None,
+        run_budget: None,
     }
+}
+
+#[test]
+fn run_budget_round_trips_and_defaults_unpriced_to_allow() {
+    let mut request = full_request();
+    assert_eq!(request.run_budget, None);
+    request.run_budget = Some(RunBudget {
+        ceiling_micro_usd: MicroDollars(2_000_000),
+        unpriced: RunUnpriced::default(),
+    });
+    let encoded = serde_json::to_value(&request).expect("encode");
+    assert_eq!(encoded["run_budget"]["ceiling_micro_usd"], json!(2_000_000));
+    assert_eq!(encoded["run_budget"]["unpriced"], json!("allow"));
+    let decoded: InferenceRequest = serde_json::from_value(encoded).expect("decode");
+    assert_eq!(decoded, request);
+
+    let absent: InferenceRequest =
+        serde_json::from_value(serde_json::to_value(full_request()).expect("encode"))
+            .expect("decode old request");
+    assert_eq!(absent.run_budget, None);
+
+    let mut unknown = serde_json::to_value(&request).expect("encode");
+    unknown["run_budget"]["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<InferenceRequest>(unknown).is_err());
+    assert_eq!(RunUnpriced::default(), RunUnpriced::Allow);
+}
+
+#[test]
+fn commission_budget_capacity_words_and_state_round_trip() {
+    assert_eq!(
+        CapacityCause::CommissionBudget.to_string(),
+        "commission_budget"
+    );
+    let error = InferenceError::Capacity {
+        cause: CapacityCause::CommissionBudget,
+        scope: CapacityScope::Person,
+        retry_after_ms: None,
+        detail: hv_contracts::ident::ShortText::new("commission_budget_refused").unwrap(),
+        run_budget: Some(RunBudgetState {
+            ceiling_micro_usd: MicroDollars(100),
+            settled_micro_usd: MicroDollars(40),
+            reserved_micro_usd: MicroDollars(60),
+            unpriced_calls: 2,
+        }),
+    };
+    let json = serde_json::to_string(&error).expect("encode");
+    assert!(json.contains("commission_budget_refused"));
+    assert!(json.contains("commission_budget"));
+    let decoded: InferenceError = serde_json::from_str(&json).expect("decode");
+    assert_eq!(decoded, error);
+}
+
+/// The closed detail word of a team pool with no applicable settings revision
+/// is one constant of the contract. Its text is the word the wire carries, it
+/// is a short text, and a capacity refusal that carries it round-trips with
+/// the word unchanged, the cause `pool`, the scope `team` and no retry time.
+#[test]
+fn the_settings_revision_missing_detail_is_one_constant_of_the_contract() {
+    use hv_contracts::ports::inference::SETTINGS_REVISION_MISSING;
+    assert_eq!(SETTINGS_REVISION_MISSING, "settings_revision_missing");
+    let detail = hv_contracts::ident::ShortText::new(SETTINGS_REVISION_MISSING)
+        .expect("the word is a short text");
+    let refusal = InferenceError::Capacity {
+        cause: CapacityCause::Pool,
+        scope: CapacityScope::Team,
+        retry_after_ms: None,
+        detail,
+        run_budget: None,
+    };
+    let json = serde_json::to_string(&refusal).expect("encode");
+    assert!(
+        json.contains(r#""detail":"settings_revision_missing""#),
+        "{json}"
+    );
+    assert!(json.contains(r#""cause":"pool""#), "{json}");
+    assert!(json.contains(r#""scope":"team""#), "{json}");
+    assert!(json.contains(r#""retry_after_ms":null"#), "{json}");
+    let decoded: InferenceError = serde_json::from_str(&json).expect("decode");
+    assert_eq!(decoded, refusal);
 }
 
 #[test]

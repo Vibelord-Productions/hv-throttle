@@ -34,7 +34,9 @@
 //! - **Coverage is a typed list.** A source the read did not cover is a
 //!   [`SourceCoverage`] entry with its [`CoverageGap`]. The list is empty
 //!   exactly when the result is refused, so a refused caller never learns
-//!   the source set.
+//!   the source set. A source that reported its records of a family the
+//!   read needs as lost is `source_records_lost`, for good
+//!   ([`SourceCoverage::of_watermark`]).
 //! - **Complete means complete.** A complete result has a read basis, a
 //!   verified terminal state, a result digest, every source covered and no
 //!   missing obligation. Anything less is partial, unavailable or refused.
@@ -55,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::fact::{FactSource, Subject, sha256_digest};
 use crate::graph::products::{PRODUCT_REVISION, ProductId, ProductParameters};
-use crate::graph::seal::{EngineDeployment, ReadToken, SEAL_SOURCES_MAX};
+use crate::graph::seal::{Completeness, EngineDeployment, ReadToken, SEAL_SOURCES_MAX, Watermark};
 use crate::graph::vocab::{Authority, RecordFamily};
 use crate::ident::{
     BoundError, BoundedVec, Digest, Generation, ID_MAX_BYTES, Id, LIST_MAX, Opaque, PAGE_MAX_ITEMS,
@@ -446,6 +448,10 @@ wire_enum! {
         BelowRequiredCut = "below_required_cut",
         /// A purge after the seal invalidated it for this source.
         Purged = "purged",
+        /// The source reported that its records of a family the read needs
+        /// are gone (`feed.gap.recorded`). The loss is permanent: no later
+        /// projection covers those records.
+        SourceRecordsLost = "source_records_lost",
     }
 }
 
@@ -470,6 +476,49 @@ pub struct SourceCoverage {
 }
 
 impl SourceCoverage {
+    /// The coverage a seal's watermark gives a read of `families`, the
+    /// record families the read needs from that source:
+    ///
+    /// - `snapshot_complete` and `tail_through` are covered;
+    /// - `gapped` is gapped, `quarantined`;
+    /// - `snapshot_in_progress` and `not_started` are not covered,
+    ///   `not_projected`;
+    /// - `unavailable` is not covered, `source_unavailable`.
+    ///
+    /// When the watermark lists one of `families` as lost, the gap is
+    /// `source_records_lost` instead, and a covered source is gapped: the
+    /// loss is permanent, so it outranks every other reason. A lost family
+    /// the read does not need changes nothing. The entry is consistent when
+    /// the seal is ([`crate::graph::seal::ProjectionSeal::check`]).
+    pub fn of_watermark(mark: &Watermark, families: &[RecordFamily]) -> SourceCoverage {
+        let (mut state, mut gap) = match mark.completeness {
+            Completeness::SnapshotComplete | Completeness::TailThrough => {
+                (CoverageState::Covered, None)
+            }
+            Completeness::Gapped => (CoverageState::Gapped, Some(CoverageGap::Quarantined)),
+            Completeness::SnapshotInProgress | Completeness::NotStarted => {
+                (CoverageState::NotCovered, Some(CoverageGap::NotProjected))
+            }
+            Completeness::Unavailable => (
+                CoverageState::NotCovered,
+                Some(CoverageGap::SourceUnavailable),
+            ),
+        };
+        if mark.lost_any(families) {
+            gap = Some(CoverageGap::SourceRecordsLost);
+            if state == CoverageState::Covered {
+                state = CoverageState::Gapped;
+            }
+        }
+        SourceCoverage {
+            authority: mark.authority,
+            store: mark.store.clone(),
+            through: mark.cursor.clone(),
+            state,
+            gap,
+        }
+    }
+
     fn check(&self) -> Result<(), ReadError> {
         let consistent = match self.state {
             CoverageState::Covered => {

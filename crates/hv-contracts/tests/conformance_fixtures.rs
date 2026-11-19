@@ -548,7 +548,10 @@ fn context_tree() -> Built {
 }
 
 /// C8: an artifact whose save failed keeps its exit status, and usage whose
-/// cache-write count is unknown shows as unknown, never as zero.
+/// cache-write count is unknown shows as unknown, never as zero. The stream
+/// also holds the kit's one `turn_waiting` event, live-only like the usage
+/// snapshot before it: it adds no item, and the turn's next event ends what
+/// a view shows of it.
 fn artifacts_usage() -> Built {
     let tool = item(5, ItemStatus::Completed, common::tool());
     let artifact = item(23, ItemStatus::Failed, common::artifact());
@@ -563,6 +566,7 @@ fn artifacts_usage() -> Built {
             ..common::usage_report()
         },
     });
+    stream.live(EventPayload::TurnWaiting(common::turn_waiting()));
     let expected = expectation(
         "artifacts_usage",
         &[ConformanceLeg::C8],
@@ -692,6 +696,118 @@ fn card_of(
 /// the member is null, never invented). Every card names its producer.
 /// Neither a pending nor an unknown cost reads as zero, and neither card
 /// without a passing verdict reads as a pass.
+/// The commission card (S15): a `/hypercode` draft awaiting the person
+/// with its `work/commission` request, then the same card committed and
+/// the request closed by the answer.
+fn commission_terms() -> CommissionTerms {
+    CommissionTerms {
+        objective: short("Fix the anchor parser so select:: keeps nested anchors."),
+        source: CommissionSource {
+            repository: None,
+            base: Some(
+                hv_contracts::ports::checkout::GitObjectId::parse(
+                    "3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9",
+                )
+                .expect("a git object id"),
+            ),
+            dirty: None,
+        },
+        // Pinned at settings revision 17, as a session composes it.
+        recipe: CommissionRecipe::pinned(
+            name("rust-node"),
+            BoundedVec::new(vec![short("scripts/check.sh"), short("--fast")]).expect("argv"),
+            Some(17),
+        ),
+        deadline: hv_contracts::ports::work::CommissionDeadline {
+            minutes: std::num::NonZeroU32::new(2880).expect("minutes"),
+        },
+        deadline_at_unix_ms: None,
+    }
+}
+
+fn commission_request_of(n: u32) -> ServerRequest {
+    let mut request = server_requests().remove(5);
+    request.request = common::request_id(n);
+    request.operation_id = common::request_op(n);
+    request.item = common::approval_item_id(n);
+    request.payload = ServerRequestPayload::Commission(Box::new(commission_terms()));
+    request
+}
+
+fn commission_card_of(
+    n: u32,
+    request: &ServerRequest,
+    status: ItemStatus,
+    state: CommissionState,
+) -> Item {
+    let ServerRequestPayload::Commission(terms) = &request.payload else {
+        panic!("{}: not a commission request", request.request);
+    };
+    item(
+        n,
+        status,
+        ItemBody::Commission(CommissionCard {
+            request: request.request.clone(),
+            operation_id: request.operation_id.clone(),
+            revision: request.revision,
+            generation: request.generation,
+            commission: terms.clone(),
+            state,
+        }),
+    )
+}
+
+fn commission_cards() -> Built {
+    let request = commission_request_of(9);
+    let draft = commission_card_of(
+        16,
+        &request,
+        ItemStatus::AwaitingApproval,
+        CommissionState::Draft {},
+    );
+    let committed = commission_card_of(
+        16,
+        &request,
+        ItemStatus::Completed,
+        CommissionState::Commissioned {
+            commission: hv_contracts::ports::work::CommissionId::new("c-7f3a2")
+                .expect("a commission id"),
+        },
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: draft.clone(),
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: request.clone(),
+    });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(&request),
+            WithdrawalReason::Answered,
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: committed.clone(),
+    });
+    let expected = expectation(
+        "commission_cards",
+        &[ConformanceLeg::C10],
+        // One item, i-16: the fold shows it in its final state, committed.
+        vec![expect_item(
+            &committed,
+            &["Fix the anchor parser", "rust-node", "c-7f3a2"],
+            &[],
+            false,
+        )],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
 fn result_cards() -> Built {
     let cost = || ResultCost::Known {
         line: common::label("$0.42 over 2 attempts"),
@@ -1015,6 +1131,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("artifacts_usage", artifacts_usage()),
         ("ownership", ownership()),
         ("result_cards", result_cards()),
+        ("commission_cards", commission_cards()),
         ("checkpoint_watermark", checkpoint_watermark()),
         ("runtime_facts", runtime_facts()),
     ];
@@ -1055,7 +1172,7 @@ fn the_checked_in_streams_match_the_builders() {
         .into_iter()
         .map(|(name, events, expected)| (name, files_of(&events, &expected)))
         .collect();
-    assert_eq!(built.len(), 12);
+    assert_eq!(built.len(), 13, "twelve streams and S15's commission_cards");
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
             for entry in fs::read_dir(&root).expect("read the kit") {
@@ -1110,7 +1227,9 @@ fn the_checked_in_streams_match_the_builders() {
 fn live_only(payload: &EventPayload) -> bool {
     matches!(
         payload,
-        EventPayload::ItemDelta { .. } | EventPayload::UsageUpdated { .. }
+        EventPayload::ItemDelta { .. }
+            | EventPayload::UsageUpdated { .. }
+            | EventPayload::TurnWaiting(_)
     )
 }
 
@@ -1267,6 +1386,46 @@ fn the_kit_rules_catch_a_planted_stream() {
             .any(|problem| problem.starts_with("streaming_resume: expected items")),
         "{problems:?}"
     );
+}
+
+/// `turn_waiting` is in the hand list of live-only kinds, the kit holds one
+/// such event with no cursor, and the kit's rules refuse it with a cursor.
+#[test]
+fn turn_waiting_is_live_only_in_the_kit() {
+    assert!(live_only(
+        &EventPayload::TurnWaiting(common::turn_waiting())
+    ));
+    let (mut events, expected) = artifacts_usage();
+    let places: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event.payload, EventPayload::TurnWaiting(_)))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        places.len(),
+        1,
+        "one turn_waiting event in the kit's stream"
+    );
+    let at = places[0];
+    assert_eq!(events[at].cursor, None, "a live-only event has no cursor");
+    assert!(
+        stream_problems("artifacts_usage", &events, &expected).is_empty(),
+        "the stream keeps the kit's rules as built"
+    );
+    // The same line in every other stream: none carries the kind.
+    let elsewhere = streams()
+        .into_iter()
+        .filter(|(name, _, _)| *name != "artifacts_usage")
+        .flat_map(|(_, events, _)| events)
+        .filter(|event| matches!(event.payload, EventPayload::TurnWaiting(_)))
+        .count();
+    assert_eq!(elsewhere, 0, "the kit holds the kind in one stream only");
+    // A journalled turn_waiting (a cursor minted for it) is caught.
+    events[at].cursor = Some(cursor(99));
+    let problems = stream_problems("artifacts_usage", &events, &expected);
+    let wanted = format!("artifacts_usage: live event {at} has a cursor");
+    assert!(problems.contains(&wanted), "missed {wanted}: {problems:?}");
 }
 
 #[test]

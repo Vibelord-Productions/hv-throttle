@@ -15,10 +15,16 @@ use crate::model::{ModelRef, wire_enum};
 pub struct Thread {
     /// The thread.
     pub id: ThreadId,
-    /// Its revision; every change raises it, and a writer names the one it
-    /// expects.
+    /// Its revision, which a writer names as the one it expects. A turn's
+    /// start and a `thread/update` raise it. Three members follow the thread's
+    /// events and move without it: `head` (each item's start), `active_turn`
+    /// (cleared when its turn ends) and `generation` (each engine incarnation).
+    /// So two values of one revision can differ in those members.
     pub revision: Revision,
-    /// The engine generation that serves it.
+    /// The engine generation that serves it now. Every value of this type
+    /// that an engine hands over names that engine's own generation, also in
+    /// a replayed `thread_updated` event whose record an earlier generation
+    /// wrote.
     pub generation: Generation,
     /// Its title, once there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]

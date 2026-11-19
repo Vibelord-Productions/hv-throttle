@@ -63,7 +63,7 @@ redb = ["dep:redb"]
 # (no system libsqlite; cross-compile unchanged). Unlike redb, SQLite in WAL mode
 # supports one writer + N reader PROCESSES with no cross-process exclusive lock,
 # so the CLI/monitor read path is safe (see `SqliteBackend::open_read_only`).
-sqlite = ["dep:rusqlite", "hv-inference/sqlite"]
+sqlite = ["dep:rusqlite", "dep:openssl-src", "hv-inference/sqlite", "hv-sys/crypto-init"]
 # Only proof tests enable this seam. No release feature may enable it.
 test-support = ["recorded-upstream"]
 # The daemon-owned Anthropic SSE replay server used by the recorded provider.
@@ -154,12 +154,24 @@ redb = { version = "2", optional = true }
 # code landed on top.
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl", "hooks", "serialize"], optional = true }
 throttle-base = { path = "../throttle-base" }
+hv-sys = { path = "../hv-sys" }
 hv-contracts = { path = "../hv-contracts" }
 hv-inference = { path = "../hv-inference" }
 throttle-providers = { path = "../throttle-providers" }
 
+# The OpenSSL that rusqlite's bundled-sqlcipher-vendored-openssl builds into a
+# program loads no object file: `no-dso` builds it without the loader, so no
+# engine or provider comes from a path that a configuration file
+# (OPENSSL_CONF) names. Cargo unifies the feature into the one build of
+# openssl-src. Optional with rusqlite: the feature `sqlite` brings both. No build
+# script uses this line, and it stays:
+# `node build/cargo-check.mjs --openssl-manifests` requires it.
+[build-dependencies]
+openssl-src = { version = "300.6.1", features = ["no-dso"], optional = true }
+
 [dev-dependencies]
 tempfile = "3"
+hv-sys = { path = "../hv-sys", features = ["crypto-init"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls"], default-features = false }
 
