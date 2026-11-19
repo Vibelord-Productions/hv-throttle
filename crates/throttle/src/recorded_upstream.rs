@@ -40,9 +40,35 @@ pub enum BoundedReadError {
 
 /// Open `path` once, use that descriptor's metadata to require a regular file,
 /// and read at most `maximum_bytes + 1` bytes from that descriptor.
+///
+/// Nothing looks at the path a second time: no size is taken from the path
+/// before the open and the file is not opened again, so a file that grows
+/// after the open is refused like one that was too large before it. No more
+/// than the bound plus one byte is read or held, whatever the file's size.
+/// The open does not wait: a FIFO that has no writer is opened at once and
+/// then refused as not regular.
 pub fn read_bounded_file(path: &Path, maximum_bytes: usize) -> Result<Vec<u8>, BoundedReadError> {
-    let file = std::fs::File::open(path).map_err(BoundedReadError::Io)?;
+    let file = open_without_waiting(path).map_err(BoundedReadError::Io)?;
     read_open_bounded_file(file, maximum_bytes)
+}
+
+/// The one open of [`read_bounded_file`]. `O_NONBLOCK` makes the open of a
+/// FIFO return without a writer, and changes nothing for a regular file;
+/// `O_NOCTTY` keeps a terminal named here from becoming this program's
+/// controlling terminal.
+#[cfg(unix)]
+fn open_without_waiting(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_without_waiting(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 fn read_open_bounded_file(
