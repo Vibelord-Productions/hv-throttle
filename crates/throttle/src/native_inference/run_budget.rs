@@ -98,6 +98,23 @@ pub fn reservation_micros(
     .map_or(0, |micros| micros.0)
 }
 
+/// Whether a call the serve loop answered WITHOUT a stream may still be
+/// billed (the security reviewer's R1 on VIBE-3167): one of its attempts was
+/// sent and no response head came back (its header stage ended `timeout` or
+/// `transport`), or the serve loop replaced an attempt before any content
+/// reached the route (`parked`). A provider that answered with a status
+/// generated nothing, and a call with no attempt was never sent: neither is
+/// unanswered.
+pub fn sent_and_unanswered(attempts: &[super::NativeAttempt]) -> bool {
+    attempts.iter().any(|attempt| {
+        attempt.parked
+            || matches!(
+                attempt.header_stage.as_deref(),
+                Some("timeout" | "transport")
+            )
+    })
+}
+
 /// What becomes of a call's reservation when its body has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settlement {
@@ -620,6 +637,71 @@ fn short(detail: &str) -> ShortText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ended(header_stage: Option<&str>, parked: bool, status: u16) -> super::super::NativeAttempt {
+        super::super::NativeAttempt {
+            request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
+            operation_id: "0192a4c2-7d3e-7a10-8b2c-000000000001".to_owned(),
+            upstream_attempt: 1,
+            account: "main".to_owned(),
+            paid: false,
+            api_key: true,
+            model: "claude-haiku-5-5".to_owned(),
+            status,
+            duration_ms: 0,
+            recorded_ms: 0,
+            settlement: crate::inference_outcome::SettlementStatus::Unknown,
+            settled_micros: None,
+            before: (None, None),
+            after: (None, None),
+            parked,
+            header_stage: header_stage.map(str::to_owned),
+        }
+    }
+
+    /// The security reviewer's R1: which calls answered without a stream may
+    /// still be billed. Each case is one attempt list and the answer.
+    #[test]
+    fn a_call_is_unanswered_only_when_an_attempt_was_sent_and_no_head_came_back() {
+        let cases: [(&str, Vec<super::super::NativeAttempt>, bool); 6] = [
+            ("no attempt: the call was never sent", Vec::new(), false),
+            (
+                "the provider answered a refusal",
+                vec![ended(Some("http_400"), false, 400)],
+                false,
+            ),
+            (
+                "no head within the time budget",
+                vec![ended(Some("timeout"), false, 0)],
+                true,
+            ),
+            (
+                "the connection ended before a head",
+                vec![ended(Some("transport"), false, 0)],
+                true,
+            ),
+            (
+                "an answered refusal after an unanswered attempt",
+                vec![
+                    ended(Some("transport"), false, 0),
+                    ended(Some("http_529"), false, 529),
+                ],
+                true,
+            ),
+            (
+                "an attempt replaced before any content",
+                vec![ended(None, true, 200)],
+                true,
+            ),
+        ];
+        for (case, attempts, expected) in cases {
+            assert_eq!(
+                sent_and_unanswered(&attempts),
+                expected,
+                "OBSERVED the answer for the case \"{case}\"; EXPECTED {expected}"
+            );
+        }
+    }
 
     #[derive(Debug)]
     struct Ledger {
