@@ -140,8 +140,9 @@ impl TryFrom<ReadingWire> for Reading {
 
     fn try_from(wire: ReadingWire) -> Result<Self, Self::Error> {
         let outcome = match (wire.value, wire.absent) {
-            (Some(value), _) => Outcome::Value(value),
+            (Some(value), None) => Outcome::Value(value),
             (None, Some(absent)) => Outcome::Absent(absent),
+            (Some(_), Some(_)) => return Err("a reading holds a value or absent, not both"),
             (None, None) => return Err("a reading holds a value or absent"),
         };
         Ok(Self {
