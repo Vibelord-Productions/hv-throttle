@@ -9,6 +9,8 @@
 //! The production module only serves a validated recording. The test support
 //! mock keeps its scripted failure modes in `tests/support/mock_upstream`.
 
+use std::io::Read as _;
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -24,6 +26,79 @@ use tokio::net::TcpListener;
 pub const MAX_RECORDING_BYTES: usize = 1_048_576;
 /// Maximum persisted account-record size in bytes (HV-TRR-02 registry row).
 pub const MAX_ACCOUNT_RECORD_BYTES: usize = 4_096;
+
+/// The result of opening and reading one bounded local file.
+#[derive(Debug)]
+pub enum BoundedReadError {
+    /// The opened descriptor does not identify a regular file.
+    NotRegular,
+    /// The descriptor yielded one byte beyond the allowed bound.
+    OverBound { bytes_read: usize },
+    /// The file could not be opened, inspected, or read.
+    Io(std::io::Error),
+}
+
+/// Open `path` once, use that descriptor's metadata to require a regular file,
+/// and read at most `maximum_bytes + 1` bytes from that descriptor.
+///
+/// Nothing looks at the path a second time: no size is taken from the path
+/// before the open and the file is not opened again, so a file that grows
+/// after the open is refused like one that was too large before it. No more
+/// than the bound plus one byte is read or held, whatever the file's size.
+/// The open does not wait: a FIFO that has no writer is opened at once and
+/// then refused as not regular.
+pub fn read_bounded_file(path: &Path, maximum_bytes: usize) -> Result<Vec<u8>, BoundedReadError> {
+    let file = open_without_waiting(path).map_err(BoundedReadError::Io)?;
+    read_open_bounded_file(file, maximum_bytes)
+}
+
+/// The one open of [`read_bounded_file`]. `O_NONBLOCK` makes the open of a
+/// FIFO return without a writer, and changes nothing for a regular file;
+/// `O_NOCTTY` keeps a terminal named here from becoming this program's
+/// controlling terminal.
+#[cfg(unix)]
+fn open_without_waiting(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_without_waiting(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+fn read_open_bounded_file(
+    file: std::fs::File,
+    maximum_bytes: usize,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let metadata = file.metadata().map_err(BoundedReadError::Io)?;
+    if !metadata.is_file() {
+        return Err(BoundedReadError::NotRegular);
+    }
+    let read_limit = maximum_bytes
+        .checked_add(1)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or_else(|| {
+            BoundedReadError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "bounded file read limit overflows",
+            ))
+        })?;
+    let mut bytes = Vec::with_capacity(maximum_bytes.min(16 * 1024));
+    file.take(read_limit)
+        .read_to_end(&mut bytes)
+        .map_err(BoundedReadError::Io)?;
+    if bytes.len() > maximum_bytes {
+        return Err(BoundedReadError::OverBound {
+            bytes_read: bytes.len(),
+        });
+    }
+    Ok(bytes)
+}
 /// How much of a request's body the replay listener reads before it answers
 /// anyway: twice the native route's request bound, which is more than any
 /// request this daemon forwards.
@@ -486,6 +561,103 @@ pub fn validate_anthropic_sse(bytes: &[u8]) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn bounded_file_reader_accepts_exact_limit_and_old_small_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        let exact = vec![b'x'; MAX_RECORDING_BYTES];
+        std::fs::write(&path, &exact).unwrap();
+        assert_eq!(
+            read_bounded_file(&path, MAX_RECORDING_BYTES).unwrap(),
+            exact,
+            "OBSERVED a changed exact-bound read; EXPECTED all bytes up to the bound"
+        );
+
+        let old = b"old valid recording".to_vec();
+        std::fs::write(&path, &old).unwrap();
+        assert_eq!(
+            read_bounded_file(&path, MAX_RECORDING_BYTES).unwrap(),
+            old,
+            "OBSERVED an old small file was not read; EXPECTED its bytes"
+        );
+    }
+
+    #[test]
+    fn bounded_file_reader_consumes_only_bound_plus_one_for_an_over_bound_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        // Far over the bound: a reader that takes the whole file reports more
+        // than the bound plus one, and only a bounded one reports exactly that.
+        std::fs::write(&path, vec![b'x'; MAX_RECORDING_BYTES + 65_536]).unwrap();
+        let error = read_bounded_file(&path, MAX_RECORDING_BYTES).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                BoundedReadError::OverBound { bytes_read }
+                    if bytes_read == MAX_RECORDING_BYTES + 1
+            ),
+            "OBSERVED {error:?}; EXPECTED over-bound after consuming exactly bound plus one bytes"
+        );
+    }
+
+    #[test]
+    fn bounded_file_reader_refuses_growth_after_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        std::fs::write(&path, vec![b'x'; MAX_RECORDING_BYTES]).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&[b'x'; 65_536])
+            .unwrap();
+        let error = read_open_bounded_file(file, MAX_RECORDING_BYTES).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                BoundedReadError::OverBound { bytes_read }
+                    if bytes_read == MAX_RECORDING_BYTES + 1
+            ),
+            "OBSERVED {error:?}; EXPECTED growth after open to refuse at bound plus one"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn bounded_file_reader_refuses_a_fifo_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+
+        let (answered, answer) = std::sync::mpsc::channel();
+        let read_path = path.clone();
+        let reader = std::thread::spawn(move || {
+            let _ = answered.send(read_bounded_file(&read_path, MAX_RECORDING_BYTES));
+        });
+        let outcome = answer.recv_timeout(std::time::Duration::from_secs(10));
+        if outcome.is_err() {
+            // The reader waits in its open for a writer. Give it one, so that
+            // its thread ends and this test fails by its own message.
+            let _ = std::fs::OpenOptions::new().write(true).open(&path);
+        }
+        reader.join().unwrap();
+        let outcome = outcome.expect(
+            "OBSERVED no answer within 10 s for a FIFO that has no writer; EXPECTED a refusal at once",
+        );
+        assert!(
+            matches!(outcome, Err(BoundedReadError::NotRegular)),
+            "OBSERVED {:?}; EXPECTED not-regular, read from the open descriptor",
+            outcome.as_ref().map(Vec::len)
+        );
+    }
 
     #[tokio::test]
     async fn replay_consumes_one_response_and_marks_exhaustion() {

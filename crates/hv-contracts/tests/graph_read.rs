@@ -1037,7 +1037,9 @@ fn explain_cost_uses_the_run_receipt_money_types() {
             estimated(5_000, EstimateBasis::Held),
         ),
     ];
-    let totals = ExplainCostTotals::of(&lines, ReceiverCoverage::Covered, &[]).unwrap();
+    let totals =
+        ExplainCostTotals::of(&lines, CostSources::Covered, ReceiverCoverage::Covered, &[])
+            .unwrap();
     assert_eq!(totals.cash.settled_micros, Some(MicroDollars(1_200)));
     assert_eq!(totals.cash.unknown_lines, 1);
     assert_eq!(totals.allocation.estimated_micros, Some(MicroDollars(300)));
@@ -1079,6 +1081,78 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     let mut plain_id = value;
     plain_id[0]["run_attempt"] = json!("ra-0001");
     assert!(serde_json::from_value::<Vec<ExplainCostRow>>(plain_id).is_err());
+}
+
+/// A totals column is complete only when its source is covered at the
+/// read's seal. The same lines under a source that is not covered give the
+/// same sums, counts and cohort, and no column says complete; and zero
+/// lines under such a source read "not looked", never "no model call".
+#[test]
+fn cost_totals_under_a_source_that_is_not_covered_are_never_complete() {
+    let settled = |micros: u64| LineCost::Settled {
+        micros: MicroDollars(micros),
+    };
+    let run_attempt = RunAttemptId::parse("run-1#1").unwrap();
+    let line = |micros: u64| CostLineRow {
+        pointer: pointer(FactKind::InferenceUsageRecorded),
+        operation_id: Some(OperationId::new(OPERATION).unwrap()),
+        request: Some(id("req-9")),
+        run_attempt: Some(run_attempt.clone()),
+        cash: settled(micros),
+        allocation: settled(micros),
+        pending_liability: settled(0),
+    };
+    let lines = [line(1_200), line(300)];
+    let covered =
+        ExplainCostTotals::of(&lines, CostSources::Covered, ReceiverCoverage::Covered, &[])
+            .unwrap();
+    let not_covered = ExplainCostTotals::of(
+        &lines,
+        CostSources::NotCovered,
+        ReceiverCoverage::Covered,
+        &[],
+    )
+    .unwrap();
+    for (name, with, without) in [
+        ("cash", &covered.cash, &not_covered.cash),
+        ("allocation", &covered.allocation, &not_covered.allocation),
+        (
+            "pending liability",
+            &covered.pending_liability,
+            &not_covered.pending_liability,
+        ),
+    ] {
+        assert!(
+            with.complete,
+            "{name}: every line is known and the source is covered"
+        );
+        assert!(
+            !without.complete,
+            "{name} says complete while its source is not covered"
+        );
+        assert_eq!(
+            CostTotals {
+                complete: true,
+                ..*without
+            },
+            *with,
+            "{name}: only the word complete differs"
+        );
+    }
+    assert_eq!(
+        covered.acceptance, not_covered.acceptance,
+        "the cohort does not move"
+    );
+
+    let empty = ExplainCostTotals::of(&[], CostSources::NotCovered, ReceiverCoverage::Covered, &[])
+        .unwrap();
+    for column in [&empty.cash, &empty.allocation, &empty.pending_liability] {
+        assert!(
+            !column.complete,
+            "zero lines under a source that is not covered are not looked, not none: {column:?}"
+        );
+        assert_eq!(column.unknown_lines, 0, "no line was invented");
+    }
 }
 
 #[test]
@@ -1234,7 +1308,8 @@ fn the_acceptance_cohort_keeps_its_population_and_never_guesses_the_accepted_cou
             ..member(2, CohortOutcome::Accepted)
         }),
         ExplainCostRow::Totals(
-            ExplainCostTotals::of(&[], ReceiverCoverage::Covered, &done).unwrap(),
+            ExplainCostTotals::of(&[], CostSources::Covered, ReceiverCoverage::Covered, &done)
+                .unwrap(),
         ),
     ];
     let value = serde_json::to_value(&rows).unwrap();
