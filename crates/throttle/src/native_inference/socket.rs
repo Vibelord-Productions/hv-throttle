@@ -1487,19 +1487,41 @@ mod tests {
         .await;
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
         stream.write_all(KEPT_OPEN.as_bytes()).await.unwrap();
+        // One whole answer: its head, then as many body bytes as the head states.
         let mut first = Vec::new();
         let mut byte = [0_u8; 1];
-        while !first.ends_with(b"data plane") {
+        let mut body_left: Option<usize> = None;
+        while body_left != Some(0) {
             let read = tokio::time::timeout(Duration::from_millis(250), stream.read(&mut byte))
                 .await
-                .expect("OBSERVED no first answer within 250 ms; EXPECTED the data plane's answer")
+                .expect("OBSERVED no first answer within 250 ms; EXPECTED the route's answer")
                 .unwrap();
             assert_ne!(
                 read, 0,
                 "OBSERVED the connection closed inside its first answer; EXPECTED the whole answer"
             );
             first.push(byte[0]);
+            match body_left {
+                Some(left) => body_left = Some(left - 1),
+                None if first.ends_with(b"\r\n\r\n") => {
+                    let head = String::from_utf8_lossy(&first).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .expect(
+                            "OBSERVED an answer head with no content-length; EXPECTED a counted body",
+                        );
+                    body_left = Some(length);
+                }
+                None => {}
+            }
         }
+        assert!(
+            first.starts_with(b"HTTP/1.1 200"),
+            "OBSERVED {:?} for the first request; EXPECTED 200",
+            String::from_utf8_lossy(&first)
+        );
         wait_until(|| counters.waiting() == 0).await;
         tokio::time::sleep(limits.head_within * 3).await;
         let second = match stream.write_all(INFER_REQUEST.as_bytes()).await {
