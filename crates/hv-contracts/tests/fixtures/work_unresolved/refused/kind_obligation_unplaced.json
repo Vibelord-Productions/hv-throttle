@@ -1,4 +1,5 @@
 {
+  "schema": "hv.work-unresolved/1",
   "reference": "session:rk_01KA7WQ3ZT5N8M2V4X6C0B9D1F/attempt:attempt-0193a5b2-7c4e-7d21-9f3a-5b6c7d8e9f01",
   "kind": "obligation_unplaced",
   "reason": "reconcile_pending",

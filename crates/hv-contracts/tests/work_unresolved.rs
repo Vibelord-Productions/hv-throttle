@@ -356,6 +356,7 @@ fn a_recorded_body_states_its_members() {
     assert_eq!(body.act_owed(), ActOwed::CheckByHand);
     assert!(!body.retry_helps());
     assert_eq!(body.served_act(), None);
+    assert_eq!(body.schema_id(), SCHEMA_ID);
     let inspect = body.inspect();
     assert_eq!(inspect.action(), SHOW);
     assert_eq!(inspect.reference(), body.reference());
@@ -532,6 +533,7 @@ fn every_closed_set_holds_its_words() {
     assert_eq!(
         words::<BodyMember>(),
         [
+            "schema",
             "reference",
             "kind",
             "reason",
@@ -555,6 +557,7 @@ fn a_built_body_of_every_cause_carries_its_row_and_round_trips() {
         for text in [BY_SESSION, BY_OPERATION, BY_ATTEMPT] {
             let body = built(text, cause);
             let expected = json!({
+                "schema": SCHEMA_ID,
                 "reference": text,
                 "kind": kind,
                 "reason": reason,
@@ -568,7 +571,8 @@ fn a_built_body_of_every_cause_carries_its_row_and_round_trips() {
             assert_eq!(read, expected, "{cause}");
             // The members stand in the documented order.
             let ordered = format!(
-                "{{\"reference\":\"{text}\",\"kind\":\"{kind}\",\"reason\":\"{reason}\",\
+                "{{\"schema\":\"{SCHEMA_ID}\",\
+                 \"reference\":\"{text}\",\"kind\":\"{kind}\",\"reason\":\"{reason}\",\
                  \"cause\":\"{cause}\",\"act_owed\":\"{act_owed}\",\
                  \"inspect\":{{\"action\":\"{SHOW}\",\"reference\":\"{text}\"}},\
                  \"retry_helps\":{retry_helps}}}"
@@ -781,6 +785,97 @@ fn a_text_outside_the_reference_grammar_is_refused_by_its_error() {
 // Refused shapes, each by its typed error.
 
 #[test]
+fn the_body_names_its_schema_first_and_refuses_any_other_value() {
+    for (file, _, _) in RECORDED {
+        assert!(
+            fixture_text(file).starts_with("{\n  \"schema\": \"hv.work-unresolved/1\",\n"),
+            "{file}: schema stands first"
+        );
+        assert_eq!(recorded(file).schema_id(), SCHEMA_ID, "{file}");
+    }
+    // The constructor writes it: nobody passes it.
+    let encoded = built(BY_SESSION, UnresolvedCause::WorkUndecided)
+        .encode()
+        .expect("a built body encodes");
+    assert!(encoded.starts_with(b"{\"schema\":\"hv.work-unresolved/1\","));
+
+    // A body without it is refused by the member's name.
+    let missing = WorkUnresolvedError::MissingMember {
+        member: BodyMember::Schema,
+    };
+    assert_eq!(refusal(&fixture("refused/schema_missing.json")), missing);
+    assert_eq!(missing.to_string(), "work unresolved: schema is missing");
+    for cause in UnresolvedCause::ALL {
+        let value = without(built_value(*cause), "", "schema");
+        assert_eq!(refusal(&value), missing, "{cause}");
+    }
+
+    // Another version is another body.
+    let another = refusal(&fixture("refused/schema_another_version.json"));
+    assert_eq!(
+        another,
+        WorkUnresolvedError::WrongSchema {
+            found: Some(name("hv.work-unresolved/2"))
+        }
+    );
+    assert_eq!(
+        another.to_string(),
+        "work unresolved: schema `hv.work-unresolved/2` is not hv.work-unresolved/1"
+    );
+    for word in [
+        "hv.work-unresolved/2",
+        "hv.work-unresolved/0",
+        "hv.work-unresolved",
+        "hv.session-list/1",
+        "hyper.cli",
+        "HV.WORK-UNRESOLVED/1",
+    ] {
+        let value = with(good(), "/schema", json!(word));
+        assert_eq!(
+            refusal(&value),
+            WorkUnresolvedError::WrongSchema {
+                found: Some(name(word))
+            },
+            "{word}"
+        );
+    }
+    // A value that is no short word is refused the same way, whatever its
+    // type: an empty or over-long string, a number, null, a boolean, a list
+    // or an object.
+    let nameless = WorkUnresolvedError::WrongSchema { found: None };
+    assert_eq!(
+        nameless.to_string(),
+        "work unresolved: schema is not hv.work-unresolved/1"
+    );
+    for other in [
+        json!(""),
+        json!("w".repeat(65)),
+        json!(1),
+        json!(-1),
+        json!(1.5),
+        Value::Null,
+        json!(true),
+        json!([SCHEMA_ID]),
+        json!({ "id": SCHEMA_ID }),
+    ] {
+        let value = with(good(), "/schema", other.clone());
+        assert_eq!(refusal(&value), nameless, "{other}");
+    }
+    // Given twice, it is refused as every doubled member is.
+    let twice = good().to_string().replacen(
+        "\"schema\":",
+        "\"schema\":\"hv.work-unresolved/1\",\"schema\":",
+        1,
+    );
+    assert_eq!(
+        WorkUnresolved::decode(twice.as_bytes()),
+        Err(WorkUnresolvedError::DuplicateMember {
+            member: BodyMember::Schema
+        })
+    );
+}
+
+#[test]
 fn an_unknown_member_is_refused_wherever_it_stands() {
     assert_eq!(
         refusal(&fixture("refused/unknown_member.json")),
@@ -790,7 +885,7 @@ fn an_unknown_member_is_refused_wherever_it_stands() {
     );
     for (pointer, member) in [
         ("", "word"),
-        ("", "schema"),
+        ("", "version"),
         ("", "inspect.action"),
         ("", "action"),
         ("/inspect", "path"),
@@ -1077,7 +1172,7 @@ fn every_required_member_is_required() {
     assert_eq!(
         refusal(&json!({})),
         WorkUnresolvedError::MissingMember {
-            member: BodyMember::Reference
+            member: BodyMember::Schema
         }
     );
 }
@@ -1215,6 +1310,8 @@ fn the_serde_decoder_refuses_what_decode_refuses() {
         "refused/lost_with_reconcile_again.json",
         "refused/inspect_command_line.json",
         "refused/inspect_reference_differs.json",
+        "refused/schema_missing.json",
+        "refused/schema_another_version.json",
     ] {
         let text = fixture_text(file);
         let typed = match WorkUnresolved::decode(text.as_bytes()) {
@@ -1240,6 +1337,7 @@ fn the_largest_body_stays_under_the_body_bound() {
     let action = format!("command.{}", "a".repeat(ACTION_ID_MAX_BYTES - 8));
     assert_eq!(action.len(), ACTION_ID_MAX_BYTES);
     let value = json!({
+        "schema": SCHEMA_ID,
         "reference": longest,
         "kind": "effect_unconfirmed",
         "reason": "reconcile_indeterminate",
@@ -1255,6 +1353,11 @@ fn the_largest_body_stays_under_the_body_bound() {
         encoded.len() <= BODY_MAX_BYTES / 4 && encoded.len() > BODY_MAX_BYTES / 8,
         "the largest body is {} bytes",
         encoded.len()
+    );
+    assert_eq!(
+        encoded.len(),
+        730,
+        "the documented size of the largest body"
     );
     assert!(pretty(&largest).len() <= BODY_MAX_BYTES);
     // One byte more in an ActionId is no ActionId.
@@ -1582,6 +1685,7 @@ fn the_export_names_its_dialect_bounds_every_string_and_states_the_table() {
     assert_eq!(
         document["required"],
         json!([
+            "schema",
             "reference",
             "kind",
             "reason",
@@ -1592,6 +1696,7 @@ fn the_export_names_its_dialect_bounds_every_string_and_states_the_table() {
         ]),
         "served_act is optional"
     );
+    assert_eq!(properties["schema"]["const"], json!(SCHEMA_ID));
     // One alternative for each cause, holding the row of the decided table.
     let alternatives = document["oneOf"].as_array().expect("the table");
     assert_eq!(alternatives.len(), TABLE.len());
@@ -1651,6 +1756,8 @@ fn the_export_refuses_what_the_decoder_refuses() {
         "refused/kind_obligation_unplaced.json",
         "refused/lost_with_reconcile_again.json",
         "refused/inspect_command_line.json",
+        "refused/schema_missing.json",
+        "refused/schema_another_version.json",
     ]
     .into_iter()
     .map(fixture)

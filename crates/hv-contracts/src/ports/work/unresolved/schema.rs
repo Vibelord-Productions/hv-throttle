@@ -4,7 +4,8 @@
 //! `HV_SCHEMA_BLESS=1` or `HV_SCHEMA_OUT=<dir>` in a managed job, never by
 //! hand; `tests/work_unresolved.rs` regenerates and compares the export).
 //!
-//! The schema states the shape, the closed words and the bounds. It also
+//! The schema states the shape, the closed words and the bounds, and the
+//! `schema` member as the constant [`SCHEMA_ID`](super::SCHEMA_ID). It also
 //! states the table: a `oneOf` holds one alternative for each cause, with
 //! the reason, the kind, `retry_helps` and the act of that cause's row as
 //! constants, so a body that disagrees with the table matches no
@@ -17,8 +18,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    ActOwed, CauseRow, REFERENCE_MAX_BYTES, REFERENCE_MIN_BYTES, UnresolvedCause, UnresolvedKind,
-    UnresolvedReason, WorkUnresolved, cause_rows,
+    ActOwed, CauseRow, REFERENCE_MAX_BYTES, REFERENCE_MIN_BYTES, SCHEMA_ID, UnresolvedCause,
+    UnresolvedKind, UnresolvedReason, WorkUnresolved, cause_rows,
 };
 use crate::ident::Name;
 use crate::model::WireEnum;
@@ -100,6 +101,7 @@ fn row_alternative(row: CauseRow) -> Value {
 impl WireSchema for WorkUnresolved {
     fn schema() -> Value {
         let mut schema = object(vec![
+            required_schema("schema", json!({ "type": "string", "const": SCHEMA_ID })),
             required_schema("reference", reference()),
             required::<UnresolvedKind>("kind"),
             required::<UnresolvedReason>("reason"),

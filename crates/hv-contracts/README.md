@@ -137,8 +137,10 @@ Copy the fetched `session-list/*.schema.json` files into the export directory.
 states what a person owes for an outcome that the reconcile did not confirm.
 This crate holds the types only.
 
-The body has eight members: `reference`, `kind`, `reason`, `cause`, `act_owed`,
-`inspect`, `retry_helps`, and the optional `served_act`. `reference` is a typed
+The body has nine members: `schema`, `reference`, `kind`, `reason`, `cause`,
+`act_owed`, `inspect`, `retry_helps`, and the optional `served_act`. `schema` is
+always `hv.work-unresolved/1` and stands first, so a reader outside the envelope
+knows the body by itself. `reference` is a typed
 reference: `session:<native session id>`, then nothing, `/operation:<id>`, or
 `/attempt:<id>`. `inspect` holds a registry ActionId and the same reference. It
 never holds a command line or a path. `served_act` is absent when the body names

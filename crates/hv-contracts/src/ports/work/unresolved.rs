@@ -12,6 +12,8 @@
 //!
 //! # Members
 //!
+//! * `schema`: always [`SCHEMA_ID`], first in the encoded order, so that a
+//!   reader outside the envelope knows the body by itself.
 //! * `reference`: the typed reference of the outcome ([`WorkReference`]).
 //! * `kind`: what is unresolved ([`UnresolvedKind`]).
 //! * `reason`: the reconcile word ([`UnresolvedReason`]).
@@ -58,7 +60,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::AttemptId;
@@ -106,8 +108,8 @@ pub const REFERENCE_MAX_BYTES: usize =
 pub const ACTION_ID_MAX_BYTES: usize = NAME_MAX_BYTES;
 
 /// Largest encoded body, in bytes: 4,096. The largest legal body, with
-/// every string at its bound, encodes to less than a quarter of it;
-/// `tests/work_unresolved.rs` builds that body and measures it.
+/// every string at its bound, encodes to 730 bytes, less than a quarter of
+/// it; `tests/work_unresolved.rs` builds that body and measures it.
 pub const BODY_MAX_BYTES: usize = 4096;
 
 wire_enum! {
@@ -522,6 +524,11 @@ impl WorkUnresolved {
         Ok(self)
     }
 
+    /// The schema id the body names: always [`SCHEMA_ID`].
+    pub fn schema_id(&self) -> &'static str {
+        SCHEMA_ID
+    }
+
     /// The typed reference of the outcome.
     pub fn reference(&self) -> &WorkReference {
         &self.reference
@@ -631,6 +638,7 @@ fn well_formed_action(text: &str) -> Option<Name> {
 /// The members as the body writes them, in order.
 #[derive(Serialize)]
 struct BodyOut<'a> {
+    schema: &'static str,
     reference: &'a WorkReference,
     kind: UnresolvedKind,
     reason: UnresolvedReason,
@@ -646,6 +654,7 @@ impl Serialize for WorkUnresolved {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.row();
         BodyOut {
+            schema: SCHEMA_ID,
             reference: &self.reference,
             kind: row.kind,
             reason: row.reason,
@@ -669,6 +678,8 @@ impl<'de> Deserialize<'de> for WorkUnresolved {
 wire_enum! {
     /// A member of the body, as a refusal names it.
     pub enum BodyMember {
+        /// `schema`.
+        Schema = "schema",
         /// `reference`.
         Reference = "reference",
         /// `kind`.
@@ -733,6 +744,14 @@ pub enum WorkUnresolvedError {
         /// The member.
         member: BodyMember,
     },
+    /// `schema` is not [`SCHEMA_ID`]: another word, another version, or a
+    /// value that is no string (a `null` among them). `found` is the
+    /// refused word when it is a short name.
+    #[error("work unresolved: schema {}is not {}", quoted(.found), SCHEMA_ID)]
+    WrongSchema {
+        /// The refused word, when it is a short name.
+        found: Option<Name>,
+    },
     /// A word outside the member's closed set.
     #[error("work unresolved: {member} holds a word outside its closed set")]
     UnknownWord {
@@ -792,6 +811,77 @@ pub enum WorkUnresolvedError {
 fn shown(name: &Option<Name>) -> &str {
     name.as_ref()
         .map_or("of that name (it is over the name bound)", Name::as_str)
+}
+
+/// The refused schema word in backticks and a space, or nothing, for the
+/// refusal's text.
+fn quoted(found: &Option<Name>) -> String {
+    found
+        .as_ref()
+        .map_or_else(String::new, |word| format!("`{word}` "))
+}
+
+/// The `schema` member as it was read. Any JSON value is read, so that a
+/// value that is not [`SCHEMA_ID`] has one refusal, whatever its type.
+enum SchemaWire {
+    /// [`SCHEMA_ID`].
+    This,
+    /// Anything else; a string is kept when it fits the short name bound.
+    Other(Option<Name>),
+}
+
+struct SchemaVisitor;
+
+impl<'de> Visitor<'de> for SchemaVisitor {
+    type Value = SchemaWire;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the schema id {SCHEMA_ID}")
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<SchemaWire, E> {
+        Ok(if value == SCHEMA_ID {
+            SchemaWire::This
+        } else {
+            SchemaWire::Other(Name::new(value).ok())
+        })
+    }
+
+    fn visit_bool<E: de::Error>(self, _value: bool) -> Result<SchemaWire, E> {
+        Ok(SchemaWire::Other(None))
+    }
+
+    fn visit_i64<E: de::Error>(self, _value: i64) -> Result<SchemaWire, E> {
+        Ok(SchemaWire::Other(None))
+    }
+
+    fn visit_u64<E: de::Error>(self, _value: u64) -> Result<SchemaWire, E> {
+        Ok(SchemaWire::Other(None))
+    }
+
+    fn visit_f64<E: de::Error>(self, _value: f64) -> Result<SchemaWire, E> {
+        Ok(SchemaWire::Other(None))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<SchemaWire, E> {
+        Ok(SchemaWire::Other(None))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<SchemaWire, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(SchemaWire::Other(None))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SchemaWire, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(SchemaWire::Other(None))
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaWire {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(SchemaVisitor)
+    }
 }
 
 /// A closed word as it was read: `None` for a word outside the set.
@@ -915,6 +1005,7 @@ impl Visitor<'_> for KeySeed {
 /// The members of the body object.
 fn body_key(name: &str) -> Option<BodyMember> {
     match name {
+        "schema" => Some(BodyMember::Schema),
         "reference" => Some(BodyMember::Reference),
         "kind" => Some(BodyMember::Kind),
         "reason" => Some(BodyMember::Reason),
@@ -1026,6 +1117,7 @@ impl<'de> Deserialize<'de> for InspectWire {
 /// `WorkUnresolved::try_from` applies the rules.
 #[derive(Default)]
 struct BodyWire {
+    schema: Option<SchemaWire>,
     reference: Option<ReferenceWire>,
     kind: Option<Word<UnresolvedKind>>,
     reason: Option<Word<UnresolvedReason>>,
@@ -1051,6 +1143,9 @@ impl<'de> Visitor<'de> for BodyVisitor {
         while let Some(key) = map.next_key_seed(KeySeed(body_key))? {
             let fault = &mut wire.fault;
             match key {
+                Key::Known(member @ BodyMember::Schema) => {
+                    put(&mut wire.schema, map.next_value()?, member, fault);
+                }
                 Key::Known(member @ BodyMember::Reference) => {
                     put(&mut wire.reference, map.next_value()?, member, fault);
                 }
@@ -1123,14 +1218,15 @@ impl TryFrom<BodyWire> for WorkUnresolved {
     type Error = WorkUnresolvedError;
 
     /// The rules of the body, in this order: no unknown and no doubled
-    /// member; every required member; every word in its set; the
-    /// references; the ActionIds; `served_act` not `null`; never
-    /// `reconcile_lost` with `reconcile_again`; the table, member by
-    /// member; `inspect.reference` equal to `reference`.
+    /// member; every required member; `schema` equal to [`SCHEMA_ID`];
+    /// every word in its set; the references; the ActionIds; `served_act`
+    /// not `null`; never `reconcile_lost` with `reconcile_again`; the
+    /// table, member by member; `inspect.reference` equal to `reference`.
     fn try_from(wire: BodyWire) -> Result<Self, WorkUnresolvedError> {
         if let Some(fault) = wire.fault {
             return Err(fault.into());
         }
+        let schema = required(wire.schema, BodyMember::Schema)?;
         let read_reference = required(wire.reference, BodyMember::Reference)?;
         let kind = required(wire.kind, BodyMember::Kind)?;
         let reason = required(wire.reason, BodyMember::Reason)?;
@@ -1144,6 +1240,9 @@ impl TryFrom<BodyWire> for WorkUnresolved {
         let inspect_action = required(inspect.action, BodyMember::InspectAction)?;
         let inspect_reference = required(inspect.reference, BodyMember::InspectReference)?;
 
+        if let SchemaWire::Other(found) = schema {
+            return Err(WorkUnresolvedError::WrongSchema { found });
+        }
         let kind = word(kind, BodyMember::Kind)?;
         let reason = word(reason, BodyMember::Reason)?;
         let cause = word(cause, BodyMember::Cause)?;
