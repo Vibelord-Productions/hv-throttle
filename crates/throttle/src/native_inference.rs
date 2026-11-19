@@ -1337,6 +1337,11 @@ pub struct NativeRouteContext {
     /// it ([`PersonalUsageSink::record`]); `None` until then, and for a call
     /// whose stream never got that far.
     usage_fact: Mutex<Option<UsageFact>>,
+    /// Wakes whoever waits for the note above ([`Self::usage_fact_within`]).
+    fact_noted: tokio::sync::Notify,
+    /// Whether the call's stream has a usage sink, so that a fact will be
+    /// noted for it ([`Self::expect_usage_fact`]).
+    fact_expected: std::sync::atomic::AtomicBool,
     /// The call's ingress identity: the serve loop takes its request id, so
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
@@ -1399,6 +1404,8 @@ impl NativeRouteContext {
             recorded: tokio::sync::Notify::new(),
             reasoning: Mutex::new(ReasoningState::default()),
             usage_fact: Mutex::new(None),
+            fact_noted: tokio::sync::Notify::new(),
+            fact_expected: std::sync::atomic::AtomicBool::new(false),
             identity,
         }
     }
@@ -1418,14 +1425,48 @@ impl NativeRouteContext {
             .is_some_and(|attempt| attempt.capacity_class() == CapacityClass::ApiKey)
     }
 
-    /// Note what the usage sink did with the call's fact.
+    /// Note what the usage sink did with the call's fact, and wake whoever
+    /// waits for it.
     pub fn note_usage_fact(&self, fact: UsageFact) {
         *self.usage_fact.lock() = Some(fact);
+        self.fact_noted.notify_waiters();
     }
 
     /// What [`Self::note_usage_fact`] noted, if the stream asked the sink.
     pub fn usage_fact(&self) -> Option<UsageFact> {
         *self.usage_fact.lock()
+    }
+
+    /// Say that the call's stream has a usage sink, so that a fact will be
+    /// noted for it (VIBE-3219): also when the caller hangs up mid-stream,
+    /// where the fact is written off the stream a moment later.
+    pub fn expect_usage_fact(&self) {
+        self.fact_expected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a fact will be noted for the call ([`Self::expect_usage_fact`]).
+    pub fn usage_fact_expected(&self) -> bool {
+        self.fact_expected.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What the usage sink did with the call's fact, waiting up to `wait`
+    /// for the note; `None` when nothing was noted in that time.
+    pub async fn usage_fact_within(&self, wait: Duration) -> Option<UsageFact> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Made before the read: a note between the read and the wait
+            // still wakes it.
+            let noted = self.fact_noted.notified();
+            if let Some(fact) = self.usage_fact() {
+                return Some(fact);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let _ = tokio::time::timeout(deadline - now, noted).await;
+        }
     }
 
     /// The same context, knowing which accounts an API key serves, so an
@@ -2216,13 +2257,93 @@ fn report_settled(
     emitter.report(&facts[start..])
 }
 
+/// Leaves the interrupted fact of a call whose caller hung up mid-stream
+/// (VIBE-3219). The stream owns it and tells it what the provider's stream
+/// has carried so far. When the stream reaches its own end it asks the sink
+/// itself and sets `asked`; when the stream is dropped before that, the
+/// guard's drop writes the same fact a provider-side cut writes: the served
+/// model and the usage seen so far, unknown where none was seen, and the
+/// capacity that served the call. The write runs off the dropped stream, on
+/// the runtime, and is noted on the call's context, so the call's
+/// reservation is settled by a fact that exists. Outside a runtime nothing
+/// can be written and nothing is noted.
+struct CutGuard {
+    usage: Option<Arc<dyn PersonalUsageSink>>,
+    context: Arc<NativeRouteContext>,
+    request: Arc<InferenceRequest>,
+    served: Option<String>,
+    seen: Usage,
+    /// The stream asked the sink itself, or decided that no fact is written.
+    asked: bool,
+}
+
+impl CutGuard {
+    /// What the provider's stream has carried so far.
+    fn see(&mut self, decoder: &SseDecoder) {
+        self.served = decoder.served_model().map(str::to_owned);
+        self.seen = decoder.usage();
+    }
+
+    /// The stream decides the call's fact itself from here: the guard's drop
+    /// writes nothing.
+    fn set_aside(&mut self) {
+        self.asked = true;
+    }
+}
+
+impl Drop for CutGuard {
+    fn drop(&mut self) {
+        if self.asked {
+            return;
+        }
+        let Some(sink) = self.usage.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let context = self.context.clone();
+        let request = self.request.clone();
+        let served = self.served.take();
+        let seen = self.seen.clone();
+        runtime.spawn(async move {
+            // The serve loop records the serving attempt when the stream's
+            // body is released; wait for that record as the stream's own end
+            // does, bounded.
+            let attempts = context.attempts_after(ATTEMPT_RECORD_WAIT).await;
+            let capacity = attempts
+                .iter()
+                .rev()
+                .find(|attempt| attempt.serves())
+                .map(NativeAttempt::capacity_class);
+            let identity = context.identity().clone();
+            let noting = context.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                let fact = sink.record_interrupted(
+                    &identity,
+                    &request,
+                    served.as_deref(),
+                    &seen,
+                    capacity,
+                );
+                noting.note_usage_fact(fact);
+            })
+            .await;
+            if written.is_err() {
+                context.note_usage_fact(UsageFact::NotWritten);
+            }
+        });
+    }
+}
+
 /// The `200` NDJSON response for a dispatched request: the provider's SSE
 /// stream decoded event by event, each attempt's fact as it settles, then
 /// the terminal line. When the stream ends, `claim` settles the call's
 /// operation with the stream's metadata lines (`ServedModel`, every
 /// `Attempt`, the terminal), which an identical repeat is answered with; the
 /// content lines are not kept. A stream dropped before its end leaves the
-/// operation's effect unknown.
+/// operation's effect unknown, and its usage fact is written all the same
+/// (VIBE-3219): the provider bills what it wrote before the caller hung up.
 // Eight parameters: the personal usage sink (S10) joined the route context,
 // custody, claim and limits the dispatch already passes through; a struct
 // would only rename the seam.
@@ -2250,6 +2371,19 @@ pub fn stream_response(
         failed: None,
         cut: false,
     };
+    // The request is shared with the guard that writes a cut call's fact.
+    let request = Arc::new(request);
+    if usage.is_some() {
+        context.expect_usage_fact();
+    }
+    let mut guard = CutGuard {
+        usage: usage.clone(),
+        context: context.clone(),
+        request: request.clone(),
+        served: None,
+        seen: Usage::default(),
+        asked: false,
+    };
     // After the head every failure is one terminal `Failed` line, the last
     // line of the stream: never a second status. Every attempt's fact comes
     // before it (BEY-7675).
@@ -2270,6 +2404,9 @@ pub fn stream_response(
                     decoder.finish_limited(limits)
                 }
             };
+            // Before any of the chunk's lines is sent: a caller that hangs
+            // up at one of them leaves a fact with what this chunk carried.
+            guard.see(&decoder);
             let stream::LimitedDecode { steps, exceeded } = decoded;
             for step in steps {
                 let head = matches!(step, Step::Event(InferenceEvent::ServedModel(_)));
@@ -2310,6 +2447,9 @@ pub fn stream_response(
             record.extend_from_slice(&bytes);
             yield Ok(Bytes::from(bytes));
         }
+        // From here the stream decides the call's fact itself: a caller that
+        // hangs up during a write below does not get a second one.
+        guard.set_aside();
         let terminal = match emitter.failed.take() {
             Some(failed) => failed,
             None if decoder.stopped() => {
@@ -2324,8 +2464,13 @@ pub fn stream_response(
                     let identity = context.identity().clone();
                     let request_for_sink = request.clone();
                     let outcome_for_sink = completed.clone();
+                    // Noted where it is written: a caller that hangs up
+                    // during the write drops this stream, not the write.
+                    let noting = context.clone();
                     let fact = tokio::task::spawn_blocking(move || {
-                        sink.record(&identity, &request_for_sink, &outcome_for_sink)
+                        let fact = sink.record(&identity, &request_for_sink, &outcome_for_sink);
+                        noting.note_usage_fact(fact);
+                        fact
                     })
                     .await
                     .unwrap_or(UsageFact::NotWritten);
@@ -2346,14 +2491,17 @@ pub fn stream_response(
                         .rev()
                         .find(|attempt| attempt.serves())
                         .map(NativeAttempt::capacity_class);
+                    let noting = context.clone();
                     let fact = tokio::task::spawn_blocking(move || {
-                        sink.record_interrupted(
+                        let fact = sink.record_interrupted(
                             &identity,
                             &request_for_sink,
                             served.as_deref(),
                             &seen,
                             capacity,
-                        )
+                        );
+                        noting.note_usage_fact(fact);
+                        fact
                     })
                     .await
                     .unwrap_or(UsageFact::NotWritten);
@@ -3234,6 +3382,299 @@ mod tests {
         assert_ne!(
             reference,
             NativePrincipal::local_person(1001).credential_ref()
+        );
+    }
+
+    const SEQ: std::sync::atomic::Ordering = std::sync::atomic::Ordering::SeqCst;
+
+    /// The arguments of one interrupted fact, as the sink was asked for it.
+    #[derive(Clone, Debug)]
+    struct CutFact {
+        served: Option<String>,
+        usage: Usage,
+        capacity: Option<CapacityClass>,
+    }
+
+    /// The usage sink of the caller-cut tests (VIBE-3219): it counts the
+    /// facts it is asked for, keeps the last interrupted fact's arguments,
+    /// and can hold an interrupted write open until the test lets it go.
+    #[derive(Debug, Default)]
+    struct CutSink {
+        completed: std::sync::atomic::AtomicUsize,
+        interrupted: std::sync::atomic::AtomicUsize,
+        last: std::sync::Mutex<Option<CutFact>>,
+        hold_writes: std::sync::atomic::AtomicBool,
+        entered: std::sync::atomic::AtomicBool,
+        release: std::sync::atomic::AtomicBool,
+    }
+
+    impl PersonalUsageSink for CutSink {
+        fn record(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &InferenceRequest,
+            _outcome: &InferenceOutcome,
+        ) -> UsageFact {
+            self.completed.fetch_add(1, SEQ);
+            UsageFact::WithAmount
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &InferenceRequest,
+            served_model: Option<&str>,
+            usage: &Usage,
+            capacity: Option<CapacityClass>,
+        ) -> UsageFact {
+            self.interrupted.fetch_add(1, SEQ);
+            *self.last.lock().unwrap() = Some(CutFact {
+                served: served_model.map(str::to_owned),
+                usage: usage.clone(),
+                capacity,
+            });
+            self.entered.store(true, SEQ);
+            if self.hold_writes.load(SEQ) {
+                // Bounded, so a test that never lets go cannot hang a job.
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                while !self.release.load(SEQ) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            UsageFact::WithoutAmount
+        }
+    }
+
+    const CUT_MESSAGE_START: &str = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":3,\"output_tokens\":1}}}\n\n",
+    );
+
+    /// A dispatched call on an API-key account whose provider stream the
+    /// test feeds chunk by chunk: the response `stream_response` builds, the
+    /// call's context, and the feed. Dropping the feed ends the provider's
+    /// stream.
+    fn cut_call(
+        sink: Arc<CutSink>,
+    ) -> (
+        Response,
+        Arc<NativeRouteContext>,
+        tokio::sync::mpsc::UnboundedSender<Bytes>,
+    ) {
+        use hv_contracts::ident::{Content, OperationId};
+        use hv_contracts::model::RequestClass;
+        use hv_contracts::ports::inference::{
+            Attribution, CatalogRevision, PromptMessage, PromptRole, Provenance, RequestControls,
+            Substitution,
+        };
+        let request = InferenceRequest {
+            operation_id: OperationId::new("0192a4c2-7d3e-7a10-8b2c-000000000001").unwrap(),
+            request_class: RequestClass::Main,
+            model: requested(),
+            messages: vec![PromptMessage::from_text(
+                PromptRole::User,
+                Content::new("fixture question").unwrap(),
+                Provenance::Human,
+            )]
+            .try_into()
+            .unwrap(),
+            tools: BoundedVec::new(Vec::new()).expect("an empty tool list fits the bound"),
+            attribution: Attribution::default(),
+            cache_intent: None,
+            substitution: Substitution::None,
+            reasoning_scope: None,
+            deadline_unix_ms: None,
+            controls: RequestControls {
+                max_output_tokens: Some(4096),
+                ..Default::default()
+            },
+            catalog_revision: CatalogRevision(1),
+            session: Some(Id::new("cut_session").unwrap()),
+            run_budget: None,
+        };
+        let context = Arc::new(
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity())
+                .with_api_key_accounts(HashSet::from(["main".to_owned()])),
+        );
+        // The serving attempt's record, as the serve loop leaves it: a 2xx
+        // body on the API-key account.
+        context.observe(
+            &crate::state::RequestLog {
+                account: "main".to_owned(),
+                status: 200,
+                ..Default::default()
+            },
+            (None, None),
+        );
+        let (feed, mut chunks) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+        let provider = async_stream::stream! {
+            while let Some(chunk) = chunks.recv().await {
+                yield Ok::<Bytes, std::convert::Infallible>(chunk);
+            }
+        };
+        let index = Arc::new(operations::NativeOperations::new(0));
+        let claim = index
+            .claim(
+                operations::OperationKey {
+                    organization: None,
+                    principal: "local:1000".to_owned(),
+                    operation_id: "0192a4c2-7d3e-7a10-8b2c-000000000001".to_owned(),
+                },
+                "sha256:a",
+                "0b9d1c2e-5a6f-4c3d-9e8f-001122334455",
+                || Ok(None),
+            )
+            .expect("a first claim is dispatched");
+        let usage: Arc<dyn PersonalUsageSink> = sink;
+        let response = stream_response(
+            Response::new(Body::from_stream(provider)),
+            request,
+            context.clone(),
+            None,
+            "local:1000".to_owned(),
+            claim,
+            Some(usage),
+            StreamLimits {
+                retained_bytes_max: 1 << 20,
+                events_max: 10_000,
+            },
+        );
+        (response, context, feed)
+    }
+
+    /// Ask `ready` every few milliseconds, for at most five seconds.
+    async fn within_five_seconds(ready: impl Fn() -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        true
+    }
+
+    // req: THR-FR-44
+    /// VIBE-3219: a caller that hangs up after the stream's first event
+    /// leaves the same interrupted fact a provider-side cut leaves: the
+    /// served model and the usage the stream carried so far, the capacity
+    /// that served the call, written once and noted on the call's context.
+    /// The provider bills what it wrote before the cut, so the call must not
+    /// be invisible to the receipt.
+    #[tokio::test]
+    async fn a_stream_its_caller_drops_after_the_first_event_writes_one_interrupted_fact() {
+        let sink = Arc::new(CutSink::default());
+        let (response, context, feed) = cut_call(sink.clone());
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        let mut body = response.into_body().into_data_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), body.next()).await;
+        assert!(
+            matches!(&first, Ok(Some(Ok(_)))),
+            "OBSERVED {first:?} for the stream's first line; EXPECTED the served-model line"
+        );
+        // The caller hangs up. The provider's stream is still open.
+        drop(body);
+        let written = within_five_seconds(|| {
+            sink.interrupted.load(SEQ) >= 1 && context.usage_fact().is_some()
+        })
+        .await;
+        // Time for a second write, if anything would make one.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            written,
+            "OBSERVED {} interrupted fact(s) and the noted fact {:?} five seconds after the \
+             caller hung up mid-stream; EXPECTED one interrupted fact, written and noted",
+            sink.interrupted.load(SEQ),
+            context.usage_fact()
+        );
+        assert_eq!(
+            (sink.interrupted.load(SEQ), sink.completed.load(SEQ)),
+            (1, 0),
+            "OBSERVED (interrupted, completed) facts for one call its caller cut; EXPECTED \
+             exactly one interrupted fact and no completed one"
+        );
+        let CutFact {
+            served,
+            usage,
+            capacity,
+        } = sink
+            .last
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the interrupted fact's arguments");
+        assert_eq!(
+            served.as_deref(),
+            Some("claude-sonnet-4-6"),
+            "OBSERVED the fact's served model; EXPECTED the model the stream named before the cut"
+        );
+        assert!(
+            usage.input_tokens.is_some(),
+            "OBSERVED usage {usage:?} on the fact; EXPECTED the input count the stream carried \
+             before the cut"
+        );
+        assert_eq!(
+            capacity,
+            Some(CapacityClass::ApiKey),
+            "OBSERVED the fact's capacity; EXPECTED the API-key capacity that served the call"
+        );
+        assert_eq!(
+            context.usage_fact(),
+            Some(UsageFact::WithoutAmount),
+            "OBSERVED the fact noted on the call's context; EXPECTED the sink's answer"
+        );
+        drop(feed);
+    }
+
+    // req: THR-FR-44
+    /// VIBE-3219: the caller's hang-up and the provider's own end can meet.
+    /// The provider's stream ends early, the stream's own interrupted write
+    /// is open at the sink, and the caller hangs up at that moment. The fact
+    /// is written once, and it is noted on the call's context although the
+    /// stream that asked for it is gone, so the call's reservation is
+    /// settled by a fact that exists.
+    #[tokio::test]
+    async fn the_fact_is_written_once_and_noted_when_the_caller_hangs_up_while_the_provider_ends() {
+        let sink = Arc::new(CutSink::default());
+        sink.hold_writes.store(true, SEQ);
+        let (response, context, feed) = cut_call(sink.clone());
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        // The provider's stream ends before its end event.
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        // Read the stream until its own interrupted write is open at the sink.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !sink.entered.load(SEQ) && tokio::time::Instant::now() < deadline {
+            let _ = tokio::time::timeout(Duration::from_millis(10), body.next()).await;
+        }
+        assert!(
+            sink.entered.load(SEQ),
+            "OBSERVED no interrupted write five seconds after the provider's stream ended early; \
+             EXPECTED the stream's own interrupted write"
+        );
+        // The caller hangs up while that write is open; then the write ends.
+        drop(body);
+        sink.release.store(true, SEQ);
+        let noted = within_five_seconds(|| context.usage_fact().is_some()).await;
+        // Time for a second write, if anything would make one.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            sink.interrupted.load(SEQ),
+            1,
+            "OBSERVED the number of interrupted facts written when the caller's hang-up met the \
+             provider's own end; EXPECTED exactly one"
+        );
+        assert!(
+            noted,
+            "OBSERVED no fact noted on the call's context five seconds after the write ended; \
+             EXPECTED the written fact noted although the caller had hung up"
+        );
+        assert_eq!(
+            context.usage_fact(),
+            Some(UsageFact::WithoutAmount),
+            "OBSERVED the fact noted on the call's context; EXPECTED the sink's answer"
         );
     }
 }
