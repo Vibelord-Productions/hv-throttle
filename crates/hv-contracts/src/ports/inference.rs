@@ -3484,7 +3484,11 @@ pub enum AccountConnectMessage {
         /// Absolute path resolved by `hyper` before it reaches the daemon.
         recording: ShortText,
         /// Caller-owned identity for this invocation. Absent for older callers.
-        #[serde(default, deserialize_with = "crate::ident::present", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::ident::present",
+            skip_serializing_if = "Option::is_none"
+        )]
         operation_id: Option<OperationId>,
     },
     /// Read the outcome of the same operation without repeating its effect.
