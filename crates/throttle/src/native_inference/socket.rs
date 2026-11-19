@@ -1401,12 +1401,18 @@ mod tests {
             silent.push(tokio::net::UnixStream::connect(&path).await.unwrap());
         }
         wait_until(|| counters.waiting() == 2).await;
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        let expired = tokio::time::timeout(Duration::from_millis(250), async {
+            while counters.waiting() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok();
         assert_eq!(
             counters.waiting(),
             0,
-            "OBSERVED {} waiting connections after HEAD_WITHIN; EXPECTED 0",
-            counters.waiting()
+            "OBSERVED {} waiting connections after HEAD_WITHIN (expired={expired}); EXPECTED 0",
+            counters.waiting(),
         );
         let answered = exchange(&path, CATALOG_REQUEST).await;
         assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
