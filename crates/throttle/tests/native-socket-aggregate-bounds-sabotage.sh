@@ -23,8 +23,8 @@ PLANTS = {
          "let Ok(permit) = Arc::new(Semaphore::new(limits.waiting)).try_acquire_owned() else {"),
     ]),
     "head_deadline_removed": (socket, [
-        ("let mut head_wait = tokio::time::sleep(limits.head_within);",
-         "let mut head_wait = tokio::time::sleep(Duration::from_secs(60));"),
+        ("let head_wait = tokio::time::sleep(limits.head_within);",
+         "let head_wait = tokio::time::sleep(Duration::from_secs(60));"),
     ]),
     "head_permit_not_released": (socket, [
         ("permit.release();", "std::future::pending::<()>().await;"),

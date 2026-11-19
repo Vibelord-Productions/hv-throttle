@@ -741,24 +741,24 @@ async fn serve_with_limits(
                         hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
                     let connection = builder.serve_connection(io, service);
                     tokio::pin!(connection);
-                    let mut head_wait = tokio::time::sleep(limits.head_within);
+                    let head_wait = tokio::time::sleep(limits.head_within);
                     tokio::pin!(head_wait);
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = shutdown.cancelled() => return,
-                            result = connection.as_mut() => {
-                                if let Err(error) = result {
-                                    tracing::debug!(%error, "native socket connection closed");
-                                }
-                                return;
+                    // Until the first request head: the connection ends, the
+                    // head arrives and the waiting place is given back, or
+                    // the head's time is over and the connection is closed.
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => return,
+                        result = connection.as_mut() => {
+                            if let Err(error) = result {
+                                tracing::debug!(%error, "native socket connection closed");
                             }
-                            _ = head.notify.notified() => {
-                                permit.release();
-                                break;
-                            }
-                            _ = &mut head_wait => return,
+                            return;
                         }
+                        _ = head.notify.notified() => {
+                            permit.release();
+                        }
+                        _ = &mut head_wait => return,
                     }
                     tokio::select! {
                         result = connection.as_mut() => {
@@ -1458,7 +1458,6 @@ mod tests {
         }
         wait_until(|| counters.waiting() == 2).await;
         for stream in &mut calls {
-            let mut stream = stream;
             stream.write_all(INFER_REQUEST.as_bytes()).await.unwrap();
         }
         wait_until(|| counters.waiting() == 0).await;
