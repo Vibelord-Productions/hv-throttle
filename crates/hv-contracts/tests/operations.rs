@@ -340,15 +340,27 @@ fn the_schema_names_its_dialect_stays_in_the_subset_and_names_the_nine_codes() {
         .collect();
     assert_eq!(words.len(), 9);
     let reading = &document["properties"]["readings"]["items"]["oneOf"][1];
-    assert_eq!(reading["properties"]["absent"]["properties"]["code"]["enum"], json!(words));
+    assert_eq!(
+        reading["properties"]["absent"]["properties"]["code"]["enum"],
+        json!(words)
+    );
     for word in &words {
         let page = json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "absent": {"code": word}}]});
-        assert!(serde_json::from_value::<ReadingsDocument>(page).is_ok(), "{word} decodes");
+        assert!(
+            serde_json::from_value::<ReadingsDocument>(page).is_ok(),
+            "{word} decodes"
+        );
     }
 }
 
 #[test]
 fn a_failure_to_write_is_an_encode_error_never_a_decode_error() {
-    let encode_word = ReadingsError::Encode { detail: "x".to_owned() }.to_string();
-    assert!(encode_word.contains("could not be encoded"), "{encode_word}");
+    let encode_word = ReadingsError::Encode {
+        detail: "x".to_owned(),
+    }
+    .to_string();
+    assert!(
+        encode_word.contains("could not be encoded"),
+        "{encode_word}"
+    );
 }

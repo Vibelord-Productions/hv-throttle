@@ -17,9 +17,7 @@ use super::{
     Scope, StateValue, TEXT_MAX, TableValue, Value as ReadingValue,
 };
 use crate::ident::{BoundedVec, Text, Token};
-use crate::schema::{
-    WireDocument, WireSchema, object, optional, required, required_schema,
-};
+use crate::schema::{WireDocument, WireSchema, object, optional, required, required_schema};
 
 /// The exported file's name.
 pub const FILE_NAME: &str = "operations_readings.schema.json";
