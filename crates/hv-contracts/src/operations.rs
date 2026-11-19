@@ -13,7 +13,10 @@
 //!   is a closed set; a value is a figure, a state or a table, never free
 //!   JSON. Series and streams are not in this version: no 9.0.0 surface
 //!   draws a series item, and none draws a stream.
-//! - **Bounded.** Every list and every string has a named bound below.
+//! - **Bounded.** The whole document has a byte bound
+//!   ([`MAX_DOCUMENT_BYTES`]) that [`decode`] enforces before it parses and
+//!   [`encode`] before it answers; every list and every string has its own
+//!   named bound below, a table cell's text a short one ([`CELL_TEXT_MAX`]).
 //! - **Content-free by its producer.** The Operations registry refuses
 //!   declarations that would carry content outside the owner's own members
 //!   (OPS-NFR-03); this form carries what the registry admitted.
@@ -34,8 +37,13 @@ pub const MAX_READINGS: usize = 256;
 pub const ID_MAX: usize = 128;
 /// The longest state key, in bytes.
 pub const KEY_MAX: usize = 64;
-/// The longest owner's word, reason or text cell, in bytes.
+/// The most bytes one encoded document holds. A glance's twelve readings
+/// take a few kilobytes; a larger answer is refused, never cut.
+pub const MAX_DOCUMENT_BYTES: usize = 262_144;
+/// The longest owner's word or state reason, in bytes.
 pub const TEXT_MAX: usize = 4096;
+/// The longest text of one table cell, in bytes: a word or a short line.
+pub const CELL_TEXT_MAX: usize = 256;
 /// The longest node or workspace name of a scope, in bytes.
 pub const SCOPE_MAX: usize = 128;
 /// The most rows one table value holds.
@@ -240,10 +248,9 @@ pub struct StateValue {
     /// The reason, when the key is not the good state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<Text<TEXT_MAX>>,
-    /// When the state began, in milliseconds on the owner's clock
-    /// (9.0.0 spells it `sinceMs`).
-    #[serde(rename = "sinceMs", default, skip_serializing_if = "Option::is_none")]
-    pub since_ms: Option<u64>,
+    /// When the state began, in Unix milliseconds on the owner's clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_unix_ms: Option<u64>,
 }
 
 /// A table reading.
@@ -268,7 +275,7 @@ pub enum Cell {
     /// A whole number: a number column's value, or a time in milliseconds.
     Number(i64),
     /// Text: a text column's value, or a state column's key.
-    Text(Text<TEXT_MAX>),
+    Text(Text<CELL_TEXT_MAX>),
     /// No value in this cell, and why. Never a zero.
     Absent(CellAbsent),
 }
@@ -279,4 +286,51 @@ pub enum Cell {
 pub struct CellAbsent {
     /// The closed code.
     pub absent: AbsentCode,
+}
+
+/// Why a document could not be read or written.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReadingsError {
+    /// More than [`MAX_DOCUMENT_BYTES`] bytes.
+    #[error("a readings document of {len} bytes exceeds the {max}-byte bound")]
+    TooLarge {
+        /// The length.
+        len: usize,
+        /// The bound, [`MAX_DOCUMENT_BYTES`].
+        max: usize,
+    },
+    /// Not the document's shape, or a member over its bound.
+    #[error("not a hypervibe.operations-readings/1 document: {detail}")]
+    Decode {
+        /// Serde's message.
+        detail: String,
+    },
+}
+
+/// Decode a document of at most [`MAX_DOCUMENT_BYTES`] bytes. A longer input
+/// is refused before it is parsed.
+pub fn decode(bytes: &[u8]) -> Result<ReadingsDocument, ReadingsError> {
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(ReadingsError::TooLarge {
+            len: bytes.len(),
+            max: MAX_DOCUMENT_BYTES,
+        });
+    }
+    serde_json::from_slice(bytes).map_err(|error| ReadingsError::Decode {
+        detail: error.to_string(),
+    })
+}
+
+/// Encode a document as compact JSON within [`MAX_DOCUMENT_BYTES`].
+pub fn encode(document: &ReadingsDocument) -> Result<Vec<u8>, ReadingsError> {
+    let bytes = serde_json::to_vec(document).map_err(|error| ReadingsError::Decode {
+        detail: error.to_string(),
+    })?;
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(ReadingsError::TooLarge {
+            len: bytes.len(),
+            max: MAX_DOCUMENT_BYTES,
+        });
+    }
+    Ok(bytes)
 }

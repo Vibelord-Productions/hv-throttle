@@ -12,7 +12,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use hv_contracts::operations::{
-    AbsentCode, Cell, MAX_READINGS, Outcome, ReadingsDocument, SCHEMA, Value,
+    AbsentCode, CELL_TEXT_MAX, Cell, MAX_DOCUMENT_BYTES, MAX_READINGS, Outcome, ReadingsDocument,
+    ReadingsError, SCHEMA, Value, decode as decode_bytes, encode,
 };
 use serde_json::{Value as Json, json};
 
@@ -23,15 +24,17 @@ fn page(name: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-fn decode(text: &str) -> Result<ReadingsDocument, serde_json::Error> {
-    serde_json::from_str(text)
+/// Decodes through the bounded reader, as every reader of the form does.
+fn decode(text: &str) -> Result<ReadingsDocument, ReadingsError> {
+    decode_bytes(text.as_bytes())
 }
 
 /// Decodes the page and checks that encoding gives the page's value back.
 fn round_trip(name: &str) -> ReadingsDocument {
     let text = page(name);
     let document = decode(&text).unwrap_or_else(|e| panic!("{name} decodes: {e}"));
-    let encoded = serde_json::to_value(&document).expect("encodes");
+    let bytes = encode(&document).expect("encodes within the bound");
+    let encoded: Json = serde_json::from_slice(&bytes).expect("the encoding is JSON");
     let recorded: Json = serde_json::from_str(&text).expect("the page is JSON");
     assert_eq!(encoded, recorded, "{name}: encoding gives the page back");
     document
@@ -81,7 +84,7 @@ fn a_mixed_page_decodes_each_kind_and_encodes_back() {
         panic!("the level is a state");
     };
     assert_eq!(level.key.as_str(), "busy");
-    assert_eq!(level.since_ms, Some(1_794_999_990_000));
+    assert_eq!(level.since_unix_ms, Some(1_794_999_990_000));
     assert_eq!(readings[3].stale_age_ms, Some(61_000));
 }
 
@@ -93,6 +96,45 @@ fn an_absent_code_outside_the_nine_is_refused() {
 #[test]
 fn a_reading_with_both_a_value_and_absent_is_refused() {
     assert!(decode(&page("refused-both-members.json")).is_err());
+}
+
+#[test]
+fn a_reading_with_neither_a_value_nor_absent_is_refused() {
+    assert!(decode(&page("refused-neither-member.json")).is_err());
+}
+
+#[test]
+fn a_reading_with_a_member_the_form_does_not_know_is_refused() {
+    assert!(decode(&page("refused-unknown-member.json")).is_err());
+}
+
+#[test]
+fn a_document_over_the_byte_bound_is_refused_before_it_is_parsed() {
+    // Not JSON at all: refused for its length, never parsed.
+    let over = vec![b'x'; MAX_DOCUMENT_BYTES + 1];
+    assert_eq!(
+        decode_bytes(&over),
+        Err(ReadingsError::TooLarge {
+            len: MAX_DOCUMENT_BYTES + 1,
+            max: MAX_DOCUMENT_BYTES,
+        })
+    );
+    // A sound document within every list bound that encodes over the byte
+    // bound is refused by the writer too.
+    let row: Vec<Json> = (0..32).map(|_| json!("c".repeat(CELL_TEXT_MAX))).collect();
+    let rows: Vec<Json> = (0..40).map(|_| json!(row)).collect();
+    let big = json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "value": {"rows": rows}}]});
+    let document: ReadingsDocument = serde_json::from_value(big).expect("within every list bound");
+    assert!(matches!(encode(&document), Err(ReadingsError::TooLarge { .. })));
+}
+
+#[test]
+fn a_cell_over_its_short_text_bound_is_refused() {
+    let cell = |text: String| {
+        json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "value": {"rows": [[text]]}}]})
+    };
+    assert!(serde_json::from_value::<ReadingsDocument>(cell("c".repeat(CELL_TEXT_MAX))).is_ok());
+    assert!(serde_json::from_value::<ReadingsDocument>(cell("c".repeat(CELL_TEXT_MAX + 1))).is_err());
 }
 
 #[test]
@@ -174,7 +216,7 @@ fn what_the_form_keeps_closed_is_refused() {
 #[test]
 fn the_document_is_written_with_its_schema_id_first() {
     let document = round_trip("all-not-served.json");
-    let text = serde_json::to_string(&document).expect("encodes");
+    let text = String::from_utf8(encode(&document).expect("encodes")).expect("UTF-8");
     assert!(
         text.starts_with(&format!("{{\"schema\":\"{SCHEMA}\"")),
         "{text}"
