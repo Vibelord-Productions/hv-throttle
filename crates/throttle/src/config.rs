@@ -13148,11 +13148,11 @@ daily_budget_usd = 500
 
     #[test]
     fn credit_envelope_requires_schema_six_and_the_claude_pool() {
-        let grant = |schema, table| {
+        fn grant(schema: u32, table: &str) -> String {
             format!(
-            "schema_version = {schema}\n[{table}.credit_envelope]\ngrant_id = 'monthly'\ngrant_usd = 1.0\nexpires_at = '4102444800'\nsource = 'console'\n"
-        )
-        };
+                "schema_version = {schema}\n[{table}.credit_envelope]\ngrant_id = 'monthly'\ngrant_usd = 1.0\nexpires_at = '4102444800'\nsource = 'console'\n"
+            )
+        }
         for table in ["api_overflow", "pools.claude.overflow"] {
             let error = try_load_config_from_str(&grant(5, table))
                 .unwrap_err()
