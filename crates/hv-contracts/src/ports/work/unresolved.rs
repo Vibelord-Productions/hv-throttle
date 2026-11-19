@@ -21,8 +21,10 @@
 //!   belongs to exactly one reason.
 //! * `act_owed`: the act a person owes ([`ActOwed`]). The body carries the
 //!   id, and a surface shows its own words for it.
-//! * `inspect`: where to look ([`Inspect`]): a registry ActionId and the
-//!   reference it takes, never a command line and never a path.
+//! * `inspect`: where to look ([`Inspect`]): a registry ActionId and a
+//!   reference of its own, never a command line and never a path. Its
+//!   reference names the session of `reference`, and a target that the
+//!   cause's row allows ([`TargetKind`]).
 //! * `retry_helps`: whether running the reconcile again, with no other act,
 //!   can settle the outcome.
 //! * `served_act`: the registry ActionId of a command that records a
@@ -33,12 +35,13 @@
 //! # The table
 //!
 //! [`UnresolvedCause::row`] is the one table from a cause to its reason, its
-//! kind, its `retry_helps` and its act ([`CauseRow`]).
-//! [`WorkUnresolved::new`] takes the reference, the cause and the inspect
-//! action and reads every other member from the table, so a built body
-//! cannot disagree with it. A decoded body that disagrees with the table in
-//! any member is refused ([`WorkUnresolvedError::Disagrees`]). The four
-//! members stay in the body so that a reader needs no table.
+//! kind, its `retry_helps`, its act and the targets its inspect reference
+//! may have ([`CauseRow`]). [`WorkUnresolved::new`] takes the reference, the
+//! cause, the inspect action and the inspect reference, and reads every
+//! other member from the table, so a built body cannot disagree with it. A
+//! decoded body that disagrees with the table in any member is refused
+//! ([`WorkUnresolvedError::Disagrees`]). The four members stay in the body
+//! so that a reader needs no table.
 //!
 //! # Rules the types carry
 //!
@@ -50,6 +53,12 @@
 //! * **The body is one object with these members only.** A member this
 //!   version does not define, a member given twice and a missing member are
 //!   each refused by name. A body written as an array is refused.
+//! * **Inspect stays in the session and on a target of the row.** An
+//!   inspect reference of another session is refused
+//!   ([`WorkUnresolvedError::InspectOtherSession`]), and so is one whose
+//!   target the cause's row does not allow
+//!   ([`WorkUnresolvedError::InspectTargetNotAllowed`]). Building and
+//!   decoding apply both rules.
 //! * **A decoded body equals a built one.** [`WorkUnresolved::decode`] and
 //!   the serde decoder accept exactly the bodies that
 //!   [`WorkUnresolved::new`] and [`WorkUnresolved::with_served_act`] build,
@@ -108,7 +117,7 @@ pub const REFERENCE_MAX_BYTES: usize =
 pub const ACTION_ID_MAX_BYTES: usize = NAME_MAX_BYTES;
 
 /// Largest encoded body, in bytes: 4,096. The largest legal body, with
-/// every string at its bound, encodes to 730 bytes, less than a quarter of
+/// every string at its bound, encodes to 727 bytes, less than a quarter of
 /// it; `tests/work_unresolved.rs` builds that body and measures it.
 pub const BODY_MAX_BYTES: usize = 4096;
 
@@ -243,6 +252,8 @@ pub struct CauseRow {
     pub retry_helps: bool,
     /// The act a person owes.
     pub act_owed: ActOwed,
+    /// The targets the reference of `inspect` may have: at least one.
+    pub inspect_targets: &'static [TargetKind],
 }
 
 impl UnresolvedCause {
@@ -250,26 +261,32 @@ impl UnresolvedCause {
     /// one row, because the match is total.
     pub fn row(self) -> CauseRow {
         use self::ActOwed::{CheckByHand, NameAttempt, ReconcileAgain};
-        use self::UnresolvedKind::EffectUnconfirmed;
+        use self::UnresolvedKind::EffectUnconfirmed as Effect;
         use self::UnresolvedReason::{Conflict, Indeterminate, Lost, Pending, Unavailable};
-        let (reason, kind, retry_helps, act_owed) = match self {
-            Self::WorkUndecided => (Pending, EffectUnconfirmed, true, ReconcileAgain),
-            Self::AttemptRunning => (Pending, EffectUnconfirmed, true, ReconcileAgain),
-            Self::ExecutorMaySettle => (Pending, EffectUnconfirmed, true, ReconcileAgain),
-            Self::WorkPayloadsDisagree => (Conflict, EffectUnconfirmed, false, CheckByHand),
-            Self::OwnerNamesAnotherEffect => (Conflict, EffectUnconfirmed, false, CheckByHand),
-            Self::EffectJournalUnreadable => (Unavailable, EffectUnconfirmed, false, CheckByHand),
-            Self::WorkUnreachable => (Unavailable, EffectUnconfirmed, true, ReconcileAgain),
-            Self::LedgerFolderUnreadable => (Unavailable, EffectUnconfirmed, false, CheckByHand),
-            Self::OwnerRecordUnreadable => (Unavailable, EffectUnconfirmed, false, CheckByHand),
-            Self::WorkCannotSay => (Indeterminate, EffectUnconfirmed, false, CheckByHand),
+        // What the reference of `inspect` may name: the session alone, the
+        // operation, the attempt, or either of the last two.
+        const SESSION: &[TargetKind] = &[TargetKind::Session];
+        const OPERATION: &[TargetKind] = &[TargetKind::Operation];
+        const ATTEMPT: &[TargetKind] = &[TargetKind::Attempt];
+        const EITHER: &[TargetKind] = &[TargetKind::Operation, TargetKind::Attempt];
+        let (reason, kind, retry_helps, act_owed, inspect_targets) = match self {
+            Self::WorkUndecided => (Pending, Effect, true, ReconcileAgain, OPERATION),
+            Self::AttemptRunning => (Pending, Effect, true, ReconcileAgain, ATTEMPT),
+            Self::ExecutorMaySettle => (Pending, Effect, true, ReconcileAgain, ATTEMPT),
+            Self::WorkPayloadsDisagree => (Conflict, Effect, false, CheckByHand, OPERATION),
+            Self::OwnerNamesAnotherEffect => (Conflict, Effect, false, CheckByHand, ATTEMPT),
+            Self::EffectJournalUnreadable => (Unavailable, Effect, false, CheckByHand, SESSION),
+            Self::WorkUnreachable => (Unavailable, Effect, true, ReconcileAgain, EITHER),
+            Self::LedgerFolderUnreadable => (Unavailable, Effect, false, CheckByHand, OPERATION),
+            Self::OwnerRecordUnreadable => (Unavailable, Effect, false, CheckByHand, ATTEMPT),
+            Self::WorkCannotSay => (Indeterminate, Effect, false, CheckByHand, OPERATION),
             Self::ReferenceNamesAnotherAttempt => {
-                (Indeterminate, EffectUnconfirmed, false, NameAttempt)
+                (Indeterminate, Effect, false, NameAttempt, OPERATION)
             }
-            Self::OwnerRecordNotAnOutcome => (Indeterminate, EffectUnconfirmed, false, CheckByHand),
-            Self::LostRecordUnreadable => (Indeterminate, EffectUnconfirmed, false, CheckByHand),
-            Self::ExecutorGone => (Lost, EffectUnconfirmed, false, CheckByHand),
-            Self::OwnerRecordGone => (Lost, EffectUnconfirmed, false, CheckByHand),
+            Self::OwnerRecordNotAnOutcome => (Indeterminate, Effect, false, CheckByHand, ATTEMPT),
+            Self::LostRecordUnreadable => (Indeterminate, Effect, false, CheckByHand, ATTEMPT),
+            Self::ExecutorGone => (Lost, Effect, false, CheckByHand, ATTEMPT),
+            Self::OwnerRecordGone => (Lost, Effect, false, CheckByHand, OPERATION),
         };
         CauseRow {
             cause: self,
@@ -277,6 +294,7 @@ impl UnresolvedCause {
             kind,
             retry_helps,
             act_owed,
+            inspect_targets,
         }
     }
 }
@@ -284,6 +302,19 @@ impl UnresolvedCause {
 /// Every row of the table, in the order of [`UnresolvedCause`].
 pub fn cause_rows() -> impl Iterator<Item = CauseRow> {
     UnresolvedCause::ALL.iter().map(|cause| cause.row())
+}
+
+wire_enum! {
+    /// What kind of thing a typed reference names: the form of the
+    /// reference. The words are those of the reference's own parts.
+    pub enum TargetKind {
+        /// The session alone, with no part after it.
+        Session = "session",
+        /// One operation of the session.
+        Operation = "operation",
+        /// One attempt of the session.
+        Attempt = "attempt",
+    }
 }
 
 /// What a typed reference names inside its session.
@@ -377,6 +408,15 @@ impl WorkReference {
     pub fn target(&self) -> Option<&ReferenceTarget> {
         self.target.as_ref()
     }
+
+    /// The kind of thing the reference names.
+    pub fn target_kind(&self) -> TargetKind {
+        match &self.target {
+            None => TargetKind::Session,
+            Some(ReferenceTarget::Operation(_)) => TargetKind::Operation,
+            Some(ReferenceTarget::Attempt(_)) => TargetKind::Attempt,
+        }
+    }
 }
 
 /// The part after the session: `operation:<id>` or `attempt:<id>`.
@@ -459,8 +499,10 @@ pub enum ReferenceError {
 }
 
 /// Where to look: a registry ActionId and the reference it takes. The
-/// reference is the body's own, so a reader holds one target and never
-/// puts a command line together.
+/// reference is the inspect's own: it names the session of the body's
+/// reference, and the operation, the attempt or the session alone, as the
+/// cause's row allows. A reader holds one target and never puts a command
+/// line together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Inspect<'a> {
     action: &'a str,
@@ -473,7 +515,7 @@ impl<'a> Inspect<'a> {
         self.action
     }
 
-    /// The reference the command takes: the body's reference.
+    /// The reference the command takes.
     pub fn reference(&self) -> &'a WorkReference {
         self.reference
     }
@@ -493,25 +535,32 @@ pub struct WorkUnresolved {
     reference: WorkReference,
     cause: UnresolvedCause,
     inspect_action: Name,
+    inspect_reference: WorkReference,
     served_act: Option<Name>,
 }
 
 impl WorkUnresolved {
     /// The body for `cause` at `reference`. The reason, the kind,
     /// `retry_helps` and the act owed are read from the table
-    /// ([`UnresolvedCause::row`]); `inspect` is `inspect_action` with the
-    /// same reference; `served_act` is absent. An `inspect_action` that is
-    /// not an ActionId of this build's registry is refused.
+    /// ([`UnresolvedCause::row`]); `inspect` is `inspect_action` with
+    /// `inspect_reference`; `served_act` is absent. Three things are
+    /// refused: an `inspect_action` that is not an ActionId of this build's
+    /// registry, an `inspect_reference` of another session than
+    /// `reference`, and an `inspect_reference` whose target the cause's row
+    /// does not allow.
     pub fn new(
         reference: WorkReference,
         cause: UnresolvedCause,
         inspect_action: &str,
+        inspect_reference: WorkReference,
     ) -> Result<Self, WorkUnresolvedError> {
         let inspect_action = registered(inspect_action, BodyMember::InspectAction)?;
+        check_inspect(&reference, cause, &inspect_reference)?;
         Ok(Self {
             reference,
             cause,
             inspect_action,
+            inspect_reference,
             served_act: None,
         })
     }
@@ -569,7 +618,7 @@ impl WorkUnresolved {
     pub fn inspect(&self) -> Inspect<'_> {
         Inspect {
             action: self.inspect_action.as_str(),
-            reference: &self.reference,
+            reference: &self.inspect_reference,
         }
     }
 
@@ -614,6 +663,24 @@ impl WorkUnresolved {
         }
         Ok(bytes)
     }
+}
+
+/// The two rules of the inspect reference, for a body that is built and
+/// for one that is decoded: the session of the body's reference, and a
+/// target the cause's row allows.
+fn check_inspect(
+    reference: &WorkReference,
+    cause: UnresolvedCause,
+    inspect_reference: &WorkReference,
+) -> Result<(), WorkUnresolvedError> {
+    if inspect_reference.session() != reference.session() {
+        return Err(WorkUnresolvedError::InspectOtherSession);
+    }
+    let target = inspect_reference.target_kind();
+    if !cause.row().inspect_targets.contains(&target) {
+        return Err(WorkUnresolvedError::InspectTargetNotAllowed { cause, target });
+    }
+    Ok(())
 }
 
 /// An ActionId of this build's registry, for a body that is built.
@@ -796,9 +863,20 @@ pub enum WorkUnresolvedError {
         /// The cause whose row it disagrees with.
         cause: UnresolvedCause,
     },
-    /// `inspect.reference` is not the body's `reference`.
-    #[error("work unresolved: inspect.reference is not the body's reference")]
-    InspectReferenceDiffers,
+    /// `inspect.reference` names another session than `reference`.
+    #[error("work unresolved: inspect.reference names another session than reference")]
+    InspectOtherSession,
+    /// `inspect.reference` names a kind of target that the row of the
+    /// body's cause does not allow.
+    #[error(
+        "work unresolved: the row of cause {cause} allows no inspect.reference of the {target} form"
+    )]
+    InspectTargetNotAllowed {
+        /// The cause whose row does not allow it.
+        cause: UnresolvedCause,
+        /// The kind of target the inspect reference names.
+        target: TargetKind,
+    },
     /// The body did not encode.
     #[error("work unresolved: the body does not encode: {message}")]
     Encode {
@@ -1221,7 +1299,8 @@ impl TryFrom<BodyWire> for WorkUnresolved {
     /// member; every required member; `schema` equal to [`SCHEMA_ID`];
     /// every word in its set; the references; the ActionIds; `served_act`
     /// not `null`; never `reconcile_lost` with `reconcile_again`; the
-    /// table, member by member; `inspect.reference` equal to `reference`.
+    /// table, member by member; `inspect.reference` in the session of
+    /// `reference`; its target one that the cause's row allows.
     fn try_from(wire: BodyWire) -> Result<Self, WorkUnresolvedError> {
         if let Some(fault) = wire.fault {
             return Err(fault.into());
@@ -1273,13 +1352,12 @@ impl TryFrom<BodyWire> for WorkUnresolved {
                 return Err(WorkUnresolvedError::Disagrees { member, cause });
             }
         }
-        if inspect_reference != body_reference {
-            return Err(WorkUnresolvedError::InspectReferenceDiffers);
-        }
+        check_inspect(&body_reference, cause, &inspect_reference)?;
         Ok(Self {
             reference: body_reference,
             cause,
             inspect_action,
+            inspect_reference,
             served_act,
         })
     }

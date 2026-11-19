@@ -9,17 +9,19 @@
 //! states the table: a `oneOf` holds one alternative for each cause, with
 //! the reason, the kind, `retry_helps` and the act of that cause's row as
 //! constants, so a body that disagrees with the table matches no
-//! alternative. Every alternative is written from
-//! [`UnresolvedCause::row`](super::UnresolvedCause::row), the one table.
+//! alternative. Each alternative also states, as a pattern, which targets
+//! the reference of `inspect` may have under that cause. Every alternative
+//! is written from [`UnresolvedCause::row`](super::UnresolvedCause::row),
+//! the one table.
 //!
-//! Two rules stay with the decoder only: `inspect.reference` equals
-//! `reference`, and the grammar of the part after a reference's session.
+//! Two rules stay with the decoder only: `inspect.reference` names the
+//! session of `reference`, and the grammar of the ids in a reference.
 
 use serde_json::{Value, json};
 
 use super::{
-    ActOwed, CauseRow, REFERENCE_MAX_BYTES, REFERENCE_MIN_BYTES, SCHEMA_ID, UnresolvedCause,
-    UnresolvedKind, UnresolvedReason, WorkUnresolved, cause_rows,
+    ActOwed, CauseRow, REFERENCE_MAX_BYTES, REFERENCE_MIN_BYTES, SCHEMA_ID, TargetKind,
+    UnresolvedCause, UnresolvedKind, UnresolvedReason, WorkUnresolved, cause_rows,
 };
 use crate::ident::Name;
 use crate::model::WireEnum;
@@ -84,6 +86,25 @@ fn constant<E: WireEnum>(word: E) -> Value {
     json!({ "type": "string", "const": word.wire() })
 }
 
+/// The pattern of an inspect reference that names one of `targets`: a
+/// session, then the part of an allowed target, or no part when the
+/// session alone is allowed.
+fn inspect_reference_pattern(targets: &[TargetKind]) -> String {
+    let parts: Vec<&str> = targets
+        .iter()
+        .filter(|target| **target != TargetKind::Session)
+        .map(|target| target.wire())
+        .collect();
+    let alone = targets.contains(&TargetKind::Session);
+    if parts.is_empty() {
+        "^session:[^/]+$".to_owned()
+    } else if alone {
+        format!("^session:[^/]+(/({}):[^/]+)?$", parts.join("|"))
+    } else {
+        format!("^session:[^/]+/({}):[^/]+$", parts.join("|"))
+    }
+}
+
 /// What one row of the table fixes: the alternative of its cause.
 fn row_alternative(row: CauseRow) -> Value {
     json!({
@@ -92,7 +113,12 @@ fn row_alternative(row: CauseRow) -> Value {
             "reason": constant(row.reason),
             "kind": constant(row.kind),
             "retry_helps": { "type": "boolean", "const": row.retry_helps },
-            "act_owed": constant(row.act_owed)
+            "act_owed": constant(row.act_owed),
+            "inspect": {
+                "properties": {
+                    "reference": { "pattern": inspect_reference_pattern(row.inspect_targets) }
+                }
+            }
         },
         "required": ["cause"]
     })
