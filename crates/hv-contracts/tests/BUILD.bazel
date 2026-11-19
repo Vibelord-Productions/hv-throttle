@@ -479,6 +479,7 @@ hv_integration_test(
         "//crates/hv-inference:Cargo.toml",
         "//crates/hv-node-build:Cargo.toml",
         "//crates/hv-node-runtime:Cargo.toml",
+        "//crates/hv-operations:Cargo.toml",
         "//crates/hv-policy:Cargo.toml",
         "//crates/hv-sys:Cargo.toml",
         "//crates/hv-terminal:Cargo.toml",
