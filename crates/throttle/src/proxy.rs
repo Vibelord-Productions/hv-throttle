@@ -20402,17 +20402,27 @@ pub async fn learned_admission_persister(
 }
 
 fn recovery_account_names(config: &Config) -> Vec<&str> {
-    config.accounts.iter()
+    config
+        .accounts
+        .iter()
         .filter(|account| uses_background_provider_refresh(account))
-        .filter(|account| !config.pools.accounts_without_credential_source.contains(&account.name))
+        .filter(|account| {
+            !config
+                .pools
+                .accounts_without_credential_source
+                .contains(&account.name)
+        })
         .map(|account| account.name.as_str())
         .collect()
 }
 
 fn recovery_warning(failed: &[&str]) -> Option<String> {
-    (!failed.is_empty()).then(|| format!(
-        "recovery: {} account(s) auth_failed, attempting token refresh", failed.len()
-    ))
+    (!failed.is_empty()).then(|| {
+        format!(
+            "recovery: {} account(s) auth_failed, attempting token refresh",
+            failed.len()
+        )
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20431,7 +20441,10 @@ fn all_offline_notice(
         return None;
     }
     let command = identity.account_connect_command;
-    let program = command.split_whitespace().next().unwrap_or(identity.process_name);
+    let program = command
+        .split_whitespace()
+        .next()
+        .unwrap_or(identity.process_name);
     Some(OfflineNotice {
         log: format!("ALL accounts are offline (auth failed). Run `{command}` to re-authorize."),
         title: format!("{program}: All Accounts Offline"),
@@ -20732,7 +20745,11 @@ pub async fn recovery_watcher(
         }
 
         // All accounts still auth_failed after refresh attempts — notify.
-        let still_failed = if failed.is_empty() { failed } else { state.auth_failed_accounts(&account_names) };
+        let still_failed = if failed.is_empty() {
+            failed
+        } else {
+            state.auth_failed_accounts(&account_names)
+        };
         let should_notify = last_notified
             .map(|t| t.elapsed() >= NOTIFY_COOLDOWN)
             .unwrap_or(true);
@@ -34563,20 +34580,24 @@ credential_source = "none"
     }
 
     fn fresh_recovery_config(real: bool) -> Config {
-        let mut text = String::from(r#"schema_version = 5
+        let mut text = String::from(
+            r#"schema_version = 5
 [[pools.claude.accounts]]
 name = "setup-placeholder"
 provider = "anthropic"
 credential_source = "none"
 credential_id = "none:setup-placeholder"
-"#);
+"#,
+        );
         if real {
-            text.push_str(r#"[[pools.claude.accounts]]
+            text.push_str(
+                r#"[[pools.claude.accounts]]
 name = "connected"
 provider = "anthropic"
 credential_source = "local-store"
 credential_id = "claude/connected"
-"#);
+"#,
+            );
         }
         let dir = tempfile::tempdir().unwrap();
         crate::config::load_config_text(&dir.path().join("config.toml"), &text).unwrap()
@@ -34606,8 +34627,15 @@ credential_id = "claude/connected"
         let config = fresh_recovery_config(false);
         let watched = recovery_account_names(&config);
         let failed = failed_recovery_accounts(&config, &watched);
-        let notice = all_offline_notice(&throttle_base::product::PRODUCTION_IDENTITY, &watched, &failed);
-        assert!(notice.is_none(), "OBSERVED {notice:?}; EXPECTED no offline log or desktop notification");
+        let notice = all_offline_notice(
+            &throttle_base::product::PRODUCTION_IDENTITY,
+            &watched,
+            &failed,
+        );
+        assert!(
+            notice.is_none(),
+            "OBSERVED {notice:?}; EXPECTED no offline log or desktop notification"
+        );
     }
 
     #[test]
@@ -34627,9 +34655,14 @@ credential_id = "claude/connected"
         let watched = recovery_account_names(&config);
         let failed = failed_recovery_accounts(&config, &watched);
         let warning = recovery_warning(&failed);
-        assert_eq!((failed.as_slice(), warning.as_deref()), (["claude/connected"].as_slice(),
-            Some("recovery: 1 account(s) auth_failed, attempting token refresh")),
-            "OBSERVED {failed:?}, {warning:?}; EXPECTED only the real account in the recovery line");
+        assert_eq!(
+            (failed.as_slice(), warning.as_deref()),
+            (
+                ["claude/connected"].as_slice(),
+                Some("recovery: 1 account(s) auth_failed, attempting token refresh")
+            ),
+            "OBSERVED {failed:?}, {warning:?}; EXPECTED only the real account in the recovery line"
+        );
     }
 
     #[test]
@@ -34652,7 +34685,11 @@ credential_id = "claude/connected"
 
     #[test]
     fn fresh_recovery_classic_offline_words_are_unchanged() {
-        let notice = all_offline_notice(&throttle_base::product::PRODUCTION_IDENTITY, &["real"], &["real"]);
+        let notice = all_offline_notice(
+            &throttle_base::product::PRODUCTION_IDENTITY,
+            &["real"],
+            &["real"],
+        );
         assert_eq!(notice, Some(OfflineNotice {
             log: "ALL accounts are offline (auth failed). Run `throttle add-account` to re-authorize.".into(),
             title: "throttle: All Accounts Offline".into(),

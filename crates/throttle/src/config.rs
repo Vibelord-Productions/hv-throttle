@@ -6347,7 +6347,7 @@ fn load_config_text_with_broker(
         model_catalog: raw.model_catalog.clone(),
         profiles: raw.profiles.clone(),
         plan_type_sources: BTreeMap::new(),
-            accounts_without_credential_source: BTreeSet::new(),
+        accounts_without_credential_source: BTreeSet::new(),
         router: resolve_router(raw.router.as_ref()),
         inference: resolve_inference(raw.inference.as_ref())?,
     };
@@ -6861,7 +6861,9 @@ fn load_config_text_with_broker(
                 .and_then(|var| selected_secret(&env_values, var))
                 .map(|key| Credential::Apikey { key }),
             CredentialSourceKind::None => {
-                pools.accounts_without_credential_source.insert(resolved_name.clone());
+                pools
+                    .accounts_without_credential_source
+                    .insert(resolved_name.clone());
                 None
             }
             CredentialSourceKind::Recorded => Some(Credential::Apikey {
