@@ -1816,6 +1816,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
             )));
             let sd = shutdown.clone();
             background_hosts.push(tokio::spawn(crate::proxy::recovery_watcher(
+                identity,
                 cfg_arc.clone(),
                 pool_state.clone(),
                 live_creds.clone(),
