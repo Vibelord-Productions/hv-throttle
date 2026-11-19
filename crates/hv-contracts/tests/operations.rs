@@ -62,12 +62,19 @@ fn a_mixed_page_decodes_each_kind_and_encodes_back() {
         panic!("the pools are a table");
     };
     assert!(pools.more);
-    assert_eq!(pools.rows[1][1], Cell::Absent(hv_contracts::operations::CellAbsent {
-        absent: AbsentCode::NotMeasured,
-    }));
+    assert_eq!(
+        pools.rows[1][1],
+        Cell::Absent(hv_contracts::operations::CellAbsent {
+            absent: AbsentCode::NotMeasured,
+        })
+    );
     assert_eq!(readings[2].outcome, Outcome::Value(Value::Figure(12)));
     assert_eq!(
-        readings[2].scope.as_ref().and_then(|s| s.node.as_ref()).map(|n| n.as_str()),
+        readings[2]
+            .scope
+            .as_ref()
+            .and_then(|s| s.node.as_ref())
+            .map(|n| n.as_str()),
         Some("workstation")
     );
     let Outcome::Value(Value::State(level)) = &readings[3].outcome else {
@@ -102,24 +109,60 @@ fn a_list_over_its_bound_is_refused() {
 
 #[test]
 fn what_the_form_keeps_closed_is_refused() {
-    let base = |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
+    let base =
+        |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
     let refused = [
         ("neither member", base(json!({"id": "a/b"}))),
-        ("free JSON as a value", base(json!({"id": "a/b", "value": [1, 2]}))),
-        ("a fraction as a figure", base(json!({"id": "a/b", "value": 1.5}))),
-        ("a member added to a reading", base(json!({"id": "a/b", "value": 1, "unit": "count"}))),
-        ("a member added to a state", base(json!({"id": "a/b", "value": {"key": "ok", "since": 1}}))),
-        ("a member added to absent", base(json!({"id": "a/b", "absent": {"code": "no_source", "why": "x"}}))),
-        ("an empty word", base(json!({"id": "a/b", "absent": {"code": "no_source", "word": ""}}))),
-        ("an id over its bound", base(json!({"id": "a".repeat(129), "value": 1}))),
-        ("a state with no key", base(json!({"id": "a/b", "value": {"reason": "x"}}))),
-        ("a cell of free JSON", base(json!({"id": "a/b", "value": {"rows": [[{"n": 1}]]}}))),
-        ("another schema id", json!({"schema": "hypervibe.operations-readings/2", "read_at_unix_ms": 1, "readings": []})),
-        ("a member added to the document", json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [], "x": 1})),
+        (
+            "free JSON as a value",
+            base(json!({"id": "a/b", "value": [1, 2]})),
+        ),
+        (
+            "a fraction as a figure",
+            base(json!({"id": "a/b", "value": 1.5})),
+        ),
+        (
+            "a member added to a reading",
+            base(json!({"id": "a/b", "value": 1, "unit": "count"})),
+        ),
+        (
+            "a member added to a state",
+            base(json!({"id": "a/b", "value": {"key": "ok", "since": 1}})),
+        ),
+        (
+            "a member added to absent",
+            base(json!({"id": "a/b", "absent": {"code": "no_source", "why": "x"}})),
+        ),
+        (
+            "an empty word",
+            base(json!({"id": "a/b", "absent": {"code": "no_source", "word": ""}})),
+        ),
+        (
+            "an id over its bound",
+            base(json!({"id": "a".repeat(129), "value": 1})),
+        ),
+        (
+            "a state with no key",
+            base(json!({"id": "a/b", "value": {"reason": "x"}})),
+        ),
+        (
+            "a cell of free JSON",
+            base(json!({"id": "a/b", "value": {"rows": [[{"n": 1}]]}})),
+        ),
+        (
+            "another schema id",
+            json!({"schema": "hypervibe.operations-readings/2", "read_at_unix_ms": 1, "readings": []}),
+        ),
+        (
+            "a member added to the document",
+            json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [], "x": 1}),
+        ),
         ("no schema", json!({"read_at_unix_ms": 1, "readings": []})),
     ];
     // The detector reads a sound document first.
-    assert!(serde_json::from_value::<ReadingsDocument>(base(json!({"id": "a/b", "value": 1}))).is_ok());
+    assert!(
+        serde_json::from_value::<ReadingsDocument>(base(json!({"id": "a/b", "value": 1}))).is_ok()
+    );
     for (name, value) in refused {
         assert!(
             serde_json::from_value::<ReadingsDocument>(value).is_err(),
@@ -132,5 +175,8 @@ fn what_the_form_keeps_closed_is_refused() {
 fn the_document_is_written_with_its_schema_id_first() {
     let document = round_trip("all-not-served.json");
     let text = serde_json::to_string(&document).expect("encodes");
-    assert!(text.starts_with(&format!("{{\"schema\":\"{SCHEMA}\"")), "{text}");
+    assert!(
+        text.starts_with(&format!("{{\"schema\":\"{SCHEMA}\"")),
+        "{text}"
+    );
 }
