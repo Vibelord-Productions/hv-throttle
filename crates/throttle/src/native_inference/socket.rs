@@ -20,6 +20,8 @@
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::extract::Request;
 use axum::middleware::Next;
@@ -44,6 +46,48 @@ pub const USAGE_JOURNAL_PATH: &str = "/hv.inference/1/usage/journal";
 
 /// The GraphLake lease route on the owner socket.
 pub const CREDENTIAL_LEASE_PATH: &str = PARENT_CREDENTIAL_LEASE_PATH;
+
+/// Maximum native connections that may wait for their first request head.
+/// Thirty-two matches the engine's bounded local fan-out while keeping a
+/// stalled peer from consuming unbounded task and parser state.
+pub const N_WAITING: usize = 32;
+/// Maximum time a native peer has to send one complete request head.
+/// Ten seconds gives local clients time to write a head without retaining a
+/// stalled connection indefinitely.
+pub const HEAD_WITHIN: Duration = Duration::from_secs(10);
+/// Maximum refused-peer tasks kept apart from admitted peers.
+/// Eight bounds refusal drains without letting a refused flood starve work.
+pub const N_REFUSED: usize = 8;
+/// Maximum blocking usage reads in flight.
+/// Four keeps store reads small enough to leave model-call workers responsive.
+pub const N_READS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct ServeLimits {
+    waiting: usize,
+    head_within: Duration,
+    refused: usize,
+    reads: usize,
+}
+
+/// Counters used by bounded-socket tests and operational diagnostics.
+#[derive(Debug, Default)]
+pub struct NativeServeCounters {
+    waiting: AtomicUsize,
+    refused: AtomicUsize,
+}
+
+impl NativeServeCounters {
+    /// Number of admitted connections that have not delivered a request head.
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
+    }
+
+    /// Number of refused-peer drain tasks in flight.
+    pub fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
+    }
+}
 
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
@@ -508,6 +552,33 @@ pub async fn serve(
     services: Arc<NativeServices>,
     shutdown: CancellationToken,
 ) -> std::io::Result<()> {
+    serve_with_limits(
+        listener,
+        app,
+        admission,
+        services,
+        shutdown,
+        ServeLimits {
+            waiting: N_WAITING,
+            head_within: HEAD_WITHIN,
+            refused: N_REFUSED,
+            reads: N_READS,
+        },
+        Arc::new(NativeServeCounters::default()),
+    )
+    .await
+}
+
+async fn serve_with_limits(
+    listener: tokio::net::UnixListener,
+    app: Router,
+    admission: Arc<dyn NativeAdmission>,
+    services: Arc<NativeServices>,
+    shutdown: CancellationToken,
+    limits: ServeLimits,
+    counters: Arc<NativeServeCounters>,
+) -> std::io::Result<()> {
+    let _ = (limits, counters);
     let gated = app
         .route(ACCOUNT_CONNECT_PATH, axum::routing::post(account_connect))
         .route(CREDENTIAL_LEASE_PATH, axum::routing::post(credential_lease))
@@ -591,6 +662,9 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_inference::{NativeIdentity, PersonalUsageSink};
+    use hv_contracts::ports::inference::CapacityClass;
+    use std::sync::Condvar;
     use tokio::io::AsyncReadExt as _;
 
     struct Fixed(Result<NativePrincipal, String>);
@@ -626,6 +700,26 @@ mod tests {
     async fn start_with(
         admission: Arc<dyn NativeAdmission>,
     ) -> (tempfile::TempDir, std::path::PathBuf, CancellationToken) {
+        start_with_config(
+            admission,
+            Arc::new(NativeServices::default()),
+            ServeLimits {
+                waiting: N_WAITING,
+                head_within: HEAD_WITHIN,
+                refused: N_REFUSED,
+                reads: N_READS,
+            },
+            Arc::new(NativeServeCounters::default()),
+        )
+        .await
+    }
+
+    async fn start_with_config(
+        admission: Arc<dyn NativeAdmission>,
+        services: Arc<NativeServices>,
+        limits: ServeLimits,
+        counters: Arc<NativeServeCounters>,
+    ) -> (tempfile::TempDir, std::path::PathBuf, CancellationToken) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -637,14 +731,88 @@ mod tests {
                 axum::routing::post(|| async { "data plane" }),
             );
         let shutdown = CancellationToken::new();
-        tokio::spawn(serve(
+        tokio::spawn(serve_with_limits(
             listener,
             app,
             admission,
-            Arc::new(NativeServices::default()),
+            services,
             shutdown.clone(),
+            limits,
+            counters,
         ));
         (dir, path, shutdown)
+    }
+
+    struct BlockingUsage {
+        active: Arc<AtomicUsize>,
+        maximum: Arc<AtomicUsize>,
+        released: Arc<(std::sync::Mutex<bool>, Condvar)>,
+    }
+
+    impl std::fmt::Debug for BlockingUsage {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("BlockingUsage")
+        }
+    }
+
+    impl PersonalUsageSink for BlockingUsage {
+        fn record(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) {
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<CapacityClass>,
+        ) {
+        }
+
+        fn read(
+            &self,
+            _scope: &str,
+            _operations: &[hv_contracts::ident::OperationId],
+        ) -> Result<hv_contracts::run_receipt::UsageReadDocument, String> {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.maximum.fetch_max(active, Ordering::SeqCst);
+            let (released, changed) = &*self.released;
+            let mut released = released.lock().unwrap();
+            while !*released {
+                released = changed.wait(released).unwrap();
+            }
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            Err("test read released".to_owned())
+        }
+    }
+
+    const USAGE_REQUEST: &str = "GET /hv.inference/1/usage HTTP/1.1\r\nhost: hv\r\naccept: application/vnd.hypervibe.inference.v1+json\r\nconnection: close\r\n\r\n";
+
+    fn test_limits() -> ServeLimits {
+        ServeLimits {
+            waiting: 2,
+            head_within: Duration::from_millis(40),
+            refused: 2,
+            reads: 2,
+        }
+    }
+
+    async fn wait_until<F>(mut check: F)
+    where
+        F: FnMut() -> bool,
+    {
+        tokio::time::timeout(Duration::from_millis(250), async {
+            while !check() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("OBSERVED condition did not become true within 250 ms; EXPECTED bounded progress");
     }
 
     /// An admitted peer whose account session must never see a message: the
@@ -1054,6 +1222,172 @@ mod tests {
             );
             assert!(!refused.contains("local:1000"), "{refused}");
         }
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn aggregate_waiting_connections_are_closed_before_a_task_is_started() {
+        let admitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+        impl NativeAdmission for Counted {
+            fn admit(&self, _peer: RawFd) -> Result<NativePrincipal, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(NativePrincipal::local_person(1000))
+            }
+        }
+        let counters = Arc::new(NativeServeCounters::default());
+        let (_dir, path, shutdown) = start_with_config(
+            Arc::new(Counted(admitted.clone())),
+            Arc::new(NativeServices::default()),
+            test_limits(),
+            counters.clone(),
+        )
+        .await;
+        let mut silent = Vec::new();
+        for _ in 0..8 {
+            silent.push(tokio::net::UnixStream::connect(&path).await.unwrap());
+        }
+        wait_until(|| admitted.load(Ordering::SeqCst) >= 8).await;
+        assert_eq!(
+            counters.waiting(),
+            2,
+            "OBSERVED {} waiting connections; EXPECTED 2",
+            counters.waiting()
+        );
+        let mut refused = 0;
+        for stream in silent.iter_mut().skip(2) {
+            let mut byte = [0; 1];
+            if matches!(
+                tokio::time::timeout(Duration::from_millis(100), stream.read_exact(&mut byte))
+                    .await,
+                Ok(Err(_))
+            ) {
+                refused += 1;
+            }
+        }
+        assert_eq!(
+            refused,
+            6,
+            "OBSERVED {refused} silent peers closed immediately; EXPECTED 6"
+        );
+        let answered = exchange(&path, CATALOG_REQUEST).await;
+        assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_expires_and_releases_its_waiting_place() {
+        let counters = Arc::new(NativeServeCounters::default());
+        let (_dir, path, shutdown) = start_with_config(
+            Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+            Arc::new(NativeServices::default()),
+            test_limits(),
+            counters.clone(),
+        )
+        .await;
+        let mut silent = Vec::new();
+        for _ in 0..2 {
+            silent.push(tokio::net::UnixStream::connect(&path).await.unwrap());
+        }
+        wait_until(|| counters.waiting() == 2).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            counters.waiting(),
+            0,
+            "OBSERVED {} waiting connections after HEAD_WITHIN; EXPECTED 0",
+            counters.waiting()
+        );
+        let answered = exchange(&path, CATALOG_REQUEST).await;
+        assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_connection_with_a_request_head_does_not_hold_a_waiting_place() {
+        let counters = Arc::new(NativeServeCounters::default());
+        let (_dir, path, shutdown) = start_with_config(
+            Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+            Arc::new(NativeServices::default()),
+            test_limits(),
+            counters.clone(),
+        )
+        .await;
+        let mut calls = Vec::new();
+        for _ in 0..2 {
+            let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+            calls.push(stream);
+        }
+        wait_until(|| counters.waiting() == 2).await;
+        for stream in &mut calls {
+            let mut stream = stream;
+            stream.write_all(INFER_REQUEST.as_bytes()).await.unwrap();
+        }
+        wait_until(|| counters.waiting() == 0).await;
+        let mut silent = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let answered = exchange(&path, CATALOG_REQUEST).await;
+        assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), silent.write_all(b""))
+                .await
+                .is_ok(),
+            "OBSERVED a new silent connection could not be accepted; EXPECTED waiting capacity after request heads"
+        );
+        drop(calls);
+        drop(silent);
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn usage_reads_hold_capacity_until_blocking_store_work_ends() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let released = Arc::new((std::sync::Mutex::new(false), Condvar::new()));
+        let usage = Arc::new(BlockingUsage {
+            active: active.clone(),
+            maximum: maximum.clone(),
+            released: released.clone(),
+        });
+        let services = Arc::new(NativeServices {
+            usage: Some(usage),
+            ..NativeServices::default()
+        });
+        let (_dir, path, shutdown) = start_with_config(
+            Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+            services,
+            test_limits(),
+            Arc::new(NativeServeCounters::default()),
+        )
+        .await;
+        let mut callers = Vec::new();
+        for _ in 0..4 {
+            let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+            stream.write_all(USAGE_REQUEST.as_bytes()).await.unwrap();
+            callers.push(stream);
+        }
+        wait_until(|| active.load(Ordering::SeqCst) >= 2).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            maximum.load(Ordering::SeqCst),
+            2,
+            "OBSERVED {} blocking reads at once; EXPECTED 2",
+            maximum.load(Ordering::SeqCst)
+        );
+        drop(callers);
+        let refused = tokio::time::timeout(
+            Duration::from_millis(150),
+            exchange(&path, USAGE_REQUEST),
+        )
+        .await
+        .expect("OBSERVED usage capacity request hung; EXPECTED a refusal");
+        assert!(refused.contains("capacity"), "{refused}");
+        let model = exchange(&path, INFER_REQUEST).await;
+        assert!(model.starts_with("HTTP/1.1 200"), "{model}");
+        {
+            let (released, changed) = &*released;
+            *released.lock().unwrap() = true;
+            changed.notify_all();
+        }
+        wait_until(|| active.load(Ordering::SeqCst) == 0).await;
         shutdown.cancel();
     }
 }
