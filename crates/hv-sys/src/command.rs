@@ -13,15 +13,16 @@
 //! holds a Hypervibe lock must be opened close-on-exec, the standard library's
 //! default, so a child cannot keep that lock alive after its owner exits.
 //! The flock held by `local_socket` follows this rule already.
-//! Owners install any explicit descriptor inheritance separately.
+//! Owners install any explicit descriptor inheritance separately; the Tokio
+//! builder's `inherit_liveness_lock` is that step for one held lock.
 
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 
 /// The fixed reserved-provider environment names removed from every child.
-/// Keep the names and their order equal to throttle-base's table until its
-/// constructors become wrappers at the HVQ-67 donor re-pin.
+/// throttle-base's `RESERVED_PROVIDER_ENV_NAMES` takes its value from this
+/// table, and throttle-base's tests pin the two names as literals.
 pub const RESERVED_PROVIDER_ENV: [&str; 2] = ["ANTHROPIC_API_KEY2", "OPENAI_API_KEY"];
 
 fn scrub_reserved_provider_environment(command: &mut Command) {
@@ -178,6 +179,14 @@ impl OrdinaryChildCommand {
         self
     }
 
+    /// Make the child the leader of a new session, the reviewed policy of a
+    /// detached ordinary worker. Reserved-provider names are scrubbed at launch.
+    #[cfg(unix)]
+    pub fn create_new_session(&mut self) -> &mut Self {
+        crate::process::ChildCommandExt::create_new_session(&mut self.command);
+        self
+    }
+
     /// Spawn the child after removing reserved-provider names immediately before launch.
     pub fn spawn(&mut self) -> std::io::Result<Child> {
         self.scrub_before_launch();
@@ -194,6 +203,16 @@ impl OrdinaryChildCommand {
     pub fn output(&mut self) -> std::io::Result<Output> {
         self.scrub_before_launch();
         self.command.output()
+    }
+
+    /// Replace this process with the program after removing reserved-provider
+    /// names immediately before the replacement. It returns only when the
+    /// replacement failed, with the reason.
+    #[cfg(unix)]
+    pub fn exec(&mut self) -> std::io::Error {
+        use std::os::unix::process::CommandExt as _;
+        self.scrub_before_launch();
+        self.command.exec()
     }
 }
 
@@ -218,6 +237,19 @@ impl OrdinaryTokioChildCommand {
 
     fn scrub_before_launch(&mut self) {
         scrub_reserved_provider_environment(self.command.as_std_mut());
+    }
+
+    /// Carry an already-held owner lock into an unattended child. This is a
+    /// forward to [`crate::process::ChildCommandExt::inherit_liveness_lock`]
+    /// and nothing else: the fixed pre-exec operation only clears CLOEXEC on
+    /// a private duplicate; it cannot edit environment custody or run a
+    /// caller-provided callback. Tokio installs a pre-exec callback on its
+    /// inner standard-library command, so the primitive applies through
+    /// `as_std_mut` unchanged.
+    #[cfg(unix)]
+    pub fn inherit_liveness_lock(&mut self, file: &std::fs::File) -> std::io::Result<&mut Self> {
+        crate::process::ChildCommandExt::inherit_liveness_lock(self.command.as_std_mut(), file)?;
+        Ok(self)
     }
 
     /// Add one argument. Reserved-provider names remain scrubbed at launch.
@@ -353,6 +385,13 @@ mod tests {
         "HV_SYS_PROBE_OBSERVED kind=std-parent sentinel=present reserved=present";
     const TOKIO_PARENT_OBSERVATION: &str =
         "HV_SYS_PROBE_OBSERVED kind=tokio-parent sentinel=present reserved=present";
+    #[cfg(unix)]
+    const EXEC_PARENT_OBSERVATION: &str =
+        "HV_SYS_PROBE_OBSERVED kind=exec-parent sentinel=present reserved=present";
+    #[cfg(unix)]
+    const SESSION_PROBE: &str = "HV_SYS_COMMAND_SESSION_PROBE";
+    #[cfg(unix)]
+    const SESSION_PROBE_TEST: &str = "command::tests::session_probe";
 
     fn assert_test_passed(output: &std::process::Output) {
         assert!(output.status.success(), "probe failed: {output:?}");
@@ -477,6 +516,72 @@ mod tests {
             });
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn exec_scrubs_reserved_names_before_it_replaces_the_process() {
+        // Mutation that must make this red: `exec` replaces the process
+        // without the builder's last removal, so a reserved name set after
+        // construction reaches the program it runs.
+        let output = child_command(std::env::current_exe().expect("test executable"))
+            .args(["--nocapture", "--exact", PROBE_TEST])
+            .env_clear()
+            .envs(RESERVED_PROVIDER_ENV.map(|name| (name, CANARY)))
+            .env(SENTINEL, "present")
+            .env(PROBE, "exec-parent")
+            .output()
+            .expect("start the process that execs the probe");
+        // The exec'd program is this test binary again: it runs the one probe
+        // and prints the harness's result line in the parent's place.
+        assert_test_passed(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let observations: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.starts_with("HV_SYS_PROBE_OBSERVED"))
+            .collect();
+        assert_eq!(
+            observations,
+            vec![EXEC_PARENT_OBSERVATION, CHILD_OBSERVATION],
+            "the reserved values must reach the process that execs and not the program it execs: {output:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_probe() {
+        // The plain test harness entry has no probe environment and may return early.
+        if std::env::var_os(SESSION_PROBE).is_none() {
+            return;
+        }
+        // SAFETY: `getsid` and `getpid` take no pointers and touch no memory.
+        let (session, process) = unsafe { (libc::getsid(0), libc::getpid()) };
+        println!(
+            "HV_SYS_SESSION_PROBE_OBSERVED leads={}",
+            if session == process { "yes" } else { "no" }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_with_a_new_session_leads_it() {
+        // Mutation that must make this red: `create_new_session` installs
+        // nothing, so the child stays in its parent's session.
+        for (new_session, expected) in [
+            (true, "HV_SYS_SESSION_PROBE_OBSERVED leads=yes"),
+            (false, "HV_SYS_SESSION_PROBE_OBSERVED leads=no"),
+        ] {
+            let mut command =
+                ordinary_child_command(std::env::current_exe().expect("test executable"));
+            command
+                .args(["--nocapture", "--exact", SESSION_PROBE_TEST])
+                .env_clear()
+                .env(SESSION_PROBE, "1");
+            if new_session {
+                command.create_new_session();
+            }
+            assert_probe_passed(command.output().expect("start the session probe"), expected);
+        }
+    }
+
     #[test]
     fn environment_probe() {
         let Some(kind) = std::env::var_os(PROBE) else {
@@ -532,6 +637,18 @@ mod tests {
                         .await
                         .expect("start scrubbed Tokio child probe")
                 }),
+            #[cfg(unix)]
+            Some("exec-parent") => {
+                let mut command = ordinary_child_command(executable);
+                command.args(["--nocapture", "--exact", PROBE_TEST]);
+                // Set after construction: only the removal at `exec` itself
+                // can keep these from the program that replaces this process.
+                for name in RESERVED_PROVIDER_ENV {
+                    command.env(name, CANARY);
+                }
+                command.env(PROBE, "child");
+                panic!("exec returned: {}", command.exec());
+            }
             _ => panic!("invalid probe kind"),
         };
         assert_probe_passed(output, CHILD_OBSERVATION);
@@ -607,5 +724,240 @@ mod tests {
         drop(file);
         std::fs::remove_file(path).expect("remove test lock file");
         assert_probe_passed(output, "HV_SYS_DESCRIPTOR_PROBE_OBSERVED inherited=no");
+    }
+
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const LIVENESS_DRIVER: &str = "HV_SYS_COMMAND_LIVENESS_DRIVER";
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const LIVENESS_DRIVER_TEST: &str = "command::tests::liveness_driver";
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const LIVENESS_LOCK: &str = "HV_SYS_COMMAND_LIVENESS_LOCK";
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const LIVENESS_INSPECTOR: &str = "HV_SYS_COMMAND_LIVENESS_INSPECTOR";
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const LIVENESS_INSPECTOR_TEST: &str = "command::tests::liveness_inspector";
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const CHILD_HOLDS: &str = "HV_SYS_LIVENESS_CHILD_HOLDS ";
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const DRIVER_PASSES_ON: &str = "HV_SYS_LIVENESS_DRIVER_PASSES_ON ";
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    const INSPECTOR_DONE: &str = "HV_SYS_LIVENESS_INSPECTOR_DONE";
+
+    /// `(device, inode, inheritable)` of each descriptor above standard error
+    /// this process holds; inheritable means open without close-on-exec, read
+    /// from `/proc/self/fdinfo`, whose `flags` are octal. The numbers are
+    /// collected before anything is read, so the listing's own descriptor is
+    /// closed by then and skipped.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    fn descriptors_above_standard_error() -> Vec<(u64, u64, bool)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let numbers: Vec<i32> = std::fs::read_dir("/proc/self/fd")
+            .expect("list process descriptors")
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .collect();
+        let close_on_exec = u64::try_from(libc::O_CLOEXEC).expect("O_CLOEXEC");
+        numbers
+            .into_iter()
+            .filter(|number| *number > 2)
+            .filter_map(|number| {
+                let metadata = std::fs::metadata(format!("/proc/self/fd/{number}")).ok()?;
+                let inheritable = std::fs::read_to_string(format!("/proc/self/fdinfo/{number}"))
+                    .ok()
+                    .and_then(|info| {
+                        info.lines()
+                            .find_map(|line| line.strip_prefix("flags:"))
+                            .and_then(|flags| u64::from_str_radix(flags.trim(), 8).ok())
+                    })
+                    .is_some_and(|flags| flags & close_on_exec == 0);
+                Some((metadata.dev(), metadata.ino(), inheritable))
+            })
+            .collect()
+    }
+
+    /// The `(device, inode)` pairs printed after `marker`. The marker is
+    /// looked for inside each line: a harness that runs one test thread
+    /// prints the test's name before the test's own first line.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    fn marked_pairs(stdout: &str, marker: &str) -> Vec<(u64, u64)> {
+        stdout
+            .lines()
+            .filter_map(|line| line.find(marker).map(|at| &line[at + marker.len()..]))
+            .map(|rest| {
+                let fields: Vec<u64> = rest
+                    .split_whitespace()
+                    .map(|field| field.parse().expect("a number"))
+                    .collect();
+                assert_eq!(fields.len(), 2, "{marker}: {rest}");
+                (fields[0], fields[1])
+            })
+            .collect()
+    }
+
+    /// The inspector: prints the `(device, inode)` of every descriptor above
+    /// standard error it was started with. A no-op in the plain suite.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    #[test]
+    fn liveness_inspector() {
+        if std::env::var_os(LIVENESS_INSPECTOR).is_none() {
+            return;
+        }
+        for (device, inode, _) in descriptors_above_standard_error() {
+            println!("\n{CHILD_HOLDS}{device} {inode}");
+        }
+        println!("\n{INSPECTOR_DONE}");
+    }
+
+    /// The driver: a process of this binary that runs this one test, so no
+    /// other test opens or closes a file beside it. It holds the lock
+    /// close-on-exec, prints what any child of it inherits whatever a builder
+    /// does (a job environment may pass descriptors on), starts the inspector
+    /// through the opaque Tokio builder with the lock carried or not, and
+    /// passes the inspector's lines on. A no-op in the plain suite.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    #[test]
+    fn liveness_driver() {
+        let Some(mode) = std::env::var_os(LIVENESS_DRIVER) else {
+            return;
+        };
+        let lock = std::fs::File::open(std::env::var_os(LIVENESS_LOCK).expect("the lock's path"))
+            .expect("open the lock with the standard close-on-exec default");
+        for (device, inode, inheritable) in descriptors_above_standard_error() {
+            if inheritable {
+                println!("\n{DRIVER_PASSES_ON}{device} {inode}");
+            }
+        }
+        let output = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let mut command =
+                    ordinary_tokio_child_command(std::env::current_exe().expect("test executable"));
+                command
+                    .args([
+                        "--nocapture",
+                        "--exact",
+                        LIVENESS_INSPECTOR_TEST,
+                        "--test-threads=1",
+                    ])
+                    .env_clear()
+                    .env(LIVENESS_INSPECTOR, "1");
+                if mode == "carried" {
+                    command
+                        .inherit_liveness_lock(&lock)
+                        .expect("duplicate the lock descriptor");
+                }
+                command.output().await.expect("start the inspector")
+            });
+        assert_test_passed(&output);
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+
+    /// One run of the driver, every file as its `(device, inode)`.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    struct LivenessRow {
+        /// The lock the driver held.
+        lock: (u64, u64),
+        /// What the inspector held above standard error.
+        held: Vec<(u64, u64)>,
+        /// What the driver passes on to any child.
+        passed_on: Vec<(u64, u64)>,
+    }
+
+    /// Run the driver with the lock `carried` or `not-carried`.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    fn liveness_row(mode: &str) -> LivenessRow {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "hv-sys-command-liveness-{mode}-{}-{nonce}",
+            std::process::id()
+        ));
+        let metadata = std::fs::File::create(&path)
+            .and_then(|file| file.metadata())
+            .expect("create the lock file");
+        let output = child_command(std::env::current_exe().expect("test executable"))
+            .args([
+                "--nocapture",
+                "--exact",
+                LIVENESS_DRIVER_TEST,
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env(LIVENESS_DRIVER, mode)
+            .env(LIVENESS_LOCK, &path)
+            .output()
+            .expect("start the liveness driver");
+        std::fs::remove_file(&path).expect("remove the lock file");
+        assert_test_passed(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout
+                .lines()
+                .filter(|line| line.contains(INSPECTOR_DONE))
+                .count(),
+            1,
+            "the inspector must have run once: {output:?}"
+        );
+        LivenessRow {
+            lock: (metadata.dev(), metadata.ino()),
+            held: marked_pairs(&stdout, CHILD_HOLDS),
+            passed_on: marked_pairs(&stdout, DRIVER_PASSES_ON),
+        }
+    }
+
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    #[test]
+    fn an_ordinary_tokio_child_inherits_the_liveness_lock() {
+        // Mutation that must make this red: the builder's method does not
+        // forward to the primitive, so the lock stays close-on-exec.
+        let LivenessRow {
+            lock,
+            held,
+            passed_on,
+        } = liveness_row("carried");
+        assert_eq!(
+            held.iter().filter(|file| **file == lock).count(),
+            1,
+            "the liveness lock must reach the Tokio child, once: {held:?}"
+        );
+        let unexpected: Vec<_> = held
+            .iter()
+            .filter(|file| **file != lock && !passed_on.contains(file))
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "the builder passed more than the lock: {unexpected:?}"
+        );
+    }
+
+    /// The control of the row above, read by the same inspector: the driver
+    /// holds the same lock and does not make the call. The child then holds
+    /// nothing above standard error but what the driver's own environment
+    /// passes on to every child, which is no builder's doing.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    #[test]
+    fn an_ordinary_tokio_child_without_the_call_is_passed_no_descriptor_above_standard_error() {
+        let LivenessRow {
+            lock,
+            held,
+            passed_on,
+        } = liveness_row("not-carried");
+        assert!(
+            !held.contains(&lock),
+            "a close-on-exec lock reached the Tokio child without the call: {held:?}"
+        );
+        let unexpected: Vec<_> = held
+            .iter()
+            .filter(|file| !passed_on.contains(file))
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "the builder passed a descriptor above standard error by itself: {unexpected:?}"
+        );
     }
 }
