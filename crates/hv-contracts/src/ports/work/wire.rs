@@ -21,7 +21,7 @@ use serde::de::Visitor;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::eval::Disposition;
-use crate::ident::{Generation, Id, OperationId};
+use crate::ident::{Generation, Id, OperationId, ShortText};
 use crate::ports::capability::DescriptorRef;
 use crate::ports::checkout::GitObjectId;
 use crate::ports::execution::handoff::{
@@ -275,6 +275,27 @@ request!(WorkEndRunAttemptRequest {
     operation: OperationId,
     ending: RunAttemptEnding,
 });
+// A commission's stored record by its id, with no session named
+// (`action.work.commission-record.read`; cutover member (a2), the
+// coordinator's "action 4"): a session-less verify begins with it. A document
+// of the service's command socket only, no variant of `WorkRequest`. A plain
+// comment: `request!` takes no attributes.
+request!(WorkCommissionRecordReadRequest {
+    commission: CommissionId
+});
+
+/// The answer of a commission record read: the record's scope and nothing
+/// more, which is all the engine's `scope_and_caller` takes of the record.
+/// The service answers it only to a principal the record names (its opener,
+/// its receiver or its verifier); which of them the peer is, is no member:
+/// each later call is judged by the peer's principal at that call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkCommissionRecord {
+    /// The record's scope, as Work stored it at admission.
+    pub scope: ShortText,
+}
+
 request!(WorkExecutionClaimRequest {
     request: ClaimRequest
 });
@@ -363,6 +384,7 @@ pub type WorkRecordDispositionReply = WorkReply<Disposition>;
 pub type WorkRecordInferenceReply = WorkReply<()>;
 pub type WorkBeginRunAttemptReply = WorkReply<()>;
 pub type WorkEndRunAttemptReply = WorkReply<RunAttemptEnding>;
+pub type WorkCommissionRecordReadReply = WorkReply<WorkCommissionRecord>;
 pub type WorkExecutionClaimReply = WorkReply<ClaimAnswer>;
 pub type WorkExecutionReportReply = WorkReply<ReportAck>;
 pub type WorkspaceEnrollReply = WorkReply<WorkspaceEnrollAnswer>;
@@ -533,6 +555,73 @@ mod tests {
         assert!(
             serde_json::from_str::<WorkRequest>(&tagged).is_err(),
             "OBSERVED work/end_run_attempt read as a WorkRequest; EXPECTED no such variant"
+        );
+    }
+    /// The commission record read as recorded, and its answer.
+    const COMMISSION_RECORD_READ: &str = r#"{"commission":"commission-1"}"#;
+    const COMMISSION_RECORD: &str = r#"{"kind":"ok","body":{"value":{"scope":"org-1"}}}"#;
+
+    /// The recorded read and its recorded answer decode and encode back to
+    /// their bytes; the answer is the record's scope alone.
+    #[test]
+    fn the_commission_record_read_reads_its_recorded_form() {
+        let request: WorkCommissionRecordReadRequest =
+            serde_json::from_str(COMMISSION_RECORD_READ).expect("the recorded read decodes");
+        assert_eq!(request.commission.as_str(), "commission-1");
+        assert_eq!(
+            serde_json::to_string(&request).expect("encode"),
+            COMMISSION_RECORD_READ
+        );
+        let reply: WorkCommissionRecordReadReply =
+            serde_json::from_str(COMMISSION_RECORD).expect("the recorded answer decodes");
+        assert_eq!(
+            reply,
+            WorkReply::Ok {
+                value: WorkCommissionRecord {
+                    scope: ShortText::new("org-1").expect("scope")
+                }
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&reply).expect("encode reply"),
+            COMMISSION_RECORD
+        );
+    }
+
+    /// As strict as its siblings: an unknown member, a missing member, and an
+    /// answer member beyond the scope are each refused.
+    #[test]
+    fn the_commission_record_documents_are_closed_and_complete() {
+        let text = serde_json::from_str::<WorkCommissionRecordReadRequest>(
+            r#"{"commission":"commission-1","scope":{"session":"rk_01JC3X9V8Q7M5N4P2R1T0W6YZA"}}"#,
+        )
+        .expect_err("an unknown member is refused")
+        .to_string();
+        assert!(text.contains("unknown field `scope`"), "OBSERVED {text}");
+        let text = serde_json::from_str::<WorkCommissionRecordReadRequest>("{}")
+            .expect_err("a missing member is refused")
+            .to_string();
+        assert!(
+            text.contains("missing field `commission`"),
+            "OBSERVED {text}"
+        );
+        let text = serde_json::from_str::<WorkCommissionRecordReadReply>(
+            r#"{"kind":"ok","body":{"value":{"scope":"org-1","receiver":"local:1000"}}}"#,
+        )
+        .expect_err("an answer member beyond the scope is refused")
+        .to_string();
+        assert!(text.contains("unknown field `receiver`"), "OBSERVED {text}");
+    }
+
+    /// The bridge's request family gains no word for the read either.
+    #[test]
+    fn the_commission_record_read_is_no_word_of_the_bridges_request_family() {
+        let tagged = format!(
+            r#"{{"method":"work/commission_record_read","body":{COMMISSION_RECORD_READ}}}"#
+        );
+        assert!(
+            serde_json::from_str::<WorkRequest>(&tagged).is_err(),
+            "OBSERVED work/commission_record_read read as a WorkRequest; EXPECTED no such variant"
         );
     }
 }
