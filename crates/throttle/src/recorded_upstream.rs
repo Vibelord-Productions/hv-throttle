@@ -9,6 +9,7 @@
 //! The production module only serves a validated recording. The test support
 //! mock keeps its scripted failure modes in `tests/support/mock_upstream`.
 
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -24,6 +25,40 @@ use tokio::net::TcpListener;
 pub const MAX_RECORDING_BYTES: usize = 1_048_576;
 /// Maximum persisted account-record size in bytes (HV-TRR-02 registry row).
 pub const MAX_ACCOUNT_RECORD_BYTES: usize = 4_096;
+
+/// The result of opening and reading one bounded local file.
+#[derive(Debug)]
+pub enum BoundedReadError {
+    /// The opened descriptor does not identify a regular file.
+    NotRegular,
+    /// The descriptor yielded one byte beyond the allowed bound.
+    OverBound { bytes_read: usize },
+    /// The file could not be opened, inspected, or read.
+    Io(std::io::Error),
+}
+
+/// Open `path` once, use that descriptor's metadata to require a regular file,
+/// and read at most `maximum_bytes + 1` bytes from that descriptor.
+pub fn read_bounded_file(
+    path: &Path,
+    maximum_bytes: usize,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let file = std::fs::File::open(path).map_err(BoundedReadError::Io)?;
+    read_open_bounded_file(file, maximum_bytes)
+}
+
+fn read_open_bounded_file(
+    mut file: std::fs::File,
+    _maximum_bytes: usize,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let metadata = file.metadata().map_err(BoundedReadError::Io)?;
+    if !metadata.is_file() {
+        return Err(BoundedReadError::NotRegular);
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).map_err(BoundedReadError::Io)?;
+    Ok(bytes)
+}
 /// How much of a request's body the replay listener reads before it answers
 /// anyway: twice the native route's request bound, which is more than any
 /// request this daemon forwards.
@@ -486,6 +521,67 @@ pub fn validate_anthropic_sse(bytes: &[u8]) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn bounded_file_reader_accepts_exact_limit_and_old_small_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        let exact = vec![b'x'; MAX_RECORDING_BYTES];
+        std::fs::write(&path, &exact).unwrap();
+        assert_eq!(
+            read_bounded_file(&path, MAX_RECORDING_BYTES).unwrap(),
+            exact,
+            "OBSERVED a changed exact-bound read; EXPECTED all bytes up to the bound"
+        );
+
+        let old = b"old valid recording".to_vec();
+        std::fs::write(&path, &old).unwrap();
+        assert_eq!(
+            read_bounded_file(&path, MAX_RECORDING_BYTES).unwrap(),
+            old,
+            "OBSERVED an old small file was not read; EXPECTED its bytes"
+        );
+    }
+
+    #[test]
+    fn bounded_file_reader_consumes_only_bound_plus_one_for_an_over_bound_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        std::fs::write(&path, vec![b'x'; MAX_RECORDING_BYTES + 1]).unwrap();
+        let error = read_bounded_file(&path, MAX_RECORDING_BYTES).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                BoundedReadError::OverBound { bytes_read }
+                    if bytes_read == MAX_RECORDING_BYTES + 1
+            ),
+            "OBSERVED {error:?}; EXPECTED over-bound after consuming exactly bound plus one bytes"
+        );
+    }
+
+    #[test]
+    fn bounded_file_reader_refuses_growth_after_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        std::fs::write(&path, vec![b'x'; MAX_RECORDING_BYTES]).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+        let error = read_open_bounded_file(file, MAX_RECORDING_BYTES).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                BoundedReadError::OverBound { bytes_read }
+                    if bytes_read == MAX_RECORDING_BYTES + 1
+            ),
+            "OBSERVED {error:?}; EXPECTED growth after open to refuse at bound plus one"
+        );
+    }
 
     #[tokio::test]
     async fn replay_consumes_one_response_and_marks_exhaustion() {
