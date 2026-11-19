@@ -89,5 +89,8 @@ hv_unit_test(
     crate = "//crates/throttle-base:throttle-base",
     features = [],
     compile_data = ["//crates/hv-sys:src/clock.rs"],
-    data = [":package_files"],
+    data = [
+        "//crates/throttle-base/tests:all_files",
+        ":package_files",
+    ],
 )
