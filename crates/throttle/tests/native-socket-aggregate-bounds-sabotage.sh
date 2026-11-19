@@ -39,9 +39,8 @@ PLANTS = {
     ]),
 }
 
-path = Path(sys.argv[1])
-mode = sys.argv[2]
-label = sys.argv[3] if len(sys.argv) > 3 else None
+mode = sys.argv[3]
+label = sys.argv[4] if len(sys.argv) > 4 else None
 if mode == "count":
     for name, (target, pairs) in PLANTS.items():
         for old, _ in pairs:
