@@ -49,7 +49,7 @@ pub fn read_bounded_file(
 }
 
 fn read_open_bounded_file(
-    mut file: std::fs::File,
+    file: std::fs::File,
     maximum_bytes: usize,
 ) -> Result<Vec<u8>, BoundedReadError> {
     let metadata = file.metadata().map_err(BoundedReadError::Io)?;
