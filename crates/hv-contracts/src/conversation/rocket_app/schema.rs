@@ -21,6 +21,10 @@ use serde_json::{Value, json};
 use super::JSONRPC;
 use super::agent::{AgentCard, ConsequenceClass, Isolation};
 use super::catalog::{ModelCapabilities, ModelEntry};
+use super::commission::{
+    CommissionAnswer, CommissionCard, CommissionDecision, CommissionRecipe, CommissionSource,
+    CommissionState, CommissionTerms,
+};
 use super::conformance::{ConformanceLeg, Expectation, ItemExpectation, Role};
 use super::exec::{ExecLine, ExecResult, ExitReason, HeadlessHandling};
 use super::extensions::{DiscoveryEmptyReason, HookEntry, McpServerStatus, SkillEntry};
@@ -43,14 +47,15 @@ use super::method::{
     ConnectionCloseParams, ConnectionCloseResult, Event, EventPayload, HooksListResult,
     InitializeParams, InitializeResult, InputDispositionView, InputStatusParams, ItemPageParams,
     ItemPageResult, McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams,
-    ModelListResult, PageDirection, Params, ResultBody, ReviewScope, ReviewStartParams,
-    SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult, ThreadArchiveParams,
-    ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams,
-    ThreadReadParams, ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams,
-    ThreadStartParams, ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult,
-    TurnResult, TurnStartParams, TurnSteerParams, UsageReadParams, WorkflowListParams,
-    WorkflowListResult, WorkflowResult, WorkflowResumeParams, WorkflowSaveParams,
-    WorkflowSaveResult, WorkflowStartParams, WorkflowStatusParams,
+    ModelListResult, PageDirection, Params, REGISTERED_WORD_PATTERN, ResultBody, ReviewScope,
+    ReviewStartParams, SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult,
+    TURN_WAITING_CAUSES, ThreadArchiveParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
+    ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult, ThreadResult,
+    ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary, ThreadUpdateParams,
+    TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams, TurnSteerParams,
+    TurnWaiting, UsageReadParams, WorkflowListParams, WorkflowListResult, WorkflowResult,
+    WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams,
+    WorkflowStatusParams,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -75,14 +80,16 @@ use super::workflow::{
 };
 use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
-    BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name, Opaque, OperationId,
-    PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText, TABLE_COLUMNS_MAX,
+    BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, NAME_MAX_BYTES, Name,
+    Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText,
+    TABLE_COLUMNS_MAX,
 };
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
+use crate::ports::identity::NativeSessionId;
 
 use crate::ports::checkout::GitObjectId;
-use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
+use crate::ports::inference::{ArtefactKind, CapacityScope, ReplaySubstitute};
 
 pub use crate::schema::*;
 
@@ -158,6 +165,21 @@ pub fn schema_by_name(name: &str) -> Option<Value> {
         .map(|(_, schema)| schema)
 }
 
+/// The `rocket.app/1` method names: every method the export binds except
+/// the Work port methods, which are bound on the session socket but belong
+/// to the hv-node Work contract and export with it (coordinator's P3
+/// ruling, 14 November 2026). `work/result` stays.
+impl WireSchema for MethodName {
+    fn schema() -> Value {
+        let names: Vec<Value> = MethodName::ALL
+            .iter()
+            .filter(|method| !method.is_work_port_method())
+            .map(|method| Value::from(method.wire()))
+            .collect();
+        json!({ "type": "string", "enum": names })
+    }
+}
+
 impl WireSchema for JsonRpcTag {
     fn schema() -> Value {
         json!({ "const": JSONRPC })
@@ -219,7 +241,6 @@ wire_enum_schemas!(
     super::outcome::Delivery,
     super::outcome::Effects,
     super::request::WithdrawalReason,
-    MethodName,
     McpCallOutcome,
     AttemptOwner,
     BodyKind,
@@ -234,6 +255,7 @@ wire_enum_schemas!(
     DecisionKind,
     OptionRole,
     ResultDecision,
+    CommissionDecision,
     PageDirection,
     BranchScope,
     ConsequenceClass,
@@ -360,6 +382,7 @@ impl WireSchema for ItemBody {
                 (ItemKind::Omission.wire(), OmissionBody::schema()),
                 (ItemKind::Artifact.wire(), ArtifactBody::schema()),
                 (ItemKind::Result.wire(), ResultCard::schema()),
+                (ItemKind::Commission.wire(), CommissionCard::schema()),
             ],
         )
     }
@@ -539,6 +562,105 @@ impl WireSchema for ResultCard {
             required::<ResultRequest>("result"),
             required_nullable::<ResultAnswer>("decision"),
         ])
+    }
+}
+
+impl WireSchema for crate::ports::work::CommissionDeadline {
+    fn schema() -> Value {
+        object(vec![required_schema(
+            "minutes",
+            json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX }),
+        )])
+    }
+}
+
+impl WireSchema for CommissionSource {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<Name>("repository"),
+            required_nullable::<crate::ports::checkout::GitObjectId>("base"),
+            required_nullable::<crate::workspace::DirtyInputs>("dirty"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::work::RecipePin {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ident::Digest>("digest"),
+            required_nullable::<u64>("settings_revision"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionRecipe {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("profile"),
+            required::<BoundedVec<ShortText, LIST_MAX>>("argv"),
+            required::<crate::ports::work::RecipePin>("pin"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionTerms {
+    fn schema() -> Value {
+        object(vec![
+            required::<ShortText>("objective"),
+            required::<CommissionSource>("source"),
+            required::<CommissionRecipe>("recipe"),
+            required::<crate::ports::work::CommissionDeadline>("deadline"),
+            // Fixed at commit; null on a draft (S15 r8, EXP-FR-40).
+            required_nullable::<u64>("deadline_at_unix_ms"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionState {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("draft", empty()),
+                (
+                    "commissioned",
+                    object(vec![required::<crate::ports::work::CommissionId>(
+                        "commission",
+                    )]),
+                ),
+                (
+                    "superseded",
+                    object(vec![
+                        required::<crate::ports::work::CommissionId>("commission"),
+                        required::<crate::ports::work::CommissionId>("by"),
+                    ]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for CommissionCard {
+    fn schema() -> Value {
+        object(vec![
+            required::<RequestId>("request"),
+            required::<OperationId>("operation_id"),
+            required::<Revision>("revision"),
+            required::<Generation>("generation"),
+            required::<CommissionTerms>("commission"),
+            required::<CommissionState>("state"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionAnswer {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![("commit", empty()), ("revise", empty())],
+        )
     }
 }
 
@@ -917,6 +1039,7 @@ fn server_request_payload_schema(only: &[&str]) -> Value {
         (MethodName::InputRequest, InputRequest::schema()),
         (MethodName::McpElicitation, McpElicitation::schema()),
         (MethodName::WorkResult, ResultRequest::schema()),
+        (MethodName::WorkCommission, CommissionTerms::schema()),
     ]
     .into_iter()
     .map(|(method, schema)| (method.wire(), schema))
@@ -1165,6 +1288,8 @@ impl WireSchema for AnswerBody {
                     )]),
                 ),
                 ("result", ResultAnswer::schema()),
+                ("commission", CommissionAnswer::schema()),
+                ("edit", object(vec![required::<ShortText>("instruction")])),
             ],
         )
     }
@@ -1259,6 +1384,21 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListParams::schema(),
         MethodName::ModelCapabilities => ModelCapabilitiesParams::schema(),
         MethodName::UsageRead => UsageReadParams::schema(),
+        MethodName::WorkPropose
+        | MethodName::WorkAdmit
+        | MethodName::WorkSubmit
+        | MethodName::WorkLookup
+        | MethodName::WorkCommissionView
+        | MethodName::WorkControl
+        | MethodName::WorkStatus
+        | MethodName::WorkVerdict
+        | MethodName::WorkOfferVerification
+        | MethodName::WorkRecordDisposition
+        | MethodName::WorkRecordInference
+        | MethodName::WorkBeginRunAttempt
+        | MethodName::WorkExecutionClaim
+        | MethodName::WorkExecutionReport
+        | MethodName::WorkspaceEnroll => return None,
         MethodName::SkillsList | MethodName::McpStatus | MethodName::HooksList => {
             ThreadScopeParams::schema()
         }
@@ -1267,7 +1407,8 @@ fn params_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
         | MethodName::McpElicitation
-        | MethodName::WorkResult => server_request(method),
+        | MethodName::WorkResult
+        | MethodName::WorkCommission => server_request(method),
         MethodName::Event => return None,
     })
 }
@@ -1305,6 +1446,21 @@ fn result_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListResult::schema(),
         MethodName::ModelCapabilities => ModelCapabilities::schema(),
         MethodName::UsageRead => UsageReport::schema(),
+        MethodName::WorkPropose
+        | MethodName::WorkAdmit
+        | MethodName::WorkSubmit
+        | MethodName::WorkLookup
+        | MethodName::WorkCommissionView
+        | MethodName::WorkControl
+        | MethodName::WorkStatus
+        | MethodName::WorkVerdict
+        | MethodName::WorkOfferVerification
+        | MethodName::WorkRecordDisposition
+        | MethodName::WorkRecordInference
+        | MethodName::WorkBeginRunAttempt
+        | MethodName::WorkExecutionClaim
+        | MethodName::WorkExecutionReport
+        | MethodName::WorkspaceEnroll => return None,
         MethodName::SkillsList => SkillsListResult::schema(),
         MethodName::McpStatus => McpStatusResult::schema(),
         MethodName::HooksList => HooksListResult::schema(),
@@ -1313,7 +1469,8 @@ fn result_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
         | MethodName::McpElicitation
-        | MethodName::WorkResult => Answer::schema(),
+        | MethodName::WorkResult
+        | MethodName::WorkCommission => Answer::schema(),
         MethodName::Event => return None,
     })
 }
@@ -1580,8 +1737,45 @@ impl WireSchema for EventPayload {
                     "replay_reported",
                     object(vec![required::<ReplayReport>("report")]),
                 ),
+                ("turn_waiting", TurnWaiting::schema()),
             ],
         )
+    }
+}
+
+/// A registered word: a string of [`REGISTERED_WORD_PATTERN`], 1 to
+/// [`NAME_MAX_BYTES`] characters, with the registered `words` as an
+/// annotation and no `enum`. A strict writer sends only `words`; a reader
+/// generated from this schema accepts any word of the pattern, so a word
+/// registered later does not break it (the form of [`ErrorData`]'s `reason`,
+/// with the lengths the Swift generator reads).
+fn registered_words(words: &[&str]) -> Value {
+    json!({
+        "type": "string",
+        "pattern": REGISTERED_WORD_PATTERN,
+        "minLength": 1,
+        "maxLength": NAME_MAX_BYTES,
+        "x-hv-registered": words,
+    })
+}
+
+/// The body of a `turn_waiting` event. Every member is required and none
+/// admits null. `scope` registers exactly the inference port's
+/// [`CapacityScope`] words; the two durations are integers of 0 to
+/// `u32::MAX` milliseconds.
+impl WireSchema for TurnWaiting {
+    fn schema() -> Value {
+        let scopes: Vec<&str> = CapacityScope::ALL
+            .iter()
+            .map(|scope| scope.wire())
+            .collect();
+        object(vec![
+            required::<TurnId>("turn"),
+            required_schema("cause", registered_words(TURN_WAITING_CAUSES)),
+            required_schema("scope", registered_words(&scopes)),
+            required::<u32>("retry_in_ms"),
+            required::<u32>("gives_up_in_ms"),
+        ])
     }
 }
 
@@ -2218,6 +2412,31 @@ impl WireSchema for HooksListResult {
             required::<BoundedVec<HookEntry, PAGE_MAX_ITEMS>>("hooks"),
             required_nullable::<u64>("stop_limit"),
         ])
+    }
+}
+
+// The Work port methods (`MethodName::is_work_port_method`) are bound on
+// the session socket but their documents are the hv-node Work contract in
+// `ports::work::wire`: they are not part of this export, so no schema is
+// derived for them here (coordinator's P3 ruling, 14 November 2026). The
+// `work/result` server request stays: its answer is a `rocket.app/1`
+// document the client renders.
+
+impl WireSchema for NativeSessionId {
+    fn schema() -> Value {
+        <Opaque as WireSchema>::schema()
+    }
+}
+
+impl WireSchema for () {
+    fn schema() -> Value {
+        object(Vec::new())
+    }
+}
+
+impl<T: WireSchema> WireSchema for Option<T> {
+    fn schema() -> Value {
+        nullable::<T>()
     }
 }
 

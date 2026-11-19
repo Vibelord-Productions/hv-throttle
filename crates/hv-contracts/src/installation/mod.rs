@@ -565,6 +565,10 @@ pub struct StateOwner {
         deserialize_with = "crate::ident::present"
     )]
     pub owner_epoch_schema: Option<u64>,
+    /// The state directory under the managed machine root. Rocket!'s local
+    /// stores use `rocket`, even when the owner id is `hv-agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<String>,
     /// The deployment profiles whose installs hold this store
     /// (`hypervibe.release-set/1` revision 2, BEY-8427). Absence means every
     /// profile, the meaning every earlier row keeps. When present it is a
@@ -1512,7 +1516,22 @@ pub struct ActivationReceipt {
     /// Per-role evidence and typed readiness, in step order.
     #[serde(default)]
     pub role_steps: Vec<RoleStep>,
+    /// The configuration files this installation's writers manage, each with
+    /// the digest of the bytes they left when the receipt was written (HV-10,
+    /// Gate 01 record item 10). Absent on receipts written before this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_files: Vec<ManagedFile>,
     pub outcome: ActivationOutcome,
+}
+
+/// One managed configuration file and the digest of its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedFile {
+    /// The file's path as the writer wrote it.
+    pub path: String,
+    /// `sha256:<hex>` of the file's bytes.
+    pub digest: String,
 }
 
 /// The activation states the receipt distinguishes. A transition is never
@@ -1687,6 +1706,25 @@ impl Document for ActivationReceipt {
             Self::NAME,
             "role step operation",
             self.role_steps.iter().map(|s| s.step_operation_id.as_str()),
+        )?;
+        for file in &self.managed_files {
+            if file.path.is_empty() {
+                return Err(invalid(Self::NAME, "a managed file has no path"));
+            }
+            if !is_sha256_digest(&file.digest) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "managed file {:?} has digest {:?}, not sha256:<64 lowercase hex>",
+                        file.path, file.digest
+                    ),
+                ));
+            }
+        }
+        unique(
+            Self::NAME,
+            "managed file",
+            self.managed_files.iter().map(|f| f.path.as_str()),
         )
     }
 }

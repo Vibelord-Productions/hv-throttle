@@ -186,6 +186,30 @@ const HAIKU: ModelCaps = ModelCaps {
     supports_system_role_messages: false,
 };
 
+/// Haiku 5.5 (`claude-haiku-5-5`; VIBE-3155): a 5-generation request surface,
+/// not Haiku 4.5's. CITED from Anthropic's Claude API reference (the models
+/// table and the error-code notes for Claude Haiku 5.5, read 2026-11-15), not
+/// measured against the endpoint: adaptive thinking only, on by default;
+/// `{type: "disabled"}` is accepted at effort `high` or below; the
+/// `budget_tokens` form returns 400; a non-default `temperature`, `top_p` or
+/// `top_k` returns 400; `effort` runs from `low` through `max` with `medium`
+/// the provider default; mid-conversation system messages are accepted. No
+/// fast mode is stated for it. The recorded upstream cannot show any of this;
+/// the first paid call is the measurement.
+const HAIKU_5: ModelCaps = ModelCaps {
+    thinking_always_on: false,
+    thinking_on_by_default: true,
+    disabled_thinking_max_effort: Some(Effort::High),
+    supports_enabled_thinking: false,
+    supports_thinking_param: true,
+    supports_effort: true,
+    supports_xhigh_effort: true,
+    supports_fast: false,
+    sampling_params_allowed: false,
+    // 5-generation models: accept mid-conversation system messages.
+    supports_system_role_messages: true,
+};
+
 /// Fable 5 / 5.1 / Mythos 5: thinking always on (only `adaptive` is even legal
 /// to spell), sampling params removed, no fast mode. Fable 5.1 defaults to high
 /// effort; omission already preserves that provider default.
@@ -245,7 +269,7 @@ const OPUS_4_8: ModelCaps = ModelCaps {
 /// cell unchanged, was keyed by [`CapsRow`], and gained the effort-ladder and
 /// forced-tool-choice cells (BEY-7522). Bump it with any row or cell change;
 /// a catalogue published under an older value keeps that value.
-pub const MODEL_CAPS_VERSION: &str = "2026-11-08";
+pub const MODEL_CAPS_VERSION: &str = "2026-11-15";
 
 /// Generates [`CapsRow`] and `TABLE` from one row list
 /// (`Variant => "prefix", CAPS;`), so a variant cannot exist without its table
@@ -299,6 +323,8 @@ caps_rows! {
     Fable5_1 => "claude-fable-5-1", ALWAYS_ON_5;
     Fable5 => "claude-fable-5", ALWAYS_ON_5;
     Mythos5 => "claude-mythos-5", ALWAYS_ON_5;
+    /// Haiku 5.5 and, by longest prefix, every `claude-haiku-5*` id.
+    Haiku5 => "claude-haiku-5", HAIKU_5;
     Haiku => "claude-haiku", HAIKU;
     Claude3_5Haiku => "claude-3-5-haiku", HAIKU;
     Claude3Haiku => "claude-3-haiku", HAIKU;
@@ -333,6 +359,15 @@ pub fn caps_row(model: &str) -> Option<CapsRow> {
 /// The ≤4.6 ladder and Opus 5's: `xhigh` is absent (see [`effort_ladder`]).
 const LADDER_WITHOUT_XHIGH: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::Max];
 
+/// The complete ladder, `low` through `max` with `xhigh`.
+const LADDER_FULL: &[Effort] = &[
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::Xhigh,
+    Effort::Max,
+];
+
 /// No effort level: the parameter is rejected in any form.
 const NO_EFFORT: &[Effort] = &[];
 
@@ -357,11 +392,16 @@ const NO_EFFORT: &[Effort] = &[];
 ///   `None`. The table cites `xhigh` on these rows (`supports_xhigh_effort`),
 ///   not their complete ladder: `max` is not stated for them. The
 ///   model-intelligence lane (BEY-7378) fills these cells with a citation.
+/// - `Haiku5`: `low/medium/high/xhigh/max`. CITED, not measured: Anthropic's
+///   Claude API reference states `effort` from `low` through `max` for Claude
+///   Haiku 5.5, and that `thinking: {type: "disabled"}` returns 400 at `xhigh`
+///   or `max` (the `HAIKU_5` note; read 2026-11-15).
 pub const fn effort_ladder(row: CapsRow) -> Option<&'static [Effort]> {
     match row {
         CapsRow::Opus5 => Some(LADDER_WITHOUT_XHIGH),
         CapsRow::Opus4 | CapsRow::Sonnet4 | CapsRow::Claude3 => Some(LADDER_WITHOUT_XHIGH),
         CapsRow::Haiku | CapsRow::Claude3_5Haiku | CapsRow::Claude3Haiku => Some(NO_EFFORT),
+        CapsRow::Haiku5 => Some(LADDER_FULL),
         CapsRow::Opus4_8
         | CapsRow::Opus4_7
         | CapsRow::Sonnet5
@@ -391,6 +431,7 @@ pub const fn forced_tool_choice_allowed(row: CapsRow) -> Option<bool> {
         | CapsRow::Fable5_1
         | CapsRow::Fable5
         | CapsRow::Mythos5
+        | CapsRow::Haiku5
         | CapsRow::Haiku
         | CapsRow::Claude3_5Haiku
         | CapsRow::Claude3Haiku
@@ -1046,6 +1087,47 @@ mod tests {
         }
     }
 
+    /// VIBE-3155: Haiku 5.5 is its own row, not Haiku 4.5's, carrying the
+    /// facts Anthropic's Claude API reference cites for it.
+    #[test]
+    fn haiku_5_5_has_its_own_row_with_adaptive_thinking_and_no_sampling() {
+        assert_eq!(caps_row("claude-haiku-5-5"), Some(CapsRow::Haiku5));
+        assert_eq!(caps_row("claude-haiku-5-5-20261001"), Some(CapsRow::Haiku5));
+        assert_eq!(caps_row("claude-haiku-4-5-20251001"), Some(CapsRow::Haiku));
+        let caps = model_caps("claude-haiku-5-5");
+        assert!(caps.thinking_on_by_default && !caps.thinking_always_on);
+        assert_eq!(
+            caps.disabled_thinking_max_effort,
+            Some(Effort::High),
+            "thinking off is accepted at effort high or below"
+        );
+        assert!(caps.supports_thinking_param);
+        assert!(
+            !caps.supports_enabled_thinking,
+            "the budget_tokens form returns 400"
+        );
+        assert!(
+            !caps.sampling_params_allowed,
+            "temperature/top_p/top_k return 400"
+        );
+        assert!(caps.supports_effort && caps.supports_xhigh_effort);
+        assert!(!caps.supports_fast);
+        assert!(caps.supports_system_role_messages);
+        assert_eq!(
+            effort_ladder(CapsRow::Haiku5),
+            Some(
+                &[
+                    Effort::Low,
+                    Effort::Medium,
+                    Effort::High,
+                    Effort::Xhigh,
+                    Effort::Max
+                ][..]
+            ),
+            "effort runs from low through max"
+        );
+    }
+
     #[test]
     fn sanitizer_strips_thinking_entirely_for_haiku() {
         // Haiku rejects the thinking parameter in ANY form — the final-word
@@ -1354,6 +1436,7 @@ mod tests {
                 CapsRow::Fable5_1 => "claude-fable-5-1",
                 CapsRow::Fable5 => "claude-fable-5",
                 CapsRow::Mythos5 => "claude-mythos-5",
+                CapsRow::Haiku5 => "claude-haiku-5",
                 CapsRow::Haiku => "claude-haiku",
                 CapsRow::Claude3_5Haiku => "claude-3-5-haiku",
                 CapsRow::Claude3Haiku => "claude-3-haiku",

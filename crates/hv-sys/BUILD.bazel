@@ -58,7 +58,7 @@ hv_library(
     crate_name = "hv_sys",
     crate_root = "src/lib.rs",
     srcs = [":rust_srcs"],
-    features = [],
+    features = ["crypto-init"],
 )
 
 # Test-scoped: the library as configuration `hv_all` compiles it.
@@ -68,7 +68,10 @@ hv_library(
     crate_name = "hv_sys",
     crate_root = "src/lib.rs",
     srcs = [":rust_srcs"],
-    features = ["tokio"],
+    features = [
+        "crypto-init",
+        "tokio",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -79,21 +82,24 @@ hv_doc_test(
     name = "hv-sys_doc_test",
     package = "crates/hv-sys",
     crate = "//crates/hv-sys:hv-sys",
-    features = [],
+    features = ["crypto-init"],
 )
 
 hv_doc_test(
     name = "hv-sys_doc_test__hv_all",
     package = "crates/hv-sys",
     crate = "//crates/hv-sys:hv-sys_hv_all",
-    features = ["tokio"],
+    features = [
+        "crypto-init",
+        "tokio",
+    ],
 )
 
 hv_unit_test(
     name = "hv-sys_test",
     package = "crates/hv-sys",
     crate = "//crates/hv-sys:hv-sys",
-    features = [],
+    features = ["crypto-init"],
     data = [
         "//crates/hv-sys/tests:all_files",
         ":package_files",
@@ -104,7 +110,10 @@ hv_unit_test(
     name = "hv-sys_test__hv_all",
     package = "crates/hv-sys",
     crate = "//crates/hv-sys:hv-sys_hv_all",
-    features = ["tokio"],
+    features = [
+        "crypto-init",
+        "tokio",
+    ],
     data = [
         "//crates/hv-sys/tests:all_files",
         ":package_files",

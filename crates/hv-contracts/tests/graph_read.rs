@@ -1037,7 +1037,9 @@ fn explain_cost_uses_the_run_receipt_money_types() {
             estimated(5_000, EstimateBasis::Held),
         ),
     ];
-    let totals = ExplainCostTotals::of(&lines).unwrap();
+    let totals =
+        ExplainCostTotals::of(&lines, CostSources::Covered, ReceiverCoverage::Covered, &[])
+            .unwrap();
     assert_eq!(totals.cash.settled_micros, Some(MicroDollars(1_200)));
     assert_eq!(totals.cash.unknown_lines, 1);
     assert_eq!(totals.allocation.estimated_micros, Some(MicroDollars(300)));
@@ -1070,6 +1072,8 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     assert_eq!(value[1]["row"], "totals");
     assert_eq!(value[1]["cash"]["settled_micros"], 1200);
     assert_eq!(value[1]["cash"]["complete"], false);
+    assert_eq!(value[1]["acceptance"]["population"], 0);
+    assert_eq!(value[1]["acceptance"]["accepted"], 0);
     assert_eq!(
         serde_json::from_value::<Vec<ExplainCostRow>>(value.clone()).unwrap(),
         rows
@@ -1077,6 +1081,78 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     let mut plain_id = value;
     plain_id[0]["run_attempt"] = json!("ra-0001");
     assert!(serde_json::from_value::<Vec<ExplainCostRow>>(plain_id).is_err());
+}
+
+/// A totals column is complete only when its source is covered at the
+/// read's seal. The same lines under a source that is not covered give the
+/// same sums, counts and cohort, and no column says complete; and zero
+/// lines under such a source read "not looked", never "no model call".
+#[test]
+fn cost_totals_under_a_source_that_is_not_covered_are_never_complete() {
+    let settled = |micros: u64| LineCost::Settled {
+        micros: MicroDollars(micros),
+    };
+    let run_attempt = RunAttemptId::parse("run-1#1").unwrap();
+    let line = |micros: u64| CostLineRow {
+        pointer: pointer(FactKind::InferenceUsageRecorded),
+        operation_id: Some(OperationId::new(OPERATION).unwrap()),
+        request: Some(id("req-9")),
+        run_attempt: Some(run_attempt.clone()),
+        cash: settled(micros),
+        allocation: settled(micros),
+        pending_liability: settled(0),
+    };
+    let lines = [line(1_200), line(300)];
+    let covered =
+        ExplainCostTotals::of(&lines, CostSources::Covered, ReceiverCoverage::Covered, &[])
+            .unwrap();
+    let not_covered = ExplainCostTotals::of(
+        &lines,
+        CostSources::NotCovered,
+        ReceiverCoverage::Covered,
+        &[],
+    )
+    .unwrap();
+    for (name, with, without) in [
+        ("cash", &covered.cash, &not_covered.cash),
+        ("allocation", &covered.allocation, &not_covered.allocation),
+        (
+            "pending liability",
+            &covered.pending_liability,
+            &not_covered.pending_liability,
+        ),
+    ] {
+        assert!(
+            with.complete,
+            "{name}: every line is known and the source is covered"
+        );
+        assert!(
+            !without.complete,
+            "{name} says complete while its source is not covered"
+        );
+        assert_eq!(
+            CostTotals {
+                complete: true,
+                ..*without
+            },
+            *with,
+            "{name}: only the word complete differs"
+        );
+    }
+    assert_eq!(
+        covered.acceptance, not_covered.acceptance,
+        "the cohort does not move"
+    );
+
+    let empty = ExplainCostTotals::of(&[], CostSources::NotCovered, ReceiverCoverage::Covered, &[])
+        .unwrap();
+    for column in [&empty.cash, &empty.allocation, &empty.pending_liability] {
+        assert!(
+            !column.complete,
+            "zero lines under a source that is not covered are not looked, not none: {column:?}"
+        );
+        assert_eq!(column.unknown_lines, 0, "no line was invented");
+    }
 }
 
 #[test]
@@ -1116,7 +1192,7 @@ fn every_status_reason_maps_to_its_section_8_refusal_class() {
 #[test]
 fn product_rows_carry_pointers_not_content() {
     let row = ContextRefRow {
-        pointer: pointer(FactKind::RocketContextSnapshotSealed),
+        pointer: pointer(FactKind::CtxSnapshotSealed),
         kind: ContextRefKind::Snapshot,
         rank: 1,
         reason: ContextReason::SameSession,
@@ -1126,9 +1202,9 @@ fn product_rows_carry_pointers_not_content() {
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(
         value["pointer"]["subject"],
-        json!({"authority": "rocket", "family": "rocket.context_snapshot", "id": "manifest-1"})
+        json!({"authority": "service", "family": "ctx.snapshot", "id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"})
     );
-    assert_eq!(value["pointer"]["sequence"], json!({"occurrence": 7}));
+    assert_eq!(value["pointer"]["sequence"], json!({"revision": 3}));
     let mut with_content = value.clone();
     with_content["text"] = json!("the snapshot's text");
     assert!(serde_json::from_value::<ContextRefRow>(with_content).is_err());
@@ -1166,4 +1242,84 @@ fn product_rows_carry_pointers_not_content() {
     let mut old = value;
     old["row"] = json!("attempt");
     assert!(serde_json::from_value::<ExplainWorkRow>(old).is_err());
+}
+
+#[test]
+fn the_acceptance_cohort_keeps_its_population_and_never_guesses_the_accepted_count() {
+    let run_attempt = |number: u32| RunAttemptId::parse(&format!("run-1#{number}")).unwrap();
+    let member = |number: u32, outcome| CohortMemberRow {
+        pointer: pointer(FactKind::WorkRunAttemptEnded),
+        run_attempt: run_attempt(number),
+        candidate: None,
+        disposition: None,
+        outcome,
+    };
+    let decided = [
+        member(1, CohortOutcome::Reworked),
+        member(2, CohortOutcome::Accepted),
+        member(3, CohortOutcome::NoCandidate),
+        member(4, CohortOutcome::Pending),
+    ];
+    let cohort = AcceptanceCohort::of(ReceiverCoverage::Covered, &decided).unwrap();
+    // Every member stays in the population: rework, failure and pending
+    // maturity never shrink the denominator.
+    assert_eq!(cohort.population, 4);
+    assert_eq!(cohort.accepted, Some(1));
+    assert_eq!(cohort.reworked, 1);
+    assert_eq!(cohort.no_candidate, 1);
+    assert_eq!(cohort.pending, 1);
+    assert_eq!(cohort.unknown, 0);
+    assert!(!cohort.complete, "a pending member is not matured");
+
+    // An unknown member withholds the accepted count: never a floor.
+    let unknown = [
+        member(1, CohortOutcome::Accepted),
+        member(2, CohortOutcome::Unknown),
+    ];
+    let cohort = AcceptanceCohort::of(ReceiverCoverage::NotCovered, &unknown).unwrap();
+    assert_eq!(cohort.population, 2);
+    assert_eq!(cohort.accepted, None);
+    assert_eq!(cohort.unknown, 1);
+    assert!(!cohort.complete);
+
+    // The missing receiver bridge: every outcome unknown, no count.
+    let bridge = [member(1, CohortOutcome::Unknown)];
+    let cohort = AcceptanceCohort::of(ReceiverCoverage::Unavailable, &bridge).unwrap();
+    let value = serde_json::to_value(cohort).unwrap();
+    assert_eq!(value["receiver"], "unavailable");
+    assert_eq!(value["accepted"], Value::Null);
+    assert_eq!(value["population"], 1);
+
+    // Complete only when every outcome has arrived.
+    let done = [
+        member(1, CohortOutcome::Rejected),
+        member(2, CohortOutcome::Accepted),
+    ];
+    let cohort = AcceptanceCohort::of(ReceiverCoverage::Covered, &done).unwrap();
+    assert!(cohort.complete);
+    assert_eq!(cohort.accepted, Some(1));
+
+    // The outcome row's wire form, and a round trip of the row list.
+    let rows = vec![
+        ExplainCostRow::Outcome(CohortMemberRow {
+            candidate: Some(
+                hv_contracts::ports::checkout::GitObjectId::parse(&"a".repeat(40)).unwrap(),
+            ),
+            ..member(2, CohortOutcome::Accepted)
+        }),
+        ExplainCostRow::Totals(
+            ExplainCostTotals::of(&[], CostSources::Covered, ReceiverCoverage::Covered, &done)
+                .unwrap(),
+        ),
+    ];
+    let value = serde_json::to_value(&rows).unwrap();
+    assert_eq!(value[0]["row"], "outcome");
+    assert_eq!(value[0]["outcome"], "accepted");
+    assert_eq!(value[0]["run_attempt"], "run-1#2");
+    assert_eq!(value[1]["acceptance"]["receiver"], "covered");
+    assert_eq!(
+        serde_json::from_value::<Vec<ExplainCostRow>>(value).unwrap(),
+        rows
+    );
+    assert!(serde_json::from_value::<CohortOutcome>(json!("success")).is_err());
 }

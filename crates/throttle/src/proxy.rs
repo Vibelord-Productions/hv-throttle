@@ -21581,6 +21581,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let principal = connection.principal.clone();
     let custody = connection.services.custody.clone();
     let identity = native::NativeIdentity::of(&request, &principal, request_id, digest);
+    if request.run_budget.is_some() && request.attribution.commission.is_none() {
+        return native::refusal_response(
+            NativeRefusal::RequestInvalid,
+            None,
+            None,
+            "a run budget requires attribution.commission",
+        );
+    }
     // One dispatch per operation (L24 A02, DUR-14): a repeat of an operation
     // the route holds is answered here, before validation and without the
     // serve loop: re-served when its original settled, refused typed when
@@ -21676,12 +21684,15 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .into_iter()
         .map(|(account, info)| (account, (info.utilization_5h, info.utilization_7d)))
         .collect();
-    let context = Arc::new(native::NativeRouteContext::new(
-        native::base_receipt(&plan),
-        before,
-        capability_epoch,
-        identity.clone(),
-    ));
+    let context = Arc::new(
+        native::NativeRouteContext::new(
+            native::base_receipt(&plan),
+            before,
+            capability_epoch,
+            identity.clone(),
+        )
+        .with_api_key_accounts(native::api_key_account_names(&s.config)),
+    );
     context.set_reasoning_replay(
         request.reasoning_scope.clone(),
         native::held_reasoning(&request, &plan),
@@ -21731,6 +21742,33 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 ));
             }
             Err(refusal) => return native::team_budget::refusal_response(&refusal),
+        }
+    }
+    let mut run_hold = None;
+    if let Some(budget) = request.run_budget.as_ref() {
+        let Some(commission_id) = request.attribution.commission.as_ref() else {
+            return native::refusal_response(
+                NativeRefusal::RequestInvalid,
+                None,
+                None,
+                "a run budget requires attribution.commission",
+            );
+        };
+        let Some(native::run_budget::RunBudgetMount(gate)) = connection.services.run_budget.clone()
+        else {
+            return native::refusal_response(
+                NativeRefusal::CatalogUnavailable,
+                None,
+                None,
+                "the commission budget authority is not mounted",
+            );
+        };
+        let reserve =
+            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let scope = principal.organization.as_deref().unwrap_or("local");
+        match gate.admit(scope, commission_id.as_str(), budget, reserve) {
+            Ok(hold) => run_hold = Some(hold),
+            Err(refusal) => return native::run_budget::refusal_response(&refusal),
         }
     }
     let mut builder = axum::http::Request::builder()
@@ -21835,8 +21873,12 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             events_max: s.config.inference().stream.events_max,
         },
     );
-    match team_hold {
+    let streamed = match team_hold {
         Some(hold) => native::team_budget::settle_when_body_ends(streamed, hold),
+        None => streamed,
+    };
+    match run_hold {
+        Some(hold) => native::run_budget::settle_when_body_ends(streamed, hold),
         None => streamed,
     }
 }

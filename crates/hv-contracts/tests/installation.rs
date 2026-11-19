@@ -184,6 +184,32 @@ fn invalid<T: std::fmt::Debug>(result: Result<T, ContractError>) -> String {
     }
 }
 
+/// HV-10, Gate 01 record item 10: each managed file has a sha256 digest and
+/// is listed once; an empty list is omitted, so older receipts round-trip.
+#[test]
+fn a_receipts_managed_files_have_sha256_digests_and_distinct_paths() {
+    let mut receipt: ActivationReceipt = parse(&example("activation-receipt"));
+    receipt
+        .check()
+        .expect("the example's managed file is valid");
+    assert_eq!(receipt.managed_files.len(), 1);
+    let mut twice = receipt.clone();
+    twice.managed_files.push(twice.managed_files[0].clone());
+    assert!(twice.check().is_err(), "a path listed twice is refused");
+    let mut bad = receipt.clone();
+    bad.managed_files[0].digest = "sha256:XYZ".into();
+    assert!(
+        bad.check().is_err(),
+        "a digest that is not sha256 is refused"
+    );
+    receipt.managed_files.clear();
+    let text = serde_json::to_string(&receipt).expect("encode");
+    assert!(
+        !text.contains("managed_files"),
+        "an empty list is omitted, as before the field"
+    );
+}
+
 #[test]
 fn every_installation_example_parses_and_passes_its_structural_check() {
     parse::<ReleaseSet>(&example("release-set"))

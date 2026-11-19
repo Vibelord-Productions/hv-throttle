@@ -22,7 +22,7 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 
 use super::catalogue::{key_columns, Catalogue, ColumnShape, TableShape};
-use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
+use super::fact::{validate_uuids, FactDimensions, FactRow, RunLedger, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
 use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
@@ -275,6 +275,48 @@ impl PgStore {
             .get(0);
         tx.commit().await.map_err(map_err)?;
         Ok(count)
+    }
+
+    /// Fold facts for one commission in one organization scope. Missing
+    /// settled values remain explicit unknowns and never become zero-cost
+    /// calls.
+    pub async fn commission_ledger(
+        &mut self,
+        organization_id: &str,
+        commission_id: &str,
+    ) -> Result<RunLedger, StoreError> {
+        require_uuid("organization", organization_id)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let row = tx
+            .query_one(
+                "SELECT coalesce(sum(settled_cost_micros), 0),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        count(*)
+                   FROM hv_inference.usage_facts
+                  WHERE scope_key = $1 AND commission_id = $2",
+                &[&organization_id, &commission_id],
+            )
+            .await
+            .map_err(map_err)?;
+        let ledger = RunLedger {
+            settled_micros: row.get::<_, i64>(0).try_into().unwrap_or_default(),
+            unpriced_calls: row
+                .get::<_, Option<i64>>(1)
+                .unwrap_or_default()
+                .try_into()
+                .unwrap_or_default(),
+            unchecked_calls: row
+                .get::<_, Option<i64>>(2)
+                .unwrap_or_default()
+                .try_into()
+                .unwrap_or_default(),
+            facts: row.get::<_, i64>(3).try_into().unwrap_or_default(),
+        };
+        tx.commit().await.map_err(map_err)?;
+        Ok(ledger)
     }
 
     /// The six tokenomics columns of one fact, by organization and id.

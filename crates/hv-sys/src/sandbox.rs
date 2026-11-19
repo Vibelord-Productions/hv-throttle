@@ -535,16 +535,18 @@ mod tests {
     impl RunningChild {
         fn spawn(role: &str) -> Self {
             let mut child = ChildGuard(
-                std::process::Command::new(std::env::current_exe().expect("current test binary"))
-                    .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
-                    .env(CHILD_ROLE, role)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::piped())
-                    .create_new_session()
-                    .die_with_parent()
-                    .spawn()
-                    .expect("spawn sandbox child"),
+                crate::command::child_command(
+                    std::env::current_exe().expect("current test binary"),
+                )
+                .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
+                .env(CHILD_ROLE, role)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .create_new_session()
+                .die_with_parent()
+                .spawn()
+                .expect("spawn sandbox child"),
             );
             let stderr = child.0.stderr.take().expect("child diagnostics pipe");
             let (send, lines) = mpsc::channel();

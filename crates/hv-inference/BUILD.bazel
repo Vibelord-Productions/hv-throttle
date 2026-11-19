@@ -137,6 +137,9 @@ hv_library(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -150,13 +153,19 @@ hv_library(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     features = [
         "default",
         "pg",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts",
+        "//crates/hv-sys:hv-sys",
+    ],
 )
 
 # Test-scoped: the library as configuration `hv` compiles it.
@@ -183,6 +192,9 @@ hv_library(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -196,13 +208,19 @@ hv_library(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     features = [
         "default",
         "pg",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -233,6 +251,9 @@ hv_library(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -246,6 +267,9 @@ hv_library(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     features = [
         "default",
@@ -254,7 +278,10 @@ hv_library(
         "sqlite",
         "test-support",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-sys:hv-sys_hv_all",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -285,6 +312,9 @@ hv_library(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -298,12 +328,18 @@ hv_library(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     features = [
         "default",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_observatory_conformance"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_observatory_conformance",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -334,6 +370,9 @@ hv_library(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -347,12 +386,18 @@ hv_library(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     features = [
         "default",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_rc"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -383,6 +428,9 @@ hv_library(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -396,9 +444,15 @@ hv_library(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     features = ["default"],
-    deps = ["//crates/hv-contracts:hv-contracts_rc"],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-sys:hv-sys",
+    ],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -414,6 +468,7 @@ hv_doc_test(
         "pg",
         "sqlite",
     ],
+    deps = ["//crates/hv-sys:hv-sys"],
 )
 
 hv_doc_test(
@@ -427,6 +482,7 @@ hv_doc_test(
         "sqlite",
         "test-support",
     ],
+    deps = ["//crates/hv-sys:hv-sys_hv_all"],
 )
 
 hv_unit_test(
@@ -438,6 +494,7 @@ hv_unit_test(
         "pg",
         "sqlite",
     ],
+    deps = ["//crates/hv-sys:hv-sys"],
     compile_data = [
         "fixtures/usage/economics-ledger.sql",
         "fixtures/usage/team_usage.owner.json",
@@ -455,6 +512,9 @@ hv_unit_test(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -468,6 +528,9 @@ hv_unit_test(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     data = [
         "//crates/hv-inference/tests:all_files",
@@ -486,6 +549,7 @@ hv_unit_test(
         "sqlite",
         "test-support",
     ],
+    deps = ["//crates/hv-sys:hv-sys_hv_all"],
     compile_data = [
         "fixtures/usage/economics-ledger.sql",
         "fixtures/usage/team_usage.owner.json",
@@ -503,6 +567,9 @@ hv_unit_test(
         "migrations/postgres/0011_native_request_claim.sql",
         "migrations/postgres/0012_spent_jti.sql",
         "migrations/postgres/0013_local_fact_scope.sql",
+        "migrations/postgres/0014_facts_operation_index.sql",
+        "migrations/postgres/0015_owner_epochs.sql",
+        "migrations/postgres/0016_facts_commission_index.sql",
         "migrations/sqlite/0001_usage_facts_baseline.sql",
         "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
         "migrations/sqlite/0003_request_class_daily.sql",
@@ -516,6 +583,9 @@ hv_unit_test(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
         "migrations/sqlite/0013_local_fact_scope.sql",
+        "migrations/sqlite/0014_facts_operation_index.sql",
+        "migrations/sqlite/0015_owner_epochs.sql",
+        "migrations/sqlite/0016_facts_commission_index.sql",
     ],
     data = [
         "//crates/hv-inference/tests:all_files",

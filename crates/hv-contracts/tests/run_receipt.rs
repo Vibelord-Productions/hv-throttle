@@ -699,7 +699,8 @@ fn orphans_are_kept_and_counted() {
 #[test]
 fn the_totals_of_a_mixed_run() {
     let receipt = built(incomplete_run());
-    assert_eq!(receipt.facts_through, 40);
+    assert_eq!(receipt.facts_through.seq, 40);
+    assert_eq!(receipt.facts_through.scope, name("local"));
     let totals: Vec<Value> = receipt
         .attempts
         .iter()
@@ -796,6 +797,108 @@ fn the_attempt_state_follows_the_work_status() {
     }
 }
 
+// ------------------------------------------------------------ call order
+
+/// Rule 6, run-receipt/1 revision 2 (the coordinator's call-order ruling, 14
+/// Nov 2026): inference lines follow `fact_seq` whatever their operation ids
+/// say, and the lines without a fact follow by the journal row's send time.
+/// testing's S18 sighting (ahead ff90284f6: fact 2 printed before fact 1,
+/// because the second call drew the smaller operation id) is this case.
+// req: EXP-FR-56, INT-FR-21
+#[test]
+fn inference_lines_follow_call_order_whatever_the_operation_ids() {
+    // Call 2 ran first (fact 1) and call 1 second (fact 2): their operation
+    // ids sort opposite to the call order. Calls 3 and 4 are sent with no
+    // fact yet, 4's journal row listed first.
+    let records = run(vec![calls(attempt(1, &[]), [1, 2, 3, 4])]);
+    let receipt = assemble(
+        records,
+        read(vec![fact(2, 1, Some(20), None), fact(1, 2, Some(10), None)]),
+        vec![
+            sent(4, None, SentOutcome::InFlight),
+            sent(3, None, SentOutcome::InFlight),
+        ],
+        Vec::new(),
+    )
+    .expect("the records assemble");
+    let order: Vec<(Option<u64>, Option<i64>)> = receipt.attempts[0]
+        .lines
+        .iter()
+        .map(|line| match line {
+            CostLine::Inference {
+                fact_seq,
+                sent_at_us,
+                ..
+            } => (*fact_seq, *sent_at_us),
+            CostLine::Job { .. } => (None, None),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (Some(1), None),
+            (Some(2), None),
+            (None, Some(3)),
+            (None, Some(4))
+        ],
+        "OBSERVED lines (fact_seq, sent_at_us) {order:?}; EXPECTED call order: facts by fact_seq, then sent requests by send time (rule 6, run-receipt/1 r2)"
+    );
+    // The receipt's own check accepts the order it was built in.
+    let bytes = encode(&receipt).expect("encode");
+    decode(&bytes).expect("the call-ordered receipt decodes and checks");
+}
+
+/// VIBE-3097: `coverage.attribution` is attribution coverage, never
+/// completeness. A fact the owner attributed to the run but that carries no
+/// token counts and no price gives attribution `complete`, while the totals
+/// read incomplete and the line is unknown with a reason, never an amount
+/// (the smoke run at job 58c4865f read `usage: complete` with every count
+/// null).
+// req: EXP-FR-56, INT-FR-21
+#[test]
+fn attribution_coverage_never_reads_as_complete_usage() {
+    let mut bare = fact(1, 1, None, None);
+    bare.tokens = Usage {
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+    };
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![bare],
+        Vec::new(),
+    );
+    assert_eq!(
+        receipt.coverage.attribution,
+        AttributionCoverage::Complete,
+        "OBSERVED attribution {:?}; EXPECTED complete: the one fact is attributed to the run",
+        receipt.coverage.attribution
+    );
+    assert!(
+        !receipt.totals.complete,
+        "OBSERVED totals.complete true with no token count and no price; EXPECTED false"
+    );
+    let line = &receipt.attempts[0].lines[0];
+    assert!(
+        matches!(line.cost(), LineCost::Unknown { .. }),
+        "OBSERVED line cost {:?}; EXPECTED unknown with a reason, never an amount",
+        line.cost()
+    );
+    let wire = to_value(&receipt);
+    assert_eq!(wire["coverage"]["attribution"], json!("complete"));
+    assert!(
+        wire["coverage"].get("usage").is_none(),
+        "the r2 member `usage` is gone (renamed in r3)"
+    );
+    assert!(
+        wire["attempts"][0]["lines"][0]["cost"]
+            .get("micros")
+            .is_none()
+    );
+}
+
 // ------------------------------------------------------------ determinism
 
 /// The same records in any order give the same receipt and the same bytes.
@@ -841,6 +944,69 @@ fn a_receipt_round_trips() {
         let bytes = encode(&receipt).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), receipt);
     }
+}
+
+/// run-receipt/1 r2: `facts_through` is the scoped watermark `{scope, seq}`,
+/// `scope` exactly the owner's `UsageRead.facts_scope` word (`local` on a
+/// personal store, else the organization id) and `seq` exactly its
+/// `facts_through`; `usage_generation` stays beside it unchanged.
+// req: THR-FR-44
+#[test]
+fn r2_facts_through_is_the_owners_scoped_watermark() {
+    let receipt = built(incomplete_run());
+    let value: Value = serde_json::from_slice(&encode(&receipt).expect("encode")).unwrap();
+    assert_eq!(
+        value["facts_through"],
+        json!({ "scope": "local", "seq": 40 }),
+        "OBSERVED facts_through {}; EXPECTED the object {{scope, seq}} of the owner's read",
+        value["facts_through"]
+    );
+    assert_eq!(value["usage_generation"], json!(0));
+    let back = decode(&serde_json::to_vec(&value).unwrap()).expect("decode");
+    assert_eq!(
+        back.facts_through,
+        FactsThrough {
+            scope: name("local"),
+            seq: 40
+        }
+    );
+}
+
+/// A pre-r2 document, whose `facts_through` is a bare integer, is refused by
+/// the member's name, never read as a scope-less watermark.
+// req: THR-FR-44
+#[test]
+fn r2_a_bare_integer_facts_through_is_refused_by_name() {
+    let receipt = built(incomplete_run());
+    let mut value: Value = serde_json::from_slice(&encode(&receipt).expect("encode")).unwrap();
+    value["facts_through"] = json!(40);
+    let refused = decode(&serde_json::to_vec(&value).unwrap());
+    match refused {
+        Err(ReceiptError::Decode { detail }) => assert!(
+            detail.contains("facts_through") && detail.contains("scope"),
+            "OBSERVED refusal {detail:?}; EXPECTED it to name facts_through and the {{scope, seq}} form"
+        ),
+        other => panic!("OBSERVED {other:?}; EXPECTED a decode refusal naming facts_through"),
+    }
+}
+
+/// Watermarks count within one scope: a receipt read from another scope
+/// neither supersedes nor is superseded, it is refused by name.
+// req: THR-FR-44
+#[test]
+fn r2_a_receipt_from_another_scope_never_supersedes() {
+    let first = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
+    let mut elsewhere = first.clone();
+    elsewhere.facts_through.scope = name("org-0123456789abcdef");
+    elsewhere.facts_through.seq += 1;
+    assert!(matches!(
+        elsewhere.supersedes(&first),
+        Err(ReceiptError::WatermarkScopeChanged { .. })
+    ));
+    assert!(matches!(
+        first.supersedes(&elsewhere),
+        Err(ReceiptError::WatermarkScopeChanged { .. })
+    ));
 }
 
 // ------------------------------------------------------------ refusals
@@ -1132,13 +1298,14 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
         UsageRead {
             usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 5,
+            facts_scope: name("local"),
             facts: vec![fact(5, 1, Some(100), None)],
         },
         journal.clone(),
         Vec::new(),
     )
     .expect("the early read assembles");
-    assert_eq!(early.facts_through, 5);
+    assert_eq!(early.facts_through.seq, 5);
     let pending = &early.attempts[0].lines[1];
     assert_eq!(
         *pending,
@@ -1168,6 +1335,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
         UsageRead {
             usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 9,
+            facts_scope: name("local"),
             facts: vec![fact(5, 1, Some(100), None), fact(9, 2, None, Some(40))],
         },
         journal.clone(),
@@ -1223,6 +1391,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
             UsageRead {
                 usage_generation: hv_contracts::ident::Generation(0),
                 facts_through: 4,
+                facts_scope: name("local"),
                 facts: vec![fact(5, 1, Some(100), None)],
             },
             Vec::new(),
@@ -1322,7 +1491,7 @@ fn the_largest_receipt_fits_its_bound() {
     assert_eq!(receipt.attempts.len(), RUN_RECEIPT_ATTEMPTS_MAX);
     assert_eq!(receipt.lines().count(), RUN_RECEIPT_LINES_MAX);
     assert_eq!(receipt.orphans.len(), RUN_RECEIPT_LINES_MAX - listed);
-    assert_eq!(receipt.facts_through, u64::MAX);
+    assert_eq!(receipt.facts_through.seq, u64::MAX);
     assert_eq!(
         receipt.totals.tokens,
         Some(4 * RUN_RECEIPT_LINES_MAX as u64 * counted)
@@ -1977,7 +2146,7 @@ fn the_decoder_refuses_a_forged_receipt() {
 
     // Operations, pending facts and the watermark.
     assert!(matches!(
-        forged(|v| v["facts_through"] = json!(5)),
+        forged(|v| v["facts_through"]["seq"] = json!(5)),
         Err(ReceiptError::FactAboveWatermark { .. })
     ));
     assert!(is_invalid(forged(|v| {
@@ -2469,7 +2638,7 @@ fn orphan_fact_without_operation_stays_an_orphan_line() {
             ..
         }
     ));
-    assert_eq!(receipt.coverage.usage, AttributionCoverage::Partial);
+    assert_eq!(receipt.coverage.attribution, AttributionCoverage::Partial);
     assert!(!receipt.totals.complete);
 }
 
@@ -2647,7 +2816,7 @@ fn r5_refresh_tracks_each_owner_cut() {
         first.supersedes(&changed),
         Err(ReceiptError::WorkCutBehind { .. })
     ));
-    changed.facts_through = 1;
+    changed.facts_through.seq = 1;
     assert!(matches!(
         first.supersedes(&changed),
         Err(ReceiptError::WatermarkBehind { .. })
@@ -2657,7 +2826,7 @@ fn r5_refresh_tracks_each_owner_cut() {
 #[test]
 fn partial_coverage_is_never_complete() {
     let mut receipt = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
-    receipt.coverage.usage = AttributionCoverage::Partial;
+    receipt.coverage.attribution = AttributionCoverage::Partial;
     receipt.totals.complete = false;
     receipt.check().unwrap();
     assert!(!receipt.totals.complete);

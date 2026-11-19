@@ -32,3 +32,5 @@ pub mod schema;
 
 #[cfg(feature = "conv-rocket-app")]
 pub mod rocket_app;
+#[cfg(feature = "conv-rocket-app")]
+pub mod session_read;

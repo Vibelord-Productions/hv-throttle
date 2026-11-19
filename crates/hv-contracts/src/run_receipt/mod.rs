@@ -200,8 +200,8 @@ pub use join::{
 };
 
 /// The scoped watermark returned by the owner socket's usage read. The
-/// existing run-receipt join keeps its numeric sequence for compatibility;
-/// the owner document carries this additive scope member beside it.
+/// receipt carries both members as [`FactsThrough`] (revision 2); the join's
+/// [`UsageRead`] takes the scope word beside its numeric sequence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsageReadDocument {
@@ -345,8 +345,11 @@ pub struct JournalEvidence {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiptCoverage {
-    /// Usage attribution state.
-    pub usage: AttributionCoverage,
+    /// Usage ATTRIBUTION coverage: whether every fact the owner returned could be attributed to the
+    /// run (`complete`) or some could not (`partial`). It says nothing about whether those facts carry
+    /// token counts or prices; `totals.complete` says that (run-receipt/1 r3, VIBE-3097: renamed from
+    /// `usage`, which read as "the usage is complete").
+    pub attribution: AttributionCoverage,
     /// Operations hidden by owner scope.
     pub hidden_operations: u64,
     /// Journal owner state.
@@ -395,6 +398,25 @@ pub const RUN_RECEIPT_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// The most bytes of `memory.events` text [`MemoryEvents::parse`] reads.
 pub const MEMORY_EVENTS_MAX_BYTES: usize = 1024;
 
+/// The owner's scoped watermark the receipt was assembled from
+/// (`hypervibe.run-receipt/1` revision 2): `scope` is exactly the usage
+/// owner's `facts_scope` word, `local` on a personal store and otherwise the
+/// organization id, the counting scope `fact_seq` is monotonic within; `seq`
+/// is exactly the owner's `facts_through`, the `fact_seq` the read reached.
+/// Only the object form decodes: a bare integer, the pre-r2 form, is refused
+/// by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "facts_through as the object {scope, seq}: the owner's scope word and the fact_seq read through (run-receipt/1 revision 2)"
+)]
+pub struct FactsThrough {
+    /// The owner's counting scope: `local`, or the organization id.
+    pub scope: Name,
+    /// The `fact_seq` the read reached; every fact is at or below it.
+    pub seq: u64,
+}
+
 /// One run's full cost: its identity, revisions, verdict and disposition,
 /// every attempt with its cost lines, the orphan lines and the totals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,11 +451,12 @@ pub struct RunReceipt {
     pub work_cut: WorkCut,
     /// The usage owner's store generation, independent of the Work store.
     pub usage_generation: Generation,
-    /// The watermark of the usage read the receipt was assembled from: the
-    /// `fact_seq` the reader states it read up to. A receipt at a higher
-    /// watermark supersedes one at a lower watermark
-    /// ([`RunReceipt::supersedes`]).
-    pub facts_through: u64,
+    /// The scoped watermark of the usage read the receipt was assembled
+    /// from: the owner's scope word and the `fact_seq` the reader states it
+    /// read up to ([`FactsThrough`], revision 2). Within one scope a receipt
+    /// at a higher watermark supersedes one at a lower watermark
+    /// ([`RunReceipt::supersedes`]); across scopes neither supersedes.
+    pub facts_through: FactsThrough,
     /// Visibility and journal coverage for the read.
     pub coverage: ReceiptCoverage,
     /// Every attempt of the run, by ascending number.
@@ -522,6 +545,25 @@ wire_enum! {
         Cancelled = "cancelled",
         /// The executor cannot say what happened.
         Unknown = "unknown",
+        /// The run's deadline passed: a run attempt's recorded ending
+        /// (VIBE-3084).
+        TimedOut = "timed_out",
+        /// The run stopped without ending, as the next resume found it: a
+        /// run attempt's recorded ending (VIBE-3084).
+        Lost = "lost",
+    }
+}
+
+impl From<crate::ports::work::RunAttemptEnding> for AttemptState {
+    fn from(ending: crate::ports::work::RunAttemptEnding) -> Self {
+        use crate::ports::work::RunAttemptEnding;
+        match ending {
+            RunAttemptEnding::Completed => Self::Completed,
+            RunAttemptEnding::Failed => Self::Failed,
+            RunAttemptEnding::Cancelled => Self::Cancelled,
+            RunAttemptEnding::TimedOut => Self::TimedOut,
+            RunAttemptEnding::Lost => Self::Lost,
+        }
     }
 }
 
@@ -635,6 +677,19 @@ wire_enum! {
     }
 }
 
+/// [`CostLine::order_key`]'s key: kind (inference before job), whether the usage fact is missing, the fact's
+/// sequence, whether the send time is missing, the send time, then the operation and request ids (or a job's
+/// purpose and id). Rule 6 of run-receipt/1 revision 2; the tuple's order is the sort order.
+type OrderKey<'a> = (
+    u8,
+    bool,
+    Option<u64>,
+    bool,
+    Option<i64>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 impl CostLine {
     /// The line's cost.
     pub fn cost(&self) -> &LineCost {
@@ -653,10 +708,12 @@ impl CostLine {
         }
     }
 
-    /// The key lines are ordered by: inference lines by operation id,
-    /// request id and `fact_seq`, then build jobs, verification jobs and jobs
-    /// of no stated purpose, each by job.
-    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<i64>, Option<u64>) {
+    /// The key lines are ordered by. Rule 6, run-receipt/1 revision 2 (the coordinator's call-order ruling, 14 Nov 2026): inference lines
+    /// in call order. A line with a usage fact sorts by its `fact_seq`. The lines without one (a sent request
+    /// whose fact has not arrived) follow by the journal row's send time: a fact line carries no send time
+    /// (`sent_at_us` is null there), so there is no common clock to interleave them. The operation and
+    /// request ids break ties. Jobs follow by purpose, then job id. Plain and JSON print lines in this order.
+    fn order_key(&self) -> OrderKey<'_> {
         match self {
             CostLine::Inference {
                 operation_id,
@@ -666,10 +723,12 @@ impl CostLine {
                 ..
             } => (
                 0,
+                fact_seq.is_none(),
+                *fact_seq,
+                sent_at_us.is_none(),
+                *sent_at_us,
                 operation_id.as_ref().map(OperationId::as_str),
                 request_id.as_ref().map(Id::as_str),
-                *sent_at_us,
-                *fact_seq,
             ),
             CostLine::Job { job, purpose, .. } => {
                 let rank = match purpose {
@@ -677,7 +736,7 @@ impl CostLine {
                     Some(JobPurpose::Verification) => 2,
                     None => 3,
                 };
-                (rank, Some(job.as_str()), None, None, None)
+                (rank, false, None, false, None, Some(job.as_str()), None)
             }
         }
     }
@@ -1398,6 +1457,15 @@ pub enum ReceiptError {
         /// This receipt's `facts_through`.
         next: u64,
     },
+    /// The two receipts' watermarks count in different scopes: neither
+    /// supersedes the other, and the pair is refused rather than compared.
+    #[error("run receipt: the watermark scope changed from {previous} to {next}")]
+    WatermarkScopeChanged {
+        /// The previous receipt's `facts_through.scope`.
+        previous: String,
+        /// This receipt's `facts_through.scope`.
+        next: String,
+    },
     /// The Work cut moved backwards within a generation.
     #[error("run receipt: the Work cut moved backwards")]
     WorkCutBehind {
@@ -1572,7 +1640,12 @@ impl RunReceipt {
             }
         }
         for attempt in &self.attempts {
-            check_lines(&attempt.lines, Some(attempt), self.facts_through, &mut seen)?;
+            check_lines(
+                &attempt.lines,
+                Some(attempt),
+                self.facts_through.seq,
+                &mut seen,
+            )?;
             if attempt.totals != CostTotals::of(attempt.lines.iter())? {
                 return Err(invalid(format!(
                     "attempt {}: the totals do not match its lines",
@@ -1580,9 +1653,9 @@ impl RunReceipt {
                 )));
             }
         }
-        check_lines(&self.orphans, None, self.facts_through, &mut seen)?;
+        check_lines(&self.orphans, None, self.facts_through.seq, &mut seen)?;
         let mut expected_totals = CostTotals::of(self.lines())?;
-        if !matches!(self.coverage.usage, AttributionCoverage::Complete)
+        if !matches!(self.coverage.attribution, AttributionCoverage::Complete)
             || matches!(self.coverage.journal, JournalState::Unavailable)
         {
             expected_totals.complete = false;
@@ -1605,12 +1678,18 @@ impl RunReceipt {
         if self.usage_generation < previous.usage_generation {
             return Err(invalid("usage generation is behind the previous receipt"));
         }
+        if self.facts_through.scope != previous.facts_through.scope {
+            return Err(ReceiptError::WatermarkScopeChanged {
+                previous: previous.facts_through.scope.to_string(),
+                next: self.facts_through.scope.to_string(),
+            });
+        }
         if self.usage_generation == previous.usage_generation
-            && self.facts_through < previous.facts_through
+            && self.facts_through.seq < previous.facts_through.seq
         {
             return Err(ReceiptError::WatermarkBehind {
-                previous: previous.facts_through,
-                next: self.facts_through,
+                previous: previous.facts_through.seq,
+                next: self.facts_through.seq,
             });
         }
         if self.work_cut.generation < previous.work_cut.generation

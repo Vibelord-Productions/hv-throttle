@@ -712,7 +712,7 @@ fn load_credentials_strict_for_reserved_startup(path: &Path) -> Result<Credentia
     decode_credentials_store(&bytes, path)
 }
 
-fn write_private_file_atomic(
+fn write_private_file_atomic_with_options(
     path: &Path,
     temp_path: &Path,
     bytes: &[u8],
@@ -830,6 +830,27 @@ fn write_private_file_atomic(
     sync_parent_directory(path, &format!("{purpose} after rename"))
 }
 
+/// Write one owner-only private file with an atomic replacement.
+///
+/// Callers must hold their own mutation lock when multiple writers can
+/// update the same path. The parent directory must already be private.
+pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temp_path = path.with_file_name(format!(
+        ".{}.pending",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("private-state")
+    ));
+    write_private_file_atomic_with_options(
+        path,
+        &temp_path,
+        bytes,
+        PRIVATE_CONFIG_MAX_BYTES,
+        "private file",
+        None,
+    )
+}
+
 fn write_credentials_atomic(path: &Path, store: &CredentialsStore) -> Result<()> {
     write_credentials_atomic_with_temp(path, &credential_temp_path(path), store)
 }
@@ -840,7 +861,7 @@ fn write_credentials_atomic_with_temp(
     store: &CredentialsStore,
 ) -> Result<()> {
     let json = serde_json::to_vec_pretty(store)?;
-    write_private_file_atomic(
+    write_private_file_atomic_with_options(
         path,
         temp_path,
         &json,
@@ -1680,13 +1701,20 @@ impl CredentialsStore {
     /// best-effort behavior. A refresh owner cannot: treating malformed or
     /// unreadable durable state as an empty store would let it overwrite a
     /// newer credential after acquiring the cross-process refresh lock.
+    /// One strict read of the active credential store on the caller's
+    /// thread, for a caller that already does its own blocking file work
+    /// under a custody lock. Async callers use [`Self::load_strict_async`].
+    pub fn load_strict() -> Result<Self> {
+        load_credentials_strict(&active_credentials_path())
+    }
+
     pub async fn load_strict_async() -> Result<Self> {
         tokio::task::spawn_blocking(|| load_credentials_strict(&active_credentials_path()))
             .await
             .context("credential-store read worker failed")?
     }
 
-    fn mutate_path<T>(path: &Path, mutation: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    pub fn mutate_path<T>(path: &Path, mutation: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let _guard = PrivateFileMutationGuard::acquire(path)?;
         reclaim_credential_temp_residues(path)?;
         let mut store = load_credentials_strict(path)?;
@@ -14920,5 +14948,27 @@ credential_source = "none"
         ))
         .expect_err("a different declared value is a real conflict");
         assert!(format!("{error:#}").contains("Conflicting duplicate account 'codex/twin'"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn public_private_file_writer_replaces_content_and_keeps_mode_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("public-private-file-writer");
+        let path = dir.join("private.json");
+        write_private_file_atomic(&path, b"first").expect("first private write");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        write_private_file_atomic(&path, b"second").expect("atomic replacement");
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

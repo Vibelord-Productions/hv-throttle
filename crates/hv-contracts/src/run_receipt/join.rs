@@ -102,6 +102,10 @@ pub struct UsageRead {
     pub usage_generation: crate::ident::Generation,
     /// The `fact_seq` the read reached; every fact is at or below it.
     pub facts_through: u64,
+    /// The owner's counting scope the sequence belongs to: `local` on a
+    /// personal store, else the organization id (the owner document's
+    /// `facts_scope`); the receipt carries it in `facts_through.scope`.
+    pub facts_scope: Name,
     /// The facts read.
     pub facts: Vec<UsageRecord>,
 }
@@ -414,6 +418,7 @@ pub fn assemble(
     let UsageRead {
         usage_generation,
         facts_through,
+        facts_scope,
         mut facts,
     } = usage;
 
@@ -704,9 +709,12 @@ pub fn assemble(
         disposition,
         work_cut,
         usage_generation,
-        facts_through,
+        facts_through: super::FactsThrough {
+            scope: facts_scope,
+            seq: facts_through,
+        },
         coverage: super::ReceiptCoverage {
-            usage: if partial_attribution {
+            attribution: if partial_attribution {
                 super::AttributionCoverage::Partial
             } else {
                 super::AttributionCoverage::Complete

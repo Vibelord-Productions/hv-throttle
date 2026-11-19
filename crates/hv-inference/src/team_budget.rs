@@ -677,6 +677,7 @@ impl BudgetRefusal {
             cause: self.cause(),
             scope: self.scope(),
             retry_after_ms: self.retry_after_ms,
+            run_budget: None,
             detail: ShortText::new(&self.detail)
                 .unwrap_or_else(|_| ShortText::new("team budget").expect("a static text")),
         }
@@ -1220,6 +1221,7 @@ mod tests {
                 scope,
                 retry_after_ms,
                 detail,
+                ..
             } => {
                 assert_eq!(cause, CapacityCause::Budget);
                 assert_eq!(scope, CapacityScope::Team);
@@ -1248,6 +1250,7 @@ mod tests {
                 scope,
                 retry_after_ms,
                 detail,
+                ..
             } => {
                 assert_eq!(cause, CapacityCause::Pool);
                 assert_eq!(scope, CapacityScope::Team);

@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use hv_sys::crypto_init::ensure;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use zeroize::{Zeroize, Zeroizing};
@@ -153,6 +154,7 @@ impl ContextStore {
         refuse_networked_fs(user_dir)?;
         let custody = KeyCustody::load_or_create(user_dir)?;
         let db_path = user_dir.join("context.sqlite");
+        ensure().map_err(|error| StoreError::Custody(format!("crypto_init: {error}")))?;
         let conn = Connection::open(&db_path)?;
         apply_key(&conn, &custody)?;
         probe_key(&conn)?;
@@ -175,6 +177,7 @@ impl ContextStore {
         let custody = KeyCustody::try_load(&keyfile)?.ok_or_else(|| {
             StoreError::Custody(format!("keyfile {} does not exist", keyfile.display()))
         })?;
+        ensure().map_err(|error| StoreError::Custody(format!("crypto_init: {error}")))?;
         let conn = Connection::open_with_flags(
             user_dir.join("context.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

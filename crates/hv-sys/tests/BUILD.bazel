@@ -49,7 +49,7 @@ hv_integration_test(
     crate_name = "nofile",
     crate_root = "nofile.rs",
     srcs = ["nofile.rs"],
-    features = [],
+    features = ["crypto-init"],
     deps = ["//crates/hv-sys:hv-sys"],
     data = [
         "//crates/hv-sys:package_files",
@@ -64,7 +64,10 @@ hv_integration_test(
     crate_name = "nofile",
     crate_root = "nofile.rs",
     srcs = ["nofile.rs"],
-    features = ["tokio"],
+    features = [
+        "crypto-init",
+        "tokio",
+    ],
     deps = ["//crates/hv-sys:hv-sys_hv_all"],
     data = [
         "//crates/hv-sys:package_files",
