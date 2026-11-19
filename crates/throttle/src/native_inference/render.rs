@@ -11,9 +11,11 @@
 //! Only the controls the validator forwarded are written; a control the
 //! request leaves unset, or one the catalogue could not cite (stripped as
 //! `catalogue_unknown`), is absent from the body: Throttle never fills one
-//! in. `max_output_tokens` included: the provider then answers its own
-//! `max_tokens` error, which reaches the engine as `failed`. The model is
-//! the catalogue entry's provider id when the catalogue serves the model.
+//! in. `max_output_tokens` included: the provider requires an output limit
+//! of every request, so the validator refuses a request whose limit is not
+//! forwarded (`output_limit_required`) and no such request is rendered. The
+//! model is the catalogue entry's provider id when the catalogue serves the
+//! model.
 //!
 //! Each tool carries its descriptor's JSON Schema (`ToolSpec.input_schema`):
 //! every member and value kept; member order and number text normalized
