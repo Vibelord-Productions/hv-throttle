@@ -87,6 +87,7 @@ exports_files(
         "graph_vocab.rs",
         "identity.rs",
         "identity_introspection.rs",
+        "input_status_lookup.rs",
         "installation.rs",
         "installation_probe_rows.rs",
         "installation_version.rs",
