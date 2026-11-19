@@ -14,6 +14,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
+use std::io::Read as _;
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -49,14 +50,30 @@ pub fn read_bounded_file(
 
 fn read_open_bounded_file(
     mut file: std::fs::File,
-    _maximum_bytes: usize,
+    maximum_bytes: usize,
 ) -> Result<Vec<u8>, BoundedReadError> {
     let metadata = file.metadata().map_err(BoundedReadError::Io)?;
     if !metadata.is_file() {
         return Err(BoundedReadError::NotRegular);
     }
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut file, &mut bytes).map_err(BoundedReadError::Io)?;
+    let read_limit = maximum_bytes
+        .checked_add(1)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or_else(|| {
+            BoundedReadError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "bounded file read limit overflows",
+            ))
+        })?;
+    let mut bytes = Vec::with_capacity(maximum_bytes.min(16 * 1024));
+    file.take(read_limit)
+        .read_to_end(&mut bytes)
+        .map_err(BoundedReadError::Io)?;
+    if bytes.len() > maximum_bytes {
+        return Err(BoundedReadError::OverBound {
+            bytes_read: bytes.len(),
+        });
+    }
     Ok(bytes)
 }
 /// How much of a request's body the replay listener reads before it answers
