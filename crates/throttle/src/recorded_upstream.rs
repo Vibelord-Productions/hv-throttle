@@ -562,7 +562,9 @@ mod tests {
     fn bounded_file_reader_consumes_only_bound_plus_one_for_an_over_bound_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("recording.sse");
-        std::fs::write(&path, vec![b'x'; MAX_RECORDING_BYTES + 1]).unwrap();
+        // Far over the bound: a reader that takes the whole file reports more
+        // than the bound plus one, and only a bounded one reports exactly that.
+        std::fs::write(&path, vec![b'x'; MAX_RECORDING_BYTES + 65_536]).unwrap();
         let error = read_bounded_file(&path, MAX_RECORDING_BYTES).unwrap_err();
         assert!(
             matches!(
@@ -584,7 +586,7 @@ mod tests {
             .append(true)
             .open(&path)
             .unwrap()
-            .write_all(b"x")
+            .write_all(&[b'x'; 65_536])
             .unwrap();
         let error = read_open_bounded_file(file, MAX_RECORDING_BYTES).unwrap_err();
         assert!(
@@ -594,6 +596,40 @@ mod tests {
                     if bytes_read == MAX_RECORDING_BYTES + 1
             ),
             "OBSERVED {error:?}; EXPECTED growth after open to refuse at bound plus one"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn bounded_file_reader_refuses_a_fifo_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.sse");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+
+        let (answered, answer) = std::sync::mpsc::channel();
+        let read_path = path.clone();
+        let reader = std::thread::spawn(move || {
+            let _ = answered.send(read_bounded_file(&read_path, MAX_RECORDING_BYTES));
+        });
+        let outcome = answer.recv_timeout(std::time::Duration::from_secs(10));
+        if outcome.is_err() {
+            // The reader waits in its open for a writer. Give it one, so that
+            // its thread ends and this test fails by its own message.
+            let _ = std::fs::OpenOptions::new().write(true).open(&path);
+        }
+        reader.join().unwrap();
+        let outcome = outcome.expect(
+            "OBSERVED no answer within 10 s for a FIFO that has no writer; EXPECTED a refusal at once",
+        );
+        assert!(
+            matches!(outcome, Err(BoundedReadError::NotRegular)),
+            "OBSERVED {:?}; EXPECTED not-regular, read from the open descriptor",
+            outcome.as_ref().map(Vec::len)
         );
     }
 
