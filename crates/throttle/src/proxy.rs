@@ -8503,9 +8503,10 @@ fn reserve_overflow_budget_for_attempt(
     // The declared Anthropic Console grant is a second, non-fungible budget
     // authority. It applies only to the Claude API overflow pool; Codex and
     // other providers keep their existing daily-budget behavior.
-    let credit = (s.pool_name == "claude")
-        .then(|| ov.credit_envelope.as_ref())
-        .flatten()
+    let credit = ov
+        .credit_envelope
+        .as_ref()
+        .filter(|_| s.pool_name == "claude")
         .map(|grant| CreditGrantSpec {
             grant_id: &grant.grant_id,
             grant_micros: grant.grant_micros,
