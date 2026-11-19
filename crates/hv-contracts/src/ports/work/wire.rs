@@ -260,13 +260,14 @@ request!(WorkBeginRunAttemptRequest {
     commission: CommissionId,
     operation: OperationId,
 });
-/// The ending of a run attempt ([`WorkPort::end_run_attempt`](super::WorkPort::end_run_attempt)):
-/// the port method's own arguments, the principal from the peer as for the
-/// rest. It is a document of the service's command socket only (the
-/// arguments of `action.work.port.end-run-attempt`; cutover member (a2),
-/// integration's yes and the coordinator's admission of 19 November 2026) and
-/// NOT a variant of [`WorkRequest`]: the bridge's protocol gains no word, and
-/// the routed road keeps `Unavailable` for this method.
+// The ending of a run attempt (`WorkPort::end_run_attempt`): the port
+// method's own arguments, the principal from the peer as for the rest. It is
+// a document of the service's command socket only (the arguments of
+// `action.work.port.end-run-attempt`; cutover member (a2), integration's yes
+// and the coordinator's admission of 19 November 2026) and NOT a variant of
+// `WorkRequest`: the bridge's protocol gains no word, and the routed road
+// keeps `Unavailable` for this method. A plain comment: `request!` takes no
+// attributes, as its siblings carry none.
 request!(WorkEndRunAttemptRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
