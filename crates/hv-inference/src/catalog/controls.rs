@@ -211,6 +211,7 @@ pub const fn row_cells(row: CapsRow) -> &'static str {
         CapsRow::Sonnet5 => "SONNET_5",
         CapsRow::Fable5_1 | CapsRow::Fable5 | CapsRow::Mythos5 => "ALWAYS_ON_5",
         CapsRow::Haiku | CapsRow::Claude3_5Haiku | CapsRow::Claude3Haiku => "HAIKU",
+        CapsRow::Haiku5 => "HAIKU_5",
     }
 }
 
@@ -619,7 +620,7 @@ pub fn check_controls(row: CapsRow, controls: &ModelControls) -> Result<(), Inco
 mod tests {
     use super::*;
 
-    const ROWS: [CapsRow; 13] = [
+    const ROWS: [CapsRow; 14] = [
         CapsRow::Opus5,
         CapsRow::Opus4_8,
         CapsRow::Opus4_7,
@@ -629,6 +630,7 @@ mod tests {
         CapsRow::Fable5_1,
         CapsRow::Fable5,
         CapsRow::Mythos5,
+        CapsRow::Haiku5,
         CapsRow::Haiku,
         CapsRow::Claude3_5Haiku,
         CapsRow::Claude3Haiku,
@@ -917,10 +919,10 @@ mod tests {
             declared.source.reference.as_str(),
             format!("caps@{MODEL_CAPS_VERSION};messages-api@2026-11-08;declaration")
         );
-        assert_eq!(
-            declared.source.as_of_unix_ms,
-            date_unix_ms(MODEL_CAPS_VERSION).unwrap()
-        );
+        // The oldest read of a declared row: the Messages API reference,
+        // 2026-11-08; the capability table is newer since 2026-11-15.
+        assert_eq!(declared.source.as_of_unix_ms, 1_794_096_000_000);
+        assert!(date_unix_ms(MODEL_CAPS_VERSION).unwrap() >= 1_794_096_000_000);
         assert_eq!(
             declared.ranges.max_output_tokens,
             Some(ControlRange {

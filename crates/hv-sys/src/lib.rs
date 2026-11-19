@@ -21,6 +21,8 @@
 //! On Linux, [`beneath`] resolves paths under an open directory and reports
 //! descriptor facts and directory entry names. Callers decide which files to admit.
 //! On Linux, [`cgroup`] reads cgroup v2 limits from a process's ancestry.
+//! [`platform`] reads the running glibc's version (VIBE-3082 1.4); the
+//! caller compares it with a release's requirement.
 //! The caller re-reads that ancestry after a limit change (INC-14).
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
@@ -38,9 +40,17 @@
 //! [`process::terminate_group`], the `SIGTERM` counterpart of the
 //! process-group kill, sits under A25 by integration's approval of 8
 //! November 2026.
+//! [`process::continue_group`], the `SIGCONT` counterpart for a group a stop
+//! signal stopped (the coordinator's rule of 17 November 2026: a stop asked
+//! of a stopped process is followed by a continue), is one more caller of
+//! the same `killpg` and adds no unsafe block; the A25 row does not name it
+//! yet.
 //! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
 //! binary identification) needs the same amendment to name it.
 //! On Linux, `sandbox` holds self-sandbox mechanism only.
+//! With the optional `crypto-init` feature, [`crypto_init`] provides the
+//! OS-level libcrypto initialization primitive. `ensure()` applies one fixed
+//! process-global provider search path and never creates or verifies state.
 //!
 //! Under A25 as amended, [`command`] holds the one raw process constructor.
 //! It always removes reserved-provider environment names from a fixed table
@@ -63,6 +73,12 @@ pub mod beneath;
 pub mod cgroup;
 pub mod clock;
 pub mod command;
+#[cfg(feature = "crypto-init")]
+pub mod crypto_init;
+#[cfg(feature = "crypto-init")]
+pub use crypto_init::{ensure, initialised, CryptoInitRefusal, PROVIDER_SEARCH_PATH};
+#[cfg(unix)]
+pub mod fd_flags;
 #[cfg(target_os = "linux")]
 pub mod fd_pass;
 #[cfg(unix)]
@@ -73,6 +89,7 @@ pub mod memfd;
 pub mod nofile;
 #[cfg(unix)]
 pub mod peer_process;
+pub mod platform;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;

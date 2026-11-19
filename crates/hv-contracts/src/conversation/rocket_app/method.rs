@@ -11,7 +11,9 @@
 //! client methods of the first cut are the base set. Every method added
 //! after it needs a capability word ([`MethodName::capability`]): a client
 //! that did not ask for it, or was not granted it at `initialize`, gets
-//! `METHOD_NOT_FOUND` for it.
+//! `METHOD_NOT_FOUND` for it; an event kind added after the first cut is
+//! sent only on a connection that was granted its word
+//! ([`EventPayload::capability`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +33,7 @@ use super::thread::{Thread, Turn};
 use super::workflow::{WorkflowRunView, WorkflowSource};
 use crate::ident::{
     BoundedVec, CONTENT_MAX_BYTES, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name,
-    OperationId, PAGE_MAX_ITEMS, Revision, ShortText,
+    OperationId, OwnerCode, PAGE_MAX_ITEMS, Revision, ShortText,
 };
 use crate::model::{Engine, ModelRef, WireEnum, wire_enum};
 
@@ -45,8 +47,20 @@ pub const CAPABILITY_MODELS: &str = "model/*";
 /// The capability word that grants `skills/list`, `mcp/status` and
 /// `hooks/list`.
 pub const CAPABILITY_EXTENSIONS: &str = "extensions/*";
+/// The capability word that grants every `work/*` method.
+pub const CAPABILITY_WORK: &str = "work/*";
+/// The capability word of the two execution hand-over methods,
+/// `work/execution_claim` and `work/execution_report`. It is a word of its
+/// own: a caller that reports can state that an attempt was taken or
+/// completed, and a caller that claims receives whole attempt specs, which
+/// submitting and controlling work under `work/*` does not include.
+pub const CAPABILITY_WORK_EXECUTION: &str = "work/execution";
 /// The capability word that grants the current and accepted schema digests.
 pub const CAPABILITY_SCHEMA_DIGESTS: &str = "schema/digests";
+/// The capability word of the event kind `turn_waiting`
+/// ([`EventPayload::TurnWaiting`], [`EventPayload::capability`]). It grants
+/// no method.
+pub const CAPABILITY_TURN_WAITING: &str = "turn/waiting";
 
 /// The maximum number of schema-set digests a host accepts.
 pub const SCHEMA_DIGESTS_MAX: usize = 8;
@@ -134,6 +148,38 @@ wire_enum! {
         ModelCapabilities = "model/capabilities",
         /// Read run usage (client; capability `usage/read`).
         UsageRead = "usage/read",
+        /// Record a candidate for a commissioned Work item.
+        WorkPropose = "work/propose",
+        /// Admit a commission to Work.
+        WorkAdmit = "work/admit",
+        /// Submit a tool attempt to Work.
+        WorkSubmit = "work/submit",
+        /// Look up a Work operation by id.
+        WorkLookup = "work/lookup",
+        /// Read a commission from Work.
+        WorkCommissionView = "work/commission_view",
+        /// Control a submitted Work attempt.
+        WorkControl = "work/control",
+        /// Read a Work attempt status.
+        WorkStatus = "work/status",
+        /// Read a commission's current candidate verdict.
+        WorkVerdict = "work/verdict",
+        /// Offer a commission's verification attempt to the calling session's executor.
+        WorkOfferVerification = "work/offer_verification",
+        /// Record a receiver disposition.
+        WorkRecordDisposition = "work/record_disposition",
+        /// Record a model operation on the current run attempt.
+        WorkRecordInference = "work/record_inference",
+        /// Begin the next commission run attempt.
+        WorkBeginRunAttempt = "work/begin_run_attempt",
+        /// A session's executor claims its attempts from the holder (the
+        /// hop's claim, `ports::execution::handoff`).
+        WorkExecutionClaim = "work/execution_claim",
+        /// A session's executor reports on an attempt to the holder (the
+        /// hop's report).
+        WorkExecutionReport = "work/execution_report",
+        /// Enroll a workspace record through the holder's workspace store.
+        WorkspaceEnroll = "workspace/enroll",
         /// List skills (client; capability `extensions/*`).
         SkillsList = "skills/list",
         /// Read MCP server states (client; capability `extensions/*`).
@@ -152,6 +198,9 @@ wire_enum! {
         McpElicitation = "mcp/elicitation",
         /// Ask to accept or reject a Work result (server request).
         WorkResult = "work/result",
+        /// Commit or revise a commission draft (S15): the server request
+        /// `work/commission`.
+        WorkCommission = "work/commission",
         /// An event of the item stream (notification).
         Event = "event",
     }
@@ -159,7 +208,7 @@ wire_enum! {
 
 impl MethodName {
     /// Whether a client sends this method to the engine: every method but
-    /// the six server requests and the `event` notification.
+    /// the seven server requests and the `event` notification.
     pub fn is_client_method(self) -> bool {
         !self.is_server_request() && self != MethodName::Event
     }
@@ -168,7 +217,10 @@ impl MethodName {
     /// set (the ten client methods of the first cut, the server requests and
     /// the notification), which needs none. A method's word is its own name,
     /// except that one word grants a whole family: `agent/*`, `workflow/*`,
-    /// `model/*`, and `extensions/*` for skills, MCP status and hooks.
+    /// `model/*`, `work/*` for the Work socket methods (J11, option B), and
+    /// `extensions/*` for skills, MCP status and hooks. `workspace/enroll`
+    /// is its own word: one method, no family. The two execution hand-over
+    /// methods share `work/execution` and are not granted by `work/*`.
     pub fn capability(self) -> Option<&'static str> {
         match self {
             MethodName::Initialize
@@ -187,6 +239,7 @@ impl MethodName {
             | MethodName::InputRequest
             | MethodName::McpElicitation
             | MethodName::WorkResult
+            | MethodName::WorkCommission
             | MethodName::Event => None,
             MethodName::ThreadFork
             | MethodName::ThreadList
@@ -198,6 +251,22 @@ impl MethodName {
             | MethodName::ConnectionClose
             | MethodName::ReviewStart
             | MethodName::UsageRead => Some(self.wire()),
+            MethodName::WorkPropose
+            | MethodName::WorkAdmit
+            | MethodName::WorkSubmit
+            | MethodName::WorkLookup
+            | MethodName::WorkCommissionView
+            | MethodName::WorkControl
+            | MethodName::WorkStatus
+            | MethodName::WorkVerdict
+            | MethodName::WorkOfferVerification
+            | MethodName::WorkRecordDisposition
+            | MethodName::WorkRecordInference
+            | MethodName::WorkBeginRunAttempt => Some(CAPABILITY_WORK),
+            MethodName::WorkExecutionClaim | MethodName::WorkExecutionReport => {
+                Some(CAPABILITY_WORK_EXECUTION)
+            }
+            MethodName::WorkspaceEnroll => Some(self.wire()),
             MethodName::AgentSpawn
             | MethodName::AgentSend
             | MethodName::AgentWait
@@ -216,11 +285,43 @@ impl MethodName {
         }
     }
 
+    /// Whether this method is one of P3's Work port methods (J11, option B):
+    /// the `work/*` family plus `workspace/enroll`, whose documents live in
+    /// `ports::work::wire` as the hv-node Work contract and are bound on the
+    /// session socket by `rocket.app/1` without being part of its schema
+    /// export (coordinator's P3 ruling, 14 November 2026). `work/result`
+    /// is NOT one: it is a server request whose answer the client renders,
+    /// so it stays a `rocket.app/1` document.
+    pub fn is_work_port_method(self) -> bool {
+        matches!(
+            self,
+            MethodName::WorkPropose
+                | MethodName::WorkAdmit
+                | MethodName::WorkSubmit
+                | MethodName::WorkLookup
+                | MethodName::WorkCommissionView
+                | MethodName::WorkControl
+                | MethodName::WorkStatus
+                | MethodName::WorkVerdict
+                | MethodName::WorkOfferVerification
+                | MethodName::WorkRecordDisposition
+                | MethodName::WorkRecordInference
+                | MethodName::WorkBeginRunAttempt
+                | MethodName::WorkExecutionClaim
+                | MethodName::WorkExecutionReport
+                | MethodName::WorkspaceEnroll
+        )
+    }
+
     /// Whether a call of this method carries input, so a `read_only`
     /// connection is refused `not_input_owner` before any effect and the
     /// call ends with exactly one terminal disposition (PRD RKT-RT-2;
     /// section 5B.22 rule 3). Every method that carries an operation id and
-    /// changes a thread, an agent or a run is input-bearing.
+    /// changes a thread, an agent or a run is input-bearing. The Work port
+    /// methods ([`MethodName::is_work_port_method`]) are not: they are
+    /// peer-authenticated port calls, not conversation input, and the
+    /// read-only grant keys on `Params::is_work_method` instead
+    /// (coordinator's P3 ruling, 14 November 2026).
     pub fn is_input_bearing(self) -> bool {
         matches!(
             self,
@@ -253,6 +354,7 @@ impl MethodName {
                 | MethodName::InputRequest
                 | MethodName::McpElicitation
                 | MethodName::WorkResult
+                | MethodName::WorkCommission
         )
     }
 }
@@ -362,6 +464,51 @@ pub enum Params {
     /// `usage/read`.
     #[serde(rename = "usage/read")]
     UsageRead(UsageReadParams),
+    /// `work/propose`.
+    #[serde(rename = "work/propose")]
+    WorkPropose(crate::ports::work::wire::WorkProposeRequest),
+    /// `work/admit`.
+    #[serde(rename = "work/admit")]
+    WorkAdmit(Box<crate::ports::work::wire::WorkAdmitRequest>),
+    /// `work/submit`.
+    #[serde(rename = "work/submit")]
+    WorkSubmit(Box<crate::ports::work::wire::WorkSubmitRequest>),
+    /// `work/lookup`.
+    #[serde(rename = "work/lookup")]
+    WorkLookup(crate::ports::work::wire::WorkLookupRequest),
+    /// `work/commission`.
+    #[serde(rename = "work/commission_view")]
+    WorkCommissionView(crate::ports::work::wire::WorkCommissionViewRequest),
+    /// `work/control`.
+    #[serde(rename = "work/control")]
+    WorkControl(crate::ports::work::wire::WorkControlRequest),
+    /// `work/status`.
+    #[serde(rename = "work/status")]
+    WorkStatus(crate::ports::work::wire::WorkStatusRequest),
+    /// `work/verdict`.
+    #[serde(rename = "work/verdict")]
+    WorkVerdict(crate::ports::work::wire::WorkVerdictRequest),
+    /// `work/offer_verification`.
+    #[serde(rename = "work/offer_verification")]
+    WorkOfferVerification(crate::ports::work::wire::WorkOfferVerificationRequest),
+    /// `work/record_disposition`.
+    #[serde(rename = "work/record_disposition")]
+    WorkRecordDisposition(crate::ports::work::wire::WorkRecordDispositionRequest),
+    /// `work/record_inference`.
+    #[serde(rename = "work/record_inference")]
+    WorkRecordInference(crate::ports::work::wire::WorkRecordInferenceRequest),
+    /// `work/begin_run_attempt`.
+    #[serde(rename = "work/begin_run_attempt")]
+    WorkBeginRunAttempt(crate::ports::work::wire::WorkBeginRunAttemptRequest),
+    /// `work/execution_claim`.
+    #[serde(rename = "work/execution_claim")]
+    WorkExecutionClaim(crate::ports::work::wire::WorkExecutionClaimRequest),
+    /// `work/execution_report`.
+    #[serde(rename = "work/execution_report")]
+    WorkExecutionReport(Box<crate::ports::work::wire::WorkExecutionReportRequest>),
+    /// `workspace/enroll`.
+    #[serde(rename = "workspace/enroll")]
+    WorkspaceEnroll(crate::ports::work::wire::WorkspaceEnrollRequest),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(ThreadScopeParams),
@@ -389,9 +536,34 @@ pub enum Params {
     /// `work/result`, sent by the engine.
     #[serde(rename = "work/result")]
     WorkResult(ServerRequest),
+    /// Commit or revise a commission draft (S15).
+    #[serde(rename = "work/commission")]
+    WorkCommission(ServerRequest),
 }
 
 impl Params {
+    /// Whether this is one of the holder-dispatched `work/*` methods.
+    pub fn is_work_method(&self) -> bool {
+        matches!(
+            self,
+            Self::WorkPropose(_)
+                | Self::WorkAdmit(_)
+                | Self::WorkSubmit(_)
+                | Self::WorkLookup(_)
+                | Self::WorkCommissionView(_)
+                | Self::WorkControl(_)
+                | Self::WorkStatus(_)
+                | Self::WorkVerdict(_)
+                | Self::WorkOfferVerification(_)
+                | Self::WorkRecordDisposition(_)
+                | Self::WorkRecordInference(_)
+                | Self::WorkBeginRunAttempt(_)
+                | Self::WorkExecutionClaim(_)
+                | Self::WorkExecutionReport(_)
+                | Self::WorkspaceEnroll(_)
+        )
+    }
+
     /// The method these parameters belong to.
     pub fn method(&self) -> MethodName {
         match self {
@@ -428,6 +600,21 @@ impl Params {
             Params::ModelList(_) => MethodName::ModelList,
             Params::ModelCapabilities(_) => MethodName::ModelCapabilities,
             Params::UsageRead(_) => MethodName::UsageRead,
+            Params::WorkPropose(_) => MethodName::WorkPropose,
+            Params::WorkAdmit(_) => MethodName::WorkAdmit,
+            Params::WorkSubmit(_) => MethodName::WorkSubmit,
+            Params::WorkLookup(_) => MethodName::WorkLookup,
+            Params::WorkCommissionView(_) => MethodName::WorkCommissionView,
+            Params::WorkControl(_) => MethodName::WorkControl,
+            Params::WorkStatus(_) => MethodName::WorkStatus,
+            Params::WorkVerdict(_) => MethodName::WorkVerdict,
+            Params::WorkOfferVerification(_) => MethodName::WorkOfferVerification,
+            Params::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
+            Params::WorkRecordInference(_) => MethodName::WorkRecordInference,
+            Params::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
+            Params::WorkExecutionClaim(_) => MethodName::WorkExecutionClaim,
+            Params::WorkExecutionReport(_) => MethodName::WorkExecutionReport,
+            Params::WorkspaceEnroll(_) => MethodName::WorkspaceEnroll,
             Params::SkillsList(_) => MethodName::SkillsList,
             Params::McpStatus(_) => MethodName::McpStatus,
             Params::HooksList(_) => MethodName::HooksList,
@@ -437,10 +624,11 @@ impl Params {
             Params::InputRequest(_) => MethodName::InputRequest,
             Params::McpElicitation(_) => MethodName::McpElicitation,
             Params::WorkResult(_) => MethodName::WorkResult,
+            Params::WorkCommission(_) => MethodName::WorkCommission,
         }
     }
 
-    /// The server request these parameters carry, for the six
+    /// The server request these parameters carry, for the seven
     /// server-request methods.
     pub fn server_request(&self) -> Option<&ServerRequest> {
         match self {
@@ -449,7 +637,8 @@ impl Params {
             | Params::ApprovalPermissions(request)
             | Params::InputRequest(request)
             | Params::McpElicitation(request)
-            | Params::WorkResult(request) => Some(request),
+            | Params::WorkResult(request)
+            | Params::WorkCommission(request) => Some(request),
             _ => None,
         }
     }
@@ -465,6 +654,7 @@ impl Params {
             Payload::InputRequest(_) => Params::InputRequest,
             Payload::McpElicitation(_) => Params::McpElicitation,
             Payload::Result(_) => Params::WorkResult,
+            Payload::Commission(_) => Params::WorkCommission,
         };
         variant(request)
     }
@@ -575,6 +765,51 @@ pub enum ResultBody {
     /// `usage/read`.
     #[serde(rename = "usage/read")]
     UsageRead(UsageReport),
+    /// `work/propose`.
+    #[serde(rename = "work/propose")]
+    WorkPropose(crate::ports::work::wire::WorkProposeReply),
+    /// `work/admit`.
+    #[serde(rename = "work/admit")]
+    WorkAdmit(crate::ports::work::wire::WorkAdmitReply),
+    /// `work/submit`.
+    #[serde(rename = "work/submit")]
+    WorkSubmit(crate::ports::work::wire::WorkSubmitReply),
+    /// `work/lookup`.
+    #[serde(rename = "work/lookup")]
+    WorkLookup(crate::ports::work::wire::WorkLookupReply),
+    /// `work/commission`.
+    #[serde(rename = "work/commission_view")]
+    WorkCommissionView(crate::ports::work::wire::WorkCommissionViewReply),
+    /// `work/control`.
+    #[serde(rename = "work/control")]
+    WorkControl(crate::ports::work::wire::WorkControlReply),
+    /// `work/status`.
+    #[serde(rename = "work/status")]
+    WorkStatus(crate::ports::work::wire::WorkStatusReply),
+    /// `work/verdict`.
+    #[serde(rename = "work/verdict")]
+    WorkVerdict(crate::ports::work::wire::WorkVerdictReply),
+    /// `work/offer_verification`.
+    #[serde(rename = "work/offer_verification")]
+    WorkOfferVerification(crate::ports::work::wire::WorkOfferVerificationReply),
+    /// `work/record_disposition`.
+    #[serde(rename = "work/record_disposition")]
+    WorkRecordDisposition(crate::ports::work::wire::WorkRecordDispositionReply),
+    /// `work/record_inference`.
+    #[serde(rename = "work/record_inference")]
+    WorkRecordInference(crate::ports::work::wire::WorkRecordInferenceReply),
+    /// `work/begin_run_attempt`.
+    #[serde(rename = "work/begin_run_attempt")]
+    WorkBeginRunAttempt(crate::ports::work::wire::WorkBeginRunAttemptReply),
+    /// `work/execution_claim`.
+    #[serde(rename = "work/execution_claim")]
+    WorkExecutionClaim(crate::ports::work::wire::WorkExecutionClaimReply),
+    /// `work/execution_report`.
+    #[serde(rename = "work/execution_report")]
+    WorkExecutionReport(crate::ports::work::wire::WorkExecutionReportReply),
+    /// `workspace/enroll`.
+    #[serde(rename = "workspace/enroll")]
+    WorkspaceEnroll(crate::ports::work::wire::WorkspaceEnrollReply),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(SkillsListResult),
@@ -602,6 +837,9 @@ pub enum ResultBody {
     /// A client's answer to `work/result`.
     #[serde(rename = "work/result")]
     WorkResult(Answer),
+    /// The answer to a commission card (S15).
+    #[serde(rename = "work/commission")]
+    WorkCommission(Answer),
 }
 
 impl ResultBody {
@@ -641,6 +879,21 @@ impl ResultBody {
             ResultBody::ModelList(_) => MethodName::ModelList,
             ResultBody::ModelCapabilities(_) => MethodName::ModelCapabilities,
             ResultBody::UsageRead(_) => MethodName::UsageRead,
+            ResultBody::WorkPropose(_) => MethodName::WorkPropose,
+            ResultBody::WorkAdmit(_) => MethodName::WorkAdmit,
+            ResultBody::WorkSubmit(_) => MethodName::WorkSubmit,
+            ResultBody::WorkLookup(_) => MethodName::WorkLookup,
+            ResultBody::WorkCommissionView(_) => MethodName::WorkCommissionView,
+            ResultBody::WorkControl(_) => MethodName::WorkControl,
+            ResultBody::WorkStatus(_) => MethodName::WorkStatus,
+            ResultBody::WorkVerdict(_) => MethodName::WorkVerdict,
+            ResultBody::WorkOfferVerification(_) => MethodName::WorkOfferVerification,
+            ResultBody::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
+            ResultBody::WorkRecordInference(_) => MethodName::WorkRecordInference,
+            ResultBody::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
+            ResultBody::WorkExecutionClaim(_) => MethodName::WorkExecutionClaim,
+            ResultBody::WorkExecutionReport(_) => MethodName::WorkExecutionReport,
+            ResultBody::WorkspaceEnroll(_) => MethodName::WorkspaceEnroll,
             ResultBody::SkillsList(_) => MethodName::SkillsList,
             ResultBody::McpStatus(_) => MethodName::McpStatus,
             ResultBody::HooksList(_) => MethodName::HooksList,
@@ -650,6 +903,7 @@ impl ResultBody {
             ResultBody::InputRequest(_) => MethodName::InputRequest,
             ResultBody::McpElicitation(_) => MethodName::McpElicitation,
             ResultBody::WorkResult(_) => MethodName::WorkResult,
+            ResultBody::WorkCommission(_) => MethodName::WorkCommission,
         }
     }
 }
@@ -876,6 +1130,12 @@ pub struct SubscribeParams {
     /// Cursors are not renumbered, so a replay can step over a cursor, and a
     /// reader that last saw a superseded checkpoint still continues from its
     /// cursor.
+    ///
+    /// One member of a replayed event is not the record's: the `thread` of a
+    /// replayed `thread_updated` names the generation that serves the thread
+    /// now (`Thread.generation`). Its `head` and `active_turn` are the
+    /// record's, as they stood when it was written. The event's own
+    /// `generation` stays the one that emitted it.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub after: Option<Cursor>,
 }
@@ -1036,6 +1296,97 @@ pub enum EventPayload {
         /// The report.
         report: ReplayReport,
     },
+    /// A turn's model call was refused for capacity and the turn waits to
+    /// send it again. Live-only: its event has no cursor, it is not
+    /// journalled and not replayed, and it may be dropped under pressure.
+    /// Sent at each refusal that starts or continues a capacity wait. A
+    /// view clears what it shows of it at the turn's next event, and a
+    /// client that attaches during a wait is not sent the last one.
+    TurnWaiting(TurnWaiting),
+}
+
+impl EventPayload {
+    /// The capability word a connection must have been granted at
+    /// `initialize` to be sent this kind, or `None` for a kind that is sent
+    /// on every connection. The list of kinds is closed, so a reader built
+    /// before a kind refuses its frame: an event kind added after the first
+    /// cut is sent only on a connection that was granted its word. The match
+    /// names every kind and has no wildcard arm, so a kind added later must
+    /// choose.
+    pub fn capability(&self) -> Option<&'static str> {
+        match self {
+            EventPayload::ThreadUpdated { .. }
+            | EventPayload::TurnStarted { .. }
+            | EventPayload::ItemStarted { .. }
+            | EventPayload::ItemDelta { .. }
+            | EventPayload::ItemCheckpoint { .. }
+            | EventPayload::ItemCompleted { .. }
+            | EventPayload::RequestOpened { .. }
+            | EventPayload::RequestClosed { .. }
+            | EventPayload::TurnCompleted { .. }
+            | EventPayload::InputDisposition { .. }
+            | EventPayload::InputOwnership { .. }
+            | EventPayload::Resync { .. }
+            | EventPayload::AgentUpdated { .. }
+            | EventPayload::WorkflowUpdated { .. }
+            | EventPayload::UsageUpdated { .. }
+            | EventPayload::ReplayReported { .. } => None,
+            EventPayload::TurnWaiting(_) => Some(CAPABILITY_TURN_WAITING),
+        }
+    }
+}
+
+/// The pattern of a registered word on the wire, the schema's
+/// `x-hv-registered` form (as [`super::rpc::ErrorData::reason`] has it): a
+/// lowercase ASCII letter, then lowercase ASCII letters, digits and
+/// underscores. A writer sends only registered words; a reader accepts any
+/// word of this pattern, so a word registered later does not break it.
+pub const REGISTERED_WORD_PATTERN: &str = "^[a-z][a-z0-9_]*$";
+
+/// The registered words of [`TurnWaiting::cause`]: the causes of a capacity
+/// refusal a turn waits through, by their words on the inference port
+/// (`CapacityCause` in `ports::inference`). A call refused for a budget does
+/// not wait, so the budget causes are not words of this member. The word
+/// `unknown` is never registered here.
+pub const TURN_WAITING_CAUSES: &[&str] = &["pool", "concurrency"];
+
+/// The body of a `turn_waiting` event ([`EventPayload::TurnWaiting`]): which
+/// turn waits, why, on whose limit, and how long from the moment the event
+/// was made until the engine's next try and until the wait's bound. Every
+/// member is on the wire and none is null. The two times are durations,
+/// never clock times: a view counts down from what was left when the event
+/// arrived, since its clock is not the engine's. The body carries no count
+/// of tries, and no member says the wait is over: the turn's next event
+/// says so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnWaiting {
+    /// The turn that waits.
+    pub turn: TurnId,
+    /// Why the call was not admitted: from this writer one of
+    /// [`TURN_WAITING_CAUSES`]. A reader accepts any word of
+    /// [`REGISTERED_WORD_PATTERN`] of at most 64 bytes.
+    #[serde(deserialize_with = "registered_word")]
+    pub cause: Name,
+    /// Whose limit refused it: from this writer a word of the inference
+    /// port's `CapacityScope` (`team` or `person`). A reader accepts any
+    /// word of [`REGISTERED_WORD_PATTERN`] of at most 64 bytes.
+    #[serde(deserialize_with = "registered_word")]
+    pub scope: Name,
+    /// Milliseconds from the moment the event was made until the engine
+    /// sends the call again; 0 when the try is already due.
+    pub retry_in_ms: u32,
+    /// Milliseconds from the moment the event was made until the wait's
+    /// bound, where the engine stops waiting; 0 when it has passed.
+    pub gives_up_in_ms: u32,
+}
+
+/// Decode a registered word: a string of [`REGISTERED_WORD_PATTERN`] of at
+/// most 64 bytes, registered or not. The form is the one [`OwnerCode`]
+/// checks, so a word outside it is refused as that bound, at the member.
+fn registered_word<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Name, D::Error> {
+    let word = OwnerCode::deserialize(deserializer)?;
+    Name::new(word.as_str()).map_err(serde::de::Error::custom)
 }
 
 /// `thread/fork` parameters: a new thread from a committed boundary (PRD

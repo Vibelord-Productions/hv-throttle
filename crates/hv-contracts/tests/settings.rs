@@ -28,8 +28,8 @@ use serde_json::{Value, json};
 const LANES_FIXTURE: &str = include_str!("fixtures/lanes.settings.json");
 /// The Lanes settings registry manifest the projection is generated from.
 const LANES_MANIFEST: &str = include_str!("../../../docs/contracts/lanes2/manifests/settings.json");
-/// The number of Lanes keys in revision 2 of the registry.
-const LANES_KEYS: usize = 104;
+/// The number of Lanes keys in the merged registry.
+const LANES_KEYS: usize = 106;
 /// The presentation keys: the Lanes shared preference set.
 const PRESENTATION: &str = "lanes.presentation.";
 
@@ -2647,4 +2647,31 @@ fn run_only_prefixes_refuse_null_empty_repeated_and_blank() {
             "OBSERVED {case} loaded as {loaded:?}; EXPECTED the registry refused"
         );
     }
+}
+
+#[test]
+fn the_terminal_theme_probe_has_separate_registered_grace_and_luminance_values() {
+    let registry = lanes();
+    let grace = registry
+        .get("lanes.terminal.theme_grace_ms")
+        .expect("theme grace");
+    // 30 since 17 November 2026 (rocket-ux-mockup's ruling for the cold
+    // start on a terminal that does not answer, matrix row 5.3): the first
+    // frame waits at most this long for the terminal's background answer.
+    // It was 300, which a silent terminal paid in full at every start, and
+    // for some hours 40: with 40, perf-lab measured the first frame on a
+    // silent terminal at 82.7 ms at p95 on its worker against the bound of
+    // 80 ms, which was the ruling's own condition for 30.
+    assert_eq!(grace.default, json!(30));
+    assert_eq!(grace.unit, Unit::Milliseconds);
+    assert_eq!(
+        grace.scopes,
+        [Scope::Organization, Scope::Account, Scope::Device]
+    );
+    let threshold = registry
+        .get("lanes.terminal.theme_light_luminance")
+        .expect("theme threshold");
+    assert_eq!(threshold.default, json!(0.5));
+    assert_eq!(threshold.unit, Unit::Fraction);
+    assert_eq!(threshold.scopes, grace.scopes);
 }

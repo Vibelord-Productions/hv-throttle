@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hv_sys::crypto_init::ensure;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, InterruptHandle, OpenFlags, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
@@ -681,6 +682,9 @@ impl Store {
     ) -> Result<Self, ReservedError> {
         let custody = StoreCustody::prepare(directory)?;
         let db_path = custody.db_path.clone();
+        ensure().map_err(|error| {
+            ReservedError::new(ErrorCode::StoreUnavailable, format!("crypto_init: {error}"))
+        })?;
         let mut conn = Connection::open_with_flags(
             &db_path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -745,6 +749,10 @@ impl Store {
         if !self.ready() {
             return Err(store_unavailable());
         }
+        ensure().map_err(|error| {
+            self.writer.ready.store(false, Ordering::Release);
+            ReservedError::new(ErrorCode::StoreUnavailable, format!("crypto_init: {error}"))
+        })?;
         let conn = Connection::open_with_flags(
             &self.db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY

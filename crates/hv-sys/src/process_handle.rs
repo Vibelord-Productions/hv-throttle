@@ -1,6 +1,7 @@
 //! Kernel-bound process handles for exit observation and signals on Linux.
-//! Handles signal one incarnation with SIGKILL/SIGTERM, wait for exit until caller
-//! deadlines, and read starttime; callers choose grace and escalation.
+//! Handles signal one incarnation with SIGKILL, SIGTERM or SIGCONT, wait for exit
+//! until caller deadlines, and read its start time and whether a signal stopped
+//! it; callers choose grace and escalation.
 //! No numeric pid sampled from a file is used as a signal target.
 
 use std::fs;
@@ -25,6 +26,13 @@ pub struct ProcessHandle {
 }
 
 impl ProcessHandle {
+    /// Adopt a kernel-bound handle obtained elsewhere, such as the peer handle
+    /// of a local socket (`peer_process::peer_pidfd`). The handle already names
+    /// one process incarnation; nothing is read from a numeric pid.
+    pub fn from_pidfd(fd: OwnedFd) -> Self {
+        Self { fd }
+    }
+
     /// Pin the process currently named by `pid`. ESRCH means it is gone.
     ///
     /// A pidfd opened from a numeric pid is never peer identity (L24 A06): it
@@ -67,6 +75,11 @@ impl ProcessHandle {
             ));
         }
         Ok(ticks)
+    }
+
+    /// Read the numeric pid currently named by this kernel-bound handle.
+    pub fn pid(&self) -> io::Result<u32> {
+        self.fdinfo_pid()
     }
 
     /// This incarnation's start as Unix time in milliseconds: the boot time
@@ -175,6 +188,37 @@ impl ProcessHandle {
     /// The caller decides grace periods and escalation.
     pub fn terminate(&self) -> io::Result<()> {
         self.signal(libc::SIGTERM)
+    }
+
+    /// Send SIGCONT to this incarnation: a process a stop signal stopped
+    /// runs again and acts on whatever it was sent while it was stopped. A
+    /// process that runs is not changed by it. ESRCH is an already-ended
+    /// process.
+    pub fn resume(&self) -> io::Result<()> {
+        self.signal(libc::SIGCONT)
+    }
+
+    /// Whether the kernel shows this incarnation stopped by a signal: the
+    /// state letter of its `/proc/<pid>/stat` is `T`. A process a debugger
+    /// holds at a stop of its own (`t`) is not one. The pidfd is rechecked
+    /// after the read, as for the start time, so a reused pid cannot lend
+    /// its letter.
+    pub fn stopped_by_signal(&self) -> io::Result<bool> {
+        let pid = self.fdinfo_pid()?;
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        // The command name is in parentheses and may hold spaces and
+        // parentheses; the state letter is the first field after the last.
+        let stopped = stat
+            .rsplit_once(')')
+            .and_then(|(_, after)| after.split_whitespace().next())
+            == Some("T");
+        if self.fdinfo_pid()? != pid {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the pidfd's pid changed while reading its state",
+            ));
+        }
+        Ok(stopped)
     }
 
     fn signal(&self, signal: libc::c_int) -> io::Result<()> {
@@ -297,16 +341,65 @@ mod tests {
         }
     }
 
+    /// A process a stop signal stopped is read as stopped through its
+    /// handle, does not act on a terminate signal while it is stopped, and
+    /// acts on it once the handle resumes it. A process that runs is not
+    /// read as stopped.
+    #[test]
+    fn resume_lets_a_stopped_incarnation_act_on_a_pending_terminate() {
+        let mut owned = ChildGuard(
+            crate::command::child_command("sleep")
+                .arg("300")
+                .spawn()
+                .expect("owned"),
+        );
+        let handle = ProcessHandle::open(owned.0.id()).expect("pin owned");
+        assert!(
+            !handle.stopped_by_signal().expect("its state"),
+            "a running process read as stopped"
+        );
+        let stop = crate::command::child_command("kill")
+            .arg("-STOP")
+            .arg(owned.0.id().to_string())
+            .status()
+            .expect("kill runs");
+        assert!(stop.success(), "{stop}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle.stopped_by_signal().expect("its state") {
+            assert!(Instant::now() < deadline, "the process did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        handle.terminate().expect("send SIGTERM");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_millis(200))
+                .expect("wait"),
+            ExitWait::DeadlinePassed,
+            "a stopped process acted on a terminate signal before it was continued"
+        );
+        handle.resume().expect("send SIGCONT");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_secs(30))
+                .expect("observe exit"),
+            ExitWait::Exited
+        );
+        assert_eq!(
+            owned.0.wait().expect("reap owned").signal(),
+            Some(libc::SIGTERM)
+        );
+    }
+
     #[test]
     fn terminate_signals_only_the_pinned_incarnation() {
         let mut owned = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("owned"),
         );
         let mut control = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("control"),
@@ -330,7 +423,7 @@ mod tests {
     #[test]
     fn wait_exit_respects_deadlines_and_observes_zombies() {
         let mut child = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("child"),
@@ -365,7 +458,7 @@ mod tests {
     #[test]
     fn ignored_sigterm_is_not_escalated() {
         let mut child = ChildGuard(
-            std::process::Command::new("sh")
+            crate::command::child_command("sh")
                 .args(["-c", "trap \"\" TERM; while :; do sleep 1; done"])
                 .spawn()
                 .expect("shell"),
@@ -437,7 +530,7 @@ mod tests {
     #[test]
     fn start_ticks_and_open_birth_bind_the_recorded_incarnation() {
         let mut child = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .spawn()
                 .expect("child"),
@@ -482,14 +575,14 @@ mod tests {
     #[test]
     fn session_members_are_pinned_and_signals_leave_other_sessions_alone() {
         let mut owned = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .create_new_session()
                 .spawn()
                 .expect("owned"),
         );
         let mut control = ChildGuard(
-            std::process::Command::new("sleep")
+            crate::command::child_command("sleep")
                 .arg("300")
                 .create_new_session()
                 .spawn()
@@ -514,5 +607,28 @@ mod tests {
         control.0.wait().expect("reap control");
         assert!(session_members(0).is_err());
         assert!(session_members(1).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_peer_handle_reads_the_peers_start_time() {
+        use std::os::fd::AsRawFd as _;
+        let (one, _two) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let pidfd = match crate::peer_process::peer_pidfd(one.as_raw_fd()) {
+            Ok(pidfd) => pidfd,
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::ENOPROTOOPT));
+                return;
+            }
+        };
+        let peer = ProcessHandle::from_pidfd(pidfd);
+        assert_eq!(peer.pid().expect("peer pid"), std::process::id());
+        assert_eq!(
+            peer.start_ticks().expect("peer start ticks"),
+            ProcessHandle::open(std::process::id())
+                .expect("own pidfd")
+                .start_ticks()
+                .expect("own start ticks")
+        );
     }
 }

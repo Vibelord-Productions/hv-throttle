@@ -334,6 +334,61 @@ pub struct InferenceRequest {
     /// keys the blocks. A request without the member has none.
     #[serde(default)]
     pub session: Option<Id>,
+    /// The sealed commission's per-run ceiling. The commission id in
+    /// [`Attribution::commission`] keys the daemon ledger across resumed
+    /// attempts; a budget without that attribution is refused before dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_budget: Option<RunBudget>,
+}
+
+/// The per-commission inference ceiling carried on every dispatch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunBudget {
+    /// `ceiling_micro_usd` is filled by hv-agent at run start from the sealed `TaskSpec.budget.inference_micro_usd` (S15, HV-02) and `unpriced` from the sealed `CommissionBudget.unpriced`; Throttle enforces the sealed figure and defines no second budget; it never crosses rocket.app/1.
+    /// The positive whole-micro-USD ceiling sealed for the commission.
+    #[serde(deserialize_with = "deserialize_positive_micro_dollars")]
+    pub ceiling_micro_usd: MicroDollars,
+    /// Whether an unpriced route may proceed.
+    #[serde(default)]
+    pub unpriced: RunUnpriced,
+}
+
+wire_enum! {
+    /// The policy for a route with no catalogue price.
+    #[derive(Default)]
+    pub enum RunUnpriced {
+        /// Admit and report the call as unpriced or unchecked.
+        #[default]
+        Allow = "allow",
+        /// Refuse before any upstream byte.
+        Refuse = "refuse",
+    }
+}
+
+/// The figures attached to a commission-budget capacity refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunBudgetState {
+    /// The sealed ceiling.
+    pub ceiling_micro_usd: MicroDollars,
+    /// Settled priced facts for this commission and scope.
+    pub settled_micro_usd: MicroDollars,
+    /// In-memory reservations still open for this commission.
+    pub reserved_micro_usd: MicroDollars,
+    /// Calls whose price is not known.
+    pub unpriced_calls: u64,
+}
+
+fn deserialize_positive_micro_dollars<'de, D>(deserializer: D) -> Result<MicroDollars, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = MicroDollars::deserialize(deserializer)?;
+    if value.0 == 0 {
+        return Err(de::Error::custom("ceiling_micro_usd must be positive"));
+    }
+    Ok(value)
 }
 
 /// T1's unsigned attribution members. They feed fairness keys, request logs
@@ -1738,9 +1793,9 @@ pub enum InferenceEvent {
     /// ([`InferenceError::Capacity`] with cause `pool` or `concurrency`) had
     /// no attempt: when the refusal carries a hint the engine sends the call
     /// again once the hint has passed, until `exec.wait_bound_s` has passed
-    /// since the first refusal; with no hint it is not sent again and the
-    /// wait ends at that bound. A call refused for `budget` is never sent
-    /// again.
+    /// since the first refusal; with no hint it sends the call again on its
+    /// own schedule inside that bound, after one second, doubling to thirty.
+    /// A call refused for `budget` is never sent again.
     Attempt(AttemptFact),
     /// The served route, when Throttle reports it before the call completes
     /// (T3).
@@ -2680,11 +2735,15 @@ pub enum InferenceError {
         #[serde(deserialize_with = "crate::ident::nullable")]
         retry_after_ms: Option<u64>,
         /// Why, for a person. Throttle may put a closed word of its own here,
-        /// such as `settings_revision_missing` on a team pool with no
+        /// such as [`SETTINGS_REVISION_MISSING`] on a team pool with no
         /// applicable settings revision (cause `pool`, scope `team`;
         /// Integration ruling, 9 November 2026); a detail word is never a
         /// cause.
         detail: ShortText,
+        /// Commission-budget figures, present only for a commission budget
+        /// refusal. This member is provisional through integration (J13).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_budget: Option<RunBudgetState>,
     },
     /// Throttle will not serve the request as asked (`inference_refused`,
     /// with the row in the exit detail). The same request gets the same
@@ -2754,6 +2813,8 @@ wire_enum! {
         /// cumulative burn past the budget, such as a team's daily budget or
         /// its overflow cap. `rocket exec` reports `budget_refused`.
         Budget = "budget",
+        /// The sealed commission ceiling would be exceeded.
+        CommissionBudget = "commission_budget",
     }
 }
 
@@ -2771,6 +2832,15 @@ wire_enum! {
     }
 }
 
+/// The closed detail word of a capacity refusal on a team pool that has no
+/// applicable settings revision: cause `pool`, scope `team`, no retry time
+/// (Integration ruling, 9 November 2026). Throttle writes it in the `detail`
+/// of [`InferenceError::Capacity`]. A reader that treats this refusal apart
+/// matches on this constant and holds no literal of its own. It is a word in
+/// a text member, not a member of a closed list: an older reader shows it as
+/// text.
+pub const SETTINGS_REVISION_MISSING: &str = "settings_revision_missing";
+
 /// The result of pulling a started model call. This is not a wire type.
 ///
 /// `Event` carries the `InferenceEvent` by value on purpose: a step is transient,
@@ -2787,6 +2857,14 @@ pub enum StreamStep {
     /// It changes no stream or turn state, is never journaled, and never appears
     /// in a conformance fixture. It is never an attempt or usage fact.
     Pending,
+    /// The call was refused before any event: what [`InferencePort::start`]
+    /// would have returned had it waited for the head. A stream returns it
+    /// at most once, as its first step that is not `Pending`, and never
+    /// after an `Event`; every later pull returns `Ended`. It is never
+    /// journaled as an event and never appears in a conformance fixture.
+    /// A transport may still return the same refusal from `start`; both
+    /// roads are legal, and the engine reads them as the same refusal.
+    Refused(InferenceError),
     /// The stream ended. Every later pull also returns `Ended`.
     Ended,
 }
@@ -2794,14 +2872,20 @@ pub enum StreamStep {
 /// A started model call. The engine pulls events until the host must wait.
 pub trait InferenceStream {
     /// Pull an event, yield to the host, or report the fused end of the stream.
+    /// A stream whose call was refused before any event may say so as its
+    /// first step that is not `Pending` ([`StreamStep::Refused`]), and then
+    /// ends.
     /// A stream holding a complete decoded event returns it, never `Pending`.
     /// A stream that ends without [`InferenceEvent::Completed`] was cut
     /// (PRD section 5B.17). `Ended` replaces the former `None` result.
     ///
     /// The transport controls the first-event and idle deadlines. `Pending`
     /// never resets or extends either deadline. Expiry returns
-    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll count.
-    /// After `cancel()`, the next call returns `Ended`, never `Pending`.
+    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll
+    /// count, also when the head has not arrived: an expired deadline is never
+    /// `Refused`.
+    /// After `cancel()`, the next call returns `Ended`, never `Pending` and
+    /// never `Refused`.
     fn next_event(&mut self) -> StreamStep;
 
     /// Close the call upstream. The engine never calls `next_event` after this.
@@ -2811,8 +2895,11 @@ pub trait InferenceStream {
 /// The inference port (PRD RKT-TH-0): start one model call through
 /// Throttle.
 pub trait InferencePort {
-    /// Start `request`. A refusal to start is an [`InferenceError`]; a
-    /// failure after the start arrives as an event.
+    /// Start `request`. A refusal to start is an [`InferenceError`]: returned
+    /// here, or, when the transport does not wait for the head, given as the
+    /// returned stream's first step that is not `Pending`
+    /// ([`StreamStep::Refused`]). A failure after the start arrives as an
+    /// event.
     fn start(
         &mut self,
         request: InferenceRequest,
@@ -2827,6 +2914,13 @@ pub trait CatalogReadPort {
     /// The catalogue document. [`InferenceError::Unreachable`] when Throttle
     /// cannot be reached, [`InferenceError::NotAdmitted`] when it does not
     /// admit the client.
+    ///
+    /// An implementation may answer the document of its last successful read
+    /// while it reads again. The document is then at most one read old, and
+    /// a read that fails is reported by the next call, not by the one that
+    /// was answered. Nothing a caller validates against such a document is
+    /// final: Throttle judges the request itself, and its refusal on the
+    /// call is the authority.
     fn catalog(&self) -> Result<CatalogDocument, InferenceError>;
 }
 
@@ -2840,7 +2934,10 @@ pub struct CatalogDocument {
     pub revision: CatalogRevision,
     /// The models.
     pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
-    /// The model named by the connected recorded account, when one exists.
+    /// The model named by the connected account, when one exists: the
+    /// recorded account's own, or a Claude account's declared provider
+    /// default when the catalogue lists it (VIBE-3155). Derived by the daemon
+    /// at each seal, stored nowhere.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3281,13 +3378,21 @@ pub struct AccountConnectStart {
 
 /// The public browser destination. The PKCE verifier stays in the daemon.
 /// `auth_url` carries only the PKCE challenge and state, never the verifier.
+/// A paid start (`start_api_key`) opens no browser flow, so it answers no
+/// `auth_url`: the member is absent on the wire, never null.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountConnectStarted {
     /// Daemon-issued identity, bound to this socket connection.
     pub operation_id: OperationId,
-    /// Public authorization URL with the provider's fixed OAuth parameters.
-    pub auth_url: ShortText,
+    /// Public authorization URL with the provider's fixed OAuth parameters;
+    /// absent for the paid start, never null (AR-3: `present` refuses null).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub auth_url: Option<ShortText>,
 }
 
 /// A separate confirmation accepted only from the admitted owner.
@@ -3387,13 +3492,63 @@ pub enum AccountConnectMessage {
     Finish(AccountConnectFinish),
 }
 
-wire_enum! {
-    /// The custody statement in an account connection receipt.
-    pub enum AccountConnectCustody {
-        /// The real provider credential is held by encrypted Throttle custody.
-        Encrypted = "Throttle holds it on this machine",
-        /// A recording is public fixture data and carries no secret.
-        Recorded = "recorded",
+/// The custody statement in an account connection receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountConnectCustody {
+    /// The real provider credential is held by encrypted Throttle custody.
+    Encrypted,
+    /// A recording is public fixture data and carries no secret.
+    Recorded,
+}
+
+impl std::fmt::Display for AccountConnectCustody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Encrypted => "Throttle holds it on this machine",
+            Self::Recorded => "recorded",
+        })
+    }
+}
+
+impl serde::Serialize for AccountConnectCustody {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Encrypted => {
+                use serde::ser::SerializeStruct;
+                let mut value = serializer.serialize_struct("AccountConnectCustody", 2)?;
+                value.serialize_field("mode", "claude-account")?;
+                value.serialize_field("text", "Throttle holds it on this machine")?;
+                value.end()
+            }
+            Self::Recorded => {
+                use serde::ser::SerializeStruct;
+                let mut value = serializer.serialize_struct("AccountConnectCustody", 2)?;
+                value.serialize_field("mode", "recorded")?;
+                value.serialize_field("text", "recorded")?;
+                value.end()
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AccountConnectCustody {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The wire shape: exactly `mode` and `text`; an unknown member refuses
+        /// (no untyped value, decision D-T1).
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Statement {
+            mode: ShortText,
+            text: ShortText,
+        }
+        let Statement { mode, text } = Statement::deserialize(deserializer)?;
+        match (mode.as_str(), text.as_str()) {
+            ("claude-account", "Throttle holds it on this machine") => Ok(Self::Encrypted),
+            ("recorded", "recorded") => Ok(Self::Recorded),
+            _ => Err(serde::de::Error::custom(
+                "invalid account custody statement",
+            )),
+        }
     }
 }
 

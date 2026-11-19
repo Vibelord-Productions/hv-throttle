@@ -278,10 +278,12 @@ impl StreamScanner {
             };
             let (input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) =
                 match marker {
+                    // message_delta's output_tokens is the cumulative total so
+                    // far, never an increment (CQ-01, VIBE-3151).
                     Some(StreamMarker::MessageDelta) => (
                         previous.0,
                         output
-                            .map(|value| previous.1.saturating_add(value))
+                            .map(|value| previous.1.max(value))
                             .unwrap_or(previous.1),
                         previous.2,
                         previous.3,
@@ -520,8 +522,11 @@ mod tests {
         assert_eq!(facts.end_event, None);
     }
 
+    /// Two `message_delta` frames carry cumulative totals; a smaller later
+    /// total is malformed and never lowers the count (CQ-01 replaced the
+    /// additive pin this test used to carry: 3 then 2 is 3, never 5).
     #[test]
-    fn anthropic_delta_usage_accumulates_across_frames() {
+    fn anthropic_delta_usage_keeps_the_largest_cumulative_total() {
         let fixture = b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\
 event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n";
         let (_, facts) = scan_at_offsets(fixture, &[]);
@@ -529,10 +534,31 @@ event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_toke
             facts.usage,
             UsageFacts::Known {
                 input_tokens: 0,
-                output_tokens: 5,
+                output_tokens: 3,
                 cache_read_tokens: None,
                 cache_creation_tokens: None,
             }
+        );
+    }
+
+    /// CQ-01 (VIBE-3151): `message_delta.usage.output_tokens` is cumulative;
+    /// 3 then 5 is 5 output tokens, never 8 (nor 9 with message_start's 1).
+    #[test]
+    fn anthropic_delta_usage_is_the_latest_cumulative_total() {
+        let fixture = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n";
+        let (_, facts) = scan_at_offsets(fixture, &[]);
+        assert_eq!(
+            facts.usage,
+            UsageFacts::Known {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_read_tokens: None,
+                cache_creation_tokens: None,
+            },
+            "OBSERVED {:?}; EXPECTED the last cumulative total, 5",
+            facts.usage
         );
     }
 }

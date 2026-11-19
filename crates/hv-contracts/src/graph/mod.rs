@@ -24,7 +24,9 @@
 //! * [`feed`], the [`feed::FactFeed`] port: one owner store's outbox tail as
 //!   the store port's [`crate::ports::store::OutboxPage`], the snapshot an
 //!   owner generates from its records for a rebuild, and the owner's cursor
-//!   order ([`feed::FactFeed::cursor_order`]);
+//!   order ([`feed::FactFeed::cursor_order`]), and the wire of the
+//!   owner-socket transport that carries it, `hv.graph.feed/1`
+//!   ([`feed::wire`]: messages and protocol steps, no I/O);
 //! * [`seal`], the [`seal::ProjectionSeal`]: the watermark vector, content
 //!   versions, revisions, read basis and digest of one projection, and
 //!   whether it covers a required cut ([`seal::ProjectionSeal::cut_coverage`]);
@@ -49,11 +51,14 @@
 //! the store port's ([`crate::ports::store`]); this module reuses them and
 //! defines none of its own. The GraphLake engine client, the projector, the
 //! facade and the products' handlers belong to `hv-capabilities::graph`. No
-//! transport, database or async runtime enters this module.
+//! socket, database or async runtime enters this module: [`feed::wire`] is
+//! the transport's messages and steps only, and its two ends live in
+//! `hv-node-runtime::feed_socket` and `hv-capabilities::graph::owner_socket`.
 
 pub mod fact;
 pub mod feed;
 pub mod products;
+pub mod projector_settings;
 pub mod read;
 pub mod seal;
 pub mod spelling;

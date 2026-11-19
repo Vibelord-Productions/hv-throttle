@@ -222,6 +222,7 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("settlement_coverage", Text, true, 6),
     col("catalog_revision", Text, false, 8),
     col("scope_key", Text, false, 13),
+    col("commission_id", Text, true, 16),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -418,7 +419,22 @@ const USAGE_READ_COLUMNS: &[ColumnSpec] = &[
 ];
 
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 14] = [
+pub const TABLES: [TableSpec; 15] = [
+    TableSpec {
+        name: "owner_epochs",
+        since: 15,
+        columns: &[
+            col("singleton", Int64, false, 15),
+            col("epoch", Int64, false, 15),
+        ],
+        primary_key: Some(("owner_epochs_pkey", &["singleton"])),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("owner_epochs_singleton_check", 15),
+            ("owner_epochs_epoch_check", 15),
+        ],
+    },
     TableSpec {
         name: "spent_jti",
         since: 12,
@@ -501,6 +517,7 @@ pub const TABLES: [TableSpec; 14] = [
             ("facts_settlement_coverage_check", 6),
             ("facts_catalog_revision_check", 8),
             ("facts_scope_key_check", 13),
+            ("facts_commission_id_check", 16),
         ],
     },
     TableSpec {
@@ -753,6 +770,18 @@ pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
         "facts_organization_operation_request_ix",
         &["organization_id", "operation_id", "request_id"],
         9,
+    ),
+    (
+        "usage_facts",
+        "facts_scope_operation_key",
+        &["scope_key", "operation_id"],
+        14,
+    ),
+    (
+        "usage_facts",
+        "facts_scope_commission_key",
+        &["scope_key", "commission_id"],
+        16,
     ),
 ];
 

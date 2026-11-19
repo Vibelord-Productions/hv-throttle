@@ -9,8 +9,15 @@
 //!   coverage reaches, how it was reached and how complete it is
 //!   ([`Watermark`]): a complete snapshot (`snapshot_complete`) is told
 //!   apart from a tail read through a cursor (`tail_through`). A quiet
-//!   source is sealed with a checkpoint-only commit, so its entry still
-//!   names its cursor;
+//!   source is never read as empty: its entry still names the cursor of its
+//!   last sealed cut. A snapshot writes a checkpoint for every provider of
+//!   the store; a tail cut writes only the providers it touches, and one
+//!   that touches none is sealed with no engine commit. Each entry also
+//!   lists the record families whose source records the store reported
+//!   lost (`feed.gap.recorded`): a lost family stays listed for good,
+//!   through later snapshots and incarnations, and its readers report it
+//!   `source_records_lost`
+//!   ([`crate::graph::read::SourceCoverage::of_watermark`]);
 //! - the **provider and partition content versions** the projection
 //!   committed ([`ContentVersion`]);
 //! - the **projector and schema revisions**;
@@ -35,14 +42,18 @@
 //! reads: a reader compares the purge generation and authorization revision
 //! it reads at with the seal's and restarts or refuses on a difference. An
 //! old seal never certifies that its source versions are still visible.
+//!
+//! A seal may be renewed: the same coverage verified again at a later read
+//! token, with no fact read and nothing committed. A renewal is a new seal
+//! with its own digest; the seal it renews stays as it was.
 
 use core::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::fact::{AccessDomain, FactSource, sha256_digest};
+use crate::graph::fact::{AccessDomain, FEED_GAP_FAMILIES_MAX, FactSource, sha256_digest};
 use crate::graph::feed::FactFeed;
-use crate::graph::vocab::{Authority, GRAPH_VOCAB_REVISION};
+use crate::graph::vocab::{Authority, GRAPH_VOCAB_REVISION, RecordFamily};
 use crate::ident::{BoundedVec, Digest, Generation, Id, Name, Revision, Token};
 use crate::model::wire_enum;
 use crate::ports::store::{OutboxCursor, RECORD_MAX_BYTES_DEFAULT, StoreId, StoreIdentity};
@@ -133,6 +144,22 @@ pub struct Watermark {
     pub cursor: Option<OutboxCursor>,
     /// How the coverage up to `cursor` was reached, and how complete it is.
     pub completeness: Completeness,
+    /// The record families whose source records the store reported lost
+    /// (`feed.gap.recorded`), each of the watermark's authority, none twice.
+    /// A loss is permanent: no later snapshot, tail or incarnation clears
+    /// it. `completeness` speaks for the store's cursor; a read of a lost
+    /// family is reported `source_records_lost` whatever the cursor
+    /// reaches.
+    pub lost_families: BoundedVec<RecordFamily, FEED_GAP_FAMILIES_MAX>,
+}
+
+impl Watermark {
+    /// Whether the store lost source records of any of `families`.
+    pub fn lost_any(&self, families: &[RecordFamily]) -> bool {
+        self.lost_families
+            .iter()
+            .any(|family| families.contains(family))
+    }
 }
 
 /// One provider partition's committed content version.
@@ -250,6 +277,15 @@ pub enum SealError {
         /// The store, when the watermark names one.
         store_id: Option<StoreId>,
     },
+    /// A watermark lists a lost family of another authority, or one family
+    /// twice.
+    #[error("projection seal: the {authority} watermark lists lost family {family} wrongly")]
+    LostFamily {
+        /// The source's authority.
+        authority: Authority,
+        /// The family.
+        family: RecordFamily,
+    },
 }
 
 /// Whether a seal covers one component of a required source cut
@@ -358,7 +394,8 @@ impl ProjectionSeal {
     /// digest is not its content's, that names a store incarnation or a
     /// provider partition twice, or whose watermark contradicts its
     /// completeness: a cursor where none is claimed or none where one is,
-    /// or no store on a watermark other than `not_started`.
+    /// or no store on a watermark other than `not_started`. A watermark's
+    /// lost family must be of its authority and listed once.
     pub fn check(&self) -> Result<(), SealError> {
         if self.schema_revision != GRAPH_VOCAB_REVISION {
             return Err(SealError::Schema {
@@ -397,6 +434,16 @@ impl ProjectionSeal {
                     authority: mark.authority,
                     store_id: mark.store.as_ref().map(|store| store.store_id.clone()),
                 });
+            }
+            for (at, family) in mark.lost_families.iter().enumerate() {
+                if family.authority() != Some(mark.authority)
+                    || mark.lost_families[..at].contains(family)
+                {
+                    return Err(SealError::LostFamily {
+                        authority: mark.authority,
+                        family: *family,
+                    });
+                }
             }
         }
         for (index, version) in self.content_versions.iter().enumerate() {

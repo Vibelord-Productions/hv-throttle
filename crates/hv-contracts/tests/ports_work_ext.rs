@@ -263,11 +263,23 @@ fn fixture_statuses_use_only_the_listed_failure_codes_and_one_settles() {
     unique.dedup();
     assert_eq!(unique.len(), FAILURE_CODES.len());
     // SPEC-TOOLS section 4.4's seventeen, then the E1 failure-code
-    // decision's two, then Reactor's ops-economics-10 decision.
-    assert_eq!(FAILURE_CODES.len(), 20);
+    // decision's two, then Reactor's ops-economics-10 decision, then the
+    // hand-over's coded first `Failed` (VIBE-3212), then the claim driver's
+    // decline of an ended turn's attempt (R305 (14)).
+    assert_eq!(FAILURE_CODES.len(), 22);
     assert_eq!(
         &FAILURE_CODES[17..],
-        ["preimage_mismatch", "not_text", "io_failed"]
+        [
+            "preimage_mismatch",
+            "not_text",
+            "io_failed",
+            "attempt_conflict",
+            "declined_turn_ended"
+        ]
+    );
+    assert_eq!(
+        hv_contracts::ports::work::ATTEMPT_CONFLICT,
+        "attempt_conflict"
     );
 }
 
@@ -1042,6 +1054,7 @@ impl WorkPort for Ledger {
             CommissionView {
                 spec: admission.spec.clone(),
                 state: hv_contracts::ports::work::CommissionState::Admitted,
+                revision_of: admission.revision_of.clone(),
             },
         );
         self.admissions.insert(
@@ -1161,6 +1174,18 @@ impl WorkPort for Ledger {
             current.decision_deadline_unix_ms = None;
         }
         Ok(current)
+    }
+
+    /// The reference ledger models commissions and dispositions, not
+    /// attempts: like `propose`, the offer of a verification attempt is not
+    /// its to answer.
+    fn offer_verification(
+        &mut self,
+        _scope: &WorkScope,
+        _commission: &CommissionId,
+        _candidate: &hv_contracts::ports::checkout::GitObjectId,
+    ) -> Result<hv_contracts::ports::work::VerificationOffer, WorkError> {
+        Err(WorkError::Unavailable)
     }
 
     fn record_disposition(
@@ -2103,6 +2128,56 @@ fn a_rework_is_a_new_commission_and_the_rejection_stands() {
     );
 }
 
+/// The words of a verification that ended without a verdict (VIBE-3357): a
+/// closed set of three distinct short texts, each admitted by the field
+/// rules beside no verdict and refused beside a pass.
+#[test]
+fn the_verification_ends_are_four_distinct_words_the_field_rules_admit_beside_no_verdict() {
+    use hv_contracts::ports::work::{
+        VERIFICATION_CANCELLED, VERIFICATION_ENDS, VERIFICATION_FAILED,
+        VERIFICATION_VERDICT_REFUSED, VERIFICATION_WITHOUT_VERDICT,
+    };
+    assert_eq!(
+        VERIFICATION_ENDS,
+        [
+            VERIFICATION_FAILED,
+            VERIFICATION_CANCELLED,
+            VERIFICATION_WITHOUT_VERDICT,
+            VERIFICATION_VERDICT_REFUSED
+        ]
+    );
+    assert_eq!(
+        VERIFICATION_ENDS,
+        [
+            "verification_failed",
+            "verification_cancelled",
+            "verification_without_verdict",
+            "verification_verdict_refused"
+        ]
+    );
+    for word in VERIFICATION_ENDS {
+        let reason = ShortText::new(word).expect("a word of the set is a short text");
+        let ended = CandidateVerdict {
+            candidate: oid(CANDIDATE),
+            verdict: None,
+            unverified_reason: Some(reason),
+            disposition: None,
+            decision_deadline_unix_ms: None,
+            revision_of: None,
+        };
+        assert_eq!(ended.check(), Ok(()), "{word} beside no verdict");
+        let passed = CandidateVerdict {
+            verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
+            ..ended
+        };
+        assert_eq!(
+            passed.check(),
+            Err(CandidateVerdictFault::UnverifiedReasonWithAResult),
+            "{word} beside a pass"
+        );
+    }
+}
+
 #[test]
 fn a_candidate_verdict_keeps_its_field_rules() {
     let good = CandidateVerdict {
@@ -2802,12 +2877,20 @@ fn a_finished_commission_is_refused_commission_closed() {
 
 #[test]
 fn the_commission_refusal_words_and_their_place_in_work_error() {
-    // The two words, frozen, in their order.
+    // The three words, frozen, in their order: `already_ended` joined with
+    // WorkPort::end_run_attempt (VIBE-3084, its J13 row).
     let words: Vec<&str> = CommissionRefusal::ALL
         .iter()
         .map(|refusal| refusal.wire())
         .collect();
-    assert_eq!(words, ["commission_not_admitted", "commission_closed"]);
+    assert_eq!(
+        words,
+        [
+            "commission_not_admitted",
+            "commission_closed",
+            "already_ended"
+        ]
+    );
     for refusal in CommissionRefusal::ALL {
         let error = WorkError::Commission(*refusal);
         let value = serde_json::to_value(&error).unwrap();
@@ -2825,12 +2908,54 @@ fn the_commission_refusal_words_and_their_place_in_work_error() {
         ("commission", "closed"),
         ("commission", "already_decided"),
         ("disposition", "commission_closed"),
+        ("disposition", "already_ended"),
     ] {
         assert!(
             serde_json::from_value::<WorkError>(json!({ member: word })).is_err(),
             "{member}: {word}"
         );
     }
+}
+
+/// integration's ruling (15 Nov): `CommissionView.revision_of` is optional,
+/// absent never null (AR-3), computed from the stored record. New work omits
+/// it, a revision names the commission it revises, and null is refused.
+#[test]
+fn commission_view_revision_of_is_absent_or_an_id_never_null() {
+    // Mutation that must make this red: drop `deserialize_with = present`
+    // (null decodes as absent) or serialize `None` as null.
+    use hv_contracts::ports::work::{CommissionState, TaskSpec};
+
+    let spec: TaskSpec = serde_json::from_str(include_str!(
+        "fixtures/ports/work/commission/with_plan.json"
+    ))
+    .unwrap();
+    let new_work = CommissionView {
+        spec,
+        state: CommissionState::Admitted,
+        revision_of: None,
+    };
+    let absent = serde_json::to_value(&new_work).unwrap();
+    assert!(absent.get("revision_of").is_none(), "absent for new work");
+    assert_eq!(
+        serde_json::from_value::<CommissionView>(absent.clone()).unwrap(),
+        new_work
+    );
+    let revision = CommissionView {
+        revision_of: Some(CommissionId::new("commission-prior").unwrap()),
+        ..new_work
+    };
+    let present = serde_json::to_value(&revision).unwrap();
+    assert_eq!(present["revision_of"], "commission-prior");
+    assert_eq!(
+        serde_json::from_value::<CommissionView>(present).unwrap(),
+        revision
+    );
+    let mut null = absent;
+    null["revision_of"] = serde_json::Value::Null;
+    let refused = serde_json::from_value::<CommissionView>(null);
+    println!("revision_of null: {refused:?}");
+    assert!(refused.is_err(), "null is refused");
 }
 
 #[test]
@@ -2844,6 +2969,7 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     let view = CommissionView {
         spec,
         state: CommissionState::Admitted,
+        revision_of: None,
     };
     let value = serde_json::to_value(&view).unwrap();
     assert_eq!(value["state"], "admitted");
@@ -2910,6 +3036,94 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     assert_eq!(work.views, before);
     assert!(work.operations.is_empty());
     assert!(work.ran.is_empty());
+}
+
+/// The commission's sealed terms beside its acceptance contract (HV-02;
+/// registry 0.16's commission document `budget {inference_micro_usd}` and
+/// `deadline {minutes}`; fork H, option (a)): both optional, absent being
+/// their one spelling, positive whole numbers, and separate from the
+/// receiver's `decision_timeout_ms`. A spec written before them keeps its
+/// bytes, so its digest does not move.
+#[test]
+fn task_spec_budget_and_deadline_are_optional_sealed_terms() {
+    use hv_contracts::ports::work::{CommissionState, TaskSpec};
+
+    let text = include_str!("fixtures/ports/work/commission/with_budget_and_deadline.json");
+    let spec: TaskSpec = serde_json::from_str(text).expect("the terms decode");
+    assert_eq!(serde_json::to_string(&spec).unwrap(), text.trim_end());
+    let value = serde_json::to_value(&spec).unwrap();
+    assert_eq!(value["budget"]["inference_micro_usd"], json!(2_500_000));
+    assert_eq!(value["deadline"]["minutes"], json!(90));
+    assert_eq!(
+        value["acceptance"]["decision_timeout_ms"],
+        json!(600_000),
+        "the deadline is not the receiver's decision timeout"
+    );
+    // The sealed view carries them unchanged.
+    let view = CommissionView {
+        spec: spec.clone(),
+        state: CommissionState::Admitted,
+        revision_of: None,
+    };
+    let round =
+        serde_json::from_value::<CommissionView>(serde_json::to_value(&view).unwrap()).unwrap();
+    assert_eq!(round, view);
+
+    // A spec without them keeps its exact bytes.
+    let old = include_str!("fixtures/ports/work/commission/without_plan.json");
+    let spec: TaskSpec = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&spec).unwrap(), old.trim_end());
+    let value = serde_json::to_value(&spec).unwrap();
+    assert!(value.get("budget").is_none() && value.get("deadline").is_none());
+
+    // Absent is the one spelling; zero, a negative, a string, a missing or
+    // an unknown member is refused.
+    let base: serde_json::Value = serde_json::from_str(text).unwrap();
+    for (member, refused) in [
+        ("budget", serde_json::Value::Null),
+        ("deadline", serde_json::Value::Null),
+        ("budget", json!({ "inference_micro_usd": 0 })),
+        ("budget", json!({ "inference_micro_usd": -1 })),
+        ("budget", json!({ "inference_micro_usd": "2500000" })),
+        ("budget", json!({})),
+        ("budget", json!({ "inference_micro_usd": 1, "tokens": 1 })),
+        ("deadline", json!({ "minutes": 0 })),
+        ("deadline", json!({ "minutes": -5 })),
+        ("deadline", json!({ "minutes": 1.5 })),
+        ("deadline", json!({})),
+        ("deadline", json!({ "minutes": 90, "seconds": 0 })),
+    ] {
+        let mut invalid = base.clone();
+        invalid[member] = refused.clone();
+        assert!(
+            serde_json::from_value::<TaskSpec>(invalid).is_err(),
+            "{member}: {refused} must be refused"
+        );
+    }
+    // A minute or a micro-dollar is enough.
+    let mut least = base;
+    least["budget"]["inference_micro_usd"] = json!(1);
+    least["deadline"]["minutes"] = json!(1);
+    assert!(serde_json::from_value::<TaskSpec>(least).is_ok());
+}
+
+/// AR-3: the budget type cannot hold a value its own decoder refuses. Zero
+/// does not construct; a positive amount constructs, reads back and keeps
+/// the wire form `{"inference_micro_usd": n}`.
+#[test]
+fn a_commission_budget_cannot_be_zero_in_code_either() {
+    use hv_contracts::money::MicroDollars;
+    use hv_contracts::ports::work::CommissionBudget;
+
+    assert_eq!(CommissionBudget::new(MicroDollars(0)), None);
+    let budget = CommissionBudget::new(MicroDollars(2_500_000)).expect("positive");
+    assert_eq!(budget.inference_micro_usd(), MicroDollars(2_500_000));
+    let wire = serde_json::to_value(budget).unwrap();
+    assert_eq!(wire, json!({ "inference_micro_usd": 2_500_000 }));
+    assert_eq!(
+        serde_json::from_value::<CommissionBudget>(wire).unwrap(),
+        budget
+    );
 }
 
 #[test]

@@ -23,6 +23,9 @@
 //!   second pin;
 //! * [`money`], the money types and arithmetic over supplied integer rates
 //!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
+//! * [`workspace`], the workspace enrollment record
+//!   (`hypervibe.workspace-enrollment/1`) that `hyper workspace add` answers,
+//!   with its dirty-input digest and workspace id rules (HV-01, GOAL-05);
 //! * [`usage`], the `QuotaObservation` v1 usage observation types: the raw
 //!   provider-meter evidence record, its closed labels and its schema version
 //!   (HVT-EDGE-03), whose capture point and sink stay in the inference domain;
@@ -144,3 +147,5 @@ pub mod settings;
 pub mod tools;
 pub mod usage;
 pub mod web_module;
+pub mod wire;
+pub mod workspace;

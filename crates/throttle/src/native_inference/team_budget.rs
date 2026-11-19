@@ -179,6 +179,8 @@ pub struct SettledCall {
     pub operation_id: Option<String>,
     /// `Attribution.turn_key`: display and grouping only.
     pub turn_key: Option<String>,
+    /// The commission id that keys the run ledger across resumed attempts.
+    pub commission_id: Option<String>,
     /// The model the request named.
     pub model: Option<String>,
     /// Every provider attempt the serve loop recorded, in order.
@@ -194,6 +196,11 @@ impl SettledCall {
             catalog_revision: Some(format!("{:013x}", request.catalog_revision.0)),
             operation_id: is_canonical_uuid(operation_id).then(|| operation_id.to_owned()),
             turn_key: request.attribution.turn_key.clone(),
+            commission_id: request
+                .attribution
+                .commission
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
             model: Some(request.model.model.as_str().to_owned()),
             attempts: Vec::new(),
         }
@@ -267,6 +274,7 @@ impl SettledCall {
         fact.lane = Some(lane.to_owned());
         fact.capacity_class = Some(capacity_class.to_owned());
         fact.turn_key = self.turn_key.clone();
+        fact.commission_id = self.commission_id.clone();
         fact.request_id =
             is_canonical_uuid(&attempt.request_id).then(|| attempt.request_id.clone());
         // Its cost basis is unknown and never settles: no quota observation
@@ -326,6 +334,7 @@ impl SettledCall {
         fact.settled_cost_micros = cost.fact_cost_micros();
         fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
         fact.turn_key = self.turn_key.clone();
+        fact.commission_id = self.commission_id.clone();
         fact.request_id = self
             .request_id
             .clone()
