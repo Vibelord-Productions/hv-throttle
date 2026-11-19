@@ -366,7 +366,10 @@ fn every_wire_type_refuses_an_unknown_field() {
             r#"{"skill_listing_bytes":4096,"skill_description_bytes":250,"tool_description_bytes":400,"extra":true}"#,
         ),
         ("last_check", r#"{"verdict":"not_checked","extra":true}"#),
-        ("last_check", r#"{"verdict":"passed","at_unix_ms":1,"extra":true}"#),
+        (
+            "last_check",
+            r#"{"verdict":"passed","at_unix_ms":1,"extra":true}"#,
+        ),
         (
             "last_check",
             r#"{"verdict":"failed","at_unix_ms":1,"reason":"probe_timeout","extra":true}"#,
@@ -528,7 +531,9 @@ fn a_revision_nothing_has_checked_reads_not_checked_never_passed() {
         vec![&LastCheck::NotChecked {}],
         "property: a revision nothing has checked must read not_checked, never passed"
     );
-    println!("observation: a revision nothing has checked reads not_checked in the package listing");
+    println!(
+        "observation: a revision nothing has checked reads not_checked in the package listing"
+    );
 }
 
 #[test]
@@ -574,7 +579,9 @@ fn the_last_check_reaches_the_package_listing_with_its_time_and_reason() {
         ],
         "property: each package entry carries its own last check, its time and its reason"
     );
-    println!("observation: passed and failed checks reach the package listing with time and reason");
+    println!(
+        "observation: passed and failed checks reach the package listing with time and reason"
+    );
 }
 
 #[test]
