@@ -61,6 +61,25 @@ pub fn resolve_generation_state(states: &[GenerationState]) -> Option<Generation
         .find(|candidate| states.contains(candidate))
 }
 
+/// The last check of a package revision (EXP-FR-105): an observation with
+/// its time, never a further state. It does not decide whether a revision is
+/// listed; only the generation and the installed, enabled and authorized
+/// facts do. A revision that nothing has checked reads `not_checked`, never
+/// `passed`. The reader works out the check's age from `at_unix_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verdict", deny_unknown_fields)]
+pub enum LastCheck {
+    /// Nothing has checked this revision yet.
+    #[serde(rename = "not_checked")]
+    NotChecked {},
+    /// The last check passed at this time.
+    #[serde(rename = "passed")]
+    Passed { at_unix_ms: u64 },
+    /// The last check failed at this time, for this reason code.
+    #[serde(rename = "failed")]
+    Failed { at_unix_ms: u64, reason: Name },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillContribution {
@@ -87,8 +106,15 @@ pub struct PackageRevision {
     pub installed: bool,
     pub enabled: bool,
     pub authorized: bool,
+    /// The revision's generation. A hard block from the revocation list is
+    /// the generation `revoked`: the revision leaves every skill and tool
+    /// listing (PLG-FR-17).
     pub generation: GenerationState,
+    /// A soft block from the revocation list is in force (PLG-FR-17): the
+    /// revision stays listed and usable, and surfaces show a warning beside
+    /// its facts.
     pub blocked: bool,
+    pub last_check: LastCheck,
     pub skills: BoundedVec<SkillContribution, CONTRIBUTIONS_MAX>,
     pub tools: BoundedVec<ToolContribution, CONTRIBUTIONS_MAX>,
 }
@@ -107,6 +133,7 @@ impl<'de> Deserialize<'de> for PackageRevision {
             authorized: bool,
             generation: GenerationState,
             blocked: bool,
+            last_check: LastCheck,
             skills: BoundedVec<SkillContribution, CONTRIBUTIONS_MAX>,
             tools: BoundedVec<ToolContribution, CONTRIBUTIONS_MAX>,
         }
@@ -122,6 +149,7 @@ impl<'de> Deserialize<'de> for PackageRevision {
             authorized: wire.authorized,
             generation: wire.generation,
             blocked: wire.blocked,
+            last_check: wire.last_check,
             skills: wire.skills,
             tools: wire.tools,
         })
@@ -233,7 +261,9 @@ pub enum ProjectionEntry {
         enabled: bool,
         authorized: bool,
         generation: GenerationState,
+        /// A soft block is in force; the package stays listed (PLG-FR-17).
         blocked: bool,
+        last_check: LastCheck,
     },
     #[serde(rename = "completion")]
     Completion { name: Id },
@@ -460,6 +490,7 @@ pub fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudg
                     authorized: package.authorized,
                     generation: package.generation,
                     blocked: package.blocked,
+                    last_check: package.last_check.clone(),
                 });
             }
         }

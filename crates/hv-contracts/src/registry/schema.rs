@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    CompletionKind, GenerationState, PROJECTION_ENTRIES_MAX, Projection, ProjectionEntry,
-    ProjectionRequest, SKILL_ROLES_MAX, View,
+    CompletionKind, GenerationState, LastCheck, PROJECTION_ENTRIES_MAX, Projection,
+    ProjectionEntry, ProjectionRequest, SKILL_ROLES_MAX, View,
 };
 use crate::effect::Exposure;
 use crate::ident::{BoundedVec, Digest, Id, Name, ShortText};
@@ -28,6 +28,25 @@ impl WireSchema for GenerationState {
         json!({
             "type": "string",
             "enum": ["published_default", "run_adopted", "retired", "revoked"]
+        })
+    }
+}
+
+impl WireSchema for LastCheck {
+    fn schema() -> Value {
+        json!({
+            "oneOf": [
+                object(vec![required_schema("verdict", json!({"const": "not_checked"}))]),
+                object(vec![
+                    required_schema("verdict", json!({"const": "passed"})),
+                    required_schema("at_unix_ms", unsigned()),
+                ]),
+                object(vec![
+                    required_schema("verdict", json!({"const": "failed"})),
+                    required_schema("at_unix_ms", unsigned()),
+                    required::<Name>("reason"),
+                ]),
+            ]
         })
     }
 }
@@ -99,6 +118,7 @@ impl WireSchema for ProjectionEntry {
             required::<bool>("authorized"),
             required::<GenerationState>("generation"),
             required::<bool>("blocked"),
+            required::<LastCheck>("last_check"),
         ]);
         let completion = object(vec![
             required_schema("kind", json!({"const": "completion"})),

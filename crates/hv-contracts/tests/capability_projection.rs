@@ -7,8 +7,9 @@ use hv_contracts::effect::Exposure;
 use hv_contracts::ident::{BoundedVec, Digest, Id, Name, Revision, Text};
 use hv_contracts::package::PackageId;
 use hv_contracts::registry::{
-    CapabilitySnapshot, CompletionKind, GenerationState, ListingBudgets, PackageRevision,
-    Projection, ProjectionEntry, SkillContribution, SnapshotError, ToolContribution, View, project,
+    CapabilitySnapshot, CompletionKind, GenerationState, LastCheck, ListingBudgets,
+    PackageRevision, Projection, ProjectionEntry, SkillContribution, SnapshotError,
+    ToolContribution, View, project,
 };
 
 const ROLE: &str = "developer";
@@ -51,6 +52,7 @@ fn package(
         authorized,
         generation,
         blocked: false,
+        last_check: LastCheck::NotChecked {},
         skills: BoundedVec::new(vec![SkillContribution {
             id: name(skill_id),
             roles: BoundedVec::new(vec![name(ROLE)]).expect("roles"),
@@ -343,7 +345,7 @@ fn every_wire_type_refuses_an_unknown_field() {
         ),
         (
             "package",
-            r#"{"package":"ai.x","version":"1.0.0","manifest_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","artifact_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","installed":true,"enabled":true,"authorized":true,"generation":"published_default","blocked":false,"skills":[],"tools":[],"extra":true}"#,
+            r#"{"package":"ai.x","version":"1.0.0","manifest_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","artifact_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","installed":true,"enabled":true,"authorized":true,"generation":"published_default","blocked":false,"last_check":{"verdict":"not_checked"},"skills":[],"tools":[],"extra":true}"#,
         ),
         (
             "snapshot",
@@ -363,6 +365,12 @@ fn every_wire_type_refuses_an_unknown_field() {
             "budgets",
             r#"{"skill_listing_bytes":4096,"skill_description_bytes":250,"tool_description_bytes":400,"extra":true}"#,
         ),
+        ("last_check", r#"{"verdict":"not_checked","extra":true}"#),
+        ("last_check", r#"{"verdict":"passed","at_unix_ms":1,"extra":true}"#),
+        (
+            "last_check",
+            r#"{"verdict":"failed","at_unix_ms":1,"reason":"probe_timeout","extra":true}"#,
+        ),
     ];
     for (kind, json) in cases {
         let refused = match kind {
@@ -377,6 +385,7 @@ fn every_wire_type_refuses_an_unknown_field() {
                 serde_json::from_str::<hv_contracts::registry::ProjectionRequest>(json).is_err()
             }
             "budgets" => serde_json::from_str::<ListingBudgets>(json).is_err(),
+            "last_check" => serde_json::from_str::<LastCheck>(json).is_err(),
             _ => unreachable!(),
         };
         assert!(refused, "{kind} accepted an unknown field");
@@ -485,4 +494,124 @@ fn two_published_defaults_for_one_package_are_refused() {
     ));
     assert!(error.to_string().contains("ai.same"));
     println!("observation: two published defaults for one package are refused");
+}
+
+fn package_last_checks(projection: &Projection) -> Vec<&LastCheck> {
+    projection
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            ProjectionEntry::Package { last_check, .. } => last_check,
+            other => panic!("a package listing holds package entries only: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_revision_nothing_has_checked_reads_not_checked_never_passed() {
+    let fresh = package(
+        "ai.fresh",
+        GenerationState::PublishedDefault,
+        true,
+        true,
+        "fresh",
+        "fresh",
+    );
+    let projection = project(
+        &snapshot(vec![fresh]),
+        &View::PackageListing,
+        &ListingBudgets::default(),
+    );
+    let checks = package_last_checks(&projection);
+    assert_eq!(
+        checks,
+        vec![&LastCheck::NotChecked {}],
+        "property: a revision nothing has checked must read not_checked, never passed"
+    );
+    println!("observation: a revision nothing has checked reads not_checked in the package listing");
+}
+
+#[test]
+fn the_last_check_reaches_the_package_listing_with_its_time_and_reason() {
+    let mut passed = package(
+        "ai.passed",
+        GenerationState::PublishedDefault,
+        true,
+        true,
+        "passed",
+        "passed",
+    );
+    passed.last_check = LastCheck::Passed {
+        at_unix_ms: 1_700_000_000_000,
+    };
+    let mut failed = package(
+        "ai.failed",
+        GenerationState::PublishedDefault,
+        true,
+        true,
+        "failed",
+        "failed",
+    );
+    failed.last_check = LastCheck::Failed {
+        at_unix_ms: 1_700_000_060_000,
+        reason: name("probe_timeout"),
+    };
+    let projection = project(
+        &snapshot(vec![passed, failed]),
+        &View::PackageListing,
+        &ListingBudgets::default(),
+    );
+    assert_eq!(
+        package_last_checks(&projection),
+        vec![
+            &LastCheck::Failed {
+                at_unix_ms: 1_700_000_060_000,
+                reason: name("probe_timeout"),
+            },
+            &LastCheck::Passed {
+                at_unix_ms: 1_700_000_000_000,
+            },
+        ],
+        "property: each package entry carries its own last check, its time and its reason"
+    );
+    println!("observation: passed and failed checks reach the package listing with time and reason");
+}
+
+#[test]
+fn a_failed_last_check_is_an_observation_and_the_skill_stays_listed() {
+    let mut failed = package(
+        "ai.failed",
+        GenerationState::PublishedDefault,
+        true,
+        true,
+        "checked",
+        "checked",
+    );
+    failed.last_check = LastCheck::Failed {
+        at_unix_ms: 1,
+        reason: name("probe_timeout"),
+    };
+    let listed = project(
+        &snapshot(vec![failed]),
+        &View::SkillListing { role: name(ROLE) },
+        &ListingBudgets::default(),
+    )
+    .entries
+    .len();
+    assert_eq!(
+        listed, 1,
+        "property: a failed last check is an observation, not a state; the skill stays listed"
+    );
+    println!("observation: a failed last check leaves the skill listing unchanged");
+}
+
+#[test]
+fn last_check_words_are_closed_and_a_failure_names_its_reason() {
+    let unknown = serde_json::from_str::<LastCheck>(r#"{"verdict":"healthy"}"#)
+        .expect_err("unknown verdict word");
+    assert!(unknown.to_string().contains("healthy"), "{unknown}");
+    let reasonless = serde_json::from_str::<LastCheck>(r#"{"verdict":"failed","at_unix_ms":1}"#)
+        .expect_err("a failed check without its reason");
+    assert!(reasonless.to_string().contains("reason"), "{reasonless}");
+    println!("observation: unknown verdict words and a failure without a reason are refused");
 }
