@@ -19,8 +19,8 @@
 //! The other routes of the listener's app never answer on the socket.
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::Request;
@@ -37,9 +37,9 @@ pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
     accepts_v1, capacity_response, presents_credential, refusal_body, refusal_response,
-    CredentialRouteRefusal,
-    NativeConnection, NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH,
-    CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
+    CredentialRouteRefusal, NativeConnection, NativePrincipal, NativeRefusal, NativeServices,
+    CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE,
+    NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
@@ -419,10 +419,16 @@ async fn usage_read(request: Request) -> Response {
         .unwrap_or("local")
         .to_owned();
     let Some(read_capacity) = request.extensions().get::<ReadCapacity>().cloned() else {
-        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is unavailable");
+        return capacity_response(
+            &axum::http::HeaderMap::new(),
+            "usage reader capacity is unavailable",
+        );
     };
     let Ok(permit) = read_capacity.0.clone().try_acquire_owned() else {
-        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is full");
+        return capacity_response(
+            &axum::http::HeaderMap::new(),
+            "usage reader capacity is full",
+        );
     };
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -477,10 +483,16 @@ async fn usage_journal(request: Request) -> Response {
         );
     };
     let Some(read_capacity) = request.extensions().get::<ReadCapacity>().cloned() else {
-        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is unavailable");
+        return capacity_response(
+            &axum::http::HeaderMap::new(),
+            "usage reader capacity is unavailable",
+        );
     };
     let Ok(permit) = read_capacity.0.clone().try_acquire_owned() else {
-        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is full");
+        return capacity_response(
+            &axum::http::HeaderMap::new(),
+            "usage reader capacity is full",
+        );
     };
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -595,11 +607,7 @@ async fn drain_peer(
 
 /// Answer a refused peer once, without acting on anything it sent, then
 /// drain what it sent (bounded) so the close never resets its read.
-async fn refuse_peer(
-    mut stream: tokio::net::UnixStream,
-    detail: String,
-    _permit: TrackedPermit,
-) {
+async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String, _permit: TrackedPermit) {
     let refusal = NativeRefusal::PeerNotAdmitted;
     let body = refusal_body(refusal, None, None, &detail);
     let status = refusal.status();
@@ -1391,8 +1399,7 @@ mod tests {
             }
         }
         assert_eq!(
-            refused,
-            6,
+            refused, 6,
             "OBSERVED {refused} silent peers closed immediately; EXPECTED 6"
         );
         drop(silent.remove(0));
@@ -1527,11 +1534,9 @@ mod tests {
         let second = match stream.write_all(INFER_REQUEST.as_bytes()).await {
             Ok(()) => {
                 let mut out = Vec::new();
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(250),
-                    stream.read_to_end(&mut out),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(250), stream.read_to_end(&mut out))
+                        .await;
                 String::from_utf8_lossy(&out).into_owned()
             }
             Err(error) => format!("the write failed: {error}"),
@@ -1586,12 +1591,10 @@ mod tests {
             maximum.load(Ordering::SeqCst)
         );
         drop(callers);
-        let refused = tokio::time::timeout(
-            Duration::from_millis(150),
-            exchange(&path, USAGE_REQUEST),
-        )
-        .await
-        .expect("OBSERVED usage capacity request hung; EXPECTED a refusal");
+        let refused =
+            tokio::time::timeout(Duration::from_millis(150), exchange(&path, USAGE_REQUEST))
+                .await
+                .expect("OBSERVED usage capacity request hung; EXPECTED a refusal");
         assert!(refused.contains("capacity"), "{refused}");
         let model = tokio::time::timeout(Duration::from_millis(250), exchange(&path, INFER_REQUEST))
             .await
