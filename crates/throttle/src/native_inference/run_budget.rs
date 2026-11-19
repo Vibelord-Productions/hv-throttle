@@ -429,8 +429,10 @@ impl RunBudgetGate {
 
 /// One open reservation. Dropped before the call was sent, or on a pool where
 /// nothing is billed per call, it releases the reservation. Dropped after the
-/// call was sent where an API key can serve (the caller hung up and no
-/// outcome is known), it keeps it.
+/// call was sent where an API key can serve and nothing is known of its
+/// fact, it keeps it. A caller's hang-up mid-stream does not drop it at
+/// once: [`settle_when_body_ends`] holds it until the call's fact is noted
+/// (VIBE-3219).
 pub struct RunHold {
     gate: Arc<RunBudgetGate>,
     key: BudgetKey,
@@ -501,13 +503,80 @@ impl Drop for RunHold {
     }
 }
 
+/// How long a cut call's reservation waits for the call's fact to be noted
+/// (VIBE-3219): the interrupted fact of a call its caller hung up on is
+/// written off the stream, after the bounded wait for the serving attempt's
+/// record ([`super::ATTEMPT_RECORD_WAIT`]) and one store write. The
+/// reservation stays open, and so counted against the ceiling, for as long.
+pub const CUT_FACT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The hold of a streamed call, settled when the body ends. Dropped before
+/// that (the caller hung up mid-stream) it does not let go at once: where
+/// the stream has a usage sink, the call's interrupted fact is on its way,
+/// and the reservation is settled by that fact, as a body that ended is. So
+/// a cut call is never counted as a call "with no fact" beside a fact that
+/// exists. Where no fact is expected, none is noted in [`CUT_FACT_WAIT`], no
+/// serving attempt is on record or no runtime is at hand, the hold is
+/// dropped and keeps or releases by its own rule ([`RunHold`]'s drop).
+struct HoldAtEnd {
+    hold: Option<RunHold>,
+    context: Arc<NativeRouteContext>,
+}
+
+impl HoldAtEnd {
+    /// The body ended: settle by the fact the stream noted.
+    fn settle(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            hold.settle(settlement(
+                self.context.usage_fact(),
+                self.context.served_on_api_key(),
+            ));
+        }
+    }
+}
+
+impl Drop for HoldAtEnd {
+    fn drop(&mut self) {
+        let Some(hold) = self.hold.take() else {
+            return;
+        };
+        if !self.context.usage_fact_expected() {
+            // `hold` is dropped here, by its own rule.
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let context = self.context.clone();
+        runtime.spawn(async move {
+            let fact = context.usage_fact_within(CUT_FACT_WAIT).await;
+            let served = context
+                .attempts()
+                .iter()
+                .rev()
+                .find(|attempt| attempt.serves())
+                .map(super::NativeAttempt::capacity_class);
+            match (fact, served) {
+                (Some(fact), Some(class)) => hold.settle(settlement(
+                    Some(fact),
+                    class == hv_contracts::ports::inference::CapacityClass::ApiKey,
+                )),
+                // No fact in time, or no serving attempt on record: the
+                // hold's own rule, which keeps where an API key can serve.
+                _ => drop(hold),
+            }
+        });
+    }
+}
+
 /// Settle `hold` after the response body ends, by how the call ended
 /// (VIBE-3167). Its usage fact carries an amount: the reservation is
 /// released and the ledger counts the amount. An API key served the call and
 /// its fact carries no amount (an interrupted call, a cache write, a speed
 /// asked), or no fact was written: the reservation is kept. Any other
-/// capacity: released, as before. Dropping the wrapper early (the caller
-/// hung up) goes through `RunHold`'s drop path.
+/// capacity: released, as before. A wrapper dropped early (the caller hung
+/// up) is settled the same way once the cut call's fact is noted, bounded
+/// by [`CUT_FACT_WAIT`] (VIBE-3219).
 pub fn settle_when_body_ends(
     response: Response,
     hold: RunHold,
@@ -515,11 +584,17 @@ pub fn settle_when_body_ends(
 ) -> Response {
     let (parts, body) = response.into_parts();
     let mut data = body.into_data_stream();
+    // Made outside the stream, so that a body dropped before its first poll
+    // goes through it too.
+    let mut at_end = HoldAtEnd {
+        hold: Some(hold),
+        context,
+    };
     let stream = async_stream::stream! {
         while let Some(chunk) = data.next().await {
             yield chunk;
         }
-        hold.settle(settlement(context.usage_fact(), context.served_on_api_key()));
+        at_end.settle();
     };
     Response::from_parts(parts, Body::from_stream(stream))
 }
@@ -1508,6 +1583,109 @@ mod tests {
             (0, 30, 0),
             "OBSERVED (open, kept, kept calls with a fact) after the store refused the fact; \
              EXPECTED 30 kept and no fact counted"
+        );
+    }
+
+    /// A dispatched call on an API-key pool, admitted for 30 of a ceiling of
+    /// 100, whose response body never yields and whose stream has a usage
+    /// sink (VIBE-3219): the wrapped response, the call's context and the
+    /// gate. The context holds the serving attempt's record, a 2xx body on
+    /// the API-key account.
+    fn cut_response(expects_fact: bool) -> (Response, Arc<NativeRouteContext>, Arc<RunBudgetGate>) {
+        let gate = open_gate(RunLedger::default());
+        let context = Arc::new(context(None, true));
+        context.observe(
+            &crate::state::RequestLog {
+                account: "main".to_owned(),
+                status: 200,
+                ..Default::default()
+            },
+            (None, None),
+        );
+        if expects_fact {
+            context.expect_usage_fact();
+        }
+        let mut hold = gate
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .unwrap();
+        hold.dispatching(PoolBilling::ApiKeyCanServe);
+        let never =
+            futures_util::stream::pending::<Result<axum::body::Bytes, std::convert::Infallible>>();
+        let response = settle_when_body_ends(
+            Response::new(Body::from_stream(never)),
+            hold,
+            context.clone(),
+        );
+        (response, context, gate)
+    }
+
+    /// VIBE-3219, and section 3 of VIBE-3447: a cut stream keeps its hold
+    /// until the call's fact is known. The caller hangs up mid-stream; the
+    /// interrupted fact is written a moment later, off the stream. Until it
+    /// is noted the reservation stays open; then it is kept as a call whose
+    /// fact carries no amount, so the state counts one fact and one kept
+    /// reservation for it, never a call "with no fact" beside a fact that
+    /// exists.
+    #[tokio::test]
+    async fn a_call_its_caller_cut_is_settled_by_the_fact_noted_after_the_cut() {
+        let (response, context, gate) = cut_response(true);
+        // The caller hangs up before the body ends.
+        drop(response);
+        assert_eq!(
+            held(&gate),
+            (30, 0, 0),
+            "OBSERVED (open, kept, kept calls with a fact) at the moment the caller hung up, \
+             before the call's fact is known; EXPECTED the reservation still open"
+        );
+        // The interrupted fact arrives: written, and it carries no amount.
+        context.note_usage_fact(UsageFact::WithoutAmount);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while held(&gate) != (0, 30, 1) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            held(&gate),
+            (0, 30, 1),
+            "OBSERVED (open, kept, kept calls with a fact) after the cut call's fact was noted; \
+             EXPECTED its 30 kept as a call whose fact carries no amount"
+        );
+    }
+
+    /// The same cut where no fact ever arrives (the write was lost): after
+    /// the bounded wait the reservation is kept as a call with no fact, the
+    /// rule a dropped hold always had. A pin: it holds before VIBE-3219 too.
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_call_whose_fact_never_arrives_is_kept_as_a_call_with_no_fact() {
+        let (response, _context, gate) = cut_response(true);
+        drop(response);
+        // Longer than any wait for the fact; the paused clock moves by itself.
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        assert_eq!(
+            held(&gate),
+            (0, 30, 0),
+            "OBSERVED (open, kept, kept calls with a fact) long after a cut whose fact never \
+             arrived; EXPECTED its 30 kept as a call with no fact"
+        );
+    }
+
+    /// A cut call whose stream has no usage sink has no fact to wait for:
+    /// its reservation is kept at once, as before. A pin: it holds before
+    /// VIBE-3219 too.
+    #[tokio::test]
+    async fn a_cut_call_with_no_usage_sink_is_kept_at_once() {
+        let (response, _context, gate) = cut_response(false);
+        drop(response);
+        assert_eq!(
+            held(&gate),
+            (0, 30, 0),
+            "OBSERVED (open, kept, kept calls with a fact) at once after a cut on a stream with \
+             no usage sink; EXPECTED its 30 kept as a call with no fact"
         );
     }
 
