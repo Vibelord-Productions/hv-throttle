@@ -122,6 +122,7 @@ exports_files(
         "src/model.rs",
         "src/money.rs",
         "src/operations.rs",
+        "src/operations/schema.rs",
         "src/package.rs",
         "src/ports/capability.rs",
         "src/ports/checkout.rs",
