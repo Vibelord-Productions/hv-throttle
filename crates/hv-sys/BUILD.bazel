@@ -79,6 +79,23 @@ hv_library(
     ],
 )
 
+# Test-scoped: the library as configuration `lanes` compiles it.
+hv_library(
+    name = "hv-sys_lanes",
+    package = "crates/hv-sys",
+    crate_name = "hv_sys",
+    crate_root = "src/lib.rs",
+    srcs = [":rust_srcs"],
+    features = [
+        "crypto-init",
+        "test-support",
+    ],
+    tags = [
+        "hv-test-configuration",
+        "manual",
+    ],
+)
+
 hv_doc_test(
     name = "hv-sys_doc_test",
     package = "crates/hv-sys",
