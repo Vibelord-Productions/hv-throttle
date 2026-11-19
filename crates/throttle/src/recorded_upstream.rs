@@ -9,12 +9,12 @@
 //! The production module only serves a validated recording. The test support
 //! mock keeps its scripted failure modes in `tests/support/mock_upstream`.
 
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
-use std::io::Read as _;
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -40,10 +40,7 @@ pub enum BoundedReadError {
 
 /// Open `path` once, use that descriptor's metadata to require a regular file,
 /// and read at most `maximum_bytes + 1` bytes from that descriptor.
-pub fn read_bounded_file(
-    path: &Path,
-    maximum_bytes: usize,
-) -> Result<Vec<u8>, BoundedReadError> {
+pub fn read_bounded_file(path: &Path, maximum_bytes: usize) -> Result<Vec<u8>, BoundedReadError> {
     let file = std::fs::File::open(path).map_err(BoundedReadError::Io)?;
     read_open_bounded_file(file, maximum_bytes)
 }
