@@ -1464,6 +1464,59 @@ mod tests {
         shutdown.cancel();
     }
 
+    /// NEW PROOF (bug hunt 17, the lane's read of the change): a connection
+    /// that has sent one complete request head is no longer bound by the
+    /// head's time. It answers a second request sent after three such times.
+    #[tokio::test]
+    async fn a_connection_that_sent_its_head_is_served_past_the_head_bound() {
+        const KEPT_OPEN: &str =
+            "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv\r\ncontent-length: 0\r\n\r\n";
+        let counters = Arc::new(NativeServeCounters::default());
+        let limits = test_limits();
+        let (_dir, path, shutdown) = start_with_config(
+            Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+            Arc::new(NativeServices::default()),
+            limits,
+            counters.clone(),
+        )
+        .await;
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        stream.write_all(KEPT_OPEN.as_bytes()).await.unwrap();
+        let mut first = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !first.ends_with(b"data plane") {
+            let read = tokio::time::timeout(Duration::from_millis(250), stream.read(&mut byte))
+                .await
+                .expect("OBSERVED no first answer within 250 ms; EXPECTED the data plane's answer")
+                .unwrap();
+            assert_ne!(
+                read, 0,
+                "OBSERVED the connection closed inside its first answer; EXPECTED the whole answer"
+            );
+            first.push(byte[0]);
+        }
+        wait_until(|| counters.waiting() == 0).await;
+        tokio::time::sleep(limits.head_within * 3).await;
+        let second = match stream.write_all(INFER_REQUEST.as_bytes()).await {
+            Ok(()) => {
+                let mut out = Vec::new();
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    stream.read_to_end(&mut out),
+                )
+                .await;
+                String::from_utf8_lossy(&out).into_owned()
+            }
+            Err(error) => format!("the write failed: {error}"),
+        };
+        assert!(
+            second.starts_with("HTTP/1.1 200"),
+            "OBSERVED {second:?} for a second request sent three head bounds after the first; \
+             EXPECTED 200: a connection that sent its head is not closed by the head's bound"
+        );
+        shutdown.cancel();
+    }
+
     #[tokio::test]
     async fn usage_reads_hold_capacity_until_blocking_store_work_ends() {
         let active = Arc::new(AtomicUsize::new(0));
@@ -1479,17 +1532,22 @@ mod tests {
             usage: Some(usage),
             ..NativeServices::default()
         });
+        let counters = Arc::new(NativeServeCounters::default());
         let (_dir, path, shutdown) = start_with_config(
             Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
             services,
             test_limits(),
-            Arc::new(NativeServeCounters::default()),
+            counters.clone(),
         )
         .await;
+        // One caller at a time: the waiting bound here is two, so each caller
+        // connects after the one before it has sent its head and left its
+        // waiting place. The reads, not the waiting places, are what is counted.
         let mut callers = Vec::new();
         for _ in 0..4 {
             let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
             stream.write_all(USAGE_REQUEST.as_bytes()).await.unwrap();
+            wait_until(|| counters.waiting() == 0).await;
             callers.push(stream);
         }
         wait_until(|| active.load(Ordering::SeqCst) >= 2).await;
