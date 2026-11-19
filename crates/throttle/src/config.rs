@@ -13520,7 +13520,7 @@ api_key = "planted-unbound-key"
         let _ = std::fs::remove_dir_all(xdg);
     }
 
-    // req:BEY-8713
+    // BEY-8713 regression coverage
     #[test]
     #[cfg(unix)]
     fn schema_six_migration_recovers_from_v5_with_an_existing_pre_v5_backup() {
@@ -13587,13 +13587,13 @@ api_key = "fixture-migration-key"
         assert!(!path.with_extension("toml.bak-pre-v6").exists());
     }
 
-    // req:BEY-8713
+    // BEY-8713 regression coverage
     #[test]
     fn schema_six_migration_refuses_a_v5_legacy_grant() {
         assert_schema_six_grant_refused_before_upgrade("api_overflow");
     }
 
-    // req:BEY-8713
+    // BEY-8713 regression coverage
     #[test]
     fn schema_six_migration_refuses_a_v5_pool_grant() {
         assert_schema_six_grant_refused_before_upgrade("pools.claude.overflow");
