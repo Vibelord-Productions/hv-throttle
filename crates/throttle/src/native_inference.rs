@@ -2335,12 +2335,14 @@ impl Drop for CutGuard {
                 .rev()
                 .find(|attempt| attempt.serves())
                 .map(NativeAttempt::capacity_class);
+            let request_id = fact_request_id(&attempts);
             let identity = context.identity().clone();
             let noting = context.clone();
             let written = tokio::task::spawn_blocking(move || {
-                let fact = sink.record_interrupted(
+                let fact = sink.record_interrupted_of(
                     &identity,
                     &request,
+                    request_id.as_deref(),
                     served.as_deref(),
                     &seen,
                     capacity,
@@ -2353,6 +2355,20 @@ impl Drop for CutGuard {
             }
         });
     }
+}
+
+/// The serve loop's request id an interrupted call's fact is written with:
+/// the serving attempt's, else the last attempt's, as a completed call's
+/// outcome names it. None when no attempt was recorded. The run receipt
+/// gives a fact to its call through this id.
+fn fact_request_id(attempts: &[NativeAttempt]) -> Option<String> {
+    attempts
+        .iter()
+        .rev()
+        .find(|attempt| attempt.serves())
+        .or_else(|| attempts.last())
+        .and_then(|attempt| Id::new(&attempt.request_id).ok())
+        .map(|id| id.as_str().to_owned())
 }
 
 /// The `200` NDJSON response for a dispatched request: the provider's SSE
@@ -2514,11 +2530,13 @@ pub fn stream_response(
                         .rev()
                         .find(|attempt| attempt.serves())
                         .map(NativeAttempt::capacity_class);
+                    let request_id = fact_request_id(&attempts);
                     let noting = context.clone();
                     let fact = tokio::task::spawn_blocking(move || {
-                        let fact = sink.record_interrupted(
+                        let fact = sink.record_interrupted_of(
                             &identity,
                             &request_for_sink,
+                            request_id.as_deref(),
                             served.as_deref(),
                             &seen,
                             capacity,
