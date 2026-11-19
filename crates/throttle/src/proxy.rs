@@ -20404,6 +20404,7 @@ pub async fn learned_admission_persister(
 fn recovery_account_names(config: &Config) -> Vec<&str> {
     config.accounts.iter()
         .filter(|account| uses_background_provider_refresh(account))
+        .filter(|account| !config.pools.accounts_without_credential_source.contains(&account.name))
         .map(|account| account.name.as_str())
         .collect()
 }
@@ -20422,14 +20423,19 @@ struct OfflineNotice {
 }
 
 fn all_offline_notice(
-    _identity: &throttle_base::product::ProductIdentity,
+    identity: &throttle_base::product::ProductIdentity,
     watched: &[&str],
     still_failed: &[&str],
 ) -> Option<OfflineNotice> {
-    (!watched.is_empty() && still_failed.len() == watched.len()).then(|| OfflineNotice {
-        log: "ALL accounts are offline (auth failed). Run `throttle add-account` to re-authorize.".into(),
-        title: "throttle: All Accounts Offline".into(),
-        body: "All accounts need re-authorization. Run `throttle add-account`.".into(),
+    if watched.is_empty() || still_failed.len() != watched.len() {
+        return None;
+    }
+    let command = identity.account_connect_command;
+    let program = command.split_whitespace().next().unwrap_or(identity.process_name);
+    Some(OfflineNotice {
+        log: format!("ALL accounts are offline (auth failed). Run `{command}` to re-authorize."),
+        title: format!("{program}: All Accounts Offline"),
+        body: format!("All accounts need re-authorization. Run `{command}`."),
     })
 }
 
