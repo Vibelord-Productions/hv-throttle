@@ -113,7 +113,9 @@
 //!   LNS-FR-15, LNS-FR-18, LNS-FR-58), the decisions-index row with its
 //!   publisher contract (LNS-FR-16), and the Rocket!-owned `rocket.app/1`
 //!   body protocol, compiled only with the cargo feature `conv-rocket-app`
-//!   (PRD section 5B.22 rule 1, O-HC5 option (c));
+//!   (PRD section 5B.22 rule 1, O-HC5 option (c)), and the feature-free
+//!   `hv.session-list/1` document that `hyper session list` answers
+//!   ([`conversation::session_list`]);
 //! * [`operations`]: Operations' readings on the wire,
 //!   `hypervibe.operations-readings/1`, as `command.operations.readings`
 //!   answers them: per item a value (figure, state or table) or one of nine
