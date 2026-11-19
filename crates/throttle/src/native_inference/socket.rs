@@ -1380,6 +1380,7 @@ mod tests {
             6,
             "OBSERVED {refused} silent peers closed immediately; EXPECTED 6"
         );
+        drop(silent.remove(0));
         let answered = exchange(&path, CATALOG_REQUEST).await;
         assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
         shutdown.cancel();
