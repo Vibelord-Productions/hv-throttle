@@ -20,7 +20,7 @@ socket, token = (Path(arg) for arg in sys.argv[1:3])
 PLANTS = {
     "peer_permit_after_spawn": (socket, [
         ("let Ok(permit) = waiting.clone().try_acquire_owned() else {",
-         "let Ok(permit) = Semaphore::new(limits.waiting).try_acquire_owned() else {"),
+         "let Ok(permit) = Arc::new(Semaphore::new(limits.waiting)).try_acquire_owned() else {"),
     ]),
     "head_deadline_removed": (socket, [
         ("let mut head_wait = tokio::time::sleep(limits.head_within);",
@@ -39,7 +39,7 @@ PLANTS = {
     ]),
     "token_permit_after_spawn": (token, [
         ("let Ok(permit) = capacity.clone().try_acquire_owned() else {",
-         "let Ok(permit) = Semaphore::new(limits.token).try_acquire_owned() else {"),
+         "let Ok(permit) = Arc::new(Semaphore::new(limits.token)).try_acquire_owned() else {"),
     ]),
 }
 
@@ -100,14 +100,16 @@ run_token() {
 }
 
 expect_ok() {
-    local kind="$1" name="$2" log="$out/baseline-$name.log"
+    local kind="$1" name="$2"
+    local log="$out/baseline-$name.log"
     if [ "$kind" = socket ]; then run_socket "$name" > "$log" 2>&1; else run_token "$name" > "$log" 2>&1; fi
     grep -Fxq "test ${kind_name[$kind]}$name ... ok" "$log"
     echo "$name baseline ok"
 }
 
 expect_red() {
-    local label="$1" kind="$2" name="$3" log="$out/$label-$name.log" status=0
+    local label="$1" kind="$2" name="$3"
+    local log="$out/$label-$name.log" status=0
     if [ "$kind" = socket ]; then run_socket "$name" > "$log" 2>&1 || status=$?; else run_token "$name" > "$log" 2>&1 || status=$?; fi
     [ "$status" -ne 0 ]
     local line
