@@ -769,6 +769,24 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         capacity: Option<CapacityClass>,
     ) -> UsageFact;
 
+    /// [`Self::record_interrupted`] with the serve loop's request id of the
+    /// attempt that served the call, when one got as far as a body. The run
+    /// receipt gives a usage fact to its call through that id: a fact
+    /// written without one is listed apart from the call it belongs to. The
+    /// default writes the fact without the id.
+    fn record_interrupted_of(
+        &self,
+        identity: &NativeIdentity,
+        request: &InferenceRequest,
+        request_id: Option<&str>,
+        served_model: Option<&str>,
+        usage: &Usage,
+        capacity: Option<CapacityClass>,
+    ) -> UsageFact {
+        let _ = request_id;
+        self.record_interrupted(identity, request, served_model, usage, capacity)
+    }
+
     /// Read settled and unpriced facts for one commission and scope.
     fn commission_ledger(
         &self,
@@ -3395,6 +3413,7 @@ mod tests {
     /// The arguments of one interrupted fact, as the sink was asked for it.
     #[derive(Clone, Debug)]
     struct CutFact {
+        request_id: Option<String>,
         served: Option<String>,
         usage: Usage,
         capacity: Option<CapacityClass>,
@@ -3426,14 +3445,27 @@ mod tests {
 
         fn record_interrupted(
             &self,
+            identity: &NativeIdentity,
+            request: &InferenceRequest,
+            served_model: Option<&str>,
+            usage: &Usage,
+            capacity: Option<CapacityClass>,
+        ) -> UsageFact {
+            self.record_interrupted_of(identity, request, None, served_model, usage, capacity)
+        }
+
+        fn record_interrupted_of(
+            &self,
             _identity: &NativeIdentity,
             _request: &InferenceRequest,
+            request_id: Option<&str>,
             served_model: Option<&str>,
             usage: &Usage,
             capacity: Option<CapacityClass>,
         ) -> UsageFact {
             self.interrupted.fetch_add(1, SEQ);
             *self.last.lock().unwrap() = Some(CutFact {
+                request_id: request_id.map(str::to_owned),
                 served: served_model.map(str::to_owned),
                 usage: usage.clone(),
                 capacity,
@@ -3449,6 +3481,9 @@ mod tests {
             UsageFact::WithoutAmount
         }
     }
+
+    /// The serve loop's request id of the cut call's serving attempt.
+    const CUT_REQUEST_ID: &str = "0b9d1c2e-5a6f-4c3d-9e8f-001122334455";
 
     const CUT_MESSAGE_START: &str = concat!(
         "event: message_start\n",
@@ -3507,6 +3542,10 @@ mod tests {
             &crate::state::RequestLog {
                 account: "main".to_owned(),
                 status: 200,
+                lineage: Some(crate::inference_outcome::RequestLineage {
+                    request_id: CUT_REQUEST_ID.to_owned(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             (None, None),
@@ -3600,6 +3639,7 @@ mod tests {
              exactly one interrupted fact and no completed one"
         );
         let CutFact {
+            request_id,
             served,
             usage,
             capacity,
@@ -3609,6 +3649,13 @@ mod tests {
             .unwrap()
             .clone()
             .expect("the interrupted fact's arguments");
+        assert_eq!(
+            request_id.as_deref(),
+            Some(CUT_REQUEST_ID),
+            "OBSERVED the request id the interrupted fact was written with; EXPECTED the serve \
+             loop's request id of the attempt that served the call: without it the run receipt \
+             lists the fact apart from its call"
+        );
         assert_eq!(
             served.as_deref(),
             Some("claude-sonnet-4-6"),
@@ -3735,6 +3782,7 @@ mod tests {
              EXPECTED the written fact noted"
         );
         let CutFact {
+            request_id,
             served,
             usage,
             capacity,
@@ -3744,6 +3792,13 @@ mod tests {
             .unwrap()
             .clone()
             .expect("the interrupted fact's arguments");
+        assert_eq!(
+            request_id.as_deref(),
+            Some(CUT_REQUEST_ID),
+            "OBSERVED the request id the interrupted fact was written with; EXPECTED the serve \
+             loop's request id of the attempt that served the call: without it the run receipt \
+             lists the fact apart from its call"
+        );
         assert_eq!(
             served.as_deref(),
             Some("claude-sonnet-4-6"),
