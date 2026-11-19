@@ -502,11 +502,7 @@ fn every_string_takes_its_bound_and_refuses_one_byte_over() {
         (format!("{row}/title"), TITLE_MAX_BYTES, 256),
         (format!("{row}/name"), CUSTOM_NAME_MAX_BYTES, 256),
         (format!("{row}/turn/id"), TURN_ID_MAX_BYTES, 128),
-        (
-            format!("{row}/attention/subject"),
-            SUBJECT_MAX_BYTES,
-            256,
-        ),
+        (format!("{row}/attention/subject"), SUBJECT_MAX_BYTES, 256),
         (format!("{row}/role"), ROLE_MAX_BYTES, 64),
         (format!("{row}/commission"), ID_MAX_BYTES, 128),
         (
@@ -1155,10 +1151,18 @@ fn every_recorded_document_validates_against_the_export() {
     let documents = schema::documents();
     let (request_schema, answer_schema) = (&documents[0].1, &documents[1].1);
     for name in ANSWERS {
-        assert_eq!(schema_problem(answer_schema, &fixture(name), "$"), None, "{name}");
+        assert_eq!(
+            schema_problem(answer_schema, &fixture(name), "$"),
+            None,
+            "{name}"
+        );
     }
     for name in REQUESTS {
-        assert_eq!(schema_problem(request_schema, &fixture(name), "$"), None, "{name}");
+        assert_eq!(
+            schema_problem(request_schema, &fixture(name), "$"),
+            None,
+            "{name}"
+        );
     }
 }
 
@@ -1175,14 +1179,35 @@ fn the_export_refuses_what_the_decoder_refuses_by_shape() {
         fixture("refused/null_optional_member.json"),
         page_of_rows(ROWS_MAX + 1),
         adding(full.clone(), row, "sidecar", json!(true)),
-        adding(full.clone(), "/answer/body/rows/1/attention", "kind", json!("input")),
+        adding(
+            full.clone(),
+            "/answer/body/rows/1/attention",
+            "kind",
+            json!("input"),
+        ),
         with(full.clone(), "/answer/kind", json!("listing")),
         with(full.clone(), "/schema", json!("hv.session-list/2")),
         with(full.clone(), "/answer/body/rows/0/readable", json!("maybe")),
-        with(full.clone(), "/answer/body/rows/0/turn/state", json!("completed")),
-        with(full.clone(), "/answer/body/rows/0/attention/count", json!(0)),
-        with(full.clone(), "/answer/body/rows/0/session", json!("rk_short")),
-        with(full.clone(), "/answer/body/rows/0/created_at_unix_ms", json!(-1)),
+        with(
+            full.clone(),
+            "/answer/body/rows/0/turn/state",
+            json!("completed"),
+        ),
+        with(
+            full.clone(),
+            "/answer/body/rows/0/attention/count",
+            json!(0),
+        ),
+        with(
+            full.clone(),
+            "/answer/body/rows/0/session",
+            json!("rk_short"),
+        ),
+        with(
+            full.clone(),
+            "/answer/body/rows/0/created_at_unix_ms",
+            json!(-1),
+        ),
         without(full.clone(), row, "thread"),
         without(full, "/answer/body", "counts"),
     ];
@@ -1198,7 +1223,11 @@ fn the_export_refuses_what_the_decoder_refuses_by_shape() {
         fixture("refused/request_limit_zero.json"),
         with(fixture("request_full.json"), "/limit", json!(501)),
         with(fixture("request_full.json"), "/rows", json!("thread")),
-        with(fixture("request_full.json"), "/include_archived", Value::Null),
+        with(
+            fixture("request_full.json"),
+            "/include_archived",
+            Value::Null,
+        ),
     ];
     for (index, value) in requests.iter().enumerate() {
         assert!(request(value).is_err(), "request {index}: the decoder");
