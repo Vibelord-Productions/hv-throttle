@@ -125,16 +125,19 @@ fn a_document_over_the_byte_bound_is_refused_before_it_is_parsed() {
     let rows: Vec<Json> = (0..40).map(|_| json!(row)).collect();
     let big = json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "value": {"rows": rows}}]});
     let document: ReadingsDocument = serde_json::from_value(big).expect("within every list bound");
-    assert!(matches!(encode(&document), Err(ReadingsError::TooLarge { .. })));
+    assert!(matches!(
+        encode(&document),
+        Err(ReadingsError::TooLarge { .. })
+    ));
 }
 
 #[test]
 fn a_cell_over_its_short_text_bound_is_refused() {
-    let cell = |text: String| {
-        json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "value": {"rows": [[text]]}}]})
-    };
+    let cell = |text: String| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "value": {"rows": [[text]]}}]});
     assert!(serde_json::from_value::<ReadingsDocument>(cell("c".repeat(CELL_TEXT_MAX))).is_ok());
-    assert!(serde_json::from_value::<ReadingsDocument>(cell("c".repeat(CELL_TEXT_MAX + 1))).is_err());
+    assert!(
+        serde_json::from_value::<ReadingsDocument>(cell("c".repeat(CELL_TEXT_MAX + 1))).is_err()
+    );
 }
 
 #[test]

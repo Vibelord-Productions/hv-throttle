@@ -42,3 +42,21 @@ filegroup(
         ],
     ),
 )
+
+hv_integration_test(
+    name = "constructor_environment",
+    package = "crates/throttle-base",
+    crate_name = "constructor_environment",
+    crate_root = "constructor_environment.rs",
+    srcs = ["constructor_environment.rs"],
+    features = [],
+    deps = [
+        "//crates/hv-sys:hv-sys",
+        "//crates/throttle-base:throttle-base",
+    ],
+    data = [
+        "//crates/throttle-base:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
