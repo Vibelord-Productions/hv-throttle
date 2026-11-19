@@ -5,7 +5,7 @@
 //! hand; `tests/work_unresolved.rs` regenerates and compares the export).
 //!
 //! The schema states the shape, the closed words and the bounds, and the
-//! `schema` member as the constant [`SCHEMA_ID`](super::SCHEMA_ID). It also
+//! `schema` member as the constant [`SCHEMA_ID`]. It also
 //! states the table: a `oneOf` holds one alternative for each cause, with
 //! the reason, the kind, `retry_helps` and the act of that cause's row as
 //! constants, so a body that disagrees with the table matches no
