@@ -1692,4 +1692,25 @@ pub trait WorkPort {
         let _ = (scope, commission, begun_by, operation, ending);
         Err(WorkError::Unavailable)
     }
+
+    /// Whether the last call on this port was sent and its answer was not
+    /// read.
+    ///
+    /// `true` says: the last call on this port went out whole to the Work
+    /// store's keeper, and no answer came that says what the keeper did.
+    /// The call may have been applied. Such an end is "not known", never
+    /// "not done": a caller reads this before it tells a person that
+    /// nothing was recorded, and before it calls again. The call itself
+    /// answered [`WorkError::Unavailable`].
+    ///
+    /// The answer is of the last call alone: it is reset at the start of
+    /// the next call on the same port, and a call that was never sent
+    /// answers `false`.
+    ///
+    /// The default answers `false`: a port that reaches its Work in its own
+    /// process has no call that is sent and not answered. A port that
+    /// carries its calls to another process answers from its own mark.
+    fn last_call_ended_unanswered(&self) -> bool {
+        false
+    }
 }
