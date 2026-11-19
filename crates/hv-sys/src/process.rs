@@ -18,9 +18,10 @@
 //! `prctl`/`ptrace`.
 //!
 //! This module never constructs a command. [`crate::command`] holds the raw
-//! constructor and its fixed reserved-provider scrub. The three pinned RC11
-//! constructors in `throttle-base` become wrappers at the HVQ-67 donor re-pin.
-//! Their opaque ordinary-child builders also scrub immediately before launch.
+//! constructor and its fixed reserved-provider scrub. `throttle-base`
+//! re-exports the synchronous ordinary builder from there; its Tokio builder
+//! and its replacement-daemon constructor remain its own. The opaque
+//! ordinary-child builders also scrub immediately before launch.
 
 /// Deny same-UID process-state inspection of this process on the shipped
 /// platforms.
