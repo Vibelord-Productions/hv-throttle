@@ -217,10 +217,8 @@ fn openai_standard_rates(model: &str) -> Option<ApiPriceRates> {
         // applies that tier from the token count at both the hold and the
         // settlement (DEF-685).
         "gpt-6-astra" => ApiPriceRates::from_base(10_000_000, 50_000_000),
-        // GPT-6.2 Astra (2026-11 launch): $8 input, $0.40 cached input,
-        // $10 default cache write, and $40 output per million tokens. The
-        // published cached-input discount is 60%, so this row is explicit
-        // instead of using `from_base`'s 10% cache-read ratio.
+        // OpenAI's GPT-6.2 model cards, checked 2026-11-18, price cached
+        // input at 5% of input on both Astra and Sol.
         "gpt-6.2-astra" => ApiPriceRates {
             input: 8_000_000,
             cache_read: 400_000,
@@ -380,17 +378,21 @@ pub fn strict_api_cost_usd_at(model: &str, fast: bool, spend: TokenSpend) -> Opt
     Some(cost_usd(rates, one_hour_rate, spend))
 }
 
-/// GPT-6 Astra, GPT-6.1 Terra, GPT-6 Sol and GPT-6 Luna bill the WHOLE
-/// request at 2x input/cache and 1.5x output once the prompt exceeds this many
-/// input tokens (OpenAI model cards: Astra 2026-09-03; Terra, Sol and Luna
-/// fetched 2026-11-03).
+/// The listed OpenAI models charge 2x input and cache and 1.5x output for
+/// the whole request once total input exceeds this threshold.
 pub const GPT6_LONG_CONTEXT_INPUT_TOKENS: u64 = 272_000;
 
 /// The exact priced ids whose published card carries the
 /// [`GPT6_LONG_CONTEXT_INPUT_TOKENS`] whole-request tier. A priced id with a
 /// published tier that is missing here under-settles every long prompt.
-const GPT6_LONG_CONTEXT_MODELS: [&str; 4] =
-    ["gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"];
+const GPT6_LONG_CONTEXT_MODELS: [&str; 6] = [
+    "gpt-6-astra",
+    "gpt-6.2-astra",
+    "gpt-6.1-terra",
+    "gpt-6-sol",
+    "gpt-6.2-sol",
+    "gpt-6-luna",
+];
 
 /// Claude Haiku 5.5 bills the WHOLE request at its higher row once the prompt
 /// exceeds this many tokens. Anthropic counts every input token toward the

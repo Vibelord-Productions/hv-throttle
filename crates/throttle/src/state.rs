@@ -1547,7 +1547,11 @@ fn persisted_micros_from_value(value: &serde_json::Value) -> Result<u64, String>
             })
         })
         .ok_or_else(|| "persisted credit amount must be a non-negative number".to_owned())?;
-    number
+    let micros = number?;
+    if micros > i64::MAX as u64 {
+        return Err("persisted credit amount exceeds the signed ledger range".to_owned());
+    }
+    Ok(micros)
 }
 
 /// StateData's whole-file JSON loader uses this decoder for the old spend map.
@@ -1596,6 +1600,7 @@ pub struct CreditEnvelopeSnapshot {
     pub held_micros: u64,
     pub remaining_micros: u64,
     pub expired: bool,
+    pub unreadable: bool,
 }
 
 /// The settlement identity of one dispatched paid attempt: the serve loop's
@@ -2035,7 +2040,10 @@ fn complete_matching_budget_reservations(
     let ids = data
         .budget_reservations
         .iter()
-        .filter(|(_, reservation)| should_settle(reservation))
+        .filter(|(_, reservation)| {
+            should_settle(reservation)
+                && (reservation.credit.is_none() || data.unreadable_credit_rows.is_empty())
+        })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
     let mut settlements = Vec::with_capacity(ids.len());
@@ -2228,6 +2236,10 @@ struct StateData {
     /// an existing durable id.
     #[serde(default)]
     credit_grant_metadata: HashMap<String, CreditGrantMetadata>,
+    /// Preserve unknown grant rows through a keyed import and the JSON mirror.
+    /// The keyed store retains the original bytes through its held-key list.
+    #[serde(skip)]
+    unreadable_credit_rows: HashMap<&'static str, serde_json::Value>,
     /// All-time totals.
     #[serde(default)]
     all_time_input: u64,
@@ -7232,7 +7244,11 @@ impl StateStore {
         let credit_hold_micros = credit
             .map(|_| {
                 crate::pricing::usd_to_micros(estimated_usd)
-                    .map(|amount| amount.0)
+                    .map(|amount| {
+                        strict
+                            .as_ref()
+                            .map_or(amount.0, |hold| hold.micros.max(amount.0))
+                    })
                     .map_err(|_| {
                         CeilingBudgetRefusal::Amount(
                             crate::paid_ceiling::MicrosConversionError::OutOfRange,
@@ -7250,6 +7266,9 @@ impl StateStore {
         let _disk = (!self.durable.is_null()).then(|| self.disk_lock.lock());
         {
             let mut data = self.inner.lock();
+            if credit.is_some() && !data.unreadable_credit_rows.is_empty() {
+                return Err(CeilingBudgetRefusal::OverBudget);
+            }
             let resolved_clockless = data
                 .per_account_daily
                 .get_mut(account)
@@ -7362,7 +7381,7 @@ impl StateStore {
                             (held.grant_id == grant.grant_id).then_some(held.micros)
                         })
                     })
-                    .sum();
+                    .fold(0u64, u64::saturating_add);
                 let committed = settled
                     .checked_add(held)
                     .and_then(|amount| amount.checked_add(credit_hold_micros.unwrap_or_default()));
@@ -7458,6 +7477,15 @@ impl StateStore {
         let _disk = (!self.durable.is_null()).then(|| self.disk_lock.lock());
         let settlement = {
             let mut data = self.inner.lock();
+            if !data.unreadable_credit_rows.is_empty()
+                && data
+                    .budget_reservations
+                    .get(reservation_id)?
+                    .credit
+                    .is_some()
+            {
+                return None;
+            }
             let reservation = data.budget_reservations.remove(reservation_id)?;
             let project = reservation
                 .strict
@@ -7516,9 +7544,13 @@ impl StateStore {
                     .as_ref()
                     .and_then(|credit| (credit.grant_id == grant_id).then_some(credit.micros))
             })
-            .sum::<u64>();
-        let remaining_micros =
-            grant_micros.saturating_sub(settled_micros.saturating_add(held_micros));
+            .fold(0u64, u64::saturating_add);
+        let unreadable = !data.unreadable_credit_rows.is_empty();
+        let remaining_micros = if unreadable {
+            0
+        } else {
+            grant_micros.saturating_sub(settled_micros.saturating_add(held_micros))
+        };
         let now_secs = epoch_secs_at(SystemTime::now()).unwrap_or(u64::MAX);
         CreditEnvelopeSnapshot {
             granted_micros: grant_micros,
@@ -7526,6 +7558,7 @@ impl StateStore {
             held_micros,
             remaining_micros,
             expired: now_secs >= expires_at_epoch_secs,
+            unreadable,
         }
     }
 
@@ -7898,7 +7931,16 @@ fn write_to_disk(data: &StateData, path: &Path) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(data)?)?;
+    let json = if data.unreadable_credit_rows.is_empty() {
+        serde_json::to_vec_pretty(data)?
+    } else {
+        let mut value = serde_json::to_value(data)?;
+        for (&key, row) in &data.unreadable_credit_rows {
+            value[key] = row.clone();
+        }
+        serde_json::to_vec_pretty(&value)?
+    };
+    std::fs::write(&tmp, json)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -7915,7 +7957,7 @@ fn load_json(path: &Path) -> StateData {
         return StateData::default();
     }
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+        Ok(text) => decode_json_state(&text).unwrap_or_else(|e| {
             warn!("State file unreadable ({e}), starting fresh");
             StateData::default()
         }),
@@ -7924,6 +7966,35 @@ fn load_json(path: &Path) -> StateData {
             StateData::default()
         }
     }
+}
+
+fn decode_json_state(text: &str) -> serde_json::Result<StateData> {
+    let original_error = match serde_json::from_str(text) {
+        Ok(data) => return Ok(data),
+        Err(error) => error,
+    };
+    let mut value: serde_json::Value = serde_json::from_str(text)?;
+    let mut unreadable = HashMap::new();
+    for key in ["credit_grant_spend", "credit_grant_metadata"] {
+        let Some(row) = value.get_mut(key) else {
+            continue;
+        };
+        let readable = match key {
+            "credit_grant_spend" => deserialize_credit_grant_spend(&*row).is_ok(),
+            _ => {
+                serde_json::from_value::<HashMap<String, CreditGrantMetadata>>(row.clone()).is_ok()
+            }
+        };
+        if !readable {
+            unreadable.insert(key, std::mem::replace(row, serde_json::json!({})));
+        }
+    }
+    if unreadable.is_empty() {
+        return Err(original_error);
+    }
+    let mut data: StateData = serde_json::from_value(value)?;
+    data.unreadable_credit_rows = unreadable;
+    Ok(data)
 }
 
 // ---------------------------------------------------------------------------
@@ -8209,11 +8280,11 @@ fn encode_durable(data: &StateData) -> Result<Vec<(&'static str, Vec<u8>)>> {
         ),
         (
             "credit_grant_spend",
-            serde_json::to_vec(&data.credit_grant_spend)?,
+            encode_credit_row(data, "credit_grant_spend", &data.credit_grant_spend)?,
         ),
         (
             "credit_grant_metadata",
-            serde_json::to_vec(&data.credit_grant_metadata)?,
+            encode_credit_row(data, "credit_grant_metadata", &data.credit_grant_metadata)?,
         ),
         (
             "all_time",
@@ -8249,6 +8320,18 @@ fn encode_paid_spend(data: &StateData) -> Result<Vec<u8>> {
         &data.paid_spend_daily,
         data.all_time_paid_usd,
     ))?)
+}
+
+#[cfg(any(feature = "redb", feature = "sqlite"))]
+fn encode_credit_row<T: Serialize>(
+    data: &StateData,
+    key: &str,
+    decoded: &T,
+) -> serde_json::Result<Vec<u8>> {
+    match data.unreadable_credit_rows.get(key) {
+        Some(row) => serde_json::to_vec(row),
+        None => serde_json::to_vec(decoded),
+    }
 }
 
 /// Decode the `paid_spend` row. Only the shape this binary knows is applied;
@@ -8306,11 +8389,17 @@ fn apply_durable(data: &mut StateData, key: &str, bytes: &[u8]) -> Option<Durabl
         "per_account_daily" => set!(per_account_daily),
         "budget_reservations" => set!(budget_reservations),
         "credit_grant_spend" => {
-            if let Some(spend) = decode_credit_grant_spend(bytes) {
-                data.credit_grant_spend = spend;
-            }
+            let Some(spend) = decode_credit_grant_spend(bytes) else {
+                return Some(DurableHold::Undecodable);
+            };
+            data.credit_grant_spend = spend;
         }
-        "credit_grant_metadata" => set!(credit_grant_metadata),
+        "credit_grant_metadata" => {
+            let Ok(metadata) = serde_json::from_slice(bytes) else {
+                return Some(DurableHold::Undecodable);
+            };
+            data.credit_grant_metadata = metadata;
+        }
         "all_time" => {
             if let Ok((i, o, c)) = serde_json::from_slice::<(u64, u64, f64)>(bytes) {
                 data.all_time_input = i;
@@ -8338,6 +8427,14 @@ fn apply_loaded_key(
     bytes: &[u8],
 ) {
     if let Some(hold) = apply_durable(data, key, bytes) {
+        if matches!(key, "credit_grant_spend" | "credit_grant_metadata") {
+            // Non-JSON bytes remain intact in the database. Null gives the
+            // JSON-only reader an unreadable row on a subsequent downgrade.
+            data.unreadable_credit_rows.insert(
+                key,
+                serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null),
+            );
+        }
         warn!(
             key,
             ?hold,
@@ -8573,10 +8670,15 @@ impl SqliteBackend {
         // composite key — so `state.rs` holds no admission-key grammar.
         if json_path.exists() {
             let empty = backend.kv_is_empty()?;
-            let json = load_json(json_path);
+            let mut json = load_json(json_path);
             let kv_persisted_at_ms = if empty { 0 } else { backend.persisted_at_ms()? };
             let stale = !empty && json.persisted_at_ms > kv_persisted_at_ms;
             if empty || stale {
+                if stale {
+                    let previous = backend.load();
+                    json.unreadable_credit_rows
+                        .extend(previous.unreadable_credit_rows);
+                }
                 backend.persist(&json)?;
                 backend.import_structured(&json)?;
             } else if kv_persisted_at_ms != 0
@@ -12981,6 +13083,51 @@ mod tests {
     }
 
     #[test]
+    fn provider_credit_reserves_the_strict_hold_on_a_served_request() {
+        let store = StateStore::new_empty();
+        let request = crate::paid_ceiling::StrictHoldInputs {
+            model: "claude-haiku-4-5",
+            fast: false,
+            body_bytes: 0,
+            max_output_tokens: 100_000,
+        };
+        let maximum = request.strict_hold_micros().unwrap();
+        let grant = CreditGrantSpec {
+            grant_id: "strict",
+            grant_micros: maximum,
+            expires_at_epoch_secs: 4_102_444_800,
+        };
+        let reserve = |grant| {
+            store.reserve_budget_within_ceiling_with_credit(
+                "claude/api",
+                0.001,
+                request,
+                10.0,
+                OverflowBudgetLimits {
+                    emergency_ceiling_usd: None,
+                    project: None,
+                    attempt: None,
+                },
+                grant,
+            )
+        };
+        assert!(maximum > 1_000);
+        assert!(matches!(
+            reserve(CreditGrantSpec {
+                grant_micros: maximum - 1,
+                ..grant
+            }),
+            Err(CeilingBudgetRefusal::OverBudget)
+        ));
+        let id = reserve(grant).unwrap();
+        let snapshot =
+            || store.credit_envelope_snapshot(grant.grant_id, maximum, grant.expires_at_epoch_secs);
+        assert_eq!(snapshot().held_micros, maximum);
+        store.complete_budget_reservation(&id, None).unwrap();
+        assert_eq!(snapshot().settled_micros, maximum);
+    }
+
+    #[test]
     fn provider_credit_reservation_is_atomic_and_settles_measured_usage() {
         let store = StateStore::new_empty();
         let expiry = epoch_secs_at(SystemTime::now()).unwrap() + 3_600;
@@ -16417,10 +16564,15 @@ mod tests {
                 let persisted = json_state(&path);
                 assert_eq!(persisted["last_used_account"], "subsequent");
                 assert_eq!(persisted[key], original[key]);
+                let mut newer = persisted;
+                newer["persisted_at_ms"] = serde_json::json!(kv_persisted_at_ms(&path) + 1);
+                newer[key] = serde_json::json!({});
+                std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
                 assert_eq!(
                     load_sqlite(&path).durable.held_keys(),
                     vec![(key, DurableHold::Undecodable)]
                 );
+                assert_eq!(json_state(&path)[key], original[key]);
             }
         }
 

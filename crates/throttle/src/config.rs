@@ -4653,8 +4653,8 @@ pub const ATTACHMENT_REFERENCES_SCHEMA_VERSION: u32 = 4;
 /// Schema v5 adds the strict local reserved-capacity money authority. An older
 /// binary must reject a v5 config rather than silently ignore active bookings.
 pub const RESERVED_CAPACITY_SCHEMA_VERSION: u32 = 5;
-/// Schema v6 adds the behavior-bearing Claude API credit envelope. Older
-/// binaries must reject it instead of silently ignoring its hard cap.
+/// Schema v6 adds the Claude API grant. Admission reserves credit before
+/// dispatch. Settlement records the measured cost, including any overage.
 pub const API_CREDIT_ENVELOPE_SCHEMA_VERSION: u32 = 6;
 pub const CONFIG_SCHEMA_VERSION: u32 = API_CREDIT_ENVELOPE_SCHEMA_VERSION;
 
@@ -5723,8 +5723,20 @@ fn selected_secret_with_env(
 fn resolve_overflow(
     raw: Option<RawApiOverflow>,
     default_key_env: &str,
+    schema_version: u32,
+    pool: PoolKind,
 ) -> Result<ApiOverflowConfig> {
     let raw = raw.unwrap_or_default();
+    if raw.credit_envelope.is_some() {
+        if schema_version < API_CREDIT_ENVELOPE_SCHEMA_VERSION {
+            bail!(
+                "credit_envelope requires schema_version >= {API_CREDIT_ENVELOPE_SCHEMA_VERSION}"
+            );
+        }
+        if pool != PoolKind::Claude {
+            bail!("credit_envelope is supported only on the Claude pool");
+        }
+    }
     Ok(ApiOverflowConfig {
         enabled: raw.enabled.unwrap_or(false),
         account: raw.account,
@@ -5898,7 +5910,7 @@ fn validate_stream_idle_timeout(seconds: u64, scope: &str) -> Result<()> {
     Ok(())
 }
 
-fn resolve_pool(raw: Option<RawPool>, kind: PoolKind) -> Result<PoolConfig> {
+fn resolve_pool(raw: Option<RawPool>, kind: PoolKind, schema_version: u32) -> Result<PoolConfig> {
     let defaults = match kind {
         PoolKind::Claude => PoolConfig::claude_default(),
         PoolKind::Codex => PoolConfig::codex_default(),
@@ -5927,7 +5939,7 @@ fn resolve_pool(raw: Option<RawPool>, kind: PoolKind) -> Result<PoolConfig> {
         PoolKind::Zai => "ZAI_API_KEY",
         _ => "OPENAI_API_KEY",
     };
-    let overflow = resolve_overflow(raw.overflow, key_env)?;
+    let overflow = resolve_overflow(raw.overflow, key_env, schema_version, kind)?;
     if kind == PoolKind::Kimi && overflow.enabled {
         bail!(
             "pools.kimi.overflow is unsupported: Kimi is an isolated subscription pool and has no paid-overflow money authority"
@@ -6459,12 +6471,20 @@ fn load_config_text_with_broker(
     let muse_code_raw_pool = raw.pools.muse_code.clone();
     let zai_raw_pool = raw.pools.zai.clone();
     let mut pools = PoolsConfig {
-        claude: resolve_pool(claude_raw_pool.clone(), PoolKind::Claude)?,
-        codex: resolve_pool(codex_raw_pool.clone(), PoolKind::Codex)?,
-        kimi: resolve_pool(kimi_raw_pool.clone(), PoolKind::Kimi)?,
-        deepseek: resolve_pool(deepseek_raw_pool.clone(), PoolKind::DeepSeek)?,
-        muse_code: resolve_pool(muse_code_raw_pool.clone(), PoolKind::MuseCode)?,
-        zai: resolve_pool(zai_raw_pool.clone(), PoolKind::Zai)?,
+        claude: resolve_pool(claude_raw_pool.clone(), PoolKind::Claude, schema_version)?,
+        codex: resolve_pool(codex_raw_pool.clone(), PoolKind::Codex, schema_version)?,
+        kimi: resolve_pool(kimi_raw_pool.clone(), PoolKind::Kimi, schema_version)?,
+        deepseek: resolve_pool(
+            deepseek_raw_pool.clone(),
+            PoolKind::DeepSeek,
+            schema_version,
+        )?,
+        muse_code: resolve_pool(
+            muse_code_raw_pool.clone(),
+            PoolKind::MuseCode,
+            schema_version,
+        )?,
+        zai: resolve_pool(zai_raw_pool.clone(), PoolKind::Zai, schema_version)?,
         reserved_capacity,
         model_catalog: raw.model_catalog.clone(),
         profiles: raw.profiles.clone(),
@@ -6783,7 +6803,12 @@ fn load_config_text_with_broker(
         ),
     }
 
-    let mut api_overflow = resolve_overflow(raw.api_overflow.clone(), "ANTHROPIC_API_KEY")?;
+    let mut api_overflow = resolve_overflow(
+        raw.api_overflow.clone(),
+        "ANTHROPIC_API_KEY",
+        schema_version,
+        PoolKind::Claude,
+    )?;
     if schema_version < NATIVE_POOLS_SCHEMA_VERSION {
         api_overflow.account = api_overflow.account.or_else(|| {
             std::env::var(
@@ -6797,6 +6822,18 @@ fn load_config_text_with_broker(
             api_overflow.budget_explicit = true;
         }
         pools.claude.overflow = api_overflow.clone();
+    } else if let Some(alias) = api_overflow.credit_envelope.take() {
+        if let Some(pool_grant) = &pools.claude.overflow.credit_envelope {
+            if pool_grant.grant_id != alias.grant_id
+                || pool_grant.grant_micros != alias.grant_micros
+                || pool_grant.expires_at_epoch_secs != alias.expires_at_epoch_secs
+                || pool_grant.source != alias.source
+            {
+                bail!("conflicting Claude credit grants in api_overflow and pools.claude.overflow");
+            }
+        } else {
+            pools.claude.overflow.credit_envelope = Some(alias);
+        }
     }
 
     // A reserved-only daemon is a valid v5 serving shape: the composition root
@@ -13074,6 +13111,39 @@ daily_budget_usd = 500
             ..ApiOverflowConfig::default()
         };
         assert!(!sloppy.family_excluded_from_spill("claude-opus-5"));
+    }
+
+    #[test]
+    fn credit_envelope_alias_reaches_the_claude_pool_and_detects_conflicts() {
+        let grant = |table, id, expiry| {
+            format!(
+            "[{table}.credit_envelope]\ngrant_id = '{id}'\ngrant_usd = 5.0\nexpires_at = '{expiry}'\nsource = 'console'\n"
+        )
+        };
+        let legacy = grant("api_overflow", "monthly", "4102444800");
+        let canonical = grant("pools.claude.overflow", "monthly", "2100-01-01T00:00:00Z");
+        let base = "schema_version = 6\n[pools.claude.overflow]\ndaily_budget_usd = 37.0\n";
+        for declarations in [
+            legacy.clone(),
+            canonical.clone(),
+            format!("{legacy}{canonical}"),
+        ] {
+            let config = try_load_config_from_str(&format!("{base}{declarations}")).unwrap();
+            let pool = &config.pools.claude.overflow;
+            assert_eq!(pool.credit_envelope.as_ref().unwrap().grant_id, "monthly");
+            assert_eq!(config.api_overflow.credit_envelope, pool.credit_envelope);
+            assert_eq!(pool.daily_budget_usd, 37.0);
+            assert!(!pool.enabled);
+            assert!(config.pools.codex.overflow.credit_envelope.is_none());
+        }
+        let other = grant("pools.claude.overflow", "other-grant", "4102444800");
+        let error = try_load_config_from_str(&format!("{base}{legacy}{other}")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("conflicting Claude credit grants"),
+            "{error}"
+        );
     }
 
     #[test]

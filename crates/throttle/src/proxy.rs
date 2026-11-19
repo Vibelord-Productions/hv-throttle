@@ -5705,7 +5705,7 @@ fn status_body(
         .map(|name| s.state.account_spend_today_usd(name))
         .unwrap_or_default();
     let effective_daily_budget_usd = s.config.api_overflow.effective_daily_budget_usd();
-    let credit_envelope = s.config.api_overflow.credit_envelope.as_ref().map(|grant| {
+    let credit_envelope = s.config.api_overflow.credit_envelope.as_ref().filter(|_| s.pool_name == "claude").map(|grant| {
         let snapshot = s.state.credit_envelope_snapshot(
             &grant.grant_id,
             grant.grant_micros,
@@ -5716,9 +5716,10 @@ fn status_body(
             "grant_usd": snapshot.granted_micros as f64 / 1_000_000.0,
             "source": grant.source,
             "expires_at": grant.expires_at,
-            "settled_usd": snapshot.settled_micros as f64 / 1_000_000.0,
+            "settled_usd": (!snapshot.unreadable).then_some(snapshot.settled_micros as f64 / 1_000_000.0),
             "held_usd": snapshot.held_micros as f64 / 1_000_000.0,
-            "remaining_usd": snapshot.remaining_micros as f64 / 1_000_000.0,
+            "remaining_usd": (!snapshot.unreadable).then_some(snapshot.remaining_micros as f64 / 1_000_000.0),
+            "unreadable": snapshot.unreadable,
             "expired": snapshot.expired,
             "provider_balance": "operator_declared",
         })
