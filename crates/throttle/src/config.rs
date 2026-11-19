@@ -995,12 +995,37 @@ pub(crate) fn remove_private_config_scratch(path: &Path) -> Result<()> {
     reclaim_private_temp_residue(path, "private configuration scratch")
 }
 
+// Backup suffix and the two recovery labels used by the private config writer.
+// Every migration backup must participate in both lineage replay and cleanup.
+const CONFIG_MIGRATION_BACKUPS: [(&str, &str, &str); 4] = [
+    (
+        "toml.bak-inline-secrets",
+        "inline-backup-pending",
+        "inline-backup-publish-anchor",
+    ),
+    (
+        "toml.bak-pre-v6",
+        "pre-v6-backup-pending",
+        "pre-v6-backup-publish-anchor",
+    ),
+    (
+        "toml.bak-pre-v5",
+        "pre-v5-backup-pending",
+        "pre-v5-backup-publish-anchor",
+    ),
+    (
+        "toml.bak-pre-v4",
+        "pre-v4-backup-pending",
+        "pre-v4-backup-publish-anchor",
+    ),
+];
+
 /// Every additional deterministic whole-config or scratch name adopted by the
 /// private-config owner. The set includes released-writer residues and current
 /// backup/scratch recovery names. Active config staging and publish-anchor names
 /// are handled separately; recovery never scans a directory or uses a glob.
 fn legacy_private_config_temp_paths(path: &Path) -> Vec<(&'static str, PathBuf)> {
-    vec![
+    let mut paths = vec![
         ("codex-reconcile", legacy_codex_config_temp_path(path)),
         (
             "shannon-gateway",
@@ -1013,23 +1038,13 @@ fn legacy_private_config_temp_paths(path: &Path) -> Vec<(&'static str, PathBuf)>
             "validation-scratch",
             private_config_validation_scratch_path(path),
         ),
-        (
-            "inline-backup-pending",
-            private_config_pending_path(&path.with_extension("toml.bak-inline-secrets")),
-        ),
-        (
-            "inline-backup-publish-anchor",
-            private_config_publish_anchor_path(&path.with_extension("toml.bak-inline-secrets")),
-        ),
-        (
-            "pre-v4-backup-pending",
-            private_config_pending_path(&path.with_extension("toml.bak-pre-v4")),
-        ),
-        (
-            "pre-v4-backup-publish-anchor",
-            private_config_publish_anchor_path(&path.with_extension("toml.bak-pre-v4")),
-        ),
-    ]
+    ];
+    for (suffix, pending_label, anchor_label) in CONFIG_MIGRATION_BACKUPS {
+        let backup = path.with_extension(suffix);
+        paths.push((pending_label, private_config_pending_path(&backup)));
+        paths.push((anchor_label, private_config_publish_anchor_path(&backup)));
+    }
+    paths
 }
 
 #[cfg(test)]
@@ -5720,6 +5735,13 @@ fn selected_secret_with_env(
     env(key).or_else(|| values.get(key).cloned())
 }
 
+fn require_credit_envelope_schema(schema_version: i64) -> Result<()> {
+    if schema_version < i64::from(API_CREDIT_ENVELOPE_SCHEMA_VERSION) {
+        bail!("credit_envelope requires schema_version >= {API_CREDIT_ENVELOPE_SCHEMA_VERSION}");
+    }
+    Ok(())
+}
+
 fn resolve_overflow(
     raw: Option<RawApiOverflow>,
     default_key_env: &str,
@@ -5728,11 +5750,7 @@ fn resolve_overflow(
 ) -> Result<ApiOverflowConfig> {
     let raw = raw.unwrap_or_default();
     if raw.credit_envelope.is_some() {
-        if schema_version < API_CREDIT_ENVELOPE_SCHEMA_VERSION {
-            bail!(
-                "credit_envelope requires schema_version >= {API_CREDIT_ENVELOPE_SCHEMA_VERSION}"
-            );
-        }
+        require_credit_envelope_schema(i64::from(schema_version))?;
         if pool != PoolKind::Claude {
             bail!("credit_envelope is supported only on the Claude pool");
         }
@@ -7926,11 +7944,7 @@ fn recover_config_migration_from_lineage(
         }
     }
 
-    for suffix in [
-        "toml.bak-inline-secrets",
-        "toml.bak-pre-v5",
-        "toml.bak-pre-v4",
-    ] {
+    for (suffix, _, _) in CONFIG_MIGRATION_BACKUPS {
         let backup = path.with_extension(suffix);
         let Some(bytes) = read_private_file_bounded(
             &backup,
@@ -8005,6 +8019,22 @@ fn compute_config_migration(
         });
     }
 
+    // Check the declared schema before migration can promote a grant to v6.
+    let pool_overflows = root
+        .get("pools")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|pools| pools.values())
+        .filter_map(|pool| pool.get("overflow"));
+    if root
+        .get("api_overflow")
+        .into_iter()
+        .chain(pool_overflows)
+        .any(|overflow| overflow.get("credit_envelope").is_some())
+    {
+        require_credit_envelope_schema(old_schema)?;
+    }
+
     // Native-pool v2 already has the correct topology. Its v3 migration only
     // adds attachment references; rebuilding pools here would lose accounts.
     if old_schema >= NATIVE_POOLS_SCHEMA_VERSION as i64 {
@@ -8033,10 +8063,10 @@ fn compute_config_migration(
         bind_config_migration_lineage(&mut root, original);
         let migrated = toml::to_string_pretty(&root)?;
         let (claude_names, codex_names) = native_account_names(&root);
-        // A schema-v4 file is the immediate pre-image of the reserved-capacity
-        // schema-v5 boundary. Keep that rollback receipt distinct from the
-        // older topology migration's pre-v4 evidence.
-        let backup_suffix = if old_schema >= ATTACHMENT_REFERENCES_SCHEMA_VERSION as i64 {
+        // Preserve the rollback image for each schema boundary the relay crossed.
+        let backup_suffix = if old_schema >= i64::from(RESERVED_CAPACITY_SCHEMA_VERSION) {
+            "toml.bak-pre-v6"
+        } else if old_schema >= i64::from(ATTACHMENT_REFERENCES_SCHEMA_VERSION) {
             "toml.bak-pre-v5"
         } else {
             "toml.bak-pre-v4"
@@ -13488,6 +13518,85 @@ api_key = "planted-unbound-key"
         assert!(!serialized.contains("planted-unbound-key"));
         assert!(!serialized.contains("planted"));
         let _ = std::fs::remove_dir_all(xdg);
+    }
+
+    // req:BEY-8713
+    #[test]
+    #[cfg(unix)]
+    fn schema_six_migration_recovers_from_v5_with_an_existing_pre_v5_backup() {
+        let xdg = tempfile::tempdir().unwrap();
+        let managed = xdg.path().join(APP_NAME);
+        std::fs::create_dir(&managed).unwrap();
+        let path = managed.join("config.toml");
+        let predecessor = r#"schema_version = 5
+[pools.claude]
+[[pools.claude.accounts]]
+name = "intended"
+provider = "anthropic-api"
+credential_source = "local-store"
+credential_id = "claude/intended"
+api_key = "fixture-migration-key"
+"#;
+        let historical = predecessor.replacen("schema_version = 5", "schema_version = 4", 1);
+        let pre_v5 = path.with_extension("toml.bak-pre-v5");
+        std::fs::write(&pre_v5, &historical).unwrap();
+        std::fs::write(&path, predecessor).unwrap();
+
+        let preview = migrate_config_file(&path, false, None).unwrap();
+        let crashed = run_config_migration_helper(&path, xdg.path(), true);
+        assert_eq!(crashed.code(), Some(86), "migration must reach publication");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), preview);
+        assert_eq!(
+            std::fs::read(path.with_extension("toml.bak-pre-v6")).unwrap(),
+            predecessor.as_bytes()
+        );
+        assert!(!managed.join("credentials.json").exists());
+
+        assert!(run_config_migration_helper(&path, xdg.path(), false).success());
+        let credentials = std::fs::read_to_string(managed.join("credentials.json")).unwrap();
+        assert!(credentials.contains("fixture-migration-key"));
+        assert_eq!(std::fs::read_to_string(pre_v5).unwrap(), historical);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), preview);
+    }
+
+    fn assert_schema_six_grant_refused_before_upgrade(table: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let base = config_template(&[("main", "max")]).replacen(
+            "schema_version = 6",
+            "schema_version = 5",
+            1,
+        );
+        let predecessor = format!(
+            "{base}\n[{table}.credit_envelope]\ngrant_id = 'fixture'\ngrant_usd = 1.0\nexpires_at = '4102444800'\nsource = 'operator'\n"
+        );
+        std::fs::write(&path, &predecessor).unwrap();
+
+        let preflight = validate_setup_config_text(&path, &predecessor).map(|_| ());
+        let preview = migrate_config_file(&path, false, None).map(|_| ());
+        let apply = migrate_config_file(&path, true, None).map(|_| ());
+        for (entry, result) in [("setup", preflight), ("preview", preview), ("apply", apply)] {
+            let error = result.expect_err(entry);
+            assert!(
+                format!("{error:#}").contains("credit_envelope requires schema_version >= 6"),
+                "{entry}: {error:#}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), predecessor);
+        assert!(!path.with_extension("toml.bak-pre-v5").exists());
+        assert!(!path.with_extension("toml.bak-pre-v6").exists());
+    }
+
+    // req:BEY-8713
+    #[test]
+    fn schema_six_migration_refuses_a_v5_legacy_grant() {
+        assert_schema_six_grant_refused_before_upgrade("api_overflow");
+    }
+
+    // req:BEY-8713
+    #[test]
+    fn schema_six_migration_refuses_a_v5_pool_grant() {
+        assert_schema_six_grant_refused_before_upgrade("pools.claude.overflow");
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! Spawned-daemon acceptance for the independent local reserved-capacity v1
 //! authority.
 //!
-//! This is intentionally `sqlite,heavy`: it starts real schema-v5 reserved-only
-//! daemons, drives the authenticated control and provider sockets, kills the
-//! process at both durable dispatch prefixes, and reopens the same database.
+//! This suite starts real reserved-only daemons from schema-v5 configs. It
+//! drives the authenticated control and provider sockets, kills the process
+//! at both durable dispatch prefixes, and reopens the same database.
 //! The shared harness supplies scratch HOME/XDG roots, forbidden-port checks,
 //! fixture credentials, and a child-observed loopback-egress verdict.
 
@@ -597,10 +597,26 @@ async fn wait_for_attempts(upstream: &BlockingUpstream, expected: usize) {
 }
 
 fn assert_reserved_only_none_topology(daemon: &support::SpawnedDaemon) {
-    let config = std::fs::read_to_string(daemon.config_path()).expect("read daemon config");
-    assert!(config.starts_with("schema_version = 5"));
+    let read_config = |path: &Path| -> toml::Table {
+        toml::from_str(&std::fs::read_to_string(path).expect("read daemon config"))
+            .expect("parse daemon config")
+    };
+    let path = daemon.config_path();
+    let config = read_config(path);
+    let predecessor = read_config(&path.with_extension("toml.bak-pre-v6"));
+    assert_eq!(predecessor["schema_version"].as_integer(), Some(5));
+    assert_eq!(
+        config["schema_version"].as_integer(),
+        Some(i64::from(throttle::config::CONFIG_SCHEMA_VERSION))
+    );
+    assert_eq!(
+        config["reserved_capacity"],
+        predecessor["reserved_capacity"]
+    );
     assert!(
-        !config.contains("[[pools."),
+        config["pools"].as_table().unwrap().values().all(|pool| pool
+            .get("accounts")
+            .is_none_or(|accounts| accounts.as_array().unwrap().is_empty())),
         "fixture unexpectedly gained a generic account"
     );
     assert!(
