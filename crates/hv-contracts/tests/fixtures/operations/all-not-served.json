@@ -1,0 +1,78 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "throttle/pools",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "throttle/paid",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "throttle/paid_routes",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "lanes/host.cpu_stall",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "lanes/host.load",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "lanes/host.memory_stall",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "lanes/host.io_stall",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "lanes/host.level",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "platform/hosts.connected",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "platform/hosts.registered",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "platform/hosts.unknown",
+      "absent": {
+        "code": "not_served"
+      }
+    },
+    {
+      "id": "platform/hosts.coverage",
+      "absent": {
+        "code": "not_served"
+      }
+    }
+  ]
+}
