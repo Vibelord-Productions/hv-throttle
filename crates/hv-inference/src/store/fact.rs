@@ -298,16 +298,79 @@ impl FactRow {
 }
 
 /// The durable facts folded for one commission and counting scope.
+///
+/// A fact counts in exactly one class (VIBE-3167): settled (it has a settled
+/// amount); estimated (no settled amount, not on the subscription basis, a
+/// list cost: a call that is or will be billed, counted at its list-price
+/// estimate); unpriced (no settled amount, not on the subscription basis, no
+/// list cost); unchecked (no settled amount, the subscription basis). A
+/// subscription fact's list cost is the list-price equivalent of a call the
+/// subscription covered, never an estimate of a billed call, so it is in no
+/// sum here. A fact with an unknown basis (none stated) is treated as
+/// billed: with a list cost it is estimated and counted, without one it is
+/// unpriced. That is the direction a budget needs: it counts, it does not
+/// hide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunLedger {
     /// Sum of facts with a settled micro-dollar value.
     pub settled_micros: u64,
-    /// Paid or otherwise unpriced calls with no settled value.
+    /// Sum of the list cost of estimated facts.
+    pub estimated_micros: u64,
+    /// Paid or otherwise unpriced calls with no settled value and no list
+    /// cost.
     pub unpriced_calls: u64,
     /// Subscription or recorded calls whose money cannot be checked here.
     pub unchecked_calls: u64,
+    /// Settled and estimated facts: the calls the two sums count.
+    pub counted_calls: u64,
+    /// The unpriced calls an API key served: billed by the provider with no
+    /// amount known here. A subset of `unpriced_calls`, never added to it.
+    pub api_key_unpriced_calls: u64,
     /// Number of matching facts.
     pub facts: u64,
+}
+
+impl RunLedger {
+    /// The ledger of the seven figures one adapter read, in the order of
+    /// the struct's members. A figure that is below zero or does not fit is
+    /// a refusal that names the figure and quotes no value: a sum that
+    /// cannot be stated is never read as zero (VIBE-3167). No column
+    /// constraint forbids a cost below zero, so a sum can be one.
+    ///
+    /// Only the adapters call it, so it is compiled where one is: the root
+    /// `throttle` crate links this crate with neither adapter feature.
+    #[cfg(any(test, feature = "sqlite", feature = "pg"))]
+    pub(crate) fn from_sums(sums: [i64; 7]) -> Result<Self, StoreError> {
+        const NAMES: [&str; 7] = [
+            "settled sum",
+            "estimated sum",
+            "unpriced count",
+            "unchecked count",
+            "counted count",
+            "API-key unpriced count",
+            "fact count",
+        ];
+        let mut figures = [0u64; 7];
+        for (index, sum) in sums.into_iter().enumerate() {
+            figures[index] = u64::try_from(sum).map_err(|_| {
+                StoreError::Backend(format!(
+                    "the run ledger's {} is below zero or out of range",
+                    NAMES[index]
+                ))
+            })?;
+        }
+        let [settled_micros, estimated_micros, unpriced_calls, unchecked_calls, counted_calls, api_key_unpriced_calls, facts] =
+            figures;
+        Ok(Self {
+            settled_micros,
+            estimated_micros,
+            unpriced_calls,
+            unchecked_calls,
+            counted_calls,
+            api_key_unpriced_calls,
+            facts,
+        })
+    }
 }
 
 /// Refuse, before any statement, a uuid column that is not a canonical

@@ -725,15 +725,33 @@ pub struct NativeServices {
     pub credentials: Option<Arc<dyn CredentialRoute>>,
 }
 
+/// What the personal usage sink did with one call's fact (VIBE-3167). A
+/// run's budget reads it to decide what becomes of the call's reservation,
+/// so the four cases are never folded into one answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsageFact {
+    /// A fact was written and carries an amount: a settled one or a
+    /// list-price estimate.
+    WithAmount,
+    /// A fact was written and carries no amount.
+    WithoutAmount,
+    /// No fact was written: the store refused it.
+    NotWritten,
+    /// Not this writer's call. A team identity's fact is written by the team
+    /// path and its call is settled by the team budget.
+    NotThisWriter,
+}
+
 /// The one writer seam for personal native-route usage facts.
 pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
-    /// Persist one completed native call without changing its outcome.
+    /// Persist one completed native call without changing its outcome, and
+    /// say what was done with its fact ([`UsageFact`]).
     fn record(
         &self,
         identity: &NativeIdentity,
         request: &InferenceRequest,
         outcome: &InferenceOutcome,
-    );
+    ) -> UsageFact;
 
     /// Persist one interrupted native call (the provider's stream ended
     /// before its end): the usage seen so far, unknown where none was seen,
@@ -748,7 +766,7 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         served_model: Option<&str>,
         usage: &Usage,
         capacity: Option<CapacityClass>,
-    );
+    ) -> UsageFact;
 
     /// Read settled and unpriced facts for one commission and scope.
     fn commission_ledger(
@@ -757,6 +775,17 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         _commission_id: &str,
     ) -> Result<hv_inference::store::fact::RunLedger, String> {
         Err("commission ledger reader is unavailable".to_owned())
+    }
+
+    /// Read the facts of one session and scope, where a budgeted request
+    /// names no commission (VIBE-3289). `session_id` is the native session
+    /// id's 128 bits in canonical UUID text, the form the writer stores.
+    fn session_ledger(
+        &self,
+        _scope: &str,
+        _session_id: &str,
+    ) -> Result<hv_inference::store::fact::RunLedger, String> {
+        Err("session ledger reader is unavailable".to_owned())
     }
 
     /// Read usage facts for the admitted scope.
@@ -1304,6 +1333,10 @@ pub struct NativeRouteContext {
     attempts: Mutex<Vec<NativeAttempt>>,
     recorded: tokio::sync::Notify,
     reasoning: Mutex<ReasoningState>,
+    /// What the usage sink did with the call's fact, once the stream asked
+    /// it ([`PersonalUsageSink::record`]); `None` until then, and for a call
+    /// whose stream never got that far.
+    usage_fact: Mutex<Option<UsageFact>>,
     /// The call's ingress identity: the serve loop takes its request id, so
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
@@ -1365,8 +1398,34 @@ impl NativeRouteContext {
             attempts: Mutex::new(Vec::new()),
             recorded: tokio::sync::Notify::new(),
             reasoning: Mutex::new(ReasoningState::default()),
+            usage_fact: Mutex::new(None),
             identity,
         }
+    }
+
+    /// Whether an API-key account can serve this call: the pool holds one.
+    pub fn api_key_can_serve(&self) -> bool {
+        !self.api_key_accounts.is_empty()
+    }
+
+    /// Whether the serving attempt recorded so far ran on an API key.
+    pub fn served_on_api_key(&self) -> bool {
+        self.attempts
+            .lock()
+            .iter()
+            .rev()
+            .find(|attempt| attempt.serves())
+            .is_some_and(|attempt| attempt.capacity_class() == CapacityClass::ApiKey)
+    }
+
+    /// Note what the usage sink did with the call's fact.
+    pub fn note_usage_fact(&self, fact: UsageFact) {
+        *self.usage_fact.lock() = Some(fact);
+    }
+
+    /// What [`Self::note_usage_fact`] noted, if the stream asked the sink.
+    pub fn usage_fact(&self) -> Option<UsageFact> {
+        *self.usage_fact.lock()
     }
 
     /// The same context, knowing which accounts an API key serves, so an
@@ -2265,10 +2324,12 @@ pub fn stream_response(
                     let identity = context.identity().clone();
                     let request_for_sink = request.clone();
                     let outcome_for_sink = completed.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let fact = tokio::task::spawn_blocking(move || {
                         sink.record(&identity, &request_for_sink, &outcome_for_sink)
                     })
-                    .await;
+                    .await
+                    .unwrap_or(UsageFact::NotWritten);
+                    context.note_usage_fact(fact);
                 }
                 InferenceEvent::Completed(completed)
             }
@@ -2285,7 +2346,7 @@ pub fn stream_response(
                         .rev()
                         .find(|attempt| attempt.serves())
                         .map(NativeAttempt::capacity_class);
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let fact = tokio::task::spawn_blocking(move || {
                         sink.record_interrupted(
                             &identity,
                             &request_for_sink,
@@ -2294,7 +2355,9 @@ pub fn stream_response(
                             capacity,
                         )
                     })
-                    .await;
+                    .await
+                    .unwrap_or(UsageFact::NotWritten);
+                    context.note_usage_fact(fact);
                 }
                 InferenceEvent::Interrupted
             }
