@@ -4519,6 +4519,37 @@ mod tests {
         assert_eq!(projections(), 7);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_recovery_absent_catalog_cache_needs_no_warning() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model-catalog-v1.json");
+        let config = config(&[Provider::DeepSeek]);
+        let service = CatalogService::default();
+        let before = service.snapshot(&config).unwrap();
+        let result = service.restore(&config, &path).await;
+        assert!(result.is_ok(), "OBSERVED {result:?}; EXPECTED a missing cache to need no warning");
+        assert_eq!(service.snapshot(&config).unwrap(), before,
+            "OBSERVED a changed snapshot; EXPECTED the same fallback after a cache miss");
+        assert!(!path.exists(), "OBSERVED a created cache; EXPECTED restore to leave the file absent");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_recovery_unreadable_catalog_cache_still_needs_the_warning() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model-catalog-v1.json");
+        // A directory cannot be read as a cache, even by a privileged test worker.
+        std::fs::create_dir(&path).unwrap();
+        let config = config(&[Provider::DeepSeek]);
+        let service = CatalogService::default();
+        let before = service.snapshot(&config).unwrap();
+        let result = service.restore(&config, &path).await;
+        assert!(result.is_err(), "OBSERVED {result:?}; EXPECTED a refused cache to trigger the fallback warning");
+        assert_eq!(service.snapshot(&config).unwrap(), before,
+            "OBSERVED a changed snapshot; EXPECTED the same fallback after refusal");
+    }
+
     #[tokio::test]
     async fn cache_missing_corrupt_incompatible_and_wrong_scope_are_non_authority() {
         let directory = tempfile::tempdir().unwrap();
