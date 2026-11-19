@@ -1040,6 +1040,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn gpt_6_2_settlement_and_hold_cross_the_long_context_boundary() {
+        for (model, prompt, standard_micros, standard_hold) in [
+            ("gpt-6.2-astra", 272_000, 2_216_000, 2.76),
+            ("gpt-6.2-astra", 272_001, 4_412_016, 5.500_020),
+            ("gpt-6.2-sol", 272_000, 554_000, 0.69),
+            ("gpt-6.2-sol", 272_001, 1_103_004, 1.375_005),
+        ] {
+            for (priority, multiplier) in [(false, 1u64), (true, 2)] {
+                let spend = TokenSpend {
+                    input: prompt,
+                    output: 1_000,
+                    ..TokenSpend::default()
+                };
+                let settled = strict_api_cost_micros_at(model, priority, spend)
+                    .unwrap()
+                    .unwrap();
+                let hold =
+                    overflow_reservation_usd_at(model, priority, prompt, 1_000, 8_192).unwrap();
+                assert_eq!(
+                    settled.0,
+                    standard_micros * multiplier,
+                    "{model} {prompt} priority={priority}"
+                );
+                assert!(
+                    (hold - standard_hold * multiplier as f64).abs() < 1e-9,
+                    "{model} {prompt} priority={priority}: hold {hold}"
+                );
+            }
+        }
+    }
+
     /// DEF-685: the long-context tier binds on the request's total input
     /// tokens, for the hold and the settlement alike, and only for the GPT-6
     /// rows whose card publishes it (Astra here; Terra above).

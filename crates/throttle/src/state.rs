@@ -16348,6 +16348,82 @@ mod tests {
             store
         }
 
+        #[test]
+        fn credit_rows_survive_restart_and_preserve_an_unreadable_grant() {
+            let grant = CreditGrantSpec {
+                grant_id: "monthly",
+                grant_micros: 2_000_000,
+                expires_at_epoch_secs: 4_102_444_800,
+            };
+            for key in ["credit_grant_spend", "credit_grant_metadata"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("state.json");
+                let store = load_sqlite(&path);
+                let hold = store
+                    .reserve_budget_with_credit("claude/api", 0.5, 10.0, grant)
+                    .unwrap();
+                store.complete_budget_reservation(&hold, None).unwrap();
+                store.flush_sync_checked().unwrap();
+                drop(store);
+
+                let store = load_sqlite(&path);
+                let status = store.credit_envelope_snapshot(
+                    grant.grant_id,
+                    grant.grant_micros,
+                    grant.expires_at_epoch_secs,
+                );
+                assert_eq!(
+                    (status.settled_micros, status.remaining_micros),
+                    (500_000, 1_500_000)
+                );
+                drop(store);
+                let unknown_row = br#"["future-format"]"#;
+                set_kv_row(&path, key, Some(unknown_row));
+                let store = load_sqlite(&path);
+                assert_eq!(
+                    store.durable.held_keys(),
+                    vec![(key, DurableHold::Undecodable)]
+                );
+                assert!(store
+                    .reserve_budget_with_credit("claude/api", 0.5, 10.0, grant)
+                    .is_none());
+                store.set_last_used("unrelated");
+                store.flush_sync_checked().unwrap();
+                assert_eq!(kv_row(&path, key).as_deref(), Some(unknown_row.as_slice()));
+                assert_eq!(json_state(&path)[key], serde_json::json!(["future-format"]));
+            }
+        }
+
+        #[test]
+        fn credit_rows_remain_unreadable_when_imported_from_json() {
+            for key in ["credit_grant_spend", "credit_grant_metadata"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("state.json");
+                let mut original = serde_json::json!({"last_used_account": "previous"});
+                original[key] = serde_json::json!(["future-format"]);
+                std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+                let store = load_sqlite(&path);
+                assert_eq!(
+                    store.durable.held_keys(),
+                    vec![(key, DurableHold::Undecodable)]
+                );
+                assert_eq!(
+                    store.inner.lock().last_used_account.as_deref(),
+                    Some("previous")
+                );
+                store.set_last_used("subsequent");
+                store.flush_sync_checked().unwrap();
+                drop(store);
+                let persisted = json_state(&path);
+                assert_eq!(persisted["last_used_account"], "subsequent");
+                assert_eq!(persisted[key], original[key]);
+                assert_eq!(
+                    load_sqlite(&path).durable.held_keys(),
+                    vec![(key, DurableHold::Undecodable)]
+                );
+            }
+        }
+
         /// A kv mirror holding paid spend settled through this binary, plus
         /// its write-through `state.json`; returns the settled figures.
         fn settled_fixture(path: &Path, usd: f64) -> (HashMap<String, f64>, f64) {

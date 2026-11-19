@@ -13077,6 +13077,44 @@ daily_budget_usd = 500
     }
 
     #[test]
+    fn credit_envelope_requires_schema_six_and_the_claude_pool() {
+        let grant = |schema, table| {
+            format!(
+            "schema_version = {schema}\n[{table}.credit_envelope]\ngrant_id = 'monthly'\ngrant_usd = 1.0\nexpires_at = '4102444800'\nsource = 'console'\n"
+        )
+        };
+        for table in ["api_overflow", "pools.claude.overflow"] {
+            let error = try_load_config_from_str(&grant(5, table))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("credit_envelope requires schema_version >= 6"),
+                "{table}: {error}"
+            );
+        }
+        for pool in ["codex", "kimi", "deepseek", "muse-code", "zai"] {
+            let error = try_load_config_from_str(&grant(6, &format!("pools.{pool}.overflow")))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("credit_envelope is supported only on the Claude pool"),
+                "{pool}: {error}"
+            );
+        }
+        let config = try_load_config_from_str(&grant(6, "pools.claude.overflow")).unwrap();
+        assert_eq!(
+            config
+                .pools
+                .claude
+                .overflow
+                .credit_envelope
+                .unwrap()
+                .grant_id,
+            "monthly"
+        );
+    }
+
+    #[test]
     fn credit_envelope_keeps_identity_expiry_and_rejects_bad_values() {
         let resolved = resolve_credit_envelope(Some(RawApiCreditEnvelope {
             grant_id: "anthropic-console-grant-2026-11".into(),
