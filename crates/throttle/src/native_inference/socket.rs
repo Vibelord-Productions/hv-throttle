@@ -730,7 +730,6 @@ async fn serve_with_limits(
                     tokio::pin!(connection);
                     let mut head_wait = tokio::time::sleep(limits.head_within);
                     tokio::pin!(head_wait);
-                    let mut permit = permit;
                     loop {
                         tokio::select! {
                             biased;
