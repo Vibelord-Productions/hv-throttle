@@ -28,6 +28,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::Router;
 use tokio::io::AsyncWriteExt as _;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 /// The token that stops [`serve`], re-exported so a composition root names it
@@ -35,7 +36,8 @@ use tokio_util::sync::CancellationToken;
 pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
-    accepts_v1, presents_credential, refusal_body, refusal_response, CredentialRouteRefusal,
+    accepts_v1, capacity_response, presents_credential, refusal_body, refusal_response,
+    CredentialRouteRefusal,
     NativeConnection, NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH,
     CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
@@ -70,11 +72,56 @@ struct ServeLimits {
     reads: usize,
 }
 
+struct HeadSignal {
+    seen: std::sync::atomic::AtomicBool,
+    notify: Notify,
+}
+
+impl HeadSignal {
+    fn mark(&self) {
+        if !self.seen.swap(true, Ordering::SeqCst) {
+            self.notify.notify_one();
+        }
+    }
+}
+
+struct TrackedPermit {
+    permit: Option<OwnedSemaphorePermit>,
+    counter: Arc<AtomicUsize>,
+}
+
+impl TrackedPermit {
+    fn new(permit: OwnedSemaphorePermit, counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self {
+            permit: Some(permit),
+            counter,
+        }
+    }
+
+    fn release(mut self) {
+        if self.permit.take().is_some() {
+            self.counter.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for TrackedPermit {
+    fn drop(&mut self) {
+        if self.permit.take().is_some() {
+            self.counter.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ReadCapacity(Arc<Semaphore>);
+
 /// Counters used by bounded-socket tests and operational diagnostics.
 #[derive(Debug, Default)]
 pub struct NativeServeCounters {
-    waiting: AtomicUsize,
-    refused: AtomicUsize,
+    waiting: Arc<AtomicUsize>,
+    refused: Arc<AtomicUsize>,
 }
 
 impl NativeServeCounters {
@@ -371,7 +418,17 @@ async fn usage_read(request: Request) -> Response {
         .as_deref()
         .unwrap_or("local")
         .to_owned();
-    let result = tokio::task::spawn_blocking(move || sink.read(&scope, &operations)).await;
+    let Some(read_capacity) = request.extensions().get::<ReadCapacity>().cloned() else {
+        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is unavailable");
+    };
+    let Ok(permit) = read_capacity.0.clone().try_acquire_owned() else {
+        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is full");
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        sink.read(&scope, &operations)
+    })
+    .await;
     match result {
         Ok(Ok(document)) => {
             let body = serde_json::to_vec(&document).unwrap_or_default();
@@ -419,7 +476,17 @@ async fn usage_journal(request: Request) -> Response {
             "the usage journal reader is not mounted",
         );
     };
-    let result = tokio::task::spawn_blocking(move || sink.journal(&operations)).await;
+    let Some(read_capacity) = request.extensions().get::<ReadCapacity>().cloned() else {
+        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is unavailable");
+    };
+    let Ok(permit) = read_capacity.0.clone().try_acquire_owned() else {
+        return capacity_response(&axum::http::HeaderMap::new(), "usage reader capacity is full");
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        sink.journal(&operations)
+    })
+    .await;
     match result {
         Ok(Ok(document)) => {
             let body = serde_json::to_vec(&document).unwrap_or_default();
@@ -441,6 +508,9 @@ async fn usage_journal(request: Request) -> Response {
 
 /// The gate every request of an admitted connection passes.
 async fn gate(request: Request, next: Next) -> Response {
+    if let Some(signal) = request.extensions().get::<HeadSignal>() {
+        signal.mark();
+    }
     let path = request.uri().path();
     if path != NATIVE_ROUTE_PATH
         && path != CATALOG_PATH
@@ -523,7 +593,11 @@ async fn drain_peer(
 
 /// Answer a refused peer once, without acting on anything it sent, then
 /// drain what it sent (bounded) so the close never resets its read.
-async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String) {
+async fn refuse_peer(
+    mut stream: tokio::net::UnixStream,
+    detail: String,
+    _permit: TrackedPermit,
+) {
     let refusal = NativeRefusal::PeerNotAdmitted;
     let body = refusal_body(refusal, None, None, &detail);
     let status = refusal.status();
@@ -578,12 +652,15 @@ async fn serve_with_limits(
     limits: ServeLimits,
     counters: Arc<NativeServeCounters>,
 ) -> std::io::Result<()> {
-    let _ = (limits, counters);
+    let waiting = Arc::new(Semaphore::new(limits.waiting));
+    let refused = Arc::new(Semaphore::new(limits.refused));
+    let reads = Arc::new(Semaphore::new(limits.reads));
     let gated = app
         .route(ACCOUNT_CONNECT_PATH, axum::routing::post(account_connect))
         .route(CREDENTIAL_LEASE_PATH, axum::routing::post(credential_lease))
         .route(USAGE_PATH, axum::routing::get(usage_read))
         .route(USAGE_JOURNAL_PATH, axum::routing::get(usage_journal))
+        .layer(axum::Extension(ReadCapacity(reads)))
         .layer(axum::middleware::from_fn(gate));
     let mut connections = tokio::task::JoinSet::new();
     loop {
@@ -611,11 +688,24 @@ async fn serve_with_limits(
                 let principal = match admission.admit(stream.as_raw_fd()) {
                     Ok(principal) => principal,
                     Err(detail) => {
-                        tracing::warn!(%detail, "native socket peer refused before any byte was read");
-                        connections.spawn(refuse_peer(stream, detail));
+                        let Ok(permit) = refused.clone().try_acquire_owned() else {
+                            drop(stream);
+                            continue;
+                        };
+                        let permit = TrackedPermit::new(permit, counters.refused.clone());
+                        connections.spawn(refuse_peer(stream, detail, permit));
                         continue;
                     }
                 };
+                let Ok(permit) = waiting.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let permit = TrackedPermit::new(permit, counters.waiting.clone());
+                let head = Arc::new(HeadSignal {
+                    seen: std::sync::atomic::AtomicBool::new(false),
+                    notify: Notify::new(),
+                });
                 // The account decision waits for the connection's first
                 // account request: nothing on this loop reads a peer's file.
                 let door = AccountDoor::new(
@@ -624,6 +714,7 @@ async fn serve_with_limits(
                 );
                 let app = gated
                     .clone()
+                    .layer(axum::Extension(head.clone()))
                     .layer(axum::Extension(NativeConnection {
                         principal,
                         services: services.clone(),
@@ -637,6 +728,26 @@ async fn serve_with_limits(
                         hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
                     let connection = builder.serve_connection(io, service);
                     tokio::pin!(connection);
+                    let mut head_wait = tokio::time::sleep(limits.head_within);
+                    tokio::pin!(head_wait);
+                    let mut permit = permit;
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => return,
+                            result = connection.as_mut() => {
+                                if let Err(error) = result {
+                                    tracing::debug!(%error, "native socket connection closed");
+                                }
+                                return;
+                            }
+                            _ = head.notify.notified() => {
+                                permit.release();
+                                break;
+                            }
+                            _ = &mut head_wait => return,
+                        }
+                    }
                     tokio::select! {
                         result = connection.as_mut() => {
                             if let Err(error) = result {
