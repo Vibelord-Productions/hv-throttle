@@ -1664,6 +1664,11 @@ pub trait WorkPort {
     /// session that ran it calls this when its turn ends; Work writes the
     /// ending and its `work.run_attempt.ended` fact in one unit.
     ///
+    /// * `begun_by` is an operation id the caller sent: for a commission's
+    ///   first attempt, the operation id of its admission
+    ///   ([`CommissionAdmission::operation_id`]); for every later attempt,
+    ///   the `operation` of the [`WorkPort::begin_run_attempt`] that began
+    ///   it.
     /// * Operation replay (rule 1, as for dispositions): `operation` that
     ///   recorded this ending answers it again with no new write; with
     ///   another ending it is [`WorkError::Conflicting`].
