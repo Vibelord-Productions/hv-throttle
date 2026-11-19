@@ -355,7 +355,7 @@ fn request_body(revision: serde_json::Value) -> Vec<u8> {
         "tools": [],
         "controls": {"effort": null, "thinking_budget": null, "reasoning_summary": null,
             "verbosity": null, "temperature_milli": null, "top_p_milli": null, "top_k": null,
-            "max_output_tokens": null, "stop": [], "tool_choice": null,
+            "max_output_tokens": 4096, "stop": [], "tool_choice": null,
             "parallel_tool_calls": null, "response_format": null, "service_tier": null,
             "betas": [], "family_options": []},
         "catalog_revision": revision,
