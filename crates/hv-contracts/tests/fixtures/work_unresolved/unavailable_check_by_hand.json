@@ -1,0 +1,12 @@
+{
+  "reference": "session:rk_01KA7WQ3ZT5N8M2V4X6C0B9D1F",
+  "kind": "effect_unconfirmed",
+  "reason": "reconcile_unavailable",
+  "cause": "effect_journal_unreadable",
+  "act_owed": "check_by_hand",
+  "inspect": {
+    "action": "command.work.show",
+    "reference": "session:rk_01KA7WQ3ZT5N8M2V4X6C0B9D1F"
+  },
+  "retry_helps": false
+}

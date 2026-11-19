@@ -129,6 +129,48 @@ HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT="$BUILD_ARTIFACT_DIR/schema" \
 
 Copy the fetched `session-list/*.schema.json` files into the export directory.
 
+## The unresolved work body
+
+`ports::work::unresolved` holds `hv.work-unresolved/1`. `hyper work reconcile
+--json` (`command.work.reconcile`) answers this body in the `data` of its
+`hyper.cli` envelope, and every other surface reads the same body. The body
+states what a person owes for an outcome that the reconcile did not confirm.
+This crate holds the types only.
+
+The body has eight members: `reference`, `kind`, `reason`, `cause`, `act_owed`,
+`inspect`, `retry_helps`, and the optional `served_act`. `reference` is a typed
+reference: `session:<native session id>`, then nothing, `/operation:<id>`, or
+`/attempt:<id>`. `inspect` holds a registry ActionId and the same reference. It
+never holds a command line or a path. `served_act` is absent when the body names
+no command that records a settlement made by hand, and a present `null` is
+refused.
+
+`UnresolvedCause::row` is the one table. It gives each of the fifteen causes
+its reason, kind, `retry_helps` and act. `WorkUnresolved::new` takes the
+reference, the cause and the inspect action, and reads the other members from
+the table. `WorkUnresolved::decode` refuses a body that disagrees with the table
+in any member. It also refuses an unknown member, an unknown word, a missing
+member and an over-long reference. Each refusal has its own variant of
+`WorkUnresolvedError`.
+
+The reason `reconcile_lost` rides on a successful reconcile. The four other
+reasons are refusals, and each one equals the envelope's `error.kind`. Two kinds,
+`cleanup_stuck` and `obligation_unplaced`, are specified. No cause builds them
+in this version.
+
+The checked-in schema lives under `schema/work-unresolved/`. It states the table
+as one alternative for each cause. `tests/work_unresolved.rs` regenerates and
+compares it, and holds the recorded bodies under
+`tests/fixtures/work_unresolved/`. Bless the export in a managed job:
+
+```sh
+HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT="$BUILD_ARTIFACT_DIR/schema" \
+  cargo test --locked -p hv-contracts --test work_unresolved checked_in_export
+```
+
+Copy the fetched `work-unresolved/work_unresolved.schema.json` file into the
+export directory.
+
 ## Ports and contributions
 
 `ports` holds feature-free, synchronous traits and the plain values that

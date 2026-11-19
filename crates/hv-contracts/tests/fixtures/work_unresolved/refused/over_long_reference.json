@@ -1,0 +1,12 @@
+{
+  "reference": "session:rk_01KA7WQ3ZT5N8M2V4X6C0B9D1F/attempt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "kind": "effect_unconfirmed",
+  "reason": "reconcile_pending",
+  "cause": "attempt_running",
+  "act_owed": "reconcile_again",
+  "inspect": {
+    "action": "command.work.show",
+    "reference": "session:rk_01KA7WQ3ZT5N8M2V4X6C0B9D1F/attempt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "retry_helps": true
+}
