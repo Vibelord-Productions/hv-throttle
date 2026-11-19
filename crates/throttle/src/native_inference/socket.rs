@@ -1497,7 +1497,9 @@ mod tests {
         .await
         .expect("OBSERVED usage capacity request hung; EXPECTED a refusal");
         assert!(refused.contains("capacity"), "{refused}");
-        let model = exchange(&path, INFER_REQUEST).await;
+        let model = tokio::time::timeout(Duration::from_millis(250), exchange(&path, INFER_REQUEST))
+            .await
+            .expect("OBSERVED model-call route hung while usage reads were held; EXPECTED another route to progress");
         assert!(model.starts_with("HTTP/1.1 200"), "{model}");
         {
             let (released, changed) = &*released;
