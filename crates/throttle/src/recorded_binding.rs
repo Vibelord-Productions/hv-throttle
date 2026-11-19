@@ -17,6 +17,7 @@ pub struct RecordedAccountBinding {
     config: Arc<RwLock<Option<Arc<Config>>>>,
     base_config: Arc<std::sync::OnceLock<Arc<Config>>>,
     credentials: Arc<std::sync::OnceLock<LiveCredentials>>,
+    publication: Arc<tokio::sync::Mutex<()>>,
     /// An account named before the daemon's state existed (a start that
     /// serves a stored account, VIBE-3189): installed by [`Self::attach`].
     at_attach: Arc<std::sync::Mutex<Option<crate::config::AccountConfig>>>,
@@ -25,6 +26,12 @@ pub struct RecordedAccountBinding {
 impl RecordedAccountBinding {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Serialize a recorded account's durable selection with its live binding
+    /// and replay handle. Clones share this owner lock.
+    pub fn publication_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.publication)
     }
 
     /// Bind the daemon's state. An account named for this moment by
