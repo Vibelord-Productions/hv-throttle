@@ -459,6 +459,19 @@ impl AcceptanceCohort {
     }
 }
 
+/// Whether the sources the three cost columns are read from are covered at
+/// the read's seal. Cash and allocation are read from Throttle's usage and
+/// delivery attempts, pending liability from Throttle's money holds, so one
+/// word stands for the three columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CostSources {
+    /// Every source the cost columns need is covered.
+    Covered,
+    /// A source the cost columns need is not covered: no column is
+    /// complete, whatever its lines.
+    NotCovered,
+}
+
 /// The totals of `graph.cost.explain`: one run-receipt [`CostTotals`] per
 /// column, the three columns apart, and the acceptance cohort beside them,
 /// so the numerator's cost coverage and the denominator's outcome coverage
@@ -480,22 +493,35 @@ impl ExplainCostTotals {
     /// The totals of `lines`, column by column, by the run receipt's rule
     /// ([`CostTotals::of_costs`]), with the cohort of `members`
     /// ([`AcceptanceCohort::of`]); an overflow is refused, never saturated.
+    ///
+    /// A column is `complete` only when no line of it is unknown (the run
+    /// receipt's rule, unchanged) and its source is covered at the read's
+    /// seal (`costs`). So zero lines with `complete: true` means "no model
+    /// call", never "not looked". The sums and the line counts are the
+    /// receipt's, whatever `costs` says.
     pub fn of(
         lines: &[CostLineRow],
+        costs: CostSources,
         receiver: ReceiverCoverage,
         members: &[CohortMemberRow],
     ) -> Result<ExplainCostTotals, ReceiptError> {
         let unknown = Usage::default();
+        let column = |totals: CostTotals| CostTotals {
+            complete: totals.complete && costs == CostSources::Covered,
+            ..totals
+        };
         Ok(ExplainCostTotals {
-            cash: CostTotals::of_costs(lines.iter().map(|line| (&line.cash, Some(&unknown))))?,
-            allocation: CostTotals::of_costs(
+            cash: column(CostTotals::of_costs(
+                lines.iter().map(|line| (&line.cash, Some(&unknown))),
+            )?),
+            allocation: column(CostTotals::of_costs(
                 lines.iter().map(|line| (&line.allocation, Some(&unknown))),
-            )?,
-            pending_liability: CostTotals::of_costs(
+            )?),
+            pending_liability: column(CostTotals::of_costs(
                 lines
                     .iter()
                     .map(|line| (&line.pending_liability, Some(&unknown))),
-            )?,
+            )?),
             acceptance: AcceptanceCohort::of(receiver, members)?,
         })
     }

@@ -113,7 +113,12 @@
 //!   LNS-FR-15, LNS-FR-18, LNS-FR-58), the decisions-index row with its
 //!   publisher contract (LNS-FR-16), and the Rocket!-owned `rocket.app/1`
 //!   body protocol, compiled only with the cargo feature `conv-rocket-app`
-//!   (PRD section 5B.22 rule 1, O-HC5 option (c)).
+//!   (PRD section 5B.22 rule 1, O-HC5 option (c));
+//! * [`operations`]: Operations' readings on the wire,
+//!   `hypervibe.operations-readings/1`, as `command.operations.readings`
+//!   answers them: per item a value (figure, state or table) or one of nine
+//!   closed absent codes, bounded and closed (VIBE-3445; the design
+//!   system's `OperationsReading`).
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
@@ -138,6 +143,7 @@ pub mod installation;
 pub mod mention;
 pub mod model;
 pub mod money;
+pub mod operations;
 pub mod package;
 pub mod ports;
 pub mod refusal;
