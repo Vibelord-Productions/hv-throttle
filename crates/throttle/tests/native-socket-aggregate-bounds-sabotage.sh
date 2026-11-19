@@ -29,6 +29,10 @@ PLANTS = {
     "head_permit_not_released": (socket, [
         ("permit.release();", "std::future::pending::<()>().await;"),
     ]),
+    "head_signal_not_seen": (socket, [
+        ("request.extensions().get::<Arc<HeadSignal>>()",
+         "request.extensions().get::<HeadSignal>()"),
+    ]),
     "read_permit_dropped_early": (socket, [
         ("let _permit = permit;\n        sink.read(&scope, &operations)",
          "let _ = permit;\n        sink.read(&scope, &operations)"),
@@ -122,11 +126,13 @@ t1=aggregate_waiting_connections_are_closed_before_a_task_is_started
 t2=a_silent_connection_expires_and_releases_its_waiting_place
 t3=a_connection_with_a_request_head_does_not_hold_a_waiting_place
 t4=usage_reads_hold_capacity_until_blocking_store_work_ends
+t6=a_connection_that_sent_its_head_is_served_past_the_head_bound
 t5=token_socket_bounds_silent_connections_and_releases_after_hello_timeout
 expect_ok socket "$t1"
 expect_ok socket "$t2"
 expect_ok socket "$t3"
 expect_ok socket "$t4"
+expect_ok socket "$t6"
 expect_ok token "$t5"
 
 reds=0
@@ -148,9 +154,10 @@ plant() {
 plant peer_permit_after_spawn socket "$t1"
 plant head_deadline_removed socket "$t2"
 plant head_permit_not_released socket "$t3"
+plant head_signal_not_seen socket "$t6"
 plant read_permit_dropped_early socket "$t4"
 plant token_permit_after_spawn token "$t5"
 
 printf 'plants=%d red_by_name=%d\n' "$planted" "$reds"
-[ "$planted" -eq 5 ]
-[ "$reds" -eq 5 ]
+[ "$planted" -eq 6 ]
+[ "$reds" -eq 6 ]

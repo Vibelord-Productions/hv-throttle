@@ -508,7 +508,9 @@ async fn usage_journal(request: Request) -> Response {
 
 /// The gate every request of an admitted connection passes.
 async fn gate(request: Request, next: Next) -> Response {
-    if let Some(signal) = request.extensions().get::<HeadSignal>() {
+    // The connection's layer stores the signal behind its `Arc`; the lookup
+    // names that same type, or the head is never seen.
+    if let Some(signal) = request.extensions().get::<Arc<HeadSignal>>() {
         signal.mark();
     }
     let path = request.uri().path();
@@ -692,6 +694,9 @@ async fn serve_with_limits(
                             drop(stream);
                             continue;
                         };
+                        // One line a refused peer that is answered, as before
+                        // this bound; a peer closed for the bound writes none.
+                        tracing::warn!(%detail, "native socket peer refused before any byte was read");
                         let permit = TrackedPermit::new(permit, counters.refused.clone());
                         connections.spawn(refuse_peer(stream, detail, permit));
                         continue;
