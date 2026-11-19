@@ -87,6 +87,7 @@ exports_files(
         "graph_vocab.rs",
         "identity.rs",
         "identity_introspection.rs",
+        "input_status_lookup.rs",
         "installation.rs",
         "installation_probe_rows.rs",
         "installation_version.rs",
@@ -931,6 +932,29 @@ hv_integration_test(
     crate_name = "identity_introspection",
     crate_root = "identity_introspection.rs",
     srcs = ["identity_introspection.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "input_status_lookup",
+    package = "crates/hv-contracts",
+    crate_name = "input_status_lookup",
+    crate_root = "input_status_lookup.rs",
+    srcs = [
+        "common/mod.rs",
+        "input_status_lookup.rs",
+    ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
     features = [
         "conformance",
         "conv-rocket-app",
