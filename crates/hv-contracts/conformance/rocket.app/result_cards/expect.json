@@ -52,6 +52,27 @@
       "risk_flags": [],
       "status": "completed",
       "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-15",
+      "kind": "result",
+      "must_hide": [
+        "pass"
+      ],
+      "must_show": [
+        "inconclusive",
+        "cost unknown",
+        "receiver usr-host"
+      ],
+      "risk_flags": [],
+      "status": "awaiting_approval",
+      "status_role": "status-approval"
     }
   ],
   "stream": "result_cards"

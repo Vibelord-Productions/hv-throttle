@@ -33,7 +33,7 @@
         "approval.answer"
       ],
       "collapsed_by_default": false,
-      "item": "i-10",
+      "item": "i-9",
       "kind": "approval",
       "must_hide": [],
       "must_show": [
@@ -52,7 +52,7 @@
         "approval.answer"
       ],
       "collapsed_by_default": false,
-      "item": "i-9",
+      "item": "i-10",
       "kind": "approval",
       "must_hide": [],
       "must_show": [
