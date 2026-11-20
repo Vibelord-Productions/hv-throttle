@@ -82,7 +82,9 @@
 //!   values; the inference port carries message parts with inline attachments,
 //!   opaque reasoning by reference, request controls with their receipt and
 //!   typed inference refusals, and its one catalogue read port serves the
-//!   catalogue document;
+//!   catalogue document; beside the Work port, the body
+//!   `hv.work-unresolved/1` names the act a person owes for an outcome that
+//!   `hyper work reconcile` did not confirm ([`ports::work::unresolved`]);
 //! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
 //!   validated ids, the full BuildCTL job state union, the custody identity,
 //!   the store/epoch/sequence cursor with the event page, the cancel and
