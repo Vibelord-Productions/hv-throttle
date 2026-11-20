@@ -782,6 +782,7 @@ mod tests {
                 payload_digest:
                     "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                         .to_owned(),
+                catalog_revision: String::new(),
             },
         ))
     }

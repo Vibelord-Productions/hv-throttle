@@ -778,6 +778,15 @@ pub struct NativeIngress {
     /// answered without a stream (`unserved`), neither of which holds it.
     #[serde(default)]
     pub holds_operation: bool,
+    /// The catalogue revision the request named
+    /// (`InferenceRequest::catalog_revision`), in decimal text. The route
+    /// holds a request that sets a control to its current revision, and an
+    /// engine refused for it reads the catalogue again and sends the same
+    /// operation once more (VIBE-3561): the refused request's row and the
+    /// dispatched one then show which revision each named. Empty on
+    /// predecessor rows (read as unknown).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub catalog_revision: String,
 }
 
 impl RequestLineage {

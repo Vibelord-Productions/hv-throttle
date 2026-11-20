@@ -24,6 +24,10 @@
 //! - the **engine deployment identity**, the exact **read token** the
 //!   coverage was verified at, the **purge generation** and the
 //!   **authorization revision**;
+//! - the **time** it was written (`sealed_at_unix_ms`), by the clock the
+//!   projector's host hands it, when there is one. A read basis copies it,
+//!   so a reader can say how old its read point is. It is shown, never
+//!   decided on: no seal choice, cut, freshness rule or refusal reads it;
 //! - a **digest** over all of the above ([`ProjectionSeal::compute_digest`]),
 //!   which a read basis names as its `projection_seal_ref`.
 //!
@@ -208,8 +212,36 @@ pub struct ProjectionSeal {
     pub purge_generation: Generation,
     /// The authorization revision the projection was published under.
     pub authorization_revision: Revision,
+    /// When the projector wrote this seal, in Unix milliseconds, by the
+    /// clock its host hands each cycle. Absent on a seal written before this
+    /// member existed, and on one whose clock read 0: never `null` and never
+    /// 0, and such a seal's read point has no age. Shown, never decided on:
+    /// no seal choice, cut, freshness rule or refusal reads it; the
+    /// watermarks and their cursors stay the only order.
+    #[serde(
+        default,
+        deserialize_with = "present_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sealed_at_unix_ms: Option<u64>,
     /// [`ProjectionSeal::compute_digest`].
     pub digest: Digest,
+}
+
+/// Decode a time that is present: a whole number of Unix milliseconds above
+/// 0. With `#[serde(default)]` an absent member is `None`; `null` and 0 are
+/// refused, since a time that is not known is left out.
+pub(crate) fn present_time<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let time = u64::deserialize(deserializer)?;
+    if time == 0 {
+        return Err(serde::de::Error::custom(
+            "a time of 0 is no time: leave the member out",
+        ));
+    }
+    Ok(Some(time))
 }
 
 /// The seal without its digest, in the field order of the wire form: the
@@ -225,6 +257,8 @@ struct SealBody<'a> {
     read_token: &'a ReadToken,
     purge_generation: Generation,
     authorization_revision: Revision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sealed_at_unix_ms: Option<u64>,
 }
 
 /// Why a seal was refused.
@@ -286,6 +320,9 @@ pub enum SealError {
         /// The family.
         family: RecordFamily,
     },
+    /// The seal's time is 0: a seal with no time leaves the member out.
+    #[error("projection seal: a time of 0 is no time")]
+    ZeroTime,
 }
 
 /// Whether a seal covers one component of a required source cut
@@ -321,7 +358,9 @@ impl ProjectionSeal {
     /// The canonical digest of the seal's content: `sha256:` and the hex
     /// SHA-256 of [`SEAL_DIGEST_ENCODING`] followed by the compact JSON of
     /// every member except `digest`, in wire order. The members hold no map
-    /// and no float, so the encoding is deterministic.
+    /// and no float, so the encoding is deterministic. An absent time is left
+    /// out, so a seal with no time has the digest it had before the time
+    /// existed.
     pub fn compute_digest(&self) -> Digest {
         let body = SealBody {
             domain: &self.domain,
@@ -333,6 +372,7 @@ impl ProjectionSeal {
             read_token: &self.read_token,
             purge_generation: self.purge_generation,
             authorization_revision: self.authorization_revision,
+            sealed_at_unix_ms: self.sealed_at_unix_ms,
         };
         let mut bytes = SEAL_DIGEST_ENCODING.as_bytes().to_vec();
         match serde_json::to_vec(&body) {
@@ -395,12 +435,16 @@ impl ProjectionSeal {
     /// provider partition twice, or whose watermark contradicts its
     /// completeness: a cursor where none is claimed or none where one is,
     /// or no store on a watermark other than `not_started`. A watermark's
-    /// lost family must be of its authority and listed once.
+    /// lost family must be of its authority and listed once. A time of 0 is
+    /// refused: a seal with no time leaves the member out.
     pub fn check(&self) -> Result<(), SealError> {
         if self.schema_revision != GRAPH_VOCAB_REVISION {
             return Err(SealError::Schema {
                 found: self.schema_revision,
             });
+        }
+        if self.sealed_at_unix_ms == Some(0) {
+            return Err(SealError::ZeroTime);
         }
         for (index, mark) in self.watermarks.iter().enumerate() {
             if let Some(store) = &mark.store {
