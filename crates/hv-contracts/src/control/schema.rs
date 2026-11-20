@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     CONFIG_SHOW_SETTINGS_MAX, ConfigShowAnswer, ConfigShowArguments, ConfigShowSetting,
-    OperationAuthority, OperationOutcome, OperationShowArguments, OperationStatus,
+    OperationAuthority, OperationOutcome, OperationShowArguments, OperationStatus, StoredLayers,
 };
 use crate::ident::{BoundedVec, Id, Name, OperationId};
 use crate::model::WireEnum;
@@ -63,6 +63,7 @@ impl WireSchema for ConfigShowAnswer {
         object(vec![
             required_schema("revision", unsigned()),
             required_nullable::<Id>("workspace"),
+            required::<StoredLayers>("stored_layers"),
             required::<BoundedVec<ConfigShowSetting, CONFIG_SHOW_SETTINGS_MAX>>("settings"),
         ])
     }
@@ -78,6 +79,12 @@ fn operation_id() -> Value {
 impl WireSchema for OperationShowArguments {
     fn schema() -> Value {
         object(vec![required_schema("operation_id", operation_id())])
+    }
+}
+
+impl WireSchema for StoredLayers {
+    fn schema() -> Value {
+        enum_schema::<Self>()
     }
 }
 

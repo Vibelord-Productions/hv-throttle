@@ -62,6 +62,13 @@
       "maxItems": 4096,
       "type": "array"
     },
+    "stored_layers": {
+      "enum": [
+        "not_read",
+        "read"
+      ],
+      "type": "string"
+    },
     "workspace": {
       "oneOf": [
         {
@@ -80,6 +87,7 @@
   "required": [
     "revision",
     "workspace",
+    "stored_layers",
     "settings"
   ],
   "title": "Control configuration show answer",
