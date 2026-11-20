@@ -1006,6 +1006,9 @@ pub struct NativeIdentity {
     pub attribution: hv_contracts::ports::inference::Attribution,
     /// [`payload_digest`] of the request frame.
     pub payload_digest: String,
+    /// The catalogue revision the request named, in decimal text; empty
+    /// where a stand-in identity names none.
+    pub catalog_revision: String,
 }
 
 impl NativeIdentity {
@@ -1025,6 +1028,7 @@ impl NativeIdentity {
             organization: principal.organization.clone(),
             attribution: request.attribution.clone(),
             payload_digest,
+            catalog_revision: request.catalog_revision.0.to_string(),
         }
     }
 
@@ -1047,6 +1051,7 @@ impl NativeIdentity {
             attribution: self.attribution.clone(),
             payload_digest: self.payload_digest.clone(),
             holds_operation,
+            catalog_revision: self.catalog_revision.clone(),
         }
     }
 
@@ -2673,6 +2678,7 @@ mod tests {
             organization: None,
             attribution: hv_contracts::ports::inference::Attribution::default(),
             payload_digest: payload_digest(b"{}"),
+            catalog_revision: String::new(),
         }
     }
 

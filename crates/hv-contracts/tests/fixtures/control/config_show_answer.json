@@ -1,6 +1,7 @@
 {
   "revision": 3,
   "workspace": "ws-1",
+  "stored_layers": "not_read",
   "settings": [
     {
       "key": "lanes.presentation.pinned",
