@@ -27,6 +27,8 @@
 
 use serde::{Deserialize, Serialize, Serializer};
 
+pub mod schema;
+
 use crate::ident::{BoundedVec, Text, Token};
 
 /// The schema id every document carries.
@@ -214,6 +216,21 @@ pub enum AbsentCode {
     Refused,
 }
 
+impl AbsentCode {
+    /// Every code, in the contract's order.
+    pub const ALL: [Self; 9] = [
+        Self::NoSource,
+        Self::NotServed,
+        Self::NoReading,
+        Self::Unreadable,
+        Self::NotMeasured,
+        Self::AccessNotVerified,
+        Self::NotVisible,
+        Self::OverBound,
+        Self::Refused,
+    ];
+}
+
 /// A reading with no value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,6 +322,12 @@ pub enum ReadingsError {
         /// Serde's message.
         detail: String,
     },
+    /// The document could not be written.
+    #[error("a readings document could not be encoded: {detail}")]
+    Encode {
+        /// Serde's message.
+        detail: String,
+    },
 }
 
 /// Decode a document of at most [`MAX_DOCUMENT_BYTES`] bytes. A longer input
@@ -323,7 +346,7 @@ pub fn decode(bytes: &[u8]) -> Result<ReadingsDocument, ReadingsError> {
 
 /// Encode a document as compact JSON within [`MAX_DOCUMENT_BYTES`].
 pub fn encode(document: &ReadingsDocument) -> Result<Vec<u8>, ReadingsError> {
-    let bytes = serde_json::to_vec(document).map_err(|error| ReadingsError::Decode {
+    let bytes = serde_json::to_vec(document).map_err(|error| ReadingsError::Encode {
         detail: error.to_string(),
     })?;
     if bytes.len() > MAX_DOCUMENT_BYTES {

@@ -64,7 +64,7 @@ use crate::ident::{
     Revision, Token, is_payload_digest,
 };
 use crate::model::wire_enum;
-use crate::ports::store::{OutboxCursor, StoreIdentity};
+use crate::ports::store::{OutboxCursor, StoreId, StoreIdentity};
 use crate::refusal::RefusalCode;
 use crate::tools::result::ArtifactRef;
 
@@ -358,6 +358,11 @@ wire_enum! {
         /// Unavailable: the engine cannot be reached. §8
         /// `authority_unavailable`; retry later.
         EngineUnavailable = "engine_unavailable",
+        /// Unavailable: the engine answered and refused this read. §8
+        /// `profile_unqualified`: the same request fails the same way. A
+        /// fault of this installation's graph client or store, not of the
+        /// request and not of reachability; never retry.
+        EngineRefused = "engine_refused",
         /// Unavailable: the deadline was reached before any row. §8
         /// `capacity_wait`; retry later.
         DeadlineReached = "deadline_reached",
@@ -379,7 +384,8 @@ impl ReadStatusReason {
             ReadStatusReason::Malformed
             | ReadStatusReason::ProductRevision
             | ReadStatusReason::Bounds
-            | ReadStatusReason::BytesReached => RefusalCode::ProfileUnqualified,
+            | ReadStatusReason::BytesReached
+            | ReadStatusReason::EngineRefused => RefusalCode::ProfileUnqualified,
             ReadStatusReason::StaleContinuation => RefusalCode::RevisionConflict,
             ReadStatusReason::NoQualifyingSeal | ReadStatusReason::EngineUnavailable => {
                 RefusalCode::AuthorityUnavailable
@@ -399,7 +405,8 @@ impl ReadStatusReason {
             ReadStatusReason::NoQualifyingSeal
             | ReadStatusReason::EngineUnavailable
             | ReadStatusReason::DeadlineReached
-            | ReadStatusReason::BytesReached => ReadStatus::Unavailable,
+            | ReadStatusReason::BytesReached
+            | ReadStatusReason::EngineRefused => ReadStatus::Unavailable,
         }
     }
 }
@@ -455,6 +462,12 @@ wire_enum! {
     }
 }
 
+/// The store id of the retained-context store (decision A63: a store of its
+/// own under the service's writer, with its own incarnation, owner epoch and
+/// outbox). It is a second store of the authority `service`, so a read that
+/// needs it names it by this id beside the authority.
+pub const CONTEXT_STORE_ID: &str = "ctx";
+
 /// One source's coverage. A source the read did not cover is an entry
 /// whose state is not `covered`, with its gap; it is never omitted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,6 +478,13 @@ pub struct SourceCoverage {
     /// The source store instance; `null` when no instance is known.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub store: Option<StoreIdentity>,
+    /// The id of a store the read needs by name and no source of the
+    /// install carries, so no instance is known and `store` is `null`: for
+    /// example the context store ([`CONTEXT_STORE_ID`]) before anything
+    /// writes it. It tells that entry from an uncovered store of the same
+    /// authority. `null` in every other entry; an entry never has both.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub store_id: Option<StoreId>,
     /// The cursor coverage reaches; `null` when none.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub through: Option<OutboxCursor>,
@@ -513,6 +533,7 @@ impl SourceCoverage {
         SourceCoverage {
             authority: mark.authority,
             store: mark.store.clone(),
+            store_id: None,
             through: mark.cursor.clone(),
             state,
             gap,
@@ -529,7 +550,11 @@ impl SourceCoverage {
             }
             CoverageState::NotCovered => self.gap.is_some(),
         };
-        if consistent {
+        // A store named by its id alone is one whose instance is unknown:
+        // it is never covered and never beside an instance.
+        let named = self.store_id.is_none()
+            || (self.store.is_none() && self.state == CoverageState::NotCovered);
+        if consistent && named {
             Ok(())
         } else {
             Err(inconsistent("a coverage entry contradicts its state"))
