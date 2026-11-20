@@ -20,7 +20,9 @@
 //! at most [`RUN_RECEIPT_LINES_MAX`] model-call operations and as many jobs
 //! (a receipt holds no more lines than that); [`decode`] refuses more than
 //! [`RUN_RECORD_MAX_BYTES`] before parsing, then unknown and missing
-//! members, then what [`RunRecordDocument::check`] refuses.
+//! members, then what [`RunRecordDocument::check`] refuses. The two sums
+//! and the run of an attempt are the decoder's rules alone: a schema cannot
+//! say them.
 
 use std::num::NonZeroU32;
 
@@ -156,14 +158,27 @@ pub struct RunRecordDocument {
 }
 
 impl RunRecordDocument {
-    /// What a strict decode cannot see: the schema's name and the two sums
-    /// over all attempts. Each sum is a running one: the first attempt
-    /// that passes the bound is refused with the sum so far.
+    /// What a strict decode cannot see: the schema's name, a run that
+    /// cannot name its attempts, and the two sums over all attempts. Each
+    /// sum is a running one: the first attempt that passes the bound is
+    /// refused with the sum so far.
+    ///
+    /// An id may hold the attempt id's separator and the run of an attempt
+    /// id may not, so a document whose run holds it beside an attempt is
+    /// refused here with the attempt id's own words: a document that passes
+    /// this check always has a record.
     pub fn check(&self) -> Result<(), RunRecordError> {
         if self.schema != RUN_RECORD_SCHEMA {
             return Err(RunRecordError::Schema {
                 found: self.schema.clone(),
             });
+        }
+        if let Some(first) = self.attempts.as_slice().first() {
+            RunAttemptId::new(self.run.clone(), first.number).map_err(|error| {
+                RunRecordError::Run {
+                    detail: error.to_string(),
+                }
+            })?;
         }
         let mut operations = 0_usize;
         let mut jobs = 0_usize;
@@ -234,9 +249,10 @@ impl RunRecordDocument {
         Ok(document)
     }
 
-    /// The record the document writes. Refuses a run that cannot carry an
-    /// attempt id.
+    /// The record the document writes, after [`check`](Self::check): a
+    /// document built by hand is checked like a decoded one.
     pub fn into_record(self) -> Result<RunRecord, RunRecordError> {
+        self.check()?;
         let mut attempts = Vec::with_capacity(self.attempts.as_slice().len());
         for attempt in self.attempts.into_inner() {
             let id = RunAttemptId::new(self.run.clone(), attempt.number).map_err(|error| {
