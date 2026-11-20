@@ -1,0 +1,13 @@
+{
+  "schema": "hv.work-unresolved/1",
+  "reference": "session:rk_01KA7WQ3ZT5N8M2V4X6C0B9D1F/attempt:attempt-0193a5b2-7c4e-7d21-9f3a-5b6c7d8e9f01",
+  "kind": "effect_unconfirmed",
+  "reason": "reconcile_pending",
+  "cause": "attempt_running",
+  "act_owed": "wait",
+  "inspect": {
+    "action": "command.work.show",
+    "reference": "session:rk_01KA7WQ3ZT5N8M2V4X6C0B9D1F/attempt:attempt-0193a5b2-7c4e-7d21-9f3a-5b6c7d8e9f01"
+  },
+  "retry_helps": true
+}
