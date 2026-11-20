@@ -1,0 +1,44 @@
+{
+  "schema": "hypervibe.run-record/1",
+  "task": "task-7611",
+  "run": "run-1",
+  "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000100",
+  "base_revision": "277102c8a1f0e3b4c5d6e7f8091a2b3c4d5e6f70",
+  "candidate_revision": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
+  "verdict": "pass",
+  "disposition": {
+    "kind": "accepted",
+    "receiver": {
+      "kind": "person",
+      "id": "p-7611",
+      "org": "org-1"
+    },
+    "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
+    "answered_via": null
+  },
+  "work_cut": {
+    "generation": 1,
+    "commit": 1
+  },
+  "attempts": [
+    {
+      "number": 1,
+      "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
+      "state": "completed",
+      "operations": [
+        "018f6b1e-7c3a-7d4e-9f00-000000001001",
+        "018f6b1e-7c3a-7d4e-9f00-000000001002"
+      ],
+      "jobs": [
+        {
+          "job": "job-build-1",
+          "purpose": "build"
+        },
+        {
+          "job": "job-verify-1",
+          "purpose": "verification"
+        }
+      ]
+    }
+  ]
+}
