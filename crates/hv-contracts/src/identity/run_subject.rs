@@ -10,11 +10,12 @@
 //! never a value a client, a page or a command line sends.
 //!
 //! **It is an id, not a credential and not an identity claim.** Both ids are
-//! derived from the installation's operation id alone (the labels `person`
-//! and `device` of hv-control's `InstallationIds` derivation), so a second
-//! uid that forged an installation record under its own home derives the
-//! same ids: the ids separate nothing; the kernel's uid and the files'
-//! owners do. No program accepts a subject from another program as a claim;
+//! derived from the installation's id alone (the one id setup mints once into
+//! the desired state; the labels `person` and `device` of hv-control's
+//! `InstallationIds` derivation), so a second uid that forged an installation
+//! record under its own home derives the same ids: the ids separate nothing;
+//! the kernel's uid and the files' owners do. An install operation's id is
+//! the id of that operation in its receipt, never an input of identity. No program accepts a subject from another program as a claim;
 //! each derives it from its own peer read. A copied home is the same device.
 //!
 //! A run with no subject is told so ([`RunSubjectAnswer::NoSubject`] with its
