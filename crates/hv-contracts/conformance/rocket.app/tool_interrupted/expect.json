@@ -1,0 +1,34 @@
+{
+  "claims": [
+    "C1"
+  ],
+  "client_render_cases": [],
+  "final_turn_state": "interrupted",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label",
+        "artifact.open",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-86",
+      "kind": "tool",
+      "must_hide": [],
+      "must_show": [
+        "shell"
+      ],
+      "risk_flags": [],
+      "status": "interrupted",
+      "status_role": "warning"
+    }
+  ],
+  "stream": "tool_interrupted"
+}
