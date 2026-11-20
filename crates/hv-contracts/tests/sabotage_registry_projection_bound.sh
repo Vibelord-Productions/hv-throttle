@@ -5,45 +5,19 @@
 #     `the_largest_snapshot_the_wire_admits_is_refused_and_does_not_stop_the_process`;
 # (b) active views that ignore the installed fact fail
 #     `a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed`.
+# plant-anchors: yes
 set -euo pipefail
+script="$0"
 cd "$(dirname "$0")/../../.."
-
-out="${BUILD_ARTIFACT_DIR:?BUILD_ARTIFACT_DIR is required}/registry-projection-bound-sabotage"
-mkdir -p "$out"
 source_file=crates/hv-contracts/src/registry/mod.rs
-backup="$out/mod.rs.original"
-cp "$source_file" "$backup"
-restore() { cp "$backup" "$source_file"; }
-trap restore EXIT
 
-target=capability_projection
-run_detector() {
-    timeout 900 cargo test --locked -p hv-contracts --test "$target" -- --exact "$1"
-}
-expect() { # expect <ok|FAILED> <detector> <log name>
-    grep -Fxq "running 1 test" "$out/$3"
-    grep -Fxq "test $2 ... $1" "$out/$3"
-}
-
-declare -A detectors=(
-    [bound]="a_view_over_the_entry_bound_is_refused_by_name_and_count the_largest_snapshot_the_wire_admits_is_refused_and_does_not_stop_the_process"
-    [installed]="a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed"
-)
-
-for plant in bound installed; do
-    for detector in ${detectors[$plant]}; do
-        if ! run_detector "$detector" 2>&1 | tee "$out/baseline.$detector.log"; then
-            echo "error: registry-projection-bound: baseline of $detector did not pass" >&2
-            exit 1
-        fi
-        expect ok "$detector" "baseline.$detector.log"
-    done
-
-    python3 -I - "$source_file" "$plant" <<'PY'
+# One definition of the anchors: `plant <anchors|bound|installed>`.
+plant() {
+    python3 -I - "$source_file" "$1" "$script" <<'PLANT'
 from pathlib import Path
 import sys
 
-path, plant = Path(sys.argv[1]), sys.argv[2]
+path, mode, script = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 text = path.read_text()
 anchors = {
     "bound": (
@@ -63,15 +37,61 @@ anchors = {
         "",
     ),
 }
-needle, replacement = anchors[plant]
+if mode == "anchors":
+    for name, (needle, _) in anchors.items():
+        count = text.count(needle)
+        if count != 1:
+            print(f"ANCHORS {script} cannot be planted: {name} occurs {count} times, not once")
+            raise SystemExit(1)
+    print(f"ANCHORS {script} ok")
+    raise SystemExit(0)
+needle, replacement = anchors[mode]
 if text.count(needle) != 1:
-    raise SystemExit(f"error: expected one {plant} sabotage anchor, found {text.count(needle)}")
+    raise SystemExit(f"error: expected one {mode} sabotage anchor, found {text.count(needle)}")
 path.write_text(text.replace(needle, replacement))
-PY
+PLANT
+}
 
-    for detector in ${detectors[$plant]}; do
+if [ "${1:-}" = "--anchors" ]; then
+    plant anchors
+    exit $?
+fi
+
+out="${BUILD_ARTIFACT_DIR:?BUILD_ARTIFACT_DIR is required}/registry-projection-bound-sabotage"
+mkdir -p "$out"
+backup="$out/mod.rs.original"
+cp "$source_file" "$backup"
+restore() { cp "$backup" "$source_file"; }
+trap restore EXIT
+
+target=capability_projection
+run_detector() {
+    timeout 900 cargo test --locked -p hv-contracts --test "$target" -- --exact "$1"
+}
+expect() { # expect <ok|FAILED> <detector> <log name>
+    grep -Fxq "running 1 test" "$out/$3"
+    grep -Fxq "test $2 ... $1" "$out/$3"
+}
+
+declare -A detectors=(
+    [bound]="a_view_over_the_entry_bound_is_refused_by_name_and_count the_largest_snapshot_the_wire_admits_is_refused_and_does_not_stop_the_process"
+    [installed]="a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed"
+)
+
+for name in bound installed; do
+    for detector in ${detectors[$name]}; do
+        if ! run_detector "$detector" 2>&1 | tee "$out/baseline.$detector.log"; then
+            echo "error: registry-projection-bound: baseline of $detector did not pass" >&2
+            exit 1
+        fi
+        expect ok "$detector" "baseline.$detector.log"
+    done
+
+    plant "$name"
+
+    for detector in ${detectors[$name]}; do
         if run_detector "$detector" 2>&1 | tee "$out/sabotage.$detector.log"; then
-            echo "error: registry-projection-bound: plant $plant did not fail $detector" >&2
+            echo "error: registry-projection-bound: plant $name did not fail $detector" >&2
             exit 1
         fi
         # The red is the test's own, not a build error: the test ran and failed.
@@ -82,8 +102,8 @@ PY
     git diff --exit-code -- "$source_file"
 done
 
-for plant in bound installed; do
-    for detector in ${detectors[$plant]}; do
+for name in bound installed; do
+    for detector in ${detectors[$name]}; do
         if ! run_detector "$detector" 2>&1 | tee "$out/restored.$detector.log"; then
             echo "error: registry-projection-bound: restored run of $detector did not pass" >&2
             exit 1
