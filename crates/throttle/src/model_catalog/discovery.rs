@@ -298,6 +298,25 @@ fn upstream(account: &AccountConfig) -> &str {
         .trim_end_matches('/')
 }
 
+/// What a source is reached at, as a member of its identity. A key or OAuth
+/// account's target is part of what it is. The recorded account's upstream is
+/// the model service's own replay listener, at an address the kernel chooses
+/// at every start of that listener (every recorded connect, every start of
+/// the service): it names no source, so the identity holds one fixed word in
+/// its place and a recorded home's revision is that of its content
+/// (VIBE-3561). Where the inventory is fetched from is not read from here.
+fn identity_target(account: &AccountConfig) -> &str {
+    if crate::recorded_binding::is_recorded_account(account) {
+        RECORDED_REPLAY_TARGET
+    } else {
+        upstream(account)
+    }
+}
+
+/// The recorded account's target in its source identity. Not a URL, so no
+/// account with a real target can share it.
+const RECORDED_REPLAY_TARGET: &str = "recorded-replay";
+
 fn source_spec(config: &Config, account: &AccountConfig) -> Result<SourceSpec> {
     let credential = account.credential.as_ref();
     let oauth = credential.and_then(Credential::as_oauth);
@@ -312,7 +331,7 @@ fn source_spec(config: &Config, account: &AccountConfig) -> Result<SourceSpec> {
     // does. Rotation alone therefore cannot discard last-good inventory.
     let identity = serde_json::json!({
         "pool": account_pool(account), "provider": account.provider.to_string(),
-        "account": account.name, "target": upstream(account), "kind": kind,
+        "account": account.name, "target": identity_target(account), "kind": kind,
         "reference": config.pools.model_catalog.source_identities.get(&account.name),
         "email": oauth.and_then(|oauth| oauth.email.as_deref()),
         "workspace": oauth.and_then(|oauth| oauth.chatgpt_account_id.as_deref()),
