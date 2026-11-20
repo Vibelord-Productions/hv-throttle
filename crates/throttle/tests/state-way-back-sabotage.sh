@@ -15,19 +15,35 @@ old_detector=way_back_loads_member_state_without_declared_grant
 pinned_line=4870a3779e97862a502509537f74240809fdb062
 
 if [ "${1:-}" = "--anchors" ]; then
-    count=$(python3 -I - "$source_file" <<'PY'
+    anchors=$(python3 -I - "$source_file" <<'PY'
 import sys
 from pathlib import Path
 
 source = Path(sys.argv[1]).read_text()
-print(source.count("WAY_BACK_NO_GRANT_FIXTURE_ANCHOR"))
+checks = (
+    (
+        "known cooldown fixture",
+        "                cooldown_until_ms: 123_456,\n",
+    ),
+    (
+        "no-grant fixture needle",
+        "        // WAY_BACK_NO_GRANT_FIXTURE_ANCHOR\n"
+        "        let mut data = StateData {\n",
+    ),
+)
+failures = [
+    f"{name} occurs {source.count(needle)} times"
+    for name, needle in checks
+    if source.count(needle) != 1
+]
+print("; ".join(failures) if failures else "ok")
 PY
     )
-    if [ "$count" -eq 1 ]; then
+    if [ "$anchors" = "ok" ]; then
         echo "ANCHORS $0 ok"
         exit 0
     fi
-    echo "ANCHORS $0 cannot be planted: WAY_BACK_NO_GRANT_FIXTURE_ANCHOR occurs $count times"
+    echo "ANCHORS $0 cannot be planted: $anchors"
     exit 1
 fi
 
