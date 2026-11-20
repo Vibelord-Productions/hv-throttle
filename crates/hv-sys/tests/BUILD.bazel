@@ -66,6 +66,7 @@ hv_integration_test(
     srcs = ["nofile.rs"],
     features = [
         "crypto-init",
+        "test-support",
         "tokio",
     ],
     deps = ["//crates/hv-sys:hv-sys_hv_all"],
