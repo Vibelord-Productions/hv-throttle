@@ -28,6 +28,7 @@ use crate::model::wire_enum;
 
 /// The account and the device a run reads its person's stored records for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunSubject {
     /// The person's account: the installation owner's person id.
     pub account: Id,
@@ -39,15 +40,25 @@ pub struct RunSubject {
 wire_enum! {
     /// Why a run has no subject.
     pub enum NoSubjectReason {
-        /// The run's uid is not the installing user's.
+        /// The run's uid is not the installing user's: it reads nothing of
+        /// the owner's and is never mapped to the owner.
         AnotherUser = "another_user",
+        /// No installation record is in the home the run was started with.
+        NoInstallation = "no_installation",
+        /// The installation record, or a folder above it in the home, is not
+        /// owned by the uid the kernel read, or is writable by group or
+        /// others, or names another installing uid.
+        RecordNotTrusted = "record_not_trusted",
+        /// The home lies inside the workspace root the run works in (a
+        /// project's own files could then stand in for the record).
+        HomeInWorkspace = "home_in_workspace",
     }
 }
 
 /// The answer of hv-control's one function: a subject, or none with its
 /// reason. The engine and the service return the same value by type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSubjectAnswer {
     /// The run is the owner's, on this installation's device.
     Subject {
