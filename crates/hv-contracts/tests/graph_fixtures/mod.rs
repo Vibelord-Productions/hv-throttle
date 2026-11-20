@@ -567,6 +567,8 @@ pub fn seal() -> ProjectionSeal {
         read_token: read_token(),
         purge_generation: Generation(0),
         authorization_revision: Revision(5),
+        // A seal written before the seal's time existed: no age.
+        sealed_at_unix_ms: None,
         digest: digest('0'),
     };
     seal.digest = seal.compute_digest();
