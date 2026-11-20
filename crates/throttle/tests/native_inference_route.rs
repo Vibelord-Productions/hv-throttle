@@ -1158,6 +1158,93 @@ async fn a_request_without_a_custody_session_gets_no_block_reference() {
     assert_eq!(reply.status, 422);
 }
 
+// VIBE-3561, the model service's side. A request refused for its revision
+// holds nothing of its operation: the engine reads the catalogue again and
+// sends the same operation once more, under the same id, with the current
+// revision and the controls it set from that document. The service's own
+// record then shows two rows under the one operation id, each with the
+// revision its request named, and only the dispatched one holds the id.
+// req: THR-FR-01, THR-FR-22
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_operation_refused_for_its_revision_is_served_when_sent_again_under_the_current_one() {
+    let daemon = start_daemon().await;
+    let stale = CatalogRevision(daemon.revision.0 ^ 1);
+    let mut call = request(
+        stale,
+        sonnet(),
+        vec![text(PromptRole::User, "hi")],
+        Some("rk_session_1"),
+    );
+    let operation = call.operation_id.as_str().to_owned();
+    let calls_before = daemon.upstream.len();
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    let error: InferenceError = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(
+        (reply.status, error),
+        (
+            422,
+            InferenceError::Refused {
+                refusal: InferenceRefusal::ControlUnsupportedByModel,
+                control: Some(Control::MaxOutputTokens),
+                part_index: None,
+            }
+        ),
+        "CONTROL: the first request is refused for its revision"
+    );
+    assert_eq!(
+        daemon.upstream.len(),
+        calls_before,
+        "CONTROL: nothing was sent for the refused request"
+    );
+    // The same operation again: the current revision, another output limit.
+    call.catalog_revision = daemon.revision;
+    call.controls.max_output_tokens = Some(2_048);
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "OBSERVED {} for the operation sent again under the current revision: {}; EXPECTED it \
+         served: a request refused for its revision holds no operation id and no payload",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    let _served = completed(&decode_events(&reply));
+    assert_eq!(
+        daemon.upstream.len(),
+        calls_before + 1,
+        "OBSERVED another count of provider calls; EXPECTED one, for the second request"
+    );
+    let rows = daemon.state.recent_requests_snapshot();
+    let of_the_operation: std::collections::BTreeSet<(bool, String)> = rows
+        .iter()
+        .filter_map(|row| row.lineage.as_ref())
+        .filter(|lineage| lineage.operation_id.as_deref() == Some(operation.as_str()))
+        .map(|lineage| {
+            let ingress = serde_json::to_value(lineage.ingress.as_ref().expect("an ingress"))
+                .expect("the ingress as a document");
+            (
+                ingress["holds_operation"].as_bool().unwrap_or(false),
+                ingress["catalog_revision"]
+                    .as_str()
+                    .unwrap_or("absent")
+                    .to_owned(),
+            )
+        })
+        .collect();
+    let expected: std::collections::BTreeSet<(bool, String)> = [
+        (false, stale.0.to_string()),
+        (true, daemon.revision.0.to_string()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        of_the_operation, expected,
+        "OBSERVED (holds its operation, the revision its request named) of the rows under the \
+         one operation id; EXPECTED the refused request's row and the dispatched one, each with \
+         its revision"
+    );
+}
+
 // req: THR-FR-01, THR-FR-22
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
