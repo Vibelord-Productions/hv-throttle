@@ -223,6 +223,13 @@ contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
 `LeasePort::list` takes the shared bounded page limit and an optional opaque
 continuation from the preceding page.
 
+`ports::check_job` asks how a check's job stands at the build service, for a
+holder of the Work store about to give the check once more (M35):
+`CheckJobPort` takes an attempt id and a bound and answers one of the four
+words of `CheckJobState`, and only "waiting or running" spares a try. The
+caller names the bound; each holder defines its own. No wire type: nothing
+of it crosses a socket or is kept.
+
 ## Package identities and the run pin
 
 `package::RunPin` is the one identity of what a run pins (AR-3): one
