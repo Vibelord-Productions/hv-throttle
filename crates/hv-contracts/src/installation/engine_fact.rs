@@ -228,6 +228,36 @@ pub enum EngineFactError {
     },
 }
 
+/// `message` cut to [`DECODE_MESSAGE_MAX_BYTES`] at a character boundary.
+fn bounded(message: &str) -> String {
+    if message.len() <= DECODE_MESSAGE_MAX_BYTES {
+        return message.to_owned();
+    }
+    let mut end = DECODE_MESSAGE_MAX_BYTES;
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message[..end].to_owned()
+}
+
+/// The `schema` member alone, read before the strict decode so that a newer
+/// version and another schema are told apart.
+#[derive(Deserialize)]
+struct SchemaPeek {
+    #[serde(default)]
+    schema: Option<String>,
+}
+
+/// The version a schema word names when it is a word of this family with a
+/// plain decimal version; `None` for any other word.
+fn family_version(word: &str) -> Option<u32> {
+    let digits = word.strip_prefix(SCHEMA_FAMILY)?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 /// Decode one document. More than [`DOCUMENT_MAX_BYTES`] bytes are refused
 /// before anything is parsed. A document that names a later version of this
 /// schema is refused as [`EngineFactError::Newer`] and one that names
@@ -235,11 +265,30 @@ pub enum EngineFactError {
 /// not a JSON object is refused. Then every member, word and bound is
 /// checked while decoding.
 pub fn decode(bytes: &[u8]) -> Result<EngineFact, EngineFactError> {
-    // CASES FIRST: this commit holds the tests. The byte bound, the two
-    // schema answers, the object form and the bound on the decoder's words
-    // come with the next commit.
+    if bytes.len() > DOCUMENT_MAX_BYTES {
+        return Err(EngineFactError::TooLarge {
+            max: DOCUMENT_MAX_BYTES,
+            len: bytes.len(),
+        });
+    }
+    if let Ok(SchemaPeek { schema: Some(word) }) = serde_json::from_slice::<SchemaPeek>(bytes)
+        && word != SCHEMA_ID
+    {
+        return Err(match family_version(&word) {
+            Some(version) if version > SCHEMA_VERSION => EngineFactError::Newer { version },
+            _ => EngineFactError::OtherSchema,
+        });
+    }
+    // A struct also decodes from an array of its members in order; the
+    // document is an object and nothing else.
+    let first = bytes.iter().find(|byte| !byte.is_ascii_whitespace());
+    if first != Some(&b'{') {
+        return Err(EngineFactError::Decode {
+            message: "the document is not a JSON object".to_owned(),
+        });
+    }
     serde_json::from_slice(bytes).map_err(|error| EngineFactError::Decode {
-        message: error.to_string(),
+        message: bounded(&error.to_string()),
     })
 }
 
@@ -248,7 +297,7 @@ pub fn decode(bytes: &[u8]) -> Result<EngineFact, EngineFactError> {
 /// refused.
 pub fn encode(fact: &EngineFact) -> Result<Vec<u8>, EngineFactError> {
     let bytes = serde_json::to_vec(fact).map_err(|error| EngineFactError::Encode {
-        message: error.to_string(),
+        message: bounded(&error.to_string()),
     })?;
     if bytes.len() > DOCUMENT_MAX_BYTES {
         return Err(EngineFactError::TooLarge {
@@ -327,19 +376,38 @@ impl EngineFactReading {
 /// reads [`EngineFactReading::Unreadable`]; it never reads as an engine
 /// that keeps the rule.
 pub fn read(bytes: Option<&[u8]>, session: &NativeSessionId, generation: &Id) -> EngineFactReading {
-    // CASES FIRST: the compare with the run record's session and generation,
-    // and the reasons a file cannot be read, come with the next commit.
-    let _ = (session, generation);
     let Some(bytes) = bytes else {
         return EngineFactReading::Unreadable {
             why: Unreadable::Absent,
         };
     };
-    match decode(bytes) {
-        Ok(fact) if fact.rule.is_some() => EngineFactReading::KeepsRule { fact },
-        Ok(fact) => EngineFactReading::WithoutRule { fact },
-        Err(_) => EngineFactReading::Unreadable {
-            why: Unreadable::Malformed,
-        },
+    let fact = match decode(bytes) {
+        Ok(fact) => fact,
+        Err(error) => {
+            let why = match error {
+                EngineFactError::TooLarge { .. } => Unreadable::TooLarge,
+                EngineFactError::Newer { .. } => Unreadable::Newer,
+                EngineFactError::OtherSchema => Unreadable::OtherSchema,
+                EngineFactError::Decode { .. } | EngineFactError::Encode { .. } => {
+                    Unreadable::Malformed
+                }
+            };
+            return EngineFactReading::Unreadable { why };
+        }
+    };
+    if &fact.session != session {
+        return EngineFactReading::Unreadable {
+            why: Unreadable::OtherSession,
+        };
+    }
+    if &fact.generation != generation {
+        return EngineFactReading::Unreadable {
+            why: Unreadable::OtherGeneration,
+        };
+    }
+    if fact.rule.is_some() {
+        EngineFactReading::KeepsRule { fact }
+    } else {
+        EngineFactReading::WithoutRule { fact }
     }
 }
