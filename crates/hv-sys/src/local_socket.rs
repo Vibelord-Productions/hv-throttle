@@ -1572,7 +1572,19 @@ mod tests {
         // The listener is gone and its socket file remains.
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
-        let refused = connect_within(&path, Duration::from_secs(2));
+        // Asked again for a moment while it is taken: the tests of this
+        // crate run as threads of one process and several start children. A
+        // child made between the bind and the drop holds a copy of the
+        // listener until its exec, and a connect in that moment is truly
+        // taken. Any refusal ends the asking at once, whatever its kind.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let refused = loop {
+            let outcome = connect_within(&path, Duration::from_secs(2));
+            if outcome.is_err() || std::time::Instant::now() >= deadline {
+                break outcome;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(
             matches!(&refused, Err(error) if error.kind() == io::ErrorKind::ConnectionRefused),
             "OBSERVED {:?}; EXPECTED connection refused for a socket nobody listens on",
