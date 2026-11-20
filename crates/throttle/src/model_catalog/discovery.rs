@@ -3064,9 +3064,12 @@ mod tests {
             "OBSERVED another catalogue revision for the same recorded account behind another replay listener address; EXPECTED the same revision for the same content"
         );
         // The content still counts: the model a recording answers as.
-        let other_model =
-            super::super::snapshot(&recorded("http://127.0.0.1:41001", "a", "claude-sonnet-5-5"))
-                .unwrap();
+        let other_model = super::super::snapshot(&recorded(
+            "http://127.0.0.1:41001",
+            "a",
+            "claude-sonnet-5-5",
+        ))
+        .unwrap();
         assert_ne!(
             claude_scope(&other_model),
             claude_scope(&first),
