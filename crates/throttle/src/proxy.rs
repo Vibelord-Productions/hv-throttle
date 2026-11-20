@@ -21659,6 +21659,19 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
+            // The one line of a request refused before dispatch (VIBE-3561):
+            // the word, the control, the operation, the catalogue revision
+            // the request named and this service's own. Nothing of the
+            // request's content. Without it a refused call cannot be told
+            // from one that never arrived.
+            tracing::info!(
+                refusal = %refusal.refusal,
+                control = ?refusal.control,
+                operation_id = %identity.operation_id,
+                request_revision = request.catalog_revision.0,
+                current_revision = capability_epoch.unwrap_or(0),
+                "native request refused before dispatch"
+            );
             record_native_refusal(&s, &request, &refusal, now, &identity);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),
