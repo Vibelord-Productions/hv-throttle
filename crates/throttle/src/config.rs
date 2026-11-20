@@ -662,7 +662,7 @@ fn load_credentials_strict(path: &Path) -> Result<CredentialsStore> {
 }
 
 #[cfg(unix)]
-#[cfg(feature = "sqlite")]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn validate_reserved_credential_store_metadata(
     path: &Path,
     metadata: &std::fs::Metadata,
@@ -690,7 +690,7 @@ fn validate_reserved_credential_store_metadata(
 }
 
 #[cfg(not(unix))]
-#[cfg(feature = "sqlite")]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn validate_reserved_credential_store_metadata(
     _path: &Path,
     _metadata: &std::fs::Metadata,
@@ -701,7 +701,7 @@ fn validate_reserved_credential_store_metadata(
     Ok(())
 }
 
-#[cfg(feature = "sqlite")]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn load_credentials_strict_for_reserved_startup(path: &Path) -> Result<CredentialsStore> {
     let Some(bytes) = read_private_file_bounded_with_metadata_check(
         path,

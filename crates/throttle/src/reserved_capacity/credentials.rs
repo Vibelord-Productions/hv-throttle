@@ -17,6 +17,7 @@ use sha2::Sha256;
 use throttle_providers::credential::Credential;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "sqlite")]
 use super::config::ReservedCapacityPolicy;
 use super::wire::{ErrorCode, ReservedError, ReservedProvider};
 
@@ -167,7 +168,7 @@ impl ReservedCredentials {
         Ok(Self { anthropic, openai })
     }
 
-    #[cfg(feature = "sqlite")]
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn for_provider(&self, provider: ReservedProvider) -> Option<&ReservedCredential> {
         match provider {
             ReservedProvider::Anthropic => self.anthropic.as_ref(),
@@ -175,7 +176,7 @@ impl ReservedCredentials {
         }
     }
 
-    #[cfg(feature = "sqlite")]
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn has_provider(&self, provider: ReservedProvider) -> bool {
         self.for_provider(provider).is_some()
     }

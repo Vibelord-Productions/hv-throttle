@@ -47,6 +47,7 @@ use hv_contracts::ident::Id;
 use hv_contracts::model::Engine;
 #[cfg(feature = "sqlite")]
 use hv_sys::crypto_init::ensure;
+#[cfg(feature = "sqlite")]
 use sha2::{Digest, Sha256};
 
 /// Everything a stored block is keyed by. A lookup matches only when every
