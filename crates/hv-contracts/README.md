@@ -412,6 +412,17 @@ and fails on any difference. To regenerate, run
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
 
+`run_receipt::record` is `hypervibe.run-record/1`: the run record, the Work
+half of a receipt and the first input of `run_receipt::assemble`, as one
+strict, bounded document. The store's owner answers it at one cut, and the
+program that composes the receipt reads it. An attempt is written by its
+number; the sums of model-call operations and of jobs over all attempts are
+bounded by the lines a receipt holds. Its schema is
+`schema/run-receipt/run_record.schema.json`, beside the receipt's, and its
+golden documents are `conformance/run-record/`. The same test file
+regenerates them; `HV_CONFORMANCE_OUT_RECORD=$BUILD_ARTIFACT_DIR/conformance-record`
+names the copy of the golden documents.
+
 ## The graph contracts
 
 `graph` holds the GraphLake contracts of L23 and HV-47 (SPEC-GL,
