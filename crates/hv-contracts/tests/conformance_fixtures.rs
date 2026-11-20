@@ -1848,6 +1848,84 @@ fn every_request_closes_in_the_engines_order_for_its_kind() {
     let mut problems = Vec::new();
     for (name, events, _) in streams() {
         problems.extend(close_order_problems(name, &events));
+        problems.extend(start_order_problems(name, &events));
+        problems.extend(result_operation_problems(name, &events));
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every result request in `events` whose operation id is not its card's
+/// Work operation: hv-engine opens a result request with the card's own
+/// `work_operation_id` as its operation id (`open_result`, read on
+/// 20 November 2026).
+fn result_operation_problems(name: &str, events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::RequestOpened { request } => match &request.payload {
+                ServerRequestPayload::Result(result)
+                    if request.operation_id != result.work_operation_id =>
+                {
+                    Some(format!(
+                        "{name}: {} opens with operation {:?} and its card names the Work operation {:?}; the engine opens it with the card's own",
+                        request.request, request.operation_id, result.work_operation_id
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The item an event carries whole, if any.
+fn carried_item(payload: &EventPayload) -> Option<&Item> {
+    match payload {
+        EventPayload::ItemStarted { item }
+        | EventPayload::ItemCheckpoint { item, .. }
+        | EventPayload::ItemCompleted { item } => Some(item),
+        _ => None,
+    }
+}
+
+/// Every start in `events` that the engine cannot write. hv-engine mints an
+/// item, its parent and its start time when it writes the item's first
+/// event (Rocket!'s read of 20 November 2026), so an item whose parent the
+/// stream holds starts after that parent has started, and start times never
+/// decrease along the stream. A parent the stream does not hold is an item
+/// from before the scene.
+fn start_order_problems(name: &str, events: &[Event]) -> Vec<String> {
+    let held: BTreeSet<&ItemId> = events
+        .iter()
+        .filter_map(|event| carried_item(&event.payload))
+        .map(|item| &item.id)
+        .collect();
+    let mut problems = Vec::new();
+    let mut started: BTreeSet<&ItemId> = BTreeSet::new();
+    let mut latest: Option<(&ItemId, u64)> = None;
+    for event in events {
+        let EventPayload::ItemStarted { item } = &event.payload else {
+            continue;
+        };
+        if let Some(parent) = &item.parent
+            && held.contains(parent)
+            && !started.contains(parent)
+        {
+            problems.push(format!(
+                "{name}: {} starts before its parent {parent} has started",
+                item.id
+            ));
+        }
+        if let Some((before, at)) = latest
+            && item.started_at_unix_ms < at
+        {
+            problems.push(format!(
+                "{name}: {} starts at {} after {before}, which started later at {at}",
+                item.id, item.started_at_unix_ms
+            ));
+        }
+        latest = Some((&item.id, item.started_at_unix_ms));
+        started.insert(&item.id);
+    }
+    problems
 }
