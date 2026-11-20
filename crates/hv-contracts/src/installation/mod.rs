@@ -12,6 +12,9 @@
 //! The service's bootstrap record (`hypervibe.service-bootstrap/1`), which
 //! server setup writes and the service and the inference migration read, is
 //! in [`service_bootstrap`].
+//! What a serving engine states about itself for the installer
+//! (`rocket.engine-fact/1`), which the engine writes beside its run record
+//! and an update reads before it stages anything, is in [`engine_fact`].
 //!
 //! Sources: `docs/operations/setup-and-profiles.md`,
 //! `docs/operations/installation-experience.md` and the examples under
@@ -49,6 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod engine_fact;
 pub mod enrollment;
 pub mod home;
 pub mod migration;
