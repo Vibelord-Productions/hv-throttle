@@ -2367,9 +2367,9 @@ mod tests {
             (MicroDollars(80), MicroDollars(80))
         );
         first.release();
-        let hold = gate
-            .admit("local", "commission", &budget(150), 30)
-            .expect("80 settled and 30 asked fit a ceiling of 150 once the reservation is released");
+        let hold = gate.admit("local", "commission", &budget(150), 30).expect(
+            "80 settled and 30 asked fit a ceiling of 150 once the reservation is released",
+        );
         assert_eq!(hold.reserved_micros(), 30);
     }
 }
