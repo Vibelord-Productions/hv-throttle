@@ -358,6 +358,11 @@ wire_enum! {
         /// Unavailable: the engine cannot be reached. §8
         /// `authority_unavailable`; retry later.
         EngineUnavailable = "engine_unavailable",
+        /// Unavailable: the engine answered and refused this read. §8
+        /// `profile_unqualified`: the same request fails the same way. A
+        /// fault of this installation's graph client or store, not of the
+        /// request and not of reachability; never retry.
+        EngineRefused = "engine_refused",
         /// Unavailable: the deadline was reached before any row. §8
         /// `capacity_wait`; retry later.
         DeadlineReached = "deadline_reached",
@@ -379,7 +384,8 @@ impl ReadStatusReason {
             ReadStatusReason::Malformed
             | ReadStatusReason::ProductRevision
             | ReadStatusReason::Bounds
-            | ReadStatusReason::BytesReached => RefusalCode::ProfileUnqualified,
+            | ReadStatusReason::BytesReached
+            | ReadStatusReason::EngineRefused => RefusalCode::ProfileUnqualified,
             ReadStatusReason::StaleContinuation => RefusalCode::RevisionConflict,
             ReadStatusReason::NoQualifyingSeal | ReadStatusReason::EngineUnavailable => {
                 RefusalCode::AuthorityUnavailable
@@ -399,7 +405,8 @@ impl ReadStatusReason {
             ReadStatusReason::NoQualifyingSeal
             | ReadStatusReason::EngineUnavailable
             | ReadStatusReason::DeadlineReached
-            | ReadStatusReason::BytesReached => ReadStatus::Unavailable,
+            | ReadStatusReason::BytesReached
+            | ReadStatusReason::EngineRefused => ReadStatus::Unavailable,
         }
     }
 }
