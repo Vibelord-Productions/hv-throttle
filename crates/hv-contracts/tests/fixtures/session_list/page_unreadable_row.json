@@ -1,0 +1,61 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795077960000,
+  "answer": {
+    "kind": "page",
+    "body": {
+      "revision": "sl1.b24d07c9e1a35f68",
+      "complete": false,
+      "unread": 3,
+      "counts": {
+        "needs_you": 0,
+        "working": 0,
+        "ended": 1,
+        "total": 1
+      },
+      "rows": [
+        {
+          "readable": "no",
+          "session": "rk_01KA7Q3R5T7V9X1Z3B5D7F9H1K",
+          "reason": "changed_while_read",
+          "file_modified_at_unix_ms": 1795077958000,
+          "live": "yes"
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA6Z8P0Q2R4S6T8V0W2X4Y6Z",
+          "thread": "th_01KA6Z8PA1",
+          "title": "Fix the cursor refusal",
+          "created_at_unix_ms": 1795054500000,
+          "last_activity_unix_ms": 1795057329000,
+          "archived_at_unix_ms": null,
+          "live": "no",
+          "turn": null,
+          "last_turn": {
+            "ended_at_unix_ms": 1795057329000,
+            "end": "completed"
+          },
+          "attention": {
+            "state": "none"
+          },
+          "role": "hyper",
+          "workspace_root": "/home/person/work/hypervibe"
+        },
+        {
+          "readable": "no",
+          "session": "rk_01KA4T6V8X0Z2B4D6F8H0K2M4P",
+          "reason": "damaged",
+          "file_modified_at_unix_ms": 1794953071000,
+          "live": "no"
+        },
+        {
+          "readable": "no",
+          "session": "rk_01K9ZZ2B4D6F8H0K2N4Q6S8V0X",
+          "reason": "needs_migration",
+          "file_modified_at_unix_ms": 1793618400000,
+          "live": "unknown"
+        }
+      ]
+    }
+  }
+}

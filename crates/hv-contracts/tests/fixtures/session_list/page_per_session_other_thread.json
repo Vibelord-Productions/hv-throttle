@@ -1,0 +1,85 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795078020000,
+  "answer": {
+    "kind": "page",
+    "body": {
+      "revision": "sl1.6f3a9c2e41d7b805",
+      "complete": true,
+      "counts": {
+        "needs_you": 1,
+        "working": 1,
+        "ended": 1,
+        "total": 3
+      },
+      "rows": [
+        {
+          "readable": "yes",
+          "session": "rk_01KA7M3Q8R2T4V6W8X0Y1Z3A5B",
+          "thread": "th_01KA7M9T2V",
+          "title": "Review the reader’s tests",
+          "created_at_unix_ms": 1795073400000,
+          "last_activity_unix_ms": 1795078000000,
+          "archived_at_unix_ms": null,
+          "live": "yes",
+          "turn": {
+            "id": "tu_01KA7S2K8M",
+            "state": "running"
+          },
+          "last_turn": {
+            "ended_at_unix_ms": 1795076401000,
+            "end": "completed"
+          },
+          "attention": {
+            "state": "open",
+            "kind": "permission",
+            "count": 1,
+            "oldest_opened_at_unix_ms": 1795077655000,
+            "subject": "Run cargo test in crates/hv-engine?"
+          },
+          "role": "review",
+          "other_threads": 1,
+          "commission": "cm_01KA7M2Z9Y",
+          "workspace_root": "/home/person/work/hypervibe"
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA6Z8P0Q2R4S6T8V0W2X4Y6Z",
+          "thread": "th_01KA6Z8PA1",
+          "title": "Fix the cursor refusal",
+          "created_at_unix_ms": 1795054500000,
+          "last_activity_unix_ms": 1795057329000,
+          "archived_at_unix_ms": null,
+          "live": "no",
+          "turn": null,
+          "last_turn": {
+            "ended_at_unix_ms": 1795057329000,
+            "end": "completed"
+          },
+          "attention": {
+            "state": "none"
+          },
+          "role": "hyper",
+          "other_threads": 0,
+          "workspace_root": "/home/person/work/hypervibe"
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA7P1A3B5C7D9E1F3G5H7J9K",
+          "thread": null,
+          "created_at_unix_ms": 1795077840000,
+          "last_activity_unix_ms": 1795077840000,
+          "archived_at_unix_ms": null,
+          "live": "unknown",
+          "turn": null,
+          "last_turn": null,
+          "attention": {
+            "state": "none"
+          },
+          "role": null,
+          "other_threads": 0
+        }
+      ]
+    }
+  }
+}
