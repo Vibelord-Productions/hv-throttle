@@ -1,0 +1,36 @@
+{
+  "claims": [
+    "C1"
+  ],
+  "client_render_cases": [],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.edit",
+        "item.restore",
+        "item.fork_here",
+        "item.label",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-85",
+      "kind": "message",
+      "must_hide": [],
+      "must_show": [
+        "Select reads the 7-day window."
+      ],
+      "risk_flags": [],
+      "status": "substituted",
+      "status_role": "warning"
+    }
+  ],
+  "stream": "model_substituted"
+}

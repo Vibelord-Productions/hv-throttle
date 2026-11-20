@@ -4,7 +4,7 @@
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
-    DoctorReport, DoctorState, Document, ExternalArtifact, INSTALLER_NEED_MAX_BYTES,
+    DoctorReport, DoctorState, Document, ExternalArtifact, FolderEntry, INSTALLER_NEED_MAX_BYTES,
     INSTALLER_NEED_STORE_CUTOVER, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
     Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SETTINGS_LAYER_SCHEMA, SettingsLayer,
     SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED, check_settings_layer,
@@ -491,6 +491,246 @@ fn closure_and_external_artifact_refuse_unknown_fields() {
 
 /// The internal (unsigned) release-set example with its build-time values
 /// filled in, as the packaging recipe writes them.
+/// A set of four artifacts whose `integrated-local` closure names the first
+/// three, in another order than the manifest's. The fourth, a team server's
+/// build, is in the set and outside that closure. Each file is three bytes.
+fn set_with_one_artifact_outside_the_closure() -> ReleaseSet {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    for (artifact, (id, fill)) in release.artifacts.iter_mut().zip([
+        ("artifact:hyper", "a"),
+        ("artifact:agent", "b"),
+        ("artifact:inferenced", "c"),
+    ]) {
+        artifact.id = id.into();
+        artifact.digest = "sha256:".to_owned() + &fill.repeat(64);
+        artifact.size = Some(3);
+    }
+    let mut team = release.artifacts[0].clone();
+    team.id = "artifact:service-team".into();
+    team.digest = "sha256:".to_owned() + &"d".repeat(64);
+    release.artifacts.push(team);
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
+        basis: "decision:docs/architecture/decisions.md@revision#L7".into(),
+    }];
+    release
+}
+
+/// A regular file of three bytes under the name and digest of `fill`.
+fn folder_file(fill: &str) -> FolderEntry {
+    FolderEntry {
+        name: format!("sha256-{}", fill.repeat(64)),
+        file: Some((3, "sha256:".to_owned() + &fill.repeat(64))),
+    }
+}
+
+/// The folder as the publishing step leaves it for `integrated-local`.
+fn the_closures_files() -> Vec<FolderEntry> {
+    ["a", "b", "c"].map(folder_file).to_vec()
+}
+
+fn published_refusal(set: &ReleaseSet, entries: &[FolderEntry]) -> String {
+    match set.check_published_folder("integrated-local", entries) {
+        Ok(files) => panic!("OBSERVED accepted with {files} file(s); EXPECTED a refusal"),
+        Err(refusal) => refusal,
+    }
+}
+
+#[test]
+fn a_published_folder_that_holds_exactly_the_closures_files_is_accepted() {
+    let set = set_with_one_artifact_outside_the_closure();
+    assert_eq!(
+        set.check_published_folder("integrated-local", &the_closures_files()),
+        Ok(3),
+        "EXPECTED the three files the closure names, in any listing order"
+    );
+    let mut reversed = the_closures_files();
+    reversed.reverse();
+    assert_eq!(
+        set.check_published_folder("integrated-local", &reversed),
+        Ok(3)
+    );
+}
+
+#[test]
+fn a_published_folder_that_lacks_a_file_of_the_closure_is_refused_by_the_artifacts_name() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries.remove(1);
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:agent: its file sha256-{} is not in the folder",
+            "b".repeat(64)
+        )
+    );
+    let refusal = published_refusal(&set, &[]);
+    assert!(
+        refusal.starts_with("artifact:hyper: its file "),
+        "OBSERVED {refusal}; EXPECTED the first artifact of the closure in the manifest's order"
+    );
+}
+
+#[test]
+fn a_published_folder_whose_closure_file_differs_in_size_or_bytes_is_refused() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries[2].file = Some((4, "sha256:".to_owned() + &"c".repeat(64)));
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:inferenced: sha256-{} is 4 bytes, the manifest names 3",
+            "c".repeat(64)
+        )
+    );
+    let mut entries = the_closures_files();
+    entries[0].file = Some((3, "sha256:".to_owned() + &"e".repeat(64)));
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:hyper: sha256-{} has the digest sha256:{}, the manifest names sha256:{}",
+            "a".repeat(64),
+            "e".repeat(64),
+            "a".repeat(64)
+        )
+    );
+    // A manifest that names no size still holds the bytes by their digest.
+    let mut unsized_set = set.clone();
+    for artifact in &mut unsized_set.artifacts {
+        artifact.size = None;
+    }
+    let mut entries = the_closures_files();
+    entries[2].file = Some((4, "sha256:".to_owned() + &"c".repeat(64)));
+    assert_eq!(
+        unsized_set.check_published_folder("integrated-local", &entries),
+        Ok(3)
+    );
+    entries[2].file = Some((4, "sha256:".to_owned() + &"e".repeat(64)));
+    let refusal = published_refusal(&unsized_set, &entries);
+    assert!(
+        refusal.starts_with("artifact:inferenced: ") && refusal.contains(" has the digest "),
+        "OBSERVED {refusal}; EXPECTED the digest refusal"
+    );
+}
+
+#[test]
+fn the_file_of_an_artifact_outside_the_named_closure_is_refused_by_name() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries.push(folder_file("d"));
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:service-team: its file sha256-{} is in the folder and the artifact is outside integrated-local's closure",
+            "d".repeat(64)
+        )
+    );
+    // The whole set in one folder, as a recipe writes it, is not a folder
+    // published for one profile; and the outside file's own bytes do not
+    // matter to the refusal.
+    entries[3].file = Some((9, "sha256:".to_owned() + &"f".repeat(64)));
+    assert!(published_refusal(&set, &entries).starts_with("artifact:service-team: "));
+}
+
+#[test]
+fn a_folder_entry_that_no_artifact_of_the_set_names_is_refused_by_name() {
+    let set = set_with_one_artifact_outside_the_closure();
+    for stray in [format!("sha256-{}", "e".repeat(64)), "notes.txt".to_owned()] {
+        let mut entries = the_closures_files();
+        entries.push(FolderEntry {
+            name: stray.clone(),
+            file: Some((3, "sha256:".to_owned() + &"a".repeat(64))),
+        });
+        assert_eq!(
+            published_refusal(&set, &entries),
+            format!("{stray}: it is in the folder and no artifact of the set names it")
+        );
+    }
+}
+
+#[test]
+fn an_outside_artifact_that_shares_a_closure_files_digest_is_not_an_outside_file() {
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.artifacts[3].digest = set.artifacts[0].digest.clone();
+    assert_eq!(
+        set.check_published_folder("integrated-local", &the_closures_files()),
+        Ok(3),
+        "EXPECTED one file for two artifacts of one digest, named by the closure's artifact"
+    );
+    // Two artifacts of the closure with one digest are one file of the folder.
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.artifacts[1].digest = set.artifacts[0].digest.clone();
+    let entries = [folder_file("a"), folder_file("c")];
+    assert_eq!(
+        set.check_published_folder("integrated-local", &entries),
+        Ok(2)
+    );
+}
+
+#[test]
+fn a_folder_entry_that_is_no_regular_file_or_is_listed_twice_is_refused() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries[1].file = None;
+    assert_eq!(
+        published_refusal(&set, &entries),
+        format!(
+            "artifact:agent: sha256-{} is in the folder and is no regular file",
+            "b".repeat(64)
+        )
+    );
+    let mut entries = the_closures_files();
+    entries.push(FolderEntry {
+        name: "old".into(),
+        file: None,
+    });
+    assert_eq!(
+        published_refusal(&set, &entries),
+        "old: it is in the folder and no artifact of the set names it"
+    );
+    let mut entries = the_closures_files();
+    entries.push(folder_file("a"));
+    assert_eq!(
+        published_refusal(&set, &entries),
+        format!(
+            "sha256-{}: the folder's listing names it twice",
+            "a".repeat(64)
+        )
+    );
+}
+
+#[test]
+fn a_profile_without_a_closure_or_a_closure_naming_no_artifact_of_the_set_is_refused() {
+    let set = set_with_one_artifact_outside_the_closure();
+    assert_eq!(
+        set.check_published_folder("control.team", &the_closures_files()),
+        Err("the set declares no closure for control.team: nothing is published for it".to_owned())
+    );
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.closures[0].artifacts.push("artifact:absent".into());
+    assert_eq!(
+        published_refusal(&set, &the_closures_files()),
+        "artifact:absent: integrated-local's closure names it and the set carries no such artifact"
+    );
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.artifacts[2].digest = "c".repeat(64);
+    assert_eq!(
+        published_refusal(&set, &the_closures_files()),
+        "artifact:inferenced: digest without its prefix"
+    );
+}
+
 fn internal_release_set() -> (String, ReleaseSet) {
     let mut text = example_file("release-set-internal.json.example");
     for (marker, value) in [
