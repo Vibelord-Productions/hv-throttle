@@ -3,9 +3,14 @@
 //! The authority reads settled facts from the mounted usage store and keeps
 //! only open reservations in memory. A daemon restart therefore retains all
 //! settled spend and drops only reservations that never produced a fact.
+//!
+//! The ledger is read with no lock held and the reservations are looked at
+//! afterwards. An admission takes the two as one observation only when no
+//! reservation of its key was settled in between; otherwise it reads again
+//! ([`LEDGER_READS_MAX`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::Body;
 use axum::http::header;
@@ -25,11 +30,19 @@ use super::{NativeRouteContext, PersonalUsageSink, UsageFact};
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
 /// The refusal detail for an unpriced route under a strict policy.
 pub const UNPRICED_DETAIL: &str = "commission_budget_unpriced";
-/// The refusal detail for a run whose spending could not be read (VIBE-3368).
+/// The refusal detail for a run whose spending could not be read
+/// (VIBE-3368), or could not be read as of one moment with its
+/// reservations ([`LEDGER_READS_MAX`], VIBE-3523).
 /// A word of its own: it does not begin with [`REFUSED_DETAIL`], so a reader
 /// that matches that word's beginning does not take "could not read" for
 /// "over budget". Nothing follows it on the wire.
 pub const UNREAD_DETAIL: &str = "commission_budget_unread";
+
+/// How many times one admission reads the ledger at most: once, and again
+/// each time a reservation of the same key was settled while it read (bug
+/// hunt A1, VIBE-3523). Past that the call is refused with
+/// [`UNREAD_DETAIL`] and no figures.
+pub const LEDGER_READS_MAX: usize = 4;
 
 /// Render a commission-budget refusal as the native 503 capacity document.
 pub fn refusal_response(error: &InferenceError) -> Response {
@@ -183,6 +196,18 @@ struct Held {
     /// Calls that ended with no amount where an API key can serve
     /// (VIBE-3167): counted against the ceiling while the daemon runs.
     kept: HashMap<BudgetKey, Kept>,
+    /// The keys whose ledger an admission is reading now (VIBE-3523). A key
+    /// is here only while an admission of it reads.
+    watched: HashMap<BudgetKey, Watch>,
+}
+
+/// One key under watch: the admissions reading its ledger now, and how many
+/// reservations of the key were released or kept since the first of them
+/// began.
+#[derive(Clone, Copy, Default)]
+struct Watch {
+    admissions: u64,
+    settled: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -207,6 +232,36 @@ impl Held {
             self.open.remove(key);
         } else {
             self.open.insert(key.clone(), current - reserved);
+        }
+    }
+
+    /// An admission of `key` is about to read the ledger: put the key under
+    /// watch and answer its count of settled reservations.
+    fn watch(&mut self, key: &BudgetKey) -> u64 {
+        let watch = self.watched.entry(key.clone()).or_default();
+        watch.admissions = watch.admissions.saturating_add(1);
+        watch.settled
+    }
+
+    /// The admission has read: answer the count again, and end the watch
+    /// when no admission of the key is left reading. `None` when the key is
+    /// under no watch, which no caller's order allows.
+    fn unwatch(&mut self, key: &BudgetKey) -> Option<u64> {
+        let watch = self.watched.get_mut(key)?;
+        let settled = watch.settled;
+        watch.admissions = watch.admissions.saturating_sub(1);
+        if watch.admissions == 0 {
+            self.watched.remove(key);
+        }
+        Some(settled)
+    }
+
+    /// A reservation of `key` was released or kept: an admission that is
+    /// reading the key's ledger must not take that reading and the
+    /// reservations it finds afterwards as of one moment.
+    fn settled(&mut self, key: &BudgetKey) {
+        if let Some(watch) = self.watched.get_mut(key) {
+            watch.settled = watch.settled.wrapping_add(1);
         }
     }
 }
@@ -289,32 +344,7 @@ impl RunBudgetGate {
         reserve_micros: u64,
         pool: PoolBilling,
     ) -> Result<RunHold, InferenceError> {
-        let read = match key {
-            BudgetKey::Commission(commission_id) => {
-                self.usage.commission_ledger(scope, commission_id)
-            }
-            BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
-        };
-        let ledger = read.map_err(|_store_text| {
-            // The store's own text stays here: a refusal and a log line
-            // hold closed words, never another layer's sentence
-            // (VIBE-3368). The call is still refused: fail closed.
-            tracing::warn!("the commission ledger could not be read; the budgeted call is refused");
-            InferenceError::Capacity {
-                cause: CapacityCause::CommissionBudget,
-                scope: CapacityScope::Person,
-                retry_after_ms: None,
-                detail: short(UNREAD_DETAIL),
-                // No figures: the ledger could not be read, and an
-                // unknown figure is never written as zero.
-                run_budget: None,
-            }
-        })?;
-
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (ledger, mut held) = self.read_as_of_one_moment(scope, key)?;
         let reserved = held.reserved(key);
         let no_price_refused = reserve_micros == 0
             && (budget.unpriced == RunUnpriced::Refuse || pool == PoolBilling::ApiKeyCanServe);
@@ -352,6 +382,60 @@ impl RunBudgetGate {
             pool,
             dispatched: None,
         })
+    }
+
+    /// The ledger of `key` and the lock on the reservations, as of one
+    /// moment (VIBE-3523). The ledger is read with no lock held, so that a
+    /// slow store holds up no other key. A call of the key that ends during
+    /// that read can be in neither figure: its fact written after the read,
+    /// its reservation released before the lock. So the key is watched
+    /// while it is read, and when a reservation of it was released or kept
+    /// meanwhile the ledger is read again, at most [`LEDGER_READS_MAX`]
+    /// times in all. Past that the call is refused as for a ledger that
+    /// cannot be read: fail closed, with no figures. Another key's
+    /// reservations start no second read.
+    ///
+    /// The other order stays as it was: a call whose fact is written and
+    /// whose reservation is still held is in both figures until its body
+    /// ends. That sum is too high, never too low.
+    fn read_as_of_one_moment(
+        &self,
+        scope: &str,
+        key: &BudgetKey,
+    ) -> Result<(RunLedger, MutexGuard<'_, Held>), InferenceError> {
+        for _ in 0..LEDGER_READS_MAX {
+            let before = self.lock().watch(key);
+            let read = match key {
+                BudgetKey::Commission(commission_id) => {
+                    self.usage.commission_ledger(scope, commission_id)
+                }
+                BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
+            };
+            let mut held = self.lock();
+            let after = held.unwatch(key);
+            let ledger = read.map_err(|_store_text| {
+                // The store's own text stays here: a refusal and a log line
+                // hold closed words, never another layer's sentence
+                // (VIBE-3368). The call is still refused: fail closed.
+                tracing::warn!(
+                    "the commission ledger could not be read; the budgeted call is refused"
+                );
+                unread()
+            })?;
+            if after == Some(before) {
+                return Ok((ledger, held));
+            }
+        }
+        tracing::warn!(
+            "the commission's reservations kept settling while its ledger was read; the budgeted call is refused"
+        );
+        Err(unread())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The reservations kept for calls that ended with no amount.
@@ -393,6 +477,7 @@ impl RunBudgetGate {
         if call == KeptCall::FactWithoutAmount {
             kept.fact_calls = kept.fact_calls.saturating_add(1);
         }
+        held.settled(key);
     }
 
     fn state(
@@ -421,10 +506,9 @@ impl RunBudgetGate {
         if reserved == 0 {
             return;
         }
-        self.held
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .close(key, reserved);
+        let mut held = self.lock();
+        held.close(key, reserved);
+        held.settled(key);
     }
 
     /// The currently open reservation for tests and receipt diagnostics.
@@ -626,6 +710,18 @@ impl PoolBilling {
         } else {
             Self::SubscriptionOnly
         }
+    }
+}
+
+/// The refusal of a budgeted call whose ledger gave no reading to decide
+/// on. No figures: an unknown figure is never written as zero.
+fn unread() -> InferenceError {
+    InferenceError::Capacity {
+        cause: CapacityCause::CommissionBudget,
+        scope: CapacityScope::Person,
+        retry_after_ms: None,
+        detail: short(UNREAD_DETAIL),
+        run_budget: None,
     }
 }
 
@@ -1977,5 +2073,304 @@ mod tests {
             });
             assert_eq!(decoded, state);
         }
+    }
+    /// One scripted step of [`Moving`]: what another call's end does to the
+    /// ledger's row.
+    type Step = Box<dyn FnOnce(&mut RunLedger) + Send>;
+
+    /// A ledger that moves while the gate reads it (bug hunt A1,
+    /// VIBE-3523). Each read answers the row as it stands and then runs the
+    /// next scripted step. The gate reads its ledger with no lock held, so a
+    /// step is the place where another call's fact is written and its
+    /// reservation settled between the gate's read of the ledger and its
+    /// look at the reservations.
+    struct Moving {
+        row: Mutex<RunLedger>,
+        steps: Mutex<std::collections::VecDeque<Step>>,
+        reads: Mutex<u64>,
+    }
+
+    impl std::fmt::Debug for Moving {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Moving").finish_non_exhaustive()
+        }
+    }
+
+    impl Moving {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                row: Mutex::new(RunLedger::default()),
+                steps: Mutex::default(),
+                reads: Mutex::new(0),
+            })
+        }
+
+        /// Run `step` after the next read that has no earlier step to run.
+        fn then(&self, step: impl FnOnce(&mut RunLedger) + Send + 'static) {
+            self.steps.lock().unwrap().push_back(Box::new(step));
+        }
+
+        /// Change the row now, as a fact written between two admissions.
+        fn write(&self, change: impl FnOnce(&mut RunLedger)) {
+            change(&mut self.row.lock().unwrap());
+        }
+
+        fn reads(&self) -> u64 {
+            *self.reads.lock().unwrap()
+        }
+
+        fn read(&self) -> Result<RunLedger, String> {
+            *self.reads.lock().unwrap() += 1;
+            let answer = *self.row.lock().unwrap();
+            let step = self.steps.lock().unwrap().pop_front();
+            if let Some(step) = step {
+                let mut row = self.row.lock().unwrap();
+                step(&mut row);
+            }
+            Ok(answer)
+        }
+    }
+
+    impl PersonalUsageSink for Moving {
+        fn record(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
+            self.read()
+        }
+
+        fn session_ledger(&self, _scope: &str, _session: &str) -> Result<RunLedger, String> {
+            self.read()
+        }
+    }
+
+    /// A fact of `micros` settled micro-dollars is written to the row.
+    fn fact_written(row: &mut RunLedger, micros: u64) {
+        row.settled_micros += micros;
+        row.counted_calls += 1;
+        row.facts += 1;
+    }
+
+    /// The omitted charge, under `key`: a call of 80 is in flight against a
+    /// ceiling of 100. While the next admission reads the ledger, the call's
+    /// fact is written and its reservation released, so the 80 is in neither
+    /// figure the admission had looked at. The next call asks 30 and must be
+    /// refused with the true figures.
+    fn the_moved_charge_is_counted(key: &BudgetKey) {
+        let sink = Moving::new();
+        let gate = Arc::new(RunBudgetGate::new(sink.clone()));
+        let pool = PoolBilling::SubscriptionOnly;
+        let first = gate
+            .admit_keyed("local", key, &budget(100), 80, pool)
+            .expect("80 fits a ceiling of 100");
+        sink.then(move |row| {
+            fact_written(row, 80);
+            first.release();
+        });
+        let (detail, state) = match gate.admit_keyed("local", key, &budget(100), 30, pool) {
+            Err(InferenceError::Capacity {
+                detail,
+                run_budget: Some(state),
+                ..
+            }) => (detail, state),
+            other => panic!(
+                "OBSERVED {other:?}; EXPECTED the over-budget refusal with its figures: 80 settled and 30 asked pass the ceiling of 100, and the 80 moved from reserved to settled while the ledger was read"
+            ),
+        };
+        assert_eq!(detail.as_str(), REFUSED_DETAIL);
+        assert_eq!(
+            (
+                state.settled_micro_usd,
+                state.reserved_micro_usd,
+                gate.open_reserved_of(key),
+                sink.reads(),
+            ),
+            (MicroDollars(80), MicroDollars(0), 0, 3),
+            "OBSERVED the refusal's settled and reserved figures, the key's open reservation and the ledger reads; EXPECTED 80 settled, nothing reserved, nothing opened for the refused call, and three reads (the first call's, this call's, and this call's again after the reservation was settled)"
+        );
+    }
+
+    #[test]
+    fn a_charge_that_moves_from_reserved_to_settled_during_the_read_is_counted_for_a_commission() {
+        the_moved_charge_is_counted(&BudgetKey::commission("commission"));
+    }
+
+    #[test]
+    fn a_charge_that_moves_from_reserved_to_settled_during_the_read_is_counted_for_a_session() {
+        the_moved_charge_is_counted(&session_key());
+    }
+
+    /// The reread admits what fits: the same order under a ceiling of 200.
+    /// The call is admitted on the second reading and reserved once.
+    #[test]
+    fn a_call_that_still_fits_after_the_reread_is_admitted_and_reserved_once() {
+        let sink = Moving::new();
+        let gate = Arc::new(RunBudgetGate::new(sink.clone()));
+        let first = gate
+            .admit("local", "commission", &budget(200), 80)
+            .expect("80 fits a ceiling of 200");
+        sink.then(move |row| {
+            fact_written(row, 80);
+            first.release();
+        });
+        let hold = gate
+            .admit("local", "commission", &budget(200), 30)
+            .expect("80 settled and 30 asked fit a ceiling of 200");
+        assert_eq!(
+            (
+                hold.reserved_micros(),
+                gate.open_reserved("commission"),
+                sink.reads()
+            ),
+            (30, 30, 3),
+            "OBSERVED the hold's amount, the open reservation and the ledger reads; EXPECTED one reservation of 30 and three reads (the first call's, this call's, and this call's again after the reservation was settled)"
+        );
+    }
+
+    /// Keeping a reservation during the read still changes the key's
+    /// reservation state. The reread admits what fits and leaves the old
+    /// amount kept beside one new open reservation.
+    fn a_kept_reservation_that_moves_during_the_read_is_counted(key: &BudgetKey) {
+        let sink = Moving::new();
+        let gate = Arc::new(RunBudgetGate::new(sink.clone()));
+        let mut first = gate
+            .admit_keyed("local", key, &budget(200), 80, PoolBilling::ApiKeyCanServe)
+            .expect("80 fits a ceiling of 200");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        sink.then(move |_row| first.keep(KeptCall::NoFact));
+        let hold = gate
+            .admit_keyed("local", key, &budget(200), 30, PoolBilling::ApiKeyCanServe)
+            .expect("80 kept and 30 asked fit a ceiling of 200");
+        assert_eq!(
+            (
+                hold.reserved_micros(),
+                gate.open_reserved_of(key),
+                gate.kept_reserved_of(key),
+                sink.reads(),
+            ),
+            (30, 30, 80, 3),
+            "OBSERVED the hold, open reservation, kept reservation and ledger reads; EXPECTED one new reservation of 30, the old 80 kept, and three reads after the kept reservation moved during the read"
+        );
+    }
+
+    #[test]
+    fn a_kept_reservation_that_moves_during_the_read_is_counted_for_a_commission() {
+        a_kept_reservation_that_moves_during_the_read_is_counted(&BudgetKey::commission(
+            "commission",
+        ));
+    }
+
+    #[test]
+    fn a_kept_reservation_that_moves_during_the_read_is_counted_for_a_session() {
+        a_kept_reservation_that_moves_during_the_read_is_counted(&session_key());
+    }
+
+    /// The bound: a reservation of the key is settled during every read the
+    /// admission makes. After [`LEDGER_READS_MAX`] reads the call is refused
+    /// with the unread word and no figures, and nothing is reserved for it.
+    #[test]
+    fn reservations_that_keep_settling_refuse_the_call_with_no_figures() {
+        let sink = Moving::new();
+        let gate = Arc::new(RunBudgetGate::new(sink.clone()));
+        let mut holds = Vec::new();
+        for _ in 0..LEDGER_READS_MAX {
+            holds.push(
+                gate.admit("local", "commission", &budget(1_000), 10)
+                    .expect("ten fits"),
+            );
+        }
+        for hold in holds {
+            sink.then(move |row| {
+                fact_written(row, 10);
+                hold.release();
+            });
+        }
+        let reads_before = sink.reads();
+        let (detail, figures) = match gate.admit("local", "commission", &budget(1_000), 10) {
+            Err(InferenceError::Capacity {
+                detail, run_budget, ..
+            }) => (detail, run_budget),
+            other => panic!(
+                "OBSERVED {other:?}; EXPECTED a refusal: a reservation of the commission was settled during every one of the {LEDGER_READS_MAX} reads, so no reading of the ledger and the reservations was of one moment"
+            ),
+        };
+        assert_eq!(
+            (
+                detail.as_str(),
+                figures,
+                gate.open_reserved("commission"),
+                sink.reads() - reads_before,
+            ),
+            (UNREAD_DETAIL, None, 0, LEDGER_READS_MAX as u64),
+            "OBSERVED the refusal's word and figures, the open reservation and this admission's ledger reads; EXPECTED the unread word, no figures, nothing reserved, and {LEDGER_READS_MAX} reads"
+        );
+    }
+
+    // The control: another key's reservation settled during the read starts
+    // no reread.
+    #[test]
+    fn another_keys_reservation_settled_during_the_read_starts_no_reread() {
+        let sink = Moving::new();
+        let gate = Arc::new(RunBudgetGate::new(sink.clone()));
+        let other = gate
+            .admit("local", "another-commission", &budget(100), 80)
+            .expect("80 fits a ceiling of 100");
+        sink.then(move |_row| other.release());
+        let hold = gate
+            .admit("local", "commission", &budget(100), 30)
+            .expect("30 fits a ceiling of 100");
+        assert_eq!(
+            (hold.reserved_micros(), sink.reads()),
+            (30, 2),
+            "OBSERVED the hold's amount and the ledger reads; EXPECTED 30 and two reads, one for each admission"
+        );
+    }
+
+    // The control for the other order: the fact is written first and the
+    // call still holds its reservation. Its charge is then in both figures:
+    // the sum is too high, never too low, until the reservation is released.
+    #[test]
+    fn while_a_settled_call_still_holds_its_reservation_its_charge_counts_twice_never_less() {
+        let sink = Moving::new();
+        let gate = Arc::new(RunBudgetGate::new(sink.clone()));
+        let first = gate
+            .admit("local", "commission", &budget(150), 80)
+            .expect("80 fits a ceiling of 150");
+        sink.write(|row| fact_written(row, 80));
+        let state = match gate.admit("local", "commission", &budget(150), 30) {
+            Err(InferenceError::Capacity {
+                run_budget: Some(state),
+                ..
+            }) => state,
+            other => panic!(
+                "OBSERVED {other:?}; EXPECTED a refusal with figures while the settled call still holds its reservation"
+            ),
+        };
+        assert_eq!(
+            (state.settled_micro_usd, state.reserved_micro_usd),
+            (MicroDollars(80), MicroDollars(80))
+        );
+        first.release();
+        let hold = gate.admit("local", "commission", &budget(150), 30).expect(
+            "80 settled and 30 asked fit a ceiling of 150 once the reservation is released",
+        );
+        assert_eq!(hold.reserved_micros(), 30);
     }
 }
