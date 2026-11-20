@@ -74,13 +74,13 @@ pub enum RunRecordError {
     /// lines.
     #[error("run record: {operations} model-call operations exceed the bound of {max}", max = RUN_RECEIPT_LINES_MAX)]
     TooManyOperations {
-        /// The operations over all attempts.
+        /// The operations counted when the bound was passed.
         operations: usize,
     },
     /// The attempts list more jobs than a receipt holds lines.
     #[error("run record: {jobs} jobs exceed the bound of {max}", max = RUN_RECEIPT_LINES_MAX)]
     TooManyJobs {
-        /// The jobs over all attempts.
+        /// The jobs counted when the bound was passed.
         jobs: usize,
     },
     /// An attempt of the record names another run than the record's.
@@ -157,8 +157,26 @@ pub struct RunRecordDocument {
 
 impl RunRecordDocument {
     /// What a strict decode cannot see: the schema's name and the two sums
-    /// over all attempts.
+    /// over all attempts. Each sum is a running one: the first attempt
+    /// that passes the bound is refused with the sum so far.
     pub fn check(&self) -> Result<(), RunRecordError> {
+        if self.schema != RUN_RECORD_SCHEMA {
+            return Err(RunRecordError::Schema {
+                found: self.schema.clone(),
+            });
+        }
+        let mut operations = 0_usize;
+        let mut jobs = 0_usize;
+        for attempt in self.attempts.as_slice() {
+            operations = operations.saturating_add(attempt.operations.as_slice().len());
+            if operations > RUN_RECEIPT_LINES_MAX {
+                return Err(RunRecordError::TooManyOperations { operations });
+            }
+            jobs = jobs.saturating_add(attempt.jobs.as_slice().len());
+            if jobs > RUN_RECEIPT_LINES_MAX {
+                return Err(RunRecordError::TooManyJobs { jobs });
+            }
+        }
         Ok(())
     }
 
