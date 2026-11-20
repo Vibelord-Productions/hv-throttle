@@ -1621,7 +1621,7 @@ fn end_problem(name: &str, events: &[Event]) -> Option<String> {
         ));
     };
     let after = &events[ended + 1..];
-    let cards_only = after.len() % 2 == 0
+    let cards_only = after.len().is_multiple_of(2)
         && after
             .chunks(2)
             .all(|pair| match (&pair[0].payload, &pair[1].payload) {
