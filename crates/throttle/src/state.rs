@@ -15848,6 +15848,8 @@ mod tests {
                 credit: None,
             },
         );
+        data.credit_grant_spend
+            .insert("anthropic-grant".into(), 1_000_000);
         data.credit_grant_metadata.insert(
             "anthropic-grant".into(),
             CreditGrantMetadata {
