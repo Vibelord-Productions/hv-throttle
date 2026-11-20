@@ -1266,7 +1266,7 @@ fn tool_cancelled() -> Built {
 /// answered, and the call ends denied without running: its output is the
 /// word the model was told. The approval item itself ends `denied`, as the
 /// engine writes it.
-fn approval_denied() -> Built {
+fn tool_denied() -> Built {
     let requests = server_requests();
     let command = &requests[0];
     let call = item(
@@ -1311,7 +1311,7 @@ fn approval_denied() -> Built {
     });
     stream.durable(EventPayload::ItemCompleted { item: call.clone() });
     let expected = expectation(
-        "approval_denied",
+        "tool_denied",
         &[ConformanceLeg::C3],
         vec![
             expect_item(&call, &["shell"], &[], false),
@@ -1448,7 +1448,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("runtime_facts", runtime_facts()),
         ("tool_pending", tool_pending()),
         ("tool_cancelled", tool_cancelled()),
-        ("approval_denied", approval_denied()),
+        ("tool_denied", tool_denied()),
         ("tool_refused", tool_refused()),
         ("model_substituted", model_substituted()),
         ("tool_interrupted", tool_interrupted()),
