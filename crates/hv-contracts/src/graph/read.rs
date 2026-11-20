@@ -430,7 +430,11 @@ pub struct ReadBasis {
     /// ([`crate::graph::seal::ProjectionSeal::sealed_at_unix_ms`], copied):
     /// the read point's age is the reader's clock less this. Absent when the
     /// seal has no time: never `null` and never 0. Shown, never decided on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::graph::seal::present_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sealed_at_unix_ms: Option<u64>,
 }
 
