@@ -128,6 +128,7 @@ exports_files(
         "schema_drift.rs",
         "schema_subset.rs",
         "service_bootstrap.rs",
+        "session_list.rs",
         "session_pages.rs",
         "settings.rs",
         "settings_value_labels.rs",
@@ -141,6 +142,7 @@ exports_files(
         "web_module_parity.rs",
         "wire_a43_vectors.rs",
         "work_execution_frames.rs",
+        "work_unresolved.rs",
         "workspace_enrollment.rs",
         "wp15.rs",
     ],
@@ -1914,6 +1916,27 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "session_list",
+    package = "crates/hv-contracts",
+    crate_name = "session_list",
+    crate_root = "session_list.rs",
+    srcs = ["session_list.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/session-list/session_list.schema.json",
+        "//crates/hv-contracts:schema/session-list/session_list_request.schema.json",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "session_pages",
     package = "crates/hv-contracts",
     crate_name = "session_pages",
@@ -2215,6 +2238,26 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts_hv"],
     data = [
         "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "work_unresolved",
+    package = "crates/hv-contracts",
+    crate_name = "work_unresolved",
+    crate_root = "work_unresolved.rs",
+    srcs = ["work_unresolved.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/work-unresolved/work_unresolved.schema.json",
         ":all_files",
     ],
     size = "medium",
