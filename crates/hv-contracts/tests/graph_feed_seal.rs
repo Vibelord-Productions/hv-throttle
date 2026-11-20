@@ -516,6 +516,7 @@ fn the_worst_case_seal_fits_one_store_record() {
     worst.read_token = ReadToken::new(&"t".repeat(READ_TOKEN_MAX_BYTES)).unwrap();
     worst.purge_generation = Generation(u64::MAX);
     worst.authorization_revision = Revision(u64::MAX);
+    worst.sealed_at_unix_ms = Some(u64::MAX);
     worst.digest = worst.compute_digest();
     let bytes = worst.encode().expect("the worst-case seal encodes");
     assert!(
@@ -869,4 +870,66 @@ fn a_read_of_a_lost_family_is_source_records_lost_and_only_that_family() {
         assert_eq!(unneeded.gap, unneeded_gap, "{completeness}");
     }
     assert_eq!(CoverageGap::SourceRecordsLost.wire(), "source_records_lost");
+}
+
+// ------------------------------------------------------- the seal's time
+
+/// The seal's time (`sealed_at_unix_ms`): absent on a seal written before it
+/// existed, with no member at all; a time where there is one, inside the
+/// digest; never `null` and never 0.
+#[test]
+fn a_seal_time_is_absent_or_a_time_and_is_inside_the_digest() {
+    let before = seal();
+    assert_eq!(before.sealed_at_unix_ms, None);
+    let json = serde_json::to_string(&before).unwrap();
+    assert!(
+        !json.contains("sealed_at_unix_ms"),
+        "OBSERVED {json}; EXPECTED no member on a seal with no time"
+    );
+
+    let mut timed = before.clone();
+    timed.sealed_at_unix_ms = Some(1_800_000_000_000);
+    let timed = resealed(timed);
+    assert_eq!(timed.check(), Ok(()));
+    assert_ne!(
+        timed.digest, before.digest,
+        "OBSERVED one digest with and without a time; EXPECTED the time inside the digest"
+    );
+    let json = serde_json::to_string(&timed).unwrap();
+    assert!(
+        json.contains(r#""authorization_revision":5,"sealed_at_unix_ms":1800000000000,"digest":"#),
+        "OBSERVED {json}; EXPECTED the time after the authorization revision"
+    );
+    assert_eq!(
+        serde_json::from_str::<ProjectionSeal>(&json).unwrap(),
+        timed
+    );
+
+    let mut moved = timed.clone();
+    moved.sealed_at_unix_ms = Some(1_800_000_000_001);
+    assert_eq!(
+        moved.check(),
+        Err(SealError::Digest {
+            expected: moved.compute_digest()
+        }),
+        "OBSERVED a moved time under the old digest; EXPECTED a digest mismatch"
+    );
+
+    let mut zero = before.clone();
+    zero.sealed_at_unix_ms = Some(0);
+    let zero = resealed(zero);
+    assert!(
+        zero.check().is_err(),
+        "OBSERVED a seal timed 0 accepted; EXPECTED refused: 0 is no time"
+    );
+    for word in ["null", "0"] {
+        let text = serde_json::to_string(&before).unwrap().replace(
+            r#","digest":"#,
+            &format!(r#","sealed_at_unix_ms":{word},"digest":"#),
+        );
+        assert!(
+            serde_json::from_str::<ProjectionSeal>(&text).is_err(),
+            "OBSERVED a time of {word} read; EXPECTED refused: absent, never null or 0"
+        );
+    }
 }

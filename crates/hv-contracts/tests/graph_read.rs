@@ -45,6 +45,7 @@ fn basis() -> ReadBasis {
         purge_generation: Generation(0),
         authorization_revision: Revision(5),
         projection_seal_ref: seal().digest,
+        sealed_at_unix_ms: None,
     }
 }
 
@@ -958,6 +959,7 @@ fn the_byte_bound_covers_the_whole_result() {
             purge_generation: Generation(u64::MAX),
             authorization_revision: Revision(u64::MAX),
             projection_seal_ref: digest('0'),
+            sealed_at_unix_ms: None,
         }),
         source_coverage: BoundedVec::new(vec![coverage; READ_COVERAGE_MAX]).unwrap(),
         missing_obligations: BoundedVec::new(vec![obligation; READ_OBLIGATIONS_MAX]).unwrap(),
@@ -1442,4 +1444,35 @@ fn a_coverage_entry_names_an_absent_store_by_its_id() {
     );
     result.source_coverage = BoundedVec::new(vec![absent]).unwrap();
     assert_eq!(result.check(), Ok(()));
+}
+
+/// The read basis names its seal's time when the seal has one, and has no
+/// member at all when it has none: never `null` and never 0.
+#[test]
+fn a_read_basis_carries_its_seals_time_or_no_member() {
+    let without = basis();
+    let json = serde_json::to_string(&without).unwrap();
+    assert!(
+        !json.contains("sealed_at_unix_ms"),
+        "OBSERVED {json}; EXPECTED no member for a seal with no time"
+    );
+    let with = ReadBasis {
+        sealed_at_unix_ms: Some(1_800_000_000_000),
+        ..basis()
+    };
+    let json = serde_json::to_string(&with).unwrap();
+    assert!(
+        json.ends_with(r#","sealed_at_unix_ms":1800000000000}"#),
+        "OBSERVED {json}; EXPECTED the time last"
+    );
+    assert_eq!(serde_json::from_str::<ReadBasis>(&json).unwrap(), with);
+    let open = serde_json::to_string(&without).unwrap();
+    let open = open.strip_suffix('}').unwrap();
+    for word in ["null", "0"] {
+        let text = format!(r#"{open},"sealed_at_unix_ms":{word}}}"#);
+        assert!(
+            serde_json::from_str::<ReadBasis>(&text).is_err(),
+            "OBSERVED a time of {word} read; EXPECTED refused: absent, never null or 0"
+        );
+    }
 }
