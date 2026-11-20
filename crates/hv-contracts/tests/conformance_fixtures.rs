@@ -1767,3 +1767,108 @@ fn every_line_and_expectation_decodes_strictly() {
         assert_eq!(back, expected, "{name}");
     }
 }
+
+/// What a request is, for the engine's order of its close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestSort {
+    /// A tool approval: command, file change or permissions.
+    ToolApproval,
+    /// A result card.
+    ResultCard,
+    /// A commission card.
+    CommissionCard,
+    /// Another kind of request.
+    Other,
+}
+
+fn request_sort(payload: &ServerRequestPayload) -> RequestSort {
+    match payload {
+        ServerRequestPayload::ApprovalCommand(_)
+        | ServerRequestPayload::ApprovalFileChange(_)
+        | ServerRequestPayload::ApprovalPermissions(_) => RequestSort::ToolApproval,
+        ServerRequestPayload::Result(_) => RequestSort::ResultCard,
+        ServerRequestPayload::Commission(_) => RequestSort::CommissionCard,
+        _ => RequestSort::Other,
+    }
+}
+
+/// Every close in `events` that the engine cannot write, by the close's
+/// reason (hv-engine, read on 20 November 2026). `answered`: a tool approval
+/// closes before its item ends, a card completes before it closes.
+/// `cancelled`: only a tool approval of an interrupted turn, closed before
+/// its item ends. `generation_ended`: either order (live, the close comes
+/// first; the recovery after a restart ends the item first). `superseded`:
+/// only a result card, completed before it closes.
+fn close_order_problems(name: &str, events: &[Event]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut sorts = BTreeMap::new();
+    let mut ends = BTreeMap::new();
+    for (at, event) in events.iter().enumerate() {
+        if let EventPayload::ItemCompleted { item } = &event.payload {
+            ends.entry(item.id.clone()).or_insert(at);
+        }
+    }
+    for (at, event) in events.iter().enumerate() {
+        match &event.payload {
+            EventPayload::RequestOpened { request } => {
+                sorts.insert(request.request.clone(), request_sort(&request.payload));
+            }
+            EventPayload::RequestClosed { withdrawal } => {
+                let Some(&sort) = sorts.get(&withdrawal.request) else {
+                    problems.push(format!(
+                        "{name}: {} closes and was never opened",
+                        withdrawal.request
+                    ));
+                    continue;
+                };
+                let (request, item) = (&withdrawal.request, &withdrawal.item);
+                let ended_before = ends.get(item).is_some_and(|end| *end < at);
+                let card = matches!(sort, RequestSort::ResultCard | RequestSort::CommissionCard);
+                match withdrawal.reason {
+                    WithdrawalReason::Answered if sort == RequestSort::ToolApproval && ended_before => {
+                        problems.push(format!(
+                            "{name}: {request} is an answered tool approval and closes after its item {item} ends; the engine closes it first"
+                        ));
+                    }
+                    WithdrawalReason::Answered if card && !ended_before => {
+                        problems.push(format!(
+                            "{name}: {request} is an answered card and closes before its item {item} completes; the engine completes the card first"
+                        ));
+                    }
+                    WithdrawalReason::Cancelled if sort != RequestSort::ToolApproval => {
+                        problems.push(format!(
+                            "{name}: {request} closes as cancelled, and only a tool approval of an interrupted turn is cancelled"
+                        ));
+                    }
+                    WithdrawalReason::Cancelled if ended_before => problems.push(format!(
+                        "{name}: {request} closes as cancelled after its item {item} ends; the engine closes it first"
+                    )),
+                    WithdrawalReason::Superseded if sort != RequestSort::ResultCard => {
+                        problems.push(format!(
+                            "{name}: {request} closes as superseded, and only a result card is superseded"
+                        ));
+                    }
+                    WithdrawalReason::Superseded if !ended_before => problems.push(format!(
+                        "{name}: {request} is a superseded result card and closes before its item {item} completes; the engine completes the old card first"
+                    )),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    problems
+}
+
+/// Every stream of the kit closes each request as hv-engine can write it,
+/// by the close's reason (read on 20 November 2026; see
+/// `close_order_problems`). A scene the engine cannot write is a fault of the
+/// kit.
+#[test]
+fn every_request_closes_in_the_engines_order_for_its_kind() {
+    let mut problems = Vec::new();
+    for (name, events, _) in streams() {
+        problems.extend(close_order_problems(name, &events));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
