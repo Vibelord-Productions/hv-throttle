@@ -12,6 +12,9 @@
 //! The service's bootstrap record (`hypervibe.service-bootstrap/1`), which
 //! server setup writes and the service and the inference migration read, is
 //! in [`service_bootstrap`].
+//! What a serving engine states about itself for the installer
+//! (`rocket.engine-fact/1`), which the engine writes beside its run record
+//! and an update reads before it stages anything, is in [`engine_fact`].
 //!
 //! Sources: `docs/operations/setup-and-profiles.md`,
 //! `docs/operations/installation-experience.md` and the examples under
@@ -49,6 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod engine_fact;
 pub mod enrollment;
 pub mod home;
 pub mod migration;
@@ -247,6 +251,39 @@ pub struct ReleaseSet {
     /// (`hypervibe.release-set/1` revision 3, S6). Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings_layers: Vec<SettingsLayer>,
+    /// What the program that installs this set must know how to do, each by
+    /// one word (`hypervibe.release-set/1` revision 5). Omitted when empty.
+    ///
+    /// A set names a word when installing it takes a step that an older
+    /// installing program does not have. A program from before this member
+    /// refuses the set, because the document denies unknown members. A
+    /// program that knows the member refuses a word it does not know
+    /// ([`ReleaseSet::installer_needs_unknown`]) before it stages anything.
+    /// The words carry no order and are no version: each names one ability.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installer_needs: Vec<String>,
+}
+
+/// The installer need of a set whose activation moves a store from one
+/// owner to another by a cutover step ([`ReleaseSet::installer_needs`]).
+pub const INSTALLER_NEED_STORE_CUTOVER: &str = "store-cutover";
+
+/// The most bytes of an installer need's word.
+pub const INSTALLER_NEED_MAX_BYTES: usize = 64;
+
+/// Whether `word` has the form of an installer need: lower-case letters,
+/// digits and single hyphens between them, at most
+/// [`INSTALLER_NEED_MAX_BYTES`] bytes. The form says nothing of whether a
+/// program knows the word.
+pub fn is_installer_need(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= INSTALLER_NEED_MAX_BYTES
+        && word.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
 }
 
 /// The folder, beside a release manifest and inside a generation, that holds
@@ -446,6 +483,27 @@ pub struct Closure {
     pub basis: String,
 }
 
+/// One entry a reader found in a published artifact folder
+/// (`RELEASE_LOCATION/<release id>/artifacts/`), as it measured it. The crate
+/// does no I/O: `release_set_check --published` lists the folder and passes
+/// every entry to [`ReleaseSet::check_published_folder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderEntry {
+    /// The entry's own name, with no folder part.
+    pub name: String,
+    /// The byte length and the `sha256:<hex>` digest of a regular file's
+    /// bytes. `None` for an entry that is no regular file (a folder, a link).
+    pub file: Option<(u64, String)>,
+}
+
+/// The name an artifact with `digest` is published and staged under
+/// (`sha256-<hex>`), or `None` when the digest lacks its prefix.
+pub fn artifact_file_name(digest: &str) -> Option<String> {
+    digest
+        .strip_prefix(SHA256_DIGEST_PREFIX)
+        .map(|hex| format!("sha256-{hex}"))
+}
+
 /// Shape of an external artifact carried by a release set.
 ///
 /// J13 records the shape in `/1`; the first set leaves the list empty until
@@ -604,6 +662,17 @@ impl ReleaseSet {
         }
     }
 
+    /// The installer needs of this set that are not in `known`, in the
+    /// set's order: what an installing program that knows `known` cannot do
+    /// for this set. Empty means the program can install it.
+    pub fn installer_needs_unknown<'a>(&'a self, known: &[&str]) -> Vec<&'a str> {
+        self.installer_needs
+            .iter()
+            .map(String::as_str)
+            .filter(|need| !known.contains(need))
+            .collect()
+    }
+
     /// Return the closure selected for `deployment_profile`, if one is
     /// declared by this set.
     pub fn closure(&self, deployment_profile: &str) -> Option<&Closure> {
@@ -634,6 +703,98 @@ impl ReleaseSet {
             "{SHA256_DIGEST_PREFIX}{}",
             hex::encode(Sha256::digest(bytes))
         ))
+    }
+
+    /// The rule for an artifact folder published for ONE deployment profile
+    /// (`docs/operations/release-packaging.md`, "Publication"). A set is
+    /// written once with every closure; the publishing step leaves out the
+    /// files the offered profile's closure does not name. `entries` is the
+    /// folder's whole listing. The folder is accepted, with the number of
+    /// files the closure names, when every artifact of the closure has its
+    /// file there, a regular file of the manifest's size and digest, and the
+    /// folder holds nothing else. It is refused by name otherwise: a closure
+    /// file that is missing or differs, the file of an artifact outside the
+    /// closure, an entry no artifact of the set names, an entry that is no
+    /// regular file, a name listed twice. Two artifacts with one digest share
+    /// a file, which is outside the closure only when no artifact of the
+    /// closure names it. The rule reads what it is given: the caller runs
+    /// [`check_unsigned`](Self::check_unsigned) first.
+    pub fn check_published_folder(
+        &self,
+        deployment_profile: &str,
+        entries: &[FolderEntry],
+    ) -> Result<usize, String> {
+        let closure = self.closure(deployment_profile).ok_or_else(|| {
+            format!(
+                "the set declares no closure for {deployment_profile}: nothing is published for it"
+            )
+        })?;
+        let mut found = BTreeMap::new();
+        for entry in entries {
+            if found.insert(entry.name.as_str(), entry).is_some() {
+                return Err(format!(
+                    "{}: the folder's listing names it twice",
+                    entry.name
+                ));
+            }
+        }
+        for id in &closure.artifacts {
+            if !self.artifacts.iter().any(|artifact| &artifact.id == id) {
+                return Err(format!(
+                    "{id}: {deployment_profile}'s closure names it and the set carries no such artifact"
+                ));
+            }
+        }
+        let mut wanted = BTreeSet::new();
+        for artifact in self
+            .artifacts
+            .iter()
+            .filter(|artifact| closure.artifacts.contains(&artifact.id))
+        {
+            let name = artifact_file_name(&artifact.digest)
+                .ok_or_else(|| format!("{}: digest without its prefix", artifact.id))?;
+            let entry = found
+                .get(name.as_str())
+                .ok_or_else(|| format!("{}: its file {name} is not in the folder", artifact.id))?;
+            let Some((size, digest)) = &entry.file else {
+                return Err(format!(
+                    "{}: {name} is in the folder and is no regular file",
+                    artifact.id
+                ));
+            };
+            if let Some(named) = artifact.size
+                && *size != named
+            {
+                return Err(format!(
+                    "{}: {name} is {size} bytes, the manifest names {named}",
+                    artifact.id
+                ));
+            }
+            if *digest != artifact.digest {
+                return Err(format!(
+                    "{}: {name} has the digest {digest}, the manifest names {}",
+                    artifact.id, artifact.digest
+                ));
+            }
+            wanted.insert(name);
+        }
+        for name in found.keys() {
+            if wanted.contains(*name) {
+                continue;
+            }
+            let outside = self
+                .artifacts
+                .iter()
+                .find(|artifact| artifact_file_name(&artifact.digest).as_deref() == Some(*name));
+            return Err(match outside {
+                Some(artifact) => format!(
+                    "{}: its file {name} is in the folder and the artifact is outside {deployment_profile}'s closure",
+                    artifact.id
+                ),
+                None => format!("{name}: it is in the folder and no artifact of the set names it"),
+            });
+        }
+        Ok(wanted.len())
     }
 
     /// The check for an unsigned release set, which v1 installs only through
@@ -926,6 +1087,25 @@ impl Document for ReleaseSet {
             self.settings_layers
                 .iter()
                 .map(|layer| layer.deployment_profile.as_str()),
+        )?;
+        // The form only: whether a word is known is the installing
+        // program's own refusal, with its own sentence.
+        if let Some(word) = self
+            .installer_needs
+            .iter()
+            .find(|word| !is_installer_need(word))
+        {
+            return Err(invalid(
+                Self::NAME,
+                format!(
+                    "installer need {word:?} is not lower-case letters, digits and single hyphens, at most {INSTALLER_NEED_MAX_BYTES} bytes"
+                ),
+            ));
+        }
+        unique(
+            Self::NAME,
+            "installer need",
+            self.installer_needs.iter().map(String::as_str),
         )?;
         Ok(())
     }

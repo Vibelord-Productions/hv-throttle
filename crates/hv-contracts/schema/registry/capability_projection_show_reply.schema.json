@@ -1,0 +1,285 @@
+{
+  "$id": "capability_projection_show_reply.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "digest": {
+      "maxLength": 71,
+      "minLength": 71,
+      "type": "string",
+      "x-lanes-alphabet": "payload-digest",
+      "x-lanes-max-bytes": 71
+    },
+    "entries": {
+      "items": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "oneOf": [
+                  {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 4096
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "description_on_request": {
+                "type": "boolean"
+              },
+              "id": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 64
+              },
+              "kind": {
+                "const": "skill"
+              },
+              "roles": {
+                "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "maxItems": 64,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "roles",
+              "description",
+              "description_on_request"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 64
+              },
+              "description": {
+                "oneOf": [
+                  {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 4096
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "description_on_request": {
+                "type": "boolean"
+              },
+              "exposure": {
+                "enum": [
+                  "common",
+                  "advanced",
+                  "internal"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "const": "tool"
+              }
+            },
+            "required": [
+              "kind",
+              "action",
+              "description",
+              "description_on_request",
+              "exposure"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "artifact_digest": {
+                "maxLength": 71,
+                "minLength": 71,
+                "type": "string",
+                "x-lanes-alphabet": "payload-digest",
+                "x-lanes-max-bytes": 71
+              },
+              "authorized": {
+                "type": "boolean"
+              },
+              "blocked": {
+                "type": "boolean"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "generation": {
+                "enum": [
+                  "published_default",
+                  "run_adopted",
+                  "retired",
+                  "revoked"
+                ],
+                "type": "string"
+              },
+              "installed": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "package"
+              },
+              "last_check": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "verdict": {
+                        "const": "not_checked"
+                      }
+                    },
+                    "required": [
+                      "verdict"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at_unix_ms": {
+                        "maximum": 18446744073709551615,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "verdict": {
+                        "const": "passed"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "at_unix_ms"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at_unix_ms": {
+                        "maximum": 18446744073709551615,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 64
+                      },
+                      "verdict": {
+                        "const": "failed"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "at_unix_ms",
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "manifest_digest": {
+                "maxLength": 71,
+                "minLength": 71,
+                "type": "string",
+                "x-lanes-alphabet": "payload-digest",
+                "x-lanes-max-bytes": 71
+              },
+              "package": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$",
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              },
+              "version": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 64
+              }
+            },
+            "required": [
+              "kind",
+              "package",
+              "version",
+              "manifest_digest",
+              "artifact_digest",
+              "installed",
+              "enabled",
+              "authorized",
+              "generation",
+              "blocked",
+              "last_check"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "completion"
+              },
+              "name": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "maxItems": 512,
+      "type": "array"
+    },
+    "revision": {
+      "maximum": 18446744073709551615,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "revision",
+    "digest",
+    "entries"
+  ],
+  "title": "Capability registry projection show reply",
+  "type": "object"
+}

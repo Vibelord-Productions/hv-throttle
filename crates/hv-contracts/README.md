@@ -92,6 +92,28 @@ are bounded names from the action's authority. A code is required exactly for
 end means the record stays until released. Setting values remain descriptor-defined
 JSON; retained answers remain action-defined JSON. Configuration answers hold at
 most `CONFIG_SHOW_SETTINGS_MAX` settings (4,096).
+A configuration answer says in `stored_layers`, a required closed word, whether
+the stored settings layers were read: `not_read` (a setting's `scope: null` then
+says that the registered default is answered and no stored layer was looked
+at) or `read` (it then says that no layer sets the value).
+
+## The engine's fact file
+
+`installation::engine_fact` holds `rocket.engine-fact/1`: what a serving
+Rocket! engine states about itself in a small file beside its run record. The
+engine writes it and an update reads it before it stages anything. It names
+the session and generation, the release and digest of the engine's program,
+the settings layers the engine loaded, whether the engine keeps the rule
+about the update mark, and what the engine is doing now.
+
+The document is closed and holds at most 4096 bytes. A later version of the
+schema and another schema get two different refusals. `read` is the one
+reader: it compares the document with the run record's session and
+generation and gives one of three answers. A file that cannot be read never
+reads as an engine that keeps the rule. What the engine says it is doing
+words a refusal and decides nothing. This crate holds no path and does no
+I/O: the engine's lane writes the file and the installer's lane reads its
+bytes.
 
 ## The session list document
 
