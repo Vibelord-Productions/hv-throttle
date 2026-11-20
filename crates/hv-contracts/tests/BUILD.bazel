@@ -143,6 +143,7 @@ exports_files(
         "web_module_parity.rs",
         "wire_a43_vectors.rs",
         "work_execution_frames.rs",
+        "work_unresolved.rs",
         "workspace_enrollment.rs",
         "wp15.rs",
     ],
@@ -2262,6 +2263,26 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts_hv"],
     data = [
         "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "work_unresolved",
+    package = "crates/hv-contracts",
+    crate_name = "work_unresolved",
+    crate_root = "work_unresolved.rs",
+    srcs = ["work_unresolved.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/work-unresolved/work_unresolved.schema.json",
         ":all_files",
     ],
     size = "medium",

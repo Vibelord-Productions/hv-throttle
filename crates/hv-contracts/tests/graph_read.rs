@@ -671,6 +671,7 @@ fn every_non_serving_status_has_a_typed_reason() {
     let unavailable = [
         (ReadStatusReason::NoQualifyingSeal, "no_qualifying_seal"),
         (ReadStatusReason::EngineUnavailable, "engine_unavailable"),
+        (ReadStatusReason::EngineRefused, "engine_refused"),
         (ReadStatusReason::DeadlineReached, "deadline_reached"),
         (ReadStatusReason::BytesReached, "bytes_reached"),
     ];
@@ -1170,6 +1171,7 @@ fn every_status_reason_maps_to_its_section_8_refusal_class() {
         ("bounds", "refused", "profile_unqualified"),
         ("no_qualifying_seal", "unavailable", "authority_unavailable"),
         ("engine_unavailable", "unavailable", "authority_unavailable"),
+        ("engine_refused", "unavailable", "profile_unqualified"),
         ("deadline_reached", "unavailable", "capacity_wait"),
         ("bytes_reached", "unavailable", "profile_unqualified"),
     ];
@@ -1188,7 +1190,11 @@ fn every_status_reason_maps_to_its_section_8_refusal_class() {
     for reason in ReadStatusReason::ALL {
         assert_eq!(
             reason.class().retryable(),
-            reason.status() == ReadStatus::Unavailable && *reason != ReadStatusReason::BytesReached,
+            reason.status() == ReadStatus::Unavailable
+                && !matches!(
+                    reason,
+                    ReadStatusReason::BytesReached | ReadStatusReason::EngineRefused
+                ),
             "{reason}"
         );
     }
