@@ -132,6 +132,8 @@ pub struct ProductIdentity {
     /// On-disk directory segment under the platform config and data roots,
     /// and the Cargo/binary name. Production `"throttle"`, RC `"throttle-rc"`.
     pub app_name: &'static str,
+    /// The public command that connects or reauthorizes a provider account.
+    pub account_connect_command: &'static str,
     /// The EXACT process basename discovery may admit. Matching is exact by
     /// design — see [`ProductIdentity::process_comm_matches`].
     pub process_name: &'static str,
@@ -211,6 +213,7 @@ impl ProductIdentity {
 /// field already use; changing one is a migration, not an edit.
 pub const PRODUCTION_IDENTITY: ProductIdentity = ProductIdentity {
     app_name: "throttle",
+    account_connect_command: "throttle add-account",
     process_name: "throttle",
     env_prefix: "THROTTLE_",
     pidfile_name: "throttle.pid",
@@ -237,6 +240,7 @@ pub const PRODUCTION_IDENTITY: ProductIdentity = ProductIdentity {
 /// are the commission's, quoted in the module docs.
 pub const RC_IDENTITY: ProductIdentity = ProductIdentity {
     app_name: "throttle-rc",
+    account_connect_command: "throttle add-account",
     process_name: "throttle-rc",
     env_prefix: "THROTTLE_RC_",
     pidfile_name: "throttle-rc.pid",
