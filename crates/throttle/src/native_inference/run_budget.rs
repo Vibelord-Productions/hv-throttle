@@ -3,9 +3,14 @@
 //! The authority reads settled facts from the mounted usage store and keeps
 //! only open reservations in memory. A daemon restart therefore retains all
 //! settled spend and drops only reservations that never produced a fact.
+//!
+//! The ledger is read with no lock held and the reservations are looked at
+//! afterwards. An admission takes the two as one observation only when no
+//! reservation of its key was settled in between; otherwise it reads again
+//! ([`LEDGER_READS_MAX`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::Body;
 use axum::http::header;
@@ -25,7 +30,9 @@ use super::{NativeRouteContext, PersonalUsageSink, UsageFact};
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
 /// The refusal detail for an unpriced route under a strict policy.
 pub const UNPRICED_DETAIL: &str = "commission_budget_unpriced";
-/// The refusal detail for a run whose spending could not be read (VIBE-3368).
+/// The refusal detail for a run whose spending could not be read
+/// (VIBE-3368), or could not be read as of one moment with its
+/// reservations ([`LEDGER_READS_MAX`], VIBE-3523).
 /// A word of its own: it does not begin with [`REFUSED_DETAIL`], so a reader
 /// that matches that word's beginning does not take "could not read" for
 /// "over budget". Nothing follows it on the wire.
@@ -189,6 +196,18 @@ struct Held {
     /// Calls that ended with no amount where an API key can serve
     /// (VIBE-3167): counted against the ceiling while the daemon runs.
     kept: HashMap<BudgetKey, Kept>,
+    /// The keys whose ledger an admission is reading now (VIBE-3523). A key
+    /// is here only while an admission of it reads.
+    watched: HashMap<BudgetKey, Watch>,
+}
+
+/// One key under watch: the admissions reading its ledger now, and how many
+/// reservations of the key were released or kept since the first of them
+/// began.
+#[derive(Clone, Copy, Default)]
+struct Watch {
+    admissions: u64,
+    settled: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -213,6 +232,36 @@ impl Held {
             self.open.remove(key);
         } else {
             self.open.insert(key.clone(), current - reserved);
+        }
+    }
+
+    /// An admission of `key` is about to read the ledger: put the key under
+    /// watch and answer its count of settled reservations.
+    fn watch(&mut self, key: &BudgetKey) -> u64 {
+        let watch = self.watched.entry(key.clone()).or_default();
+        watch.admissions = watch.admissions.saturating_add(1);
+        watch.settled
+    }
+
+    /// The admission has read: answer the count again, and end the watch
+    /// when no admission of the key is left reading. `None` when the key is
+    /// under no watch, which no caller's order allows.
+    fn unwatch(&mut self, key: &BudgetKey) -> Option<u64> {
+        let watch = self.watched.get_mut(key)?;
+        let settled = watch.settled;
+        watch.admissions = watch.admissions.saturating_sub(1);
+        if watch.admissions == 0 {
+            self.watched.remove(key);
+        }
+        Some(settled)
+    }
+
+    /// A reservation of `key` was released or kept: an admission that is
+    /// reading the key's ledger must not take that reading and the
+    /// reservations it finds afterwards as of one moment.
+    fn settled(&mut self, key: &BudgetKey) {
+        if let Some(watch) = self.watched.get_mut(key) {
+            watch.settled = watch.settled.wrapping_add(1);
         }
     }
 }
@@ -295,32 +344,7 @@ impl RunBudgetGate {
         reserve_micros: u64,
         pool: PoolBilling,
     ) -> Result<RunHold, InferenceError> {
-        let read = match key {
-            BudgetKey::Commission(commission_id) => {
-                self.usage.commission_ledger(scope, commission_id)
-            }
-            BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
-        };
-        let ledger = read.map_err(|_store_text| {
-            // The store's own text stays here: a refusal and a log line
-            // hold closed words, never another layer's sentence
-            // (VIBE-3368). The call is still refused: fail closed.
-            tracing::warn!("the commission ledger could not be read; the budgeted call is refused");
-            InferenceError::Capacity {
-                cause: CapacityCause::CommissionBudget,
-                scope: CapacityScope::Person,
-                retry_after_ms: None,
-                detail: short(UNREAD_DETAIL),
-                // No figures: the ledger could not be read, and an
-                // unknown figure is never written as zero.
-                run_budget: None,
-            }
-        })?;
-
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (ledger, mut held) = self.read_as_of_one_moment(scope, key)?;
         let reserved = held.reserved(key);
         let no_price_refused = reserve_micros == 0
             && (budget.unpriced == RunUnpriced::Refuse || pool == PoolBilling::ApiKeyCanServe);
@@ -358,6 +382,60 @@ impl RunBudgetGate {
             pool,
             dispatched: None,
         })
+    }
+
+    /// The ledger of `key` and the lock on the reservations, as of one
+    /// moment (VIBE-3523). The ledger is read with no lock held, so that a
+    /// slow store holds up no other key. A call of the key that ends during
+    /// that read can be in neither figure: its fact written after the read,
+    /// its reservation released before the lock. So the key is watched
+    /// while it is read, and when a reservation of it was released or kept
+    /// meanwhile the ledger is read again, at most [`LEDGER_READS_MAX`]
+    /// times in all. Past that the call is refused as for a ledger that
+    /// cannot be read: fail closed, with no figures. Another key's
+    /// reservations start no second read.
+    ///
+    /// The other order stays as it was: a call whose fact is written and
+    /// whose reservation is still held is in both figures until its body
+    /// ends. That sum is too high, never too low.
+    fn read_as_of_one_moment(
+        &self,
+        scope: &str,
+        key: &BudgetKey,
+    ) -> Result<(RunLedger, MutexGuard<'_, Held>), InferenceError> {
+        for _ in 0..LEDGER_READS_MAX {
+            let before = self.lock().watch(key);
+            let read = match key {
+                BudgetKey::Commission(commission_id) => {
+                    self.usage.commission_ledger(scope, commission_id)
+                }
+                BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
+            };
+            let mut held = self.lock();
+            let after = held.unwatch(key);
+            let ledger = read.map_err(|_store_text| {
+                // The store's own text stays here: a refusal and a log line
+                // hold closed words, never another layer's sentence
+                // (VIBE-3368). The call is still refused: fail closed.
+                tracing::warn!(
+                    "the commission ledger could not be read; the budgeted call is refused"
+                );
+                unread()
+            })?;
+            if after == Some(before) {
+                return Ok((ledger, held));
+            }
+        }
+        tracing::warn!(
+            "the commission's reservations kept settling while its ledger was read; the budgeted call is refused"
+        );
+        Err(unread())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The reservations kept for calls that ended with no amount.
@@ -399,6 +477,7 @@ impl RunBudgetGate {
         if call == KeptCall::FactWithoutAmount {
             kept.fact_calls = kept.fact_calls.saturating_add(1);
         }
+        held.settled(key);
     }
 
     fn state(
@@ -427,10 +506,9 @@ impl RunBudgetGate {
         if reserved == 0 {
             return;
         }
-        self.held
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .close(key, reserved);
+        let mut held = self.lock();
+        held.close(key, reserved);
+        held.settled(key);
     }
 
     /// The currently open reservation for tests and receipt diagnostics.
@@ -632,6 +710,18 @@ impl PoolBilling {
         } else {
             Self::SubscriptionOnly
         }
+    }
+}
+
+/// The refusal of a budgeted call whose ledger gave no reading to decide
+/// on. No figures: an unknown figure is never written as zero.
+fn unread() -> InferenceError {
+    InferenceError::Capacity {
+        cause: CapacityCause::CommissionBudget,
+        scope: CapacityScope::Person,
+        retry_after_ms: None,
+        detail: short(UNREAD_DETAIL),
+        run_budget: None,
     }
 }
 
