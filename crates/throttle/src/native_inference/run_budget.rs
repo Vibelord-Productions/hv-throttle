@@ -1591,6 +1591,7 @@ mod tests {
             organization: organization.map(str::to_owned),
             attribution: hv_contracts::ports::inference::Attribution::default(),
             payload_digest: super::super::payload_digest(b"{}"),
+            catalog_revision: String::new(),
         };
         let context = NativeRouteContext::new(
             super::super::ControlsReceipt::default(),

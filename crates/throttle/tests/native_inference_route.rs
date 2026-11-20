@@ -2143,6 +2143,7 @@ fn test_identity() -> NativeIdentity {
         organization: None,
         attribution: Attribution::default(),
         payload_digest: sha256_of(b"{}"),
+        catalog_revision: String::new(),
     }
 }
 
