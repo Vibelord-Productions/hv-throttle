@@ -417,7 +417,8 @@ half of a receipt and the first input of `run_receipt::assemble`, as one
 strict, bounded document. The store's owner answers it at one cut, and the
 program that composes the receipt reads it. An attempt is written by its
 number; the sums of model-call operations and of jobs over all attempts are
-bounded by the lines a receipt holds. Its schema is
+bounded by the lines a receipt holds, by the decoder, not by the schema, and
+a document that decodes always has a record. Its schema is
 `schema/run-receipt/run_record.schema.json`, beside the receipt's, and its
 golden documents are `conformance/run-record/`. The same test file
 regenerates them; `HV_CONFORMANCE_OUT_RECORD=$BUILD_ARTIFACT_DIR/conformance-record`

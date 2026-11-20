@@ -2875,6 +2875,23 @@ fn a_finished_commission_is_refused_commission_closed() {
     proves(probe_closed, Broken::Commission(CommissionRefusal::Closed));
 }
 
+/// A port that keeps no mark of its own answers the trait's default: none of
+/// its calls is "sent and not answered", before a call and after one,
+/// whatever the call answered.
+#[test]
+fn a_port_that_keeps_no_mark_never_says_its_last_call_ended_unanswered() {
+    let mut ledger = Ledger::default();
+    assert!(
+        !ledger.last_call_ended_unanswered(),
+        "OBSERVED the default say a call ended unanswered before any call; EXPECTED false"
+    );
+    let _ = ledger.status(&AttemptId("attempt-none".to_owned()));
+    assert!(
+        !ledger.last_call_ended_unanswered(),
+        "OBSERVED the default say a call ended unanswered after a call; EXPECTED false"
+    );
+}
+
 #[test]
 fn the_commission_refusal_words_and_their_place_in_work_error() {
     // The three words, frozen, in their order: `already_ended` joined with
