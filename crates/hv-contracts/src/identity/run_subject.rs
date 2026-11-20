@@ -1,0 +1,62 @@
+//! Whose a run is (row 5a-16, "a run knows whose it is"; design page
+//! lanes/wave5/run-subject-design-hypervibe-service.md, PROPOSED, with the
+//! conditions of the coordinator, Rocket!, integration, rocket-review and
+//! work-ctx).
+//!
+//! A [`RunSubject`] names the person's account and this installation's device
+//! whose stored settings layers, instruction document and folder-yes records
+//! a run reads. It is a FACT OF THE SESSION'S START, answered by hv-control's
+//! one function from the installation record and a uid the kernel read; it is
+//! never a value a client, a page or a command line sends.
+//!
+//! **It is an id, not a credential and not an identity claim.** Both ids are
+//! derived from the installation's operation id alone (the labels `person`
+//! and `device` of hv-control's `InstallationIds` derivation), so a second
+//! uid that forged an installation record under its own home derives the
+//! same ids: the ids separate nothing; the kernel's uid and the files'
+//! owners do. No program accepts a subject from another program as a claim;
+//! each derives it from its own peer read. A copied home is the same device.
+//!
+//! A run with no subject is told so ([`RunSubjectAnswer::NoSubject`] with its
+//! [`NoSubjectReason`]) and reads only the product's settings: nothing of the
+//! owner's.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ident::Id;
+use crate::model::wire_enum;
+
+/// The account and the device a run reads its person's stored records for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSubject {
+    /// The person's account: the installation owner's person id.
+    pub account: Id,
+    /// This installation's device: the `device` id of the installation's
+    /// derivation.
+    pub device: Id,
+}
+
+wire_enum! {
+    /// Why a run has no subject.
+    pub enum NoSubjectReason {
+        /// The run's uid is not the installing user's.
+        AnotherUser = "another_user",
+    }
+}
+
+/// The answer of hv-control's one function: a subject, or none with its
+/// reason. The engine and the service return the same value by type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RunSubjectAnswer {
+    /// The run is the owner's, on this installation's device.
+    Subject {
+        /// Whose it is.
+        subject: RunSubject,
+    },
+    /// The run is nobody's whose records this installation keeps.
+    NoSubject {
+        /// Why.
+        reason: NoSubjectReason,
+    },
+}
