@@ -33,6 +33,7 @@ exports_files(
         "device_grants_export.rs",
         "edit_answer.rs",
         "effect.rs",
+        "engine_fact.rs",
         "engine_token_wire.rs",
         "env_scrub.rs",
         "eval.rs",
@@ -613,6 +614,29 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts_hv"],
     data = [
         "//:docs/brand/command-registry.json",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "engine_fact",
+    package = "crates/hv-contracts",
+    crate_name = "engine_fact",
+    crate_root = "engine_fact.rs",
+    srcs = ["engine_fact.rs"],
+    compile_data = [
+        "fixtures/engine_fact/full.json",
+        "fixtures/engine_fact/minimal.json",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
     ],
