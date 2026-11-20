@@ -3002,6 +3002,71 @@ mod tests {
         );
     }
 
+    /// VIBE-3561: the recorded account's upstream is the service's own replay
+    /// listener, bound to a port the kernel chooses at every start of it. That
+    /// address is no part of what the account is, so it is no part of the
+    /// source's identity: a recorded home's revision is that of its content.
+    #[test]
+    fn a_recorded_accounts_revision_does_not_move_with_its_replay_listeners_address() {
+        let recorded = |address: &str, key: &str, model: &str| {
+            let mut config = config(&[Provider::Anthropic]);
+            let account = &mut config.accounts[0];
+            account.name = "recorded".into();
+            account.plan_type = "recorded".into();
+            account.credential = Some(Credential::Apikey {
+                key: format!("{}{key}", crate::credential::REPLAY_KEY_PREFIX),
+            });
+            account.upstream_url = Some(address.into());
+            account.model = Some(model.into());
+            config
+        };
+        let claude_scope = |snapshot: &super::super::ModelCatalogSnapshot| {
+            snapshot
+                .pools
+                .iter()
+                .find(|pool| pool.pool == "claude")
+                .map(|pool| pool.scope.clone())
+                .expect("OBSERVED no claude pool in the catalogue; EXPECTED one: the account is a source of it")
+        };
+        let first =
+            super::super::snapshot(&recorded("http://127.0.0.1:41001", "a", "claude-haiku-5-5"))
+                .unwrap();
+        let again =
+            super::super::snapshot(&recorded("http://127.0.0.1:41002", "b", "claude-haiku-5-5"))
+                .unwrap();
+        assert_eq!(
+            claude_scope(&again),
+            claude_scope(&first),
+            "OBSERVED another scope for the same recorded account behind another replay listener address; EXPECTED the same: the address is chosen at every start of the listener and is not the account's identity"
+        );
+        assert_eq!(
+            super::super::catalog_revision(&again),
+            super::super::catalog_revision(&first),
+            "OBSERVED another catalogue revision for the same recorded account behind another replay listener address; EXPECTED the same revision for the same content"
+        );
+        // The content still counts: the model a recording answers as.
+        let other_model =
+            super::super::snapshot(&recorded("http://127.0.0.1:41001", "a", "claude-sonnet-5-5"))
+                .unwrap();
+        assert_ne!(
+            claude_scope(&other_model),
+            claude_scope(&first),
+            "OBSERVED one scope for two recorded models; EXPECTED two: the model is the recorded account's content"
+        );
+        // Only the recorded account's replay address is left out: a key
+        // account's target is its identity, as before.
+        let keyed = |target: &str| {
+            let mut config = config(&[Provider::Anthropic]);
+            config.accounts[0].upstream_url = Some(target.into());
+            config
+        };
+        assert_ne!(
+            claude_scope(&super::super::snapshot(&keyed("http://127.0.0.1:41001")).unwrap()),
+            claude_scope(&super::super::snapshot(&keyed("http://127.0.0.1:41002")).unwrap()),
+            "OBSERVED one scope for a key account under two targets; EXPECTED two: a key account's target is part of its identity"
+        );
+    }
+
     #[test]
     fn source_scope_is_opaque_stable_on_rotation_ports_and_health_not_identity_constraints() {
         let mut config = config(&[Provider::Kimi]);
