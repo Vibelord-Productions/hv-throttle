@@ -21,6 +21,7 @@ use hv_contracts::ident::{BoundError, BoundedVec, Generation, Id, OperationId, R
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::identity::NativeSessionId;
+use hv_contracts::ports::inference::ReplayDispositionWord;
 use hv_contracts::ports::store::{OwnerEpoch, StoreId, StoreIdentity};
 use hv_contracts::ports::work::RunAttemptId;
 use hv_contracts::run_receipt::{
@@ -51,6 +52,7 @@ fn covered(authority: Authority) -> SourceCoverage {
     SourceCoverage {
         authority,
         store: Some(store()),
+        store_id: None,
         through: Some(cursor("000042")),
         state: CoverageState::Covered,
         gap: None,
@@ -61,6 +63,7 @@ fn not_covered(authority: Authority, gap: CoverageGap) -> SourceCoverage {
     SourceCoverage {
         authority,
         store: None,
+        store_id: None,
         through: None,
         state: CoverageState::NotCovered,
         gap: Some(gap),
@@ -738,6 +741,7 @@ fn a_refused_result_discloses_no_source() {
         json!([{
             "authority": "service",
             "store": null,
+            "store_id": null,
             "through": null,
             "state": "not_covered",
             "gap": "source_unavailable"
@@ -920,6 +924,7 @@ fn the_byte_bound_covers_the_whole_result() {
     let coverage = SourceCoverage {
         authority: Authority::Throttle,
         store: Some(widest_store),
+        store_id: None,
         through: Some(cursor(&"c".repeat(1024))),
         state: CoverageState::NotCovered,
         gap: Some(CoverageGap::BelowRequiredCut),
@@ -1037,7 +1042,9 @@ fn explain_cost_uses_the_run_receipt_money_types() {
             estimated(5_000, EstimateBasis::Held),
         ),
     ];
-    let totals = ExplainCostTotals::of(&lines, ReceiverCoverage::Covered, &[]).unwrap();
+    let totals =
+        ExplainCostTotals::of(&lines, CostSources::Covered, ReceiverCoverage::Covered, &[])
+            .unwrap();
     assert_eq!(totals.cash.settled_micros, Some(MicroDollars(1_200)));
     assert_eq!(totals.cash.unknown_lines, 1);
     assert_eq!(totals.allocation.estimated_micros, Some(MicroDollars(300)));
@@ -1079,6 +1086,78 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     let mut plain_id = value;
     plain_id[0]["run_attempt"] = json!("ra-0001");
     assert!(serde_json::from_value::<Vec<ExplainCostRow>>(plain_id).is_err());
+}
+
+/// A totals column is complete only when its source is covered at the
+/// read's seal. The same lines under a source that is not covered give the
+/// same sums, counts and cohort, and no column says complete; and zero
+/// lines under such a source read "not looked", never "no model call".
+#[test]
+fn cost_totals_under_a_source_that_is_not_covered_are_never_complete() {
+    let settled = |micros: u64| LineCost::Settled {
+        micros: MicroDollars(micros),
+    };
+    let run_attempt = RunAttemptId::parse("run-1#1").unwrap();
+    let line = |micros: u64| CostLineRow {
+        pointer: pointer(FactKind::InferenceUsageRecorded),
+        operation_id: Some(OperationId::new(OPERATION).unwrap()),
+        request: Some(id("req-9")),
+        run_attempt: Some(run_attempt.clone()),
+        cash: settled(micros),
+        allocation: settled(micros),
+        pending_liability: settled(0),
+    };
+    let lines = [line(1_200), line(300)];
+    let covered =
+        ExplainCostTotals::of(&lines, CostSources::Covered, ReceiverCoverage::Covered, &[])
+            .unwrap();
+    let not_covered = ExplainCostTotals::of(
+        &lines,
+        CostSources::NotCovered,
+        ReceiverCoverage::Covered,
+        &[],
+    )
+    .unwrap();
+    for (name, with, without) in [
+        ("cash", &covered.cash, &not_covered.cash),
+        ("allocation", &covered.allocation, &not_covered.allocation),
+        (
+            "pending liability",
+            &covered.pending_liability,
+            &not_covered.pending_liability,
+        ),
+    ] {
+        assert!(
+            with.complete,
+            "{name}: every line is known and the source is covered"
+        );
+        assert!(
+            !without.complete,
+            "{name} says complete while its source is not covered"
+        );
+        assert_eq!(
+            CostTotals {
+                complete: true,
+                ..*without
+            },
+            *with,
+            "{name}: only the word complete differs"
+        );
+    }
+    assert_eq!(
+        covered.acceptance, not_covered.acceptance,
+        "the cohort does not move"
+    );
+
+    let empty = ExplainCostTotals::of(&[], CostSources::NotCovered, ReceiverCoverage::Covered, &[])
+        .unwrap();
+    for column in [&empty.cash, &empty.allocation, &empty.pending_liability] {
+        assert!(
+            !column.complete,
+            "zero lines under a source that is not covered are not looked, not none: {column:?}"
+        );
+        assert_eq!(column.unknown_lines, 0, "no line was invented");
+    }
 }
 
 #[test]
@@ -1124,6 +1203,7 @@ fn product_rows_carry_pointers_not_content() {
         reason: ContextReason::SameSession,
         manifest: Some(digest('e')),
         tokens: Some(900),
+        disposition: None,
     };
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(
@@ -1136,6 +1216,71 @@ fn product_rows_carry_pointers_not_content() {
     assert!(serde_json::from_value::<ContextRefRow>(with_content).is_err());
     assert_eq!(serde_json::from_value::<ContextRefRow>(value).unwrap(), row);
     assert_eq!(ContextRefKind::Artifact.wire(), "artifact");
+
+    // A reasoning reference carries its replay disposition as a word; the
+    // member is present, `null` for every other kind.
+    let reasoning = ContextRefRow {
+        pointer: pointer(FactKind::RocketReasoningReferenced),
+        kind: ContextRefKind::Reasoning,
+        rank: 2,
+        reason: ContextReason::SameTurn,
+        manifest: None,
+        tokens: None,
+        disposition: Some(ReplayDispositionWord::DroppedPrefixChanged),
+    };
+    let value = serde_json::to_value(&reasoning).unwrap();
+    let mut absent = value.clone();
+    absent.as_object_mut().unwrap().remove("disposition");
+    assert!(serde_json::from_value::<ContextRefRow>(absent).is_err());
+    // Disposition exactly on a reasoning row, both directions refused on
+    // decode and by the check.
+    let mut bare = value.clone();
+    bare["disposition"] = Value::Null;
+    assert!(serde_json::from_value::<ContextRefRow>(bare).is_err());
+    let missing = ContextRefRow {
+        disposition: None,
+        ..reasoning.clone()
+    };
+    assert_eq!(missing.check(), Err(ContextRefError::MissingDisposition));
+    let mut stray = serde_json::to_value(&row).unwrap();
+    stray["disposition"] = json!(ReplayDispositionWord::Sent.wire());
+    assert!(serde_json::from_value::<ContextRefRow>(stray).is_err());
+    let snapshot_with_word = ContextRefRow {
+        disposition: Some(ReplayDispositionWord::Sent),
+        ..row.clone()
+    };
+    assert_eq!(
+        snapshot_with_word.check(),
+        Err(ContextRefError::UnexpectedDisposition(
+            ContextRefKind::Snapshot
+        ))
+    );
+    assert_eq!(row.check(), Ok(()));
+    assert_eq!(reasoning.check(), Ok(()));
+
+    // Every word the contract defines, spelled by the contract: a new
+    // disposition is covered here without editing a list.
+    let mut carried: Vec<String> = Vec::new();
+    for word in ReplayDispositionWord::ALL {
+        let row = ContextRefRow {
+            disposition: Some(*word),
+            ..reasoning.clone()
+        };
+        let value = serde_json::to_value(&row).unwrap();
+        assert_eq!(value["disposition"], json!(word.wire()));
+        assert_eq!(
+            serde_json::from_value::<ContextRefRow>(value.clone()).unwrap(),
+            row
+        );
+        carried.push(value["disposition"].as_str().unwrap().to_owned());
+    }
+    carried.sort();
+    let mut defined: Vec<String> = ReplayDispositionWord::ALL
+        .iter()
+        .map(|word| word.wire().to_owned())
+        .collect();
+    defined.sort();
+    assert_eq!(carried, defined);
 
     let work = ExplainWorkRow::Commission {
         pointer: pointer(FactKind::WorkCommissionRevised),
@@ -1234,7 +1379,8 @@ fn the_acceptance_cohort_keeps_its_population_and_never_guesses_the_accepted_cou
             ..member(2, CohortOutcome::Accepted)
         }),
         ExplainCostRow::Totals(
-            ExplainCostTotals::of(&[], ReceiverCoverage::Covered, &done).unwrap(),
+            ExplainCostTotals::of(&[], CostSources::Covered, ReceiverCoverage::Covered, &done)
+                .unwrap(),
         ),
     ];
     let value = serde_json::to_value(&rows).unwrap();
@@ -1247,4 +1393,38 @@ fn the_acceptance_cohort_keeps_its_population_and_never_guesses_the_accepted_cou
         rows
     );
     assert!(serde_json::from_value::<CohortOutcome>(json!("success")).is_err());
+}
+
+/// A store the read needs by name and no source of the install carries is
+/// named by its id alone, so the entry is told from an uncovered store of
+/// the same authority. Such an entry is never covered and never beside an
+/// instance, and a document that leaves the member out is refused: every
+/// member of an entry is present.
+#[test]
+fn a_coverage_entry_names_an_absent_store_by_its_id() {
+    let context_store = || StoreId::new(CONTEXT_STORE_ID).expect("a store id");
+    let mut absent = not_covered(Authority::Service, CoverageGap::NotProjected);
+    absent.store_id = Some(context_store());
+    let wire = serde_json::to_value(&absent).unwrap();
+    assert_eq!(wire["store_id"], json!("ctx"));
+    assert_eq!(wire["store"], json!(null));
+    let back: SourceCoverage = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(back, absent);
+
+    // An older document, without the member, is refused: nothing is assumed.
+    let mut older = wire;
+    older.as_object_mut().expect("an object").remove("store_id");
+    assert!(serde_json::from_value::<SourceCoverage>(older).is_err());
+
+    // Named by its id beside an instance, or named and covered: refused.
+    let mut result = empty_result(ReadStatus::Unavailable, ReadStatusReason::NoQualifyingSeal);
+    let mut both = covered(Authority::Service);
+    both.store_id = Some(context_store());
+    result.source_coverage = BoundedVec::new(vec![both]).unwrap();
+    assert!(
+        result.check().is_err(),
+        "a store named by its id beside its instance"
+    );
+    result.source_coverage = BoundedVec::new(vec![absent]).unwrap();
+    assert_eq!(result.check(), Ok(()));
 }
