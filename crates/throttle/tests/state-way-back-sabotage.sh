@@ -178,6 +178,10 @@ if text.count(needle) != 1:
 path.write_text(text.replace(needle, "                cooldown_until_ms: 123_457,\n", 1))
 PY
 run_member_fixture
+# The changed source is needed only while the member writes the planted
+# fixtures. Restore it before checking out the older line that reads them.
+cp "$out/state.rs.original" "$source_file"
+git diff --exit-code -- "$source_file"
 git checkout -q "$pinned_line"
 run_old_expected_red json
 rm -f "$out/keyed-state.json"
