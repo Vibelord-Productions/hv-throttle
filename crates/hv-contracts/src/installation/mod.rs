@@ -251,6 +251,39 @@ pub struct ReleaseSet {
     /// (`hypervibe.release-set/1` revision 3, S6). Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings_layers: Vec<SettingsLayer>,
+    /// What the program that installs this set must know how to do, each by
+    /// one word (`hypervibe.release-set/1` revision 5). Omitted when empty.
+    ///
+    /// A set names a word when installing it takes a step that an older
+    /// installing program does not have. A program from before this member
+    /// refuses the set, because the document denies unknown members. A
+    /// program that knows the member refuses a word it does not know
+    /// ([`ReleaseSet::installer_needs_unknown`]) before it stages anything.
+    /// The words carry no order and are no version: each names one ability.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installer_needs: Vec<String>,
+}
+
+/// The installer need of a set whose activation moves a store from one
+/// owner to another by a cutover step ([`ReleaseSet::installer_needs`]).
+pub const INSTALLER_NEED_STORE_CUTOVER: &str = "store-cutover";
+
+/// The most bytes of an installer need's word.
+pub const INSTALLER_NEED_MAX_BYTES: usize = 64;
+
+/// Whether `word` has the form of an installer need: lower-case letters,
+/// digits and single hyphens between them, at most
+/// [`INSTALLER_NEED_MAX_BYTES`] bytes. The form says nothing of whether a
+/// program knows the word.
+pub fn is_installer_need(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= INSTALLER_NEED_MAX_BYTES
+        && word.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
 }
 
 /// The folder, beside a release manifest and inside a generation, that holds
@@ -608,6 +641,17 @@ impl ReleaseSet {
         }
     }
 
+    /// The installer needs of this set that are not in `known`, in the
+    /// set's order: what an installing program that knows `known` cannot do
+    /// for this set. Empty means the program can install it.
+    pub fn installer_needs_unknown<'a>(&'a self, known: &[&str]) -> Vec<&'a str> {
+        self.installer_needs
+            .iter()
+            .map(String::as_str)
+            .filter(|need| !known.contains(need))
+            .collect()
+    }
+
     /// Return the closure selected for `deployment_profile`, if one is
     /// declared by this set.
     pub fn closure(&self, deployment_profile: &str) -> Option<&Closure> {
@@ -930,6 +974,25 @@ impl Document for ReleaseSet {
             self.settings_layers
                 .iter()
                 .map(|layer| layer.deployment_profile.as_str()),
+        )?;
+        // The form only: whether a word is known is the installing
+        // program's own refusal, with its own sentence.
+        if let Some(word) = self
+            .installer_needs
+            .iter()
+            .find(|word| !is_installer_need(word))
+        {
+            return Err(invalid(
+                Self::NAME,
+                format!(
+                    "installer need {word:?} is not lower-case letters, digits and single hyphens, at most {INSTALLER_NEED_MAX_BYTES} bytes"
+                ),
+            ));
+        }
+        unique(
+            Self::NAME,
+            "installer need",
+            self.installer_needs.iter().map(String::as_str),
         )?;
         Ok(())
     }

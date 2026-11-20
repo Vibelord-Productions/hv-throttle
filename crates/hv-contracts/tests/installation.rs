@@ -4,10 +4,11 @@
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
-    DoctorReport, DoctorState, Document, ExternalArtifact, InstallationPolicy, KeyPurpose,
-    LocalInstallation, NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning,
-    SETTINGS_LAYER_SCHEMA, SettingsLayer, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED,
-    UNSIGNED, check_settings_layer, sha256_digest,
+    DoctorReport, DoctorState, Document, ExternalArtifact, INSTALLER_NEED_MAX_BYTES,
+    INSTALLER_NEED_STORE_CUTOVER, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
+    Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SETTINGS_LAYER_SCHEMA, SettingsLayer,
+    SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED, check_settings_layer,
+    is_installer_need, sha256_digest,
 };
 use serde::de::DeserializeOwned;
 
@@ -1430,4 +1431,151 @@ fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
     policy.publishers[1].certificate.as_mut().unwrap().signature =
         "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1);
     assert!(invalid(policy.check_structure()).contains("byte limit"));
+}
+
+/// `ReleaseSet.installer_needs` (`hypervibe.release-set/1` revision 5): the
+/// words for what the installing program must know how to do. A set without
+/// a need is written without the member, so every set made before the
+/// member reads the same and an older program still reads a set that needs
+/// nothing.
+#[test]
+fn a_release_set_without_an_installer_need_is_written_without_the_member() {
+    let (_, example) = internal_release_set();
+    assert!(
+        example.installer_needs.is_empty(),
+        "the example needs nothing of its installer"
+    );
+    let written = serde_json::to_value(&example).expect("serialize");
+    assert!(
+        written.get("installer_needs").is_none(),
+        "OBSERVED the member in a set with no need; EXPECTED it omitted"
+    );
+    let read: ReleaseSet = serde_json::from_value(written).expect("read back");
+    assert_eq!(read, example);
+    assert_eq!(read.installer_needs_unknown(&[]), Vec::<&str>::new());
+}
+
+/// A set that names a need carries it through a write and a read, passes
+/// the check, and keeps the member in its signed payload: a need is part of
+/// what a publisher signs.
+#[test]
+fn a_release_set_carries_its_installer_needs_through_a_write_and_a_read() {
+    let (_, mut set) = internal_release_set();
+    set.installer_needs = vec![INSTALLER_NEED_STORE_CUTOVER.to_owned()];
+    set.check_unsigned().expect("a set with the cutover's need");
+    let written = serde_json::to_value(&set).expect("serialize");
+    assert_eq!(
+        written.get("installer_needs"),
+        Some(&serde_json::json!(["store-cutover"])),
+        "the member as a list of words"
+    );
+    let read: ReleaseSet = serde_json::from_value(written).expect("read back");
+    assert_eq!(read, set);
+    assert_eq!(
+        read.signed_payload().installer_needs,
+        ["store-cutover"],
+        "the signed payload keeps the needs"
+    );
+}
+
+/// The lever the member rests on: a program from before a member cannot
+/// read a set that carries it, because the document denies unknown members.
+/// Shown with a member no program knows; the same holds for
+/// `installer_needs` in a program built before it.
+#[test]
+fn a_set_with_a_member_the_reader_does_not_know_is_refused_whole() {
+    let (_, set) = internal_release_set();
+    let mut later = serde_json::to_value(&set).expect("serialize");
+    later.as_object_mut().expect("an object").insert(
+        "member_of_a_later_revision".to_owned(),
+        serde_json::json!(["x"]),
+    );
+    let refused = serde_json::from_value::<ReleaseSet>(later).expect_err("an unknown member");
+    assert!(
+        refused.to_string().contains("member_of_a_later_revision"),
+        "OBSERVED {refused}; EXPECTED the refusal to name the member"
+    );
+}
+
+/// What the installing program cannot do for a set: the set's needs that
+/// are not among the words the program knows, in the set's order.
+#[test]
+fn the_needs_an_installing_program_does_not_know_are_named_in_the_sets_order() {
+    let (_, mut set) = internal_release_set();
+    set.installer_needs = vec![
+        "later-step".to_owned(),
+        INSTALLER_NEED_STORE_CUTOVER.to_owned(),
+        "another-step".to_owned(),
+    ];
+    set.check_unsigned().expect("three words of the form");
+    assert_eq!(
+        set.installer_needs_unknown(&[INSTALLER_NEED_STORE_CUTOVER]),
+        ["later-step", "another-step"],
+        "a program that knows the cutover step alone"
+    );
+    assert_eq!(
+        set.installer_needs_unknown(&[]),
+        ["later-step", "store-cutover", "another-step"],
+        "a program that knows the member and no word"
+    );
+    assert_eq!(
+        set.installer_needs_unknown(&["another-step", "later-step", "store-cutover", "unused"]),
+        Vec::<&str>::new(),
+        "a program that knows every word"
+    );
+}
+
+/// The check holds the words' form and refuses a word twice. It does not
+/// judge whether a word is known: a later set's word must reach the
+/// installing program's own refusal, with its sentence.
+#[test]
+fn the_check_holds_the_form_of_an_installer_need_and_refuses_a_word_twice() {
+    let longest = "a".repeat(INSTALLER_NEED_MAX_BYTES);
+    for word in ["store-cutover", "a", "x9", "a-b-c", longest.as_str()] {
+        assert!(
+            is_installer_need(word),
+            "OBSERVED {word:?} refused; EXPECTED the form"
+        );
+    }
+    let long = "a".repeat(INSTALLER_NEED_MAX_BYTES + 1);
+    let not_words = [
+        "",
+        "Store-cutover",
+        "store_cutover",
+        "store cutover",
+        "-store",
+        "store-",
+        "store--cutover",
+        "store;cutover",
+        "store=cutover",
+        "st\u{f6}re",
+        "6.5",
+        long.as_str(),
+    ];
+    for word in not_words {
+        assert!(
+            !is_installer_need(word),
+            "OBSERVED {word:?} taken; EXPECTED it refused"
+        );
+        let (_, mut set) = internal_release_set();
+        set.installer_needs = vec![INSTALLER_NEED_STORE_CUTOVER.to_owned(), word.to_owned()];
+        let refused = set
+            .check_unsigned()
+            .expect_err("a word that is not of the form");
+        assert!(
+            matches!(&refused, ContractError::Invalid { document, detail } if *document == "release set" && detail.contains("installer need")),
+            "OBSERVED {refused:?} for {word:?}; EXPECTED the release set refused for its installer need"
+        );
+    }
+    let (_, mut twice) = internal_release_set();
+    twice.installer_needs = vec![
+        INSTALLER_NEED_STORE_CUTOVER.to_owned(),
+        "later-step".to_owned(),
+        INSTALLER_NEED_STORE_CUTOVER.to_owned(),
+    ];
+    let refused = twice.check_unsigned().expect_err("a word twice");
+    assert!(
+        matches!(&refused, ContractError::Invalid { detail, .. } if detail.contains("installer need") && detail.contains("store-cutover") && detail.contains("twice")),
+        "OBSERVED {refused:?}; EXPECTED the word named as appearing twice"
+    );
 }
