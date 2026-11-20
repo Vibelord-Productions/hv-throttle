@@ -41,6 +41,14 @@ PLANTS = {
         ("let Ok(permit) = capacity.clone().try_acquire_owned() else {",
          "let Ok(permit) = Arc::new(Semaphore::new(limits.token)).try_acquire_owned() else {"),
     ]),
+    "token_refused_peer_keeps_its_place": (token, [
+        ("drop(token_place);\n                        let Ok(refused_place)",
+         "let _kept = &token_place;\n                        let Ok(refused_place)"),
+    ]),
+    "token_refused_bound_removed": (token, [
+        ("let Ok(refused_place) = refused.try_acquire_owned() else {",
+         "let Ok(refused_place) = Arc::new(Semaphore::new(limits.refused)).try_acquire_owned() else {"),
+    ]),
 }
 
 mode = sys.argv[3]
@@ -130,12 +138,16 @@ t3=a_connection_with_a_request_head_does_not_hold_a_waiting_place
 t4=usage_reads_hold_capacity_until_blocking_store_work_ends
 t6=a_connection_that_sent_its_head_is_served_past_the_head_bound
 t5=token_socket_bounds_silent_connections_and_releases_after_hello_timeout
+t7=a_refused_peer_being_drained_holds_no_token_place
+t8=a_refused_peer_over_the_refused_bound_is_closed_with_no_answer
 expect_ok socket "$t1"
 expect_ok socket "$t2"
 expect_ok socket "$t3"
 expect_ok socket "$t4"
 expect_ok socket "$t6"
 expect_ok token "$t5"
+expect_ok token "$t7"
+expect_ok token "$t8"
 
 reds=0
 planted=0
@@ -159,7 +171,9 @@ plant head_permit_not_released socket "$t3"
 plant head_signal_not_seen socket "$t6"
 plant read_permit_dropped_early socket "$t4"
 plant token_permit_after_spawn token "$t5"
+plant token_refused_peer_keeps_its_place token "$t7"
+plant token_refused_bound_removed token "$t8"
 
 printf 'plants=%d red_by_name=%d\n' "$planted" "$reds"
-[ "$planted" -eq 6 ]
-[ "$reds" -eq 6 ]
+[ "$planted" -eq 8 ]
+[ "$reds" -eq 8 ]
