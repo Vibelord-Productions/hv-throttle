@@ -1,0 +1,379 @@
+{
+  "$id": "run_record.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "attempts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "job": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "purpose": {
+                  "enum": [
+                    "build",
+                    "verification"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "job",
+                "purpose"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
+          "number": {
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "operation_id": {
+            "maxLength": 36,
+            "minLength": 36,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 36
+          },
+          "operations": {
+            "items": {
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 36
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "unknown",
+              "timed_out",
+              "lost"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "operation_id",
+          "state",
+          "operations",
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "maxItems": 500,
+      "type": "array"
+    },
+    "base_revision": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "candidate_revision": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "disposition": {
+      "oneOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "answered_via": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "desk",
+                        "phone",
+                        "conversation",
+                        "directory"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "candidate": {
+                  "maxLength": 64,
+                  "minLength": 40,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "kind": {
+                  "const": "accepted"
+                },
+                "receiver": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "kind",
+                "receiver",
+                "candidate",
+                "answered_via"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "answered_via": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "desk",
+                        "phone",
+                        "conversation",
+                        "directory"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "candidate": {
+                  "maxLength": 64,
+                  "minLength": 40,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "kind": {
+                  "const": "rejected"
+                },
+                "reason": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "category": {
+                      "enum": [
+                        "needs_revision",
+                        "incorrect",
+                        "wrong_target",
+                        "insufficient_evidence",
+                        "not_needed",
+                        "other"
+                      ],
+                      "type": "string"
+                    },
+                    "text": {
+                      "oneOf": [
+                        {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 4096
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "category",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "receiver": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "kind",
+                "receiver",
+                "candidate",
+                "reason",
+                "answered_via"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "operation_id": {
+      "maxLength": 36,
+      "minLength": 36,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 36
+    },
+    "run": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "schema": {
+      "const": "hypervibe.run-record/1"
+    },
+    "task": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "verdict": {
+      "oneOf": [
+        {
+          "enum": [
+            "pass",
+            "fail",
+            "inconclusive",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "work_cut": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation",
+        "commit"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema",
+    "task",
+    "run",
+    "operation_id",
+    "base_revision",
+    "candidate_revision",
+    "verdict",
+    "disposition",
+    "work_cut",
+    "attempts"
+  ],
+  "title": "Run record hypervibe.run-record/1 (the run receipt's Work half)",
+  "type": "object"
+}
