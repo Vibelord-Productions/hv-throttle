@@ -1,0 +1,10 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795078080000,
+  "answer": {
+    "kind": "unchanged",
+    "body": {
+      "revision": "sl1.6f3a9c2e41d7b805"
+    }
+  }
+}

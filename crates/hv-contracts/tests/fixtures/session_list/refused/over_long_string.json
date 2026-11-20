@@ -1,0 +1,39 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795077900000,
+  "answer": {
+    "kind": "page",
+    "body": {
+      "revision": "sl1.0000000000000000",
+      "complete": true,
+      "counts": {
+        "needs_you": 0,
+        "working": 0,
+        "ended": 1,
+        "total": 1
+      },
+      "rows": [
+        {
+          "readable": "yes",
+          "session": "rk_01KA6Z8P0Q2R4S6T8V0W2X4Y6Z",
+          "thread": "th_01KA6Z8PA1",
+          "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+          "created_at_unix_ms": 1795054500000,
+          "last_activity_unix_ms": 1795057329000,
+          "archived_at_unix_ms": null,
+          "live": "no",
+          "turn": null,
+          "last_turn": {
+            "ended_at_unix_ms": 1795057329000,
+            "end": "completed"
+          },
+          "attention": {
+            "state": "none"
+          },
+          "role": "hyper",
+          "workspace_root": "/home/person/work/hypervibe"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795077900000,
+  "answer": {
+    "kind": "page",
+    "body": {
+      "revision": "sl1.0000000000000000",
+      "complete": false,
+      "counts": {
+        "needs_you": 0,
+        "working": 0,
+        "ended": 0,
+        "total": 0
+      },
+      "rows": []
+    }
+  }
+}
