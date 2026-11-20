@@ -92,6 +92,10 @@ are bounded names from the action's authority. A code is required exactly for
 end means the record stays until released. Setting values remain descriptor-defined
 JSON; retained answers remain action-defined JSON. Configuration answers hold at
 most `CONFIG_SHOW_SETTINGS_MAX` settings (4,096).
+A configuration answer says in `stored_layers`, a required closed word, whether
+the stored settings layers were read: `not_read` (a setting's `scope: null` then
+says that the registered default is answered and no stored layer was looked
+at) or `read` (it then says that no layer sets the value).
 
 ## The engine's fact file
 

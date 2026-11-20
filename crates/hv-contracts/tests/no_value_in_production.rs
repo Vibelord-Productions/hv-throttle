@@ -36,6 +36,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the control command schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/registry/schema.rs",
+        "the capability registry command schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/schema.rs",
         "the shared schema helpers moved from rocket.app build JSON Schema documents",
     ),
