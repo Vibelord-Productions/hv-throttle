@@ -41,6 +41,18 @@ pub struct ConfigShowSetting {
     pub revision: u64,
 }
 
+wire_enum! {
+    /// Whether the stored settings layers were read for a configuration
+    /// answer.
+    pub enum StoredLayers {
+        /// No stored layer was looked at: every value is its registered
+        /// default.
+        NotRead = "not_read",
+        /// The stored layers of the profile chain were read.
+        Read = "read",
+    }
+}
+
 /// The local `command.config.show` result, without the dispatch envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +62,11 @@ pub struct ConfigShowAnswer {
     /// Requested workspace, always present and null when none was requested.
     #[serde(deserialize_with = "ident::nullable")]
     pub workspace: Option<Id>,
+    /// Whether the stored settings layers were read for this answer. Under
+    /// `not_read` a setting's `scope: null` says that the registered default
+    /// is answered and no stored layer was looked at; under `read` it says
+    /// that no layer sets the value.
+    pub stored_layers: StoredLayers,
     /// Every registered setting, in key order.
     pub settings: BoundedVec<ConfigShowSetting, CONFIG_SHOW_SETTINGS_MAX>,
 }
