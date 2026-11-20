@@ -189,6 +189,22 @@ fn a_document_written_as_an_array_is_refused() {
             why: Unreadable::Malformed
         }
     );
+    // An array is never read for a schema word: one that begins with a
+    // later version's word, or with another schema's, is malformed.
+    for word in ["rocket.engine-fact/2", "hv.session-list/1"] {
+        let bytes = serde_json::to_vec(&json!([word, SESSION])).expect("the array encodes");
+        assert!(
+            refused_by_the_decoder(&bytes),
+            "an array that begins {word:?}"
+        );
+        assert_eq!(
+            read(Some(&bytes), &session(), &generation()),
+            EngineFactReading::Unreadable {
+                why: Unreadable::Malformed
+            },
+            "an array that begins {word:?}"
+        );
+    }
 }
 
 #[test]
@@ -247,6 +263,7 @@ fn another_schema_is_refused_as_another_schema() {
         "rocket.engine-fact/",
         "rocket.engine-fact/0",
         "rocket.engine-fact/01",
+        "rocket.engine-fact/02",
         "rocket.engine-fact/one",
         "rocket.engine-fact/1 ",
         "",
@@ -277,6 +294,13 @@ fn a_newer_version_of_this_schema_is_refused_as_newer() {
             value["restart_by_unix_ms"] = json!(1_795_044_062_290_u64);
         })),
         Err(EngineFactError::Newer { version: 17 })
+    );
+    // A version too large to count is still a later version.
+    assert_eq!(
+        decode(&edited(|value| {
+            value["schema"] = json!("rocket.engine-fact/99999999999");
+        })),
+        Err(EngineFactError::Newer { version: u32::MAX })
     );
 }
 

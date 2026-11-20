@@ -249,20 +249,28 @@ struct SchemaPeek {
 }
 
 /// The version a schema word names when it is a word of this family with a
-/// plain decimal version; `None` for any other word.
+/// plain decimal version, written without a leading zero; `None` for any
+/// other word. A version too large for a `u32` reads as `u32::MAX`: it is
+/// still a later version of this schema.
 fn family_version(word: &str) -> Option<u32> {
     let digits = word.strip_prefix(SCHEMA_FAMILY)?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok()
+    if digits.len() > 1 && digits.starts_with('0') {
+        return None;
+    }
+    // Only digits are left, so the one way this parse fails is a number
+    // that does not fit.
+    Some(digits.parse().unwrap_or(u32::MAX))
 }
 
 /// Decode one document. More than [`DOCUMENT_MAX_BYTES`] bytes are refused
-/// before anything is parsed. A document that names a later version of this
-/// schema is refused as [`EngineFactError::Newer`] and one that names
-/// another schema as [`EngineFactError::OtherSchema`]. A document that is
-/// not a JSON object is refused. Then every member, word and bound is
+/// before anything is parsed. Bytes that do not begin a JSON object are
+/// refused next, so an array is never read for a schema word. A document
+/// that names a later version of this schema is refused as
+/// [`EngineFactError::Newer`] and one that names another schema as
+/// [`EngineFactError::OtherSchema`]. Then every member, word and bound is
 /// checked while decoding.
 pub fn decode(bytes: &[u8]) -> Result<EngineFact, EngineFactError> {
     if bytes.len() > DOCUMENT_MAX_BYTES {
@@ -271,20 +279,20 @@ pub fn decode(bytes: &[u8]) -> Result<EngineFact, EngineFactError> {
             len: bytes.len(),
         });
     }
-    if let Ok(SchemaPeek { schema: Some(word) }) = serde_json::from_slice::<SchemaPeek>(bytes)
-        && word != SCHEMA_ID
-    {
-        return Err(match family_version(&word) {
-            Some(version) if version > SCHEMA_VERSION => EngineFactError::Newer { version },
-            _ => EngineFactError::OtherSchema,
-        });
-    }
     // A struct also decodes from an array of its members in order; the
     // document is an object and nothing else.
     let first = bytes.iter().find(|byte| !byte.is_ascii_whitespace());
     if first != Some(&b'{') {
         return Err(EngineFactError::Decode {
             message: "the document is not a JSON object".to_owned(),
+        });
+    }
+    if let Ok(SchemaPeek { schema: Some(word) }) = serde_json::from_slice::<SchemaPeek>(bytes)
+        && word != SCHEMA_ID
+    {
+        return Err(match family_version(&word) {
+            Some(version) if version > SCHEMA_VERSION => EngineFactError::Newer { version },
+            _ => EngineFactError::OtherSchema,
         });
     }
     serde_json::from_slice(bytes).map_err(|error| EngineFactError::Decode {
