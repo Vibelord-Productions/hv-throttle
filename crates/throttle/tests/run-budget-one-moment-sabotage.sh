@@ -80,7 +80,8 @@ run_test() {
 }
 
 baseline() {
-    local name="$1" tag="baseline-${name##*::}"
+    local name="$1"
+    local tag="baseline-${name##*::}"
     if run_test "$tag" "$name" \
         && [ "$(state "$out/$tag.stdout" "$out/$tag.stderr" "$name")" = ok ]; then
         echo "BASELINE GREEN BY NAME $name"
