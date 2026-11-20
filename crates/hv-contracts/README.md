@@ -93,6 +93,93 @@ end means the record stays until released. Setting values remain descriptor-defi
 JSON; retained answers remain action-defined JSON. Configuration answers hold at
 most `CONFIG_SHOW_SETTINGS_MAX` settings (4,096).
 
+## The session list document
+
+`conversation::session_list` holds `hv.session-list/1`: the request and the
+answer of `hyper session list --json` (`command.session.list`). The answer lists
+the sessions and conversations of one installation's home. The read belongs to
+the engine program, not to one engine, so it is not a `rocket.app/1` method. The
+module is feature-free. This crate holds the types only. Rocket! builds the
+reader and the command.
+
+An answer names the schema id, the time of the read, and one of three answers,
+tagged with `kind` and `body`. A `page` holds at most 500 rows, the counts over
+all sessions of the home, a revision word, and a `next` cursor when more rows
+follow. `unchanged` holds no rows. `denied` holds a closed reason and is never
+an empty list. A row is tagged with `readable`. A session whose journal cannot be
+read stays in the list as a `readable: no` row with its reason.
+
+Every string and list has a byte or item bound that the module names. Every
+word comes from a closed set, and a member that this version does not define is
+refused. `thread`, `archived_at_unix_ms`, `turn`, `last_turn` and `role` are
+always present and can be `null`. Every other optional member is absent when it
+is empty, and a present `null` is refused. `SessionListDocument::decode` checks
+the 8 MiB document bound, the shape, and then the rules that relate members,
+such as `complete: false` requiring `unread`. Each rule has a word in
+`SessionListRule`.
+
+The two checked-in schemas live under `schema/session-list/`.
+`tests/session_list.rs` regenerates and compares them, and holds the recorded
+answers under `tests/fixtures/session_list/`. Bless the export in a managed job:
+
+```sh
+HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT="$BUILD_ARTIFACT_DIR/schema" \
+  cargo test --locked -p hv-contracts --test session_list checked_in_export
+```
+
+Copy the fetched `session-list/*.schema.json` files into the export directory.
+
+## The unresolved work body
+
+`ports::work::unresolved` holds `hv.work-unresolved/1`. `hyper work reconcile
+--json` (`command.work.reconcile`) answers this body in the `data` of its
+`hyper.cli` envelope, and every other surface reads the same body. The body
+states what a person owes for an outcome that the reconcile did not confirm.
+This crate holds the types only.
+
+The body has nine members: `schema`, `reference`, `kind`, `reason`, `cause`,
+`act_owed`, `inspect`, `retry_helps`, and the optional `served_act`. `schema` is
+always `hv.work-unresolved/1` and stands first, so a reader outside the envelope
+knows the body by itself. `reference` is a typed
+reference: `session:<native session id>`, then nothing, `/operation:<id>`, or
+`/attempt:<id>`. `inspect` holds a registry ActionId and a reference of its own.
+It never holds a command line or a path. The inspect reference names the session
+of `reference`. Its target is the session alone, the operation or the attempt, as
+the row of the cause allows. `served_act` is absent when the body names
+no command that records a settlement made by hand, and a present `null` is
+refused.
+
+`UnresolvedCause::row` is the one table. It gives each of the fifteen causes
+its reason, kind, `retry_helps`, act, and the targets that its inspect reference
+may have. `WorkUnresolved::new` takes the reference, the cause, the inspect
+action and the inspect reference, and reads the other members from the table. It
+refuses an inspect reference of another session, and one whose target the row
+does not allow. `WorkUnresolved::decode` refuses a body that disagrees with the table
+in any member, and it applies the two rules of the inspect reference. It also
+refuses an unknown member, an unknown word, a missing member and an over-long
+reference. Each refusal has its own variant of
+`WorkUnresolvedError`.
+
+The reason `reconcile_lost` rides on a successful reconcile. The four other
+reasons are refusals, and each one equals the envelope's `error.kind`. Two kinds,
+`cleanup_stuck` and `obligation_unplaced`, are specified. No cause builds them
+in this version.
+
+The checked-in schema lives under `schema/work-unresolved/`. It states the table
+as one alternative for each cause, with a pattern for the targets of the inspect
+reference. The schema cannot state the rule of the same session. The decoder
+holds that rule. `tests/work_unresolved.rs` regenerates and
+compares it, and holds the recorded bodies under
+`tests/fixtures/work_unresolved/`. Bless the export in a managed job:
+
+```sh
+HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT="$BUILD_ARTIFACT_DIR/schema" \
+  cargo test --locked -p hv-contracts --test work_unresolved checked_in_export
+```
+
+Copy the fetched `work-unresolved/work_unresolved.schema.json` file into the
+export directory.
+
 ## Ports and contributions
 
 `ports` holds feature-free, synchronous traits and the plain values that

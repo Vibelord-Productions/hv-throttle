@@ -212,6 +212,12 @@ pub enum GraphError {
     /// The store refuses the request (shape, unknown batch, not built yet).
     #[error("refused: {0}")]
     Refused(String),
+    /// The store read the query and will not run it, now or later, whatever
+    /// it holds: its parse, analysis or parameter error, or a query form it
+    /// does not support. A fault of the client that wrote the query, not of
+    /// the request and not of reachability.
+    #[error("query refused: {0}")]
+    QueryRefused(String),
     /// The read token is malformed or names another service.
     #[error("read token invalid")]
     TokenInvalid,

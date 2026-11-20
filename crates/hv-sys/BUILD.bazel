@@ -70,6 +70,7 @@ hv_library(
     srcs = [":rust_srcs"],
     features = [
         "crypto-init",
+        "test-support",
         "tokio",
     ],
     tags = [
@@ -91,6 +92,7 @@ hv_doc_test(
     crate = "//crates/hv-sys:hv-sys_hv_all",
     features = [
         "crypto-init",
+        "test-support",
         "tokio",
     ],
 )
@@ -112,6 +114,7 @@ hv_unit_test(
     crate = "//crates/hv-sys:hv-sys_hv_all",
     features = [
         "crypto-init",
+        "test-support",
         "tokio",
     ],
     data = [
