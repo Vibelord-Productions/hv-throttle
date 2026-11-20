@@ -894,7 +894,9 @@ mod tests {
             _identity: &NativeIdentity,
             _request: &hv_contracts::ports::inference::InferenceRequest,
             _outcome: &hv_contracts::ports::inference::InferenceOutcome,
-        ) {
+        ) -> crate::native_inference::UsageFact {
+            // This sink writes nothing: it is here for its blocking read.
+            crate::native_inference::UsageFact::NotWritten
         }
 
         fn record_interrupted(
@@ -904,7 +906,8 @@ mod tests {
             _served_model: Option<&str>,
             _usage: &hv_contracts::ports::inference::Usage,
             _capacity: Option<CapacityClass>,
-        ) {
+        ) -> crate::native_inference::UsageFact {
+            crate::native_inference::UsageFact::NotWritten
         }
 
         fn read(

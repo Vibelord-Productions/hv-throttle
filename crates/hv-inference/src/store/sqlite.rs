@@ -482,32 +482,79 @@ impl SqliteStore {
         self.conn
             .query_row(
                 "SELECT coalesce(sum(settled_cost_micros), 0),
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0),
                         sum(CASE WHEN settled_cost_micros IS NULL
-                                  AND coalesce(basis, '') <> 'subscription' THEN 1 ELSE 0 END),
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
                         sum(CASE WHEN settled_cost_micros IS NULL
                                   AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
                         count(*)
                    FROM hv_inference_usage_facts
                   WHERE scope_key = ?1 AND commission_id = ?2",
                 params![scope, commission_id],
                 |row| {
-                    Ok(RunLedger {
-                        settled_micros: row.get::<_, i64>(0)?.try_into().unwrap_or_default(),
-                        unpriced_calls: row
-                            .get::<_, Option<i64>>(1)?
-                            .unwrap_or_default()
-                            .try_into()
-                            .unwrap_or_default(),
-                        unchecked_calls: row
-                            .get::<_, Option<i64>>(2)?
-                            .unwrap_or_default()
-                            .try_into()
-                            .unwrap_or_default(),
-                        facts: row.get::<_, i64>(3)?.try_into().unwrap_or_default(),
-                    })
+                    let mut sums = [0i64; 7];
+                    for (index, sum) in sums.iter_mut().enumerate() {
+                        *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+                    }
+                    Ok(sums)
                 },
             )
             .map_err(map_err)
+            .and_then(RunLedger::from_sums)
+    }
+
+    /// Fold the facts of one session in one scope: the seven sums of
+    /// [`Self::commission_ledger`] over every fact that carries the session,
+    /// a commission's facts inside it included (VIBE-3289). `session_id` is
+    /// the native session id's 128 bits in the canonical UUID text the fact
+    /// writer stores. Another spelling of the same bits is refused before the
+    /// statement: SQLite compares the column as text, so it would find no row
+    /// and read as a ledger of zero, and a bound that reads zero never binds.
+    pub fn session_ledger(&self, scope: &str, session_id: &str) -> Result<RunLedger, StoreError> {
+        let scope = valid_scope(scope)?;
+        require_uuid("session", session_id)?;
+        self.conn
+            .query_row(
+                "SELECT coalesce(sum(settled_cost_micros), 0),
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                        count(*)
+                   FROM hv_inference_usage_facts
+                  WHERE scope_key = ?1 AND session_id = ?2",
+                params![scope, session_id],
+                |row| {
+                    let mut sums = [0i64; 7];
+                    for (index, sum) in sums.iter_mut().enumerate() {
+                        *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+                    }
+                    Ok(sums)
+                },
+            )
+            .map_err(map_err)
+            .and_then(RunLedger::from_sums)
     }
 
     /// Fold one organization's UTC day into `hv_inference_request_class_daily`
@@ -1543,17 +1590,18 @@ mod tests {
             RunLedger {
                 settled_micros: 40,
                 unpriced_calls: 1,
-                unchecked_calls: 0,
+                counted_calls: 1,
                 facts: 2,
+                ..RunLedger::default()
             }
         );
         assert_eq!(
             store.commission_ledger(ORG, commission).expect("ledger"),
             RunLedger {
                 settled_micros: 900,
-                unpriced_calls: 0,
-                unchecked_calls: 0,
+                counted_calls: 1,
                 facts: 1,
+                ..RunLedger::default()
             }
         );
     }
