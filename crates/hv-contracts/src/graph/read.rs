@@ -358,7 +358,7 @@ wire_enum! {
         /// Unavailable: the engine cannot be reached. §8
         /// `authority_unavailable`; retry later.
         EngineUnavailable = "engine_unavailable",
-        /// Unavailable: the caller's read grants cannot be read now, so
+        /// Unavailable: the caller's read grants cannot be checked now, so
         /// nothing was read or disclosed. §8 `authority_unavailable`; retry
         /// later. An outage of the grant view, never a denial: a denial is
         /// `graph_read_not_granted`.
