@@ -495,6 +495,18 @@ run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --all-features --test schema_drift --test conformance_fixtures`
 through buildctl, then copy the fetched files into place and commit them.
 
+Every stream closes each request in the order the engine writes it, by the
+close's reason: an answered tool approval closes before its item ends, an
+answered commission or result card completes before it closes, a request
+of a turn a person interrupts closes as `cancelled` before its item ends,
+and only a result card is `superseded`
+(`every_request_closes_in_the_engines_order_for_its_kind` holds it). The
+kit does not show two orders yet, and a client must not read it as
+covering them: after a restart, the recovery ends every open item of the
+turn first and then closes each open request as `generation_ended`; and a
+result card replaced by a newer one completes first, then closes as
+`superseded`.
+
 ## The run receipt
 
 `run_receipt` is `hypervibe.run-receipt/1`, one commissioned run's full
