@@ -13,8 +13,9 @@ use std::path::PathBuf;
 
 use hv_contracts::operations::{
     AbsentCode, CELL_TEXT_MAX, Cell, MAX_DOCUMENT_BYTES, MAX_READINGS, Outcome, ReadingsDocument,
-    ReadingsError, SCHEMA, Value, decode as decode_bytes, encode,
+    ReadingsError, SCHEMA, Value, decode as decode_bytes, encode, schema,
 };
+use hv_contracts::schema::{DIALECT, render};
 use serde_json::{Value as Json, json};
 
 fn page(name: &str) -> String {
@@ -223,5 +224,143 @@ fn the_document_is_written_with_its_schema_id_first() {
     assert!(
         text.starts_with(&format!("{{\"schema\":\"{SCHEMA}\"")),
         "{text}"
+    );
+}
+
+// The schema export: `schema/operations/` is exactly what
+// `operations::schema::document` renders. `HV_SCHEMA_BLESS=1` rewrites it;
+// `HV_SCHEMA_OUT=<dir>` also writes a copy under `<dir>/operations/` (a
+// buildctl job artifact, since a managed job cannot write the source tree).
+
+fn export_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema/operations")
+}
+
+fn write_export(dir: &std::path::Path, text: &str) {
+    fs::create_dir_all(dir).expect("create the operations export directory");
+    fs::write(dir.join(schema::FILE_NAME), text).expect("write the operations schema");
+}
+
+#[test]
+fn checked_in_operations_export_matches_the_generated_schema() {
+    let dir = export_dir();
+    let expected = render(&schema::document());
+    let path = dir.join(schema::FILE_NAME);
+    if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
+        write_export(&dir, &expected);
+    }
+    if let Some(out) = std::env::var_os("HV_SCHEMA_OUT") {
+        write_export(&PathBuf::from(out).join("operations"), &expected);
+    }
+    let found = fs::read_to_string(path)
+        .expect("operations schema missing; bless with HV_SCHEMA_BLESS=1 in a managed job");
+    assert_eq!(
+        found, expected,
+        "operations schema drift; bless with HV_SCHEMA_BLESS=1 in a managed job"
+    );
+    let mut names: Vec<_> = fs::read_dir(&dir)
+        .expect("read the export directory")
+        .map(|entry| entry.expect("schema entry").file_name())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [std::ffi::OsString::from(schema::FILE_NAME)],
+        "stale operations schema files"
+    );
+}
+
+/// The keywords the lanes2 subset allows (as `schema_subset.rs` lists them).
+const ALLOWED: &[&str] = &[
+    "$schema",
+    "$id",
+    "title",
+    "description",
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "enum",
+    "pattern",
+    "const",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "maxItems",
+    "items",
+    "oneOf",
+    "x-lanes-max-bytes",
+    "x-lanes-alphabet",
+];
+
+fn keywords_in_subset(schema: &Json, path: &str, problems: &mut Vec<String>) {
+    let Json::Object(map) = schema else {
+        return;
+    };
+    for (key, value) in map {
+        if !ALLOWED.contains(&key.as_str()) {
+            problems.push(format!("{path}: `{key}`"));
+        }
+        match key.as_str() {
+            "properties" => {
+                if let Json::Object(members) = value {
+                    for (name, member) in members {
+                        keywords_in_subset(member, &format!("{path}.{name}"), problems);
+                    }
+                }
+            }
+            "oneOf" => {
+                if let Json::Array(options) = value {
+                    for (index, option) in options.iter().enumerate() {
+                        keywords_in_subset(option, &format!("{path}|{index}"), problems);
+                    }
+                }
+            }
+            "items" => keywords_in_subset(value, &format!("{path}[]"), problems),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_schema_names_its_dialect_stays_in_the_subset_and_names_the_nine_codes() {
+    let document = schema::document();
+    assert_eq!(document["$schema"], json!(DIALECT));
+    assert_eq!(document["$id"], json!(schema::FILE_NAME));
+    assert_eq!(document["additionalProperties"], json!(false));
+    assert_eq!(document["properties"]["schema"]["const"], json!(SCHEMA));
+    let mut problems = Vec::new();
+    keywords_in_subset(&document, "$", &mut problems);
+    assert!(problems.is_empty(), "outside the subset: {problems:?}");
+    // The code list the schema names is the one the decoder takes.
+    let words: Vec<Json> = AbsentCode::ALL
+        .iter()
+        .map(|code| serde_json::to_value(code).expect("a word"))
+        .collect();
+    assert_eq!(words.len(), 9);
+    let reading = &document["properties"]["readings"]["items"]["oneOf"][1];
+    assert_eq!(
+        reading["properties"]["absent"]["properties"]["code"]["enum"],
+        json!(words)
+    );
+    for word in &words {
+        let page = json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "absent": {"code": word}}]});
+        assert!(
+            serde_json::from_value::<ReadingsDocument>(page).is_ok(),
+            "{word} decodes"
+        );
+    }
+}
+
+#[test]
+fn a_failure_to_write_is_an_encode_error_never_a_decode_error() {
+    let encode_word = ReadingsError::Encode {
+        detail: "x".to_owned(),
+    }
+    .to_string();
+    assert!(
+        encode_word.contains("could not be encoded"),
+        "{encode_word}"
     );
 }
