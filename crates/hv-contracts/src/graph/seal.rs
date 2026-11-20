@@ -208,6 +208,14 @@ pub struct ProjectionSeal {
     pub purge_generation: Generation,
     /// The authorization revision the projection was published under.
     pub authorization_revision: Revision,
+    /// When the projector wrote this seal, in Unix milliseconds, by the
+    /// clock its host hands each cycle. Absent on a seal written before this
+    /// member existed, and on one whose clock read 0: never `null` and never
+    /// 0, and such a seal's read point has no age. Shown, never decided on:
+    /// no seal choice, cut, freshness rule or refusal reads it; the
+    /// watermarks and their cursors stay the only order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_at_unix_ms: Option<u64>,
     /// [`ProjectionSeal::compute_digest`].
     pub digest: Digest,
 }
