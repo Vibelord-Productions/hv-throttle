@@ -1244,6 +1244,7 @@ impl ReservedCapacityService {
     }
 }
 
+#[cfg(feature = "sqlite")]
 fn filter_snapshot_events(
     mut snapshot: ReservedCapacitySnapshot,
     query: SnapshotQuery,
