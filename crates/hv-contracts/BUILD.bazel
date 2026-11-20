@@ -124,6 +124,7 @@ exports_files(
         "src/operations.rs",
         "src/package.rs",
         "src/ports/capability.rs",
+        "src/ports/check_job.rs",
         "src/ports/checkout.rs",
         "src/ports/context.rs",
         "src/ports/device_grant.rs",
