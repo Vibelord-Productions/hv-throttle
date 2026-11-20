@@ -4005,6 +4005,18 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         owner: "hv-engine.session",
     },
     CommandDescriptor {
+        id: "command.session.stop",
+        path: &["session", "stop"],
+        args: &[Arg::positional("session", true, false)],
+        cli: "hyper session stop <session>",
+        label: "Stop agent session",
+        summary: "End a running session in order. Its conversation is kept, and hyper session attach starts it again. A turn that is working is interrupted. A session that is not running is left as it is. Any program running as the home's own user can stop a session, over the session's own socket on a connection that may write; a read-only or an input-only connection cannot.",
+        family: "session",
+        product: "Rocket!",
+        effect: "Control",
+        owner: "hv-engine.session",
+    },
+    CommandDescriptor {
         id: "action.setup",
         path: &["setup"],
         args: &[Arg::option("use", "personal|team|node|server", false, false), Arg::option("join", "invite|code", false, false), Arg::option("server", "url", false, false), Arg::flag("yes", false)],
