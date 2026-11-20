@@ -358,6 +358,11 @@ wire_enum! {
         /// Unavailable: the engine cannot be reached. §8
         /// `authority_unavailable`; retry later.
         EngineUnavailable = "engine_unavailable",
+        /// Unavailable: the caller's read grants cannot be checked now, so
+        /// nothing was read or disclosed. §8 `authority_unavailable`; retry
+        /// later. An outage of the grant view, never a denial: a denial is
+        /// `graph_read_not_granted`.
+        GrantUnavailable = "graph_grant_unavailable",
         /// Unavailable: the engine answered and refused this read. §8
         /// `profile_unqualified`: the same request fails the same way. A
         /// fault of this installation's graph client or store, not of the
@@ -387,9 +392,9 @@ impl ReadStatusReason {
             | ReadStatusReason::BytesReached
             | ReadStatusReason::EngineRefused => RefusalCode::ProfileUnqualified,
             ReadStatusReason::StaleContinuation => RefusalCode::RevisionConflict,
-            ReadStatusReason::NoQualifyingSeal | ReadStatusReason::EngineUnavailable => {
-                RefusalCode::AuthorityUnavailable
-            }
+            ReadStatusReason::NoQualifyingSeal
+            | ReadStatusReason::EngineUnavailable
+            | ReadStatusReason::GrantUnavailable => RefusalCode::AuthorityUnavailable,
             ReadStatusReason::DeadlineReached => RefusalCode::CapacityWait,
         }
     }
@@ -404,6 +409,7 @@ impl ReadStatusReason {
             | ReadStatusReason::Bounds => ReadStatus::Refused,
             ReadStatusReason::NoQualifyingSeal
             | ReadStatusReason::EngineUnavailable
+            | ReadStatusReason::GrantUnavailable
             | ReadStatusReason::DeadlineReached
             | ReadStatusReason::BytesReached
             | ReadStatusReason::EngineRefused => ReadStatus::Unavailable,
