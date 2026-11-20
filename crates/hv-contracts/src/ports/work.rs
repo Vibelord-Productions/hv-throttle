@@ -57,9 +57,15 @@
 //! [`admission`] holds the Work admission plan a TaskSpec seals and its
 //! reservation, release and refusal receipts (L24 A07 as amended;
 //! `docs/contracts/hypervibe-service/work-admission-plan.md`).
+//!
+//! [`unresolved`] holds the body `hv.work-unresolved/1`: for an outcome
+//! that `hyper work reconcile` did not confirm, the act a person owes, where
+//! to look and whether running the reconcile again helps. It is a body that
+//! surfaces read, and it crosses no port.
 
 pub mod admission;
 mod commission;
+pub mod unresolved;
 pub mod wire;
 
 pub use commission::{
