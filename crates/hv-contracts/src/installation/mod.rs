@@ -724,9 +724,77 @@ impl ReleaseSet {
         deployment_profile: &str,
         entries: &[FolderEntry],
     ) -> Result<usize, String> {
-        // Red first: the cases of tests/installation.rs stand before the rule.
-        _ = (deployment_profile, entries);
-        Ok(0)
+        let closure = self.closure(deployment_profile).ok_or_else(|| {
+            format!(
+                "the set declares no closure for {deployment_profile}: nothing is published for it"
+            )
+        })?;
+        let mut found = BTreeMap::new();
+        for entry in entries {
+            if found.insert(entry.name.as_str(), entry).is_some() {
+                return Err(format!(
+                    "{}: the folder's listing names it twice",
+                    entry.name
+                ));
+            }
+        }
+        for id in &closure.artifacts {
+            if !self.artifacts.iter().any(|artifact| &artifact.id == id) {
+                return Err(format!(
+                    "{id}: {deployment_profile}'s closure names it and the set carries no such artifact"
+                ));
+            }
+        }
+        let mut wanted = BTreeSet::new();
+        for artifact in self
+            .artifacts
+            .iter()
+            .filter(|artifact| closure.artifacts.contains(&artifact.id))
+        {
+            let name = artifact_file_name(&artifact.digest)
+                .ok_or_else(|| format!("{}: digest without its prefix", artifact.id))?;
+            let entry = found
+                .get(name.as_str())
+                .ok_or_else(|| format!("{}: its file {name} is not in the folder", artifact.id))?;
+            let Some((size, digest)) = &entry.file else {
+                return Err(format!(
+                    "{}: {name} is in the folder and is no regular file",
+                    artifact.id
+                ));
+            };
+            if let Some(named) = artifact.size
+                && *size != named
+            {
+                return Err(format!(
+                    "{}: {name} is {size} bytes, the manifest names {named}",
+                    artifact.id
+                ));
+            }
+            if *digest != artifact.digest {
+                return Err(format!(
+                    "{}: {name} has the digest {digest}, the manifest names {}",
+                    artifact.id, artifact.digest
+                ));
+            }
+            wanted.insert(name);
+        }
+        for name in found.keys() {
+            if wanted.contains(*name) {
+                continue;
+            }
+            let outside = self
+                .artifacts
+                .iter()
+                .find(|artifact| artifact_file_name(&artifact.digest).as_deref() == Some(*name));
+            return Err(match outside {
+                Some(artifact) => format!(
+                    "{}: its file {name} is in the folder and the artifact is outside {deployment_profile}'s closure",
+                    artifact.id
+                ),
+                None => format!("{name}: it is in the folder and no artifact of the set names it"),
+            });
+        }
+        Ok(wanted.len())
     }
 
     /// The check for an unsigned release set, which v1 installs only through
