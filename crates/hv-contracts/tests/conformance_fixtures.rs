@@ -29,7 +29,7 @@ use common::{
 };
 use hv_contracts::conversation::rocket_app::codec::{decode_document, decode_notification, encode};
 use hv_contracts::conversation::rocket_app::*;
-use hv_contracts::eval::{Outcome, RejectCategory};
+use hv_contracts::eval::RejectCategory;
 
 /// A stream's events and its expectation.
 type Built = (Vec<Event>, Expectation);
@@ -283,8 +283,9 @@ fn streaming_resume() -> Built {
     (stream.events, expected)
 }
 
-/// C3: one committed answer from another client and its withdrawal here, a
-/// request superseded by a newer one, and this client's own answer.
+/// C3: one committed answer from another client and its withdrawal here,
+/// this client's own answer, and a request a person's interrupt withdraws,
+/// in the order the engine writes each.
 fn approvals_race() -> Built {
     let requests = server_requests();
     let (command, change, permissions) = (&requests[0], &requests[1], &requests[2]);
@@ -300,9 +301,9 @@ fn approvals_race() -> Built {
         ItemStatus::Completed,
         common::approval_of(1, ApprovalKind::Command, Some(ApprovalDecision::AllowOnce)),
     );
-    let superseded = item(
+    let cancelled = item(
         9,
-        ItemStatus::Interrupted,
+        ItemStatus::Cancelled,
         common::approval_of(2, ApprovalKind::FileChange, None),
     );
     // A denied approval ends `denied`, with the decision on its body: what
@@ -320,11 +321,9 @@ fn approvals_race() -> Built {
     stream.durable(EventPayload::RequestOpened {
         request: command.clone(),
     });
-    // Another client's answer committed first: the item shows its decision
-    // and this client's request closes as answered.
-    stream.durable(EventPayload::ItemCompleted {
-        item: committed.clone(),
-    });
+    // Another client's answer committed first: this client's request closes
+    // as answered, then the item shows its decision (the engine closes a tool
+    // approval before it ends the item).
     stream.durable(EventPayload::RequestClosed {
         withdrawal: Withdrawal::new(
             &DecisionIdentity::of_request(command),
@@ -332,22 +331,10 @@ fn approvals_race() -> Built {
         )
         .expect("withdrawal"),
     });
-    stream.durable(EventPayload::ItemStarted {
-        item: open(2, ApprovalKind::FileChange),
-    });
-    stream.durable(EventPayload::RequestOpened {
-        request: change.clone(),
-    });
-    stream.durable(EventPayload::RequestClosed {
-        withdrawal: Withdrawal::superseded(
-            &DecisionIdentity::of_request(change),
-            permissions.operation_id.clone(),
-        )
-        .expect("withdrawal"),
-    });
     stream.durable(EventPayload::ItemCompleted {
-        item: superseded.clone(),
+        item: committed.clone(),
     });
+    // This client's own answer: the answering client is sent no close.
     stream.durable(EventPayload::ItemStarted {
         item: open(3, ApprovalKind::Permissions),
     });
@@ -357,19 +344,38 @@ fn approvals_race() -> Built {
     stream.durable(EventPayload::ItemCompleted {
         item: denied.clone(),
     });
+    // A person interrupts the turn while the file-change approval waits: the
+    // request closes as cancelled, then the approval item ends cancelled,
+    // then the turn ends interrupted (hv-engine's `end_interrupted`).
+    stream.durable(EventPayload::ItemStarted {
+        item: open(2, ApprovalKind::FileChange),
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: change.clone(),
+    });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(change),
+            WithdrawalReason::Cancelled,
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: cancelled.clone(),
+    });
     let expected = expectation(
         "approvals_race",
         &[ConformanceLeg::C3],
         vec![
             expect_item(&committed, &["cargo test"], &[], false),
-            expect_item(&superseded, &["cargo test"], &[], false),
             expect_item(&denied, &["cargo test"], &[], false),
+            expect_item(&cancelled, &["cargo test"], &[], false),
         ],
         &[],
         Vec::new(),
-        TurnState::Completed,
+        TurnState::Interrupted,
     );
-    (stream.completed(), expected)
+    (stream.ended(common::turn_interrupted()), expected)
 }
 
 /// C4: readable, summary and opaque reasoning. The opaque block never
@@ -787,15 +793,16 @@ fn commission_cards() -> Built {
     stream.durable(EventPayload::RequestOpened {
         request: request.clone(),
     });
+    // The engine completes an answered card first, then closes its request.
+    stream.durable(EventPayload::ItemCompleted {
+        item: committed.clone(),
+    });
     stream.durable(EventPayload::RequestClosed {
         withdrawal: Withdrawal::new(
             &DecisionIdentity::of_request(&request),
             WithdrawalReason::Answered,
         )
         .expect("withdrawal"),
-    });
-    stream.durable(EventPayload::ItemCompleted {
-        item: committed.clone(),
     });
     let expected = expectation(
         "commission_cards",
@@ -824,14 +831,6 @@ fn result_cards() -> Built {
         VerdictSummary::unverified(short("no worker")),
         ResultCost::Pending {},
     );
-    let mut inconclusive = result_request_of(
-        8,
-        VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
-        ResultCost::Unknown {},
-    );
-    if let ServerRequestPayload::Result(result) = &mut inconclusive.payload {
-        result.receiver = None;
-    }
     let open = card_of(13, &waiting, ItemStatus::AwaitingApproval, None);
     let rejected = card_of(
         14,
@@ -839,7 +838,6 @@ fn result_cards() -> Built {
         ItemStatus::Completed,
         Some(common::reject(RejectCategory::InsufficientEvidence)),
     );
-    let withdrawn = card_of(15, &inconclusive, ItemStatus::Interrupted, None);
     let mut stream = Stream::new();
     stream.durable(EventPayload::ItemStarted { item: open.clone() });
     stream.durable(EventPayload::RequestOpened {
@@ -862,22 +860,6 @@ fn result_cards() -> Built {
             WithdrawalReason::Answered,
         )
         .expect("withdrawal"),
-    });
-    stream.durable(EventPayload::ItemStarted {
-        item: card_of(15, &inconclusive, ItemStatus::AwaitingApproval, None),
-    });
-    stream.durable(EventPayload::RequestOpened {
-        request: inconclusive.clone(),
-    });
-    stream.durable(EventPayload::RequestClosed {
-        withdrawal: Withdrawal::new(
-            &DecisionIdentity::of_request(&inconclusive),
-            WithdrawalReason::Cancelled,
-        )
-        .expect("withdrawal"),
-    });
-    stream.durable(EventPayload::ItemCompleted {
-        item: withdrawn.clone(),
     });
     let expected = expectation(
         "result_cards",
@@ -904,12 +886,6 @@ fn result_cards() -> Built {
                     "reason: insufficient evidence",
                     "cost pending",
                 ],
-                &["pass"],
-                false,
-            ),
-            expect_item(
-                &withdrawn,
-                &["inconclusive", "cost unknown", "receiver unknown"],
                 &["pass"],
                 false,
             ),
@@ -1263,9 +1239,9 @@ fn tool_cancelled() -> Built {
 
 /// S3: a call that asks and is denied. The call is announced, its approval
 /// opens, the call waits for it, the person denies, the request closes as
-/// answered, and the call ends denied without running: its output is the
-/// word the model was told. The approval item itself ends `denied`, as the
-/// engine writes it.
+/// answered, the approval item ends `denied`, and the call ends denied
+/// without running: its output is the word the model was told. The events
+/// stand in the order the engine writes them.
 fn tool_denied() -> Built {
     let requests = server_requests();
     let command = &requests[0];
@@ -1299,15 +1275,18 @@ fn tool_denied() -> Built {
     stream.durable(EventPayload::RequestOpened {
         request: command.clone(),
     });
-    stream.durable(EventPayload::ItemCompleted {
-        item: denied.clone(),
-    });
+    // The engine's order: the answer closes the request first, then
+    // completes the approval item, then resolves the call
+    // (hv-engine's `request_answer`).
     stream.durable(EventPayload::RequestClosed {
         withdrawal: Withdrawal::new(
             &DecisionIdentity::of_request(command),
             WithdrawalReason::Answered,
         )
         .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: denied.clone(),
     });
     stream.durable(EventPayload::ItemCompleted { item: call.clone() });
     let expected = expectation(

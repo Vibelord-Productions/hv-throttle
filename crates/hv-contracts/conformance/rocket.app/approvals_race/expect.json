@@ -3,7 +3,7 @@
     "C3"
   ],
   "client_render_cases": [],
-  "final_turn_state": "completed",
+  "final_turn_state": "interrupted",
   "gaps": [],
   "hidden_text": [],
   "items": [
@@ -33,25 +33,6 @@
         "approval.answer"
       ],
       "collapsed_by_default": false,
-      "item": "i-9",
-      "kind": "approval",
-      "must_hide": [],
-      "must_show": [
-        "cargo test"
-      ],
-      "risk_flags": [
-        "network"
-      ],
-      "status": "interrupted",
-      "status_role": "warning"
-    },
-    {
-      "actions": [
-        "item.expand",
-        "item.copy",
-        "approval.answer"
-      ],
-      "collapsed_by_default": false,
       "item": "i-10",
       "kind": "approval",
       "must_hide": [],
@@ -62,6 +43,25 @@
         "network"
       ],
       "status": "denied",
+      "status_role": "muted"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-9",
+      "kind": "approval",
+      "must_hide": [],
+      "must_show": [
+        "cargo test"
+      ],
+      "risk_flags": [
+        "network"
+      ],
+      "status": "cancelled",
       "status_role": "muted"
     }
   ],

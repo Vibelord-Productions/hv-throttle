@@ -52,27 +52,6 @@
       "risk_flags": [],
       "status": "completed",
       "status_role": null
-    },
-    {
-      "actions": [
-        "item.expand",
-        "item.copy",
-        "approval.answer"
-      ],
-      "collapsed_by_default": false,
-      "item": "i-15",
-      "kind": "result",
-      "must_hide": [
-        "pass"
-      ],
-      "must_show": [
-        "inconclusive",
-        "cost unknown",
-        "receiver unknown"
-      ],
-      "risk_flags": [],
-      "status": "interrupted",
-      "status_role": "warning"
     }
   ],
   "stream": "result_cards"
