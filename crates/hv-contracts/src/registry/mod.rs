@@ -232,6 +232,35 @@ pub enum View {
     CompletionNames { kind: CompletionKind },
 }
 
+impl View {
+    /// The view's wire word, as a refusal names it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::SkillListing { .. } => "skill_listing",
+            Self::ToolListing => "tool_listing",
+            Self::PackageListing => "package_listing",
+            Self::CompletionNames { .. } => "completion_names",
+        }
+    }
+}
+
+/// A view that cannot be answered within one projection's bounds.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProjectionError {
+    /// The view would list more entries than one projection carries. A
+    /// snapshot inside its own bounds can reach this: 128 revisions of 128
+    /// contributions each list up to 16384 skills or tools. The view is
+    /// refused whole, never cut.
+    #[error(
+        "capability registry view {view} would list {entries} entries; one projection carries at most {max}"
+    )]
+    TooManyEntries {
+        view: &'static str,
+        entries: usize,
+        max: usize,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum ProjectionEntry {
@@ -366,7 +395,10 @@ fn projection_digest(
 }
 
 fn eligible(package: &PackageRevision) -> bool {
-    package.generation == GenerationState::PublishedDefault && package.enabled && package.authorized
+    package.generation == GenerationState::PublishedDefault
+        && package.installed
+        && package.enabled
+        && package.authorized
 }
 
 fn description(
@@ -388,7 +420,15 @@ fn description(
 }
 
 /// Project one deterministic capability registry view.
-pub fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudgets) -> Projection {
+///
+/// A view that would list more than [`PROJECTION_ENTRIES_MAX`] entries is
+/// refused with [`ProjectionError::TooManyEntries`], naming the view and the
+/// count; nothing is listed and nothing is cut.
+pub fn project(
+    snapshot: &CapabilitySnapshot,
+    view: &View,
+    budgets: &ListingBudgets,
+) -> Result<Projection, ProjectionError> {
     let mut output = Vec::new();
     match view {
         View::SkillListing { role } => {
@@ -517,10 +557,15 @@ pub fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudg
         }
     }
 
-    let entries = BoundedVec::new(output).unwrap_or_else(|_| unreachable!());
-    Projection {
+    let listed = output.len();
+    let entries = BoundedVec::new(output).map_err(|_| ProjectionError::TooManyEntries {
+        view: view.as_str(),
+        entries: listed,
+        max: PROJECTION_ENTRIES_MAX,
+    })?;
+    Ok(Projection {
         revision: snapshot.revision,
         digest: projection_digest(snapshot.revision, &entries),
         entries,
-    }
+    })
 }
