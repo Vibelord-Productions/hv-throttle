@@ -1,0 +1,626 @@
+{
+  "$id": "work_unresolved.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "act_owed": {
+          "const": "reconcile_again",
+          "type": "string"
+        },
+        "cause": {
+          "const": "work_undecided",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(operation):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_pending",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "reconcile_again",
+          "type": "string"
+        },
+        "cause": {
+          "const": "attempt_running",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_pending",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "reconcile_again",
+          "type": "string"
+        },
+        "cause": {
+          "const": "executor_may_settle",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_pending",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "work_payloads_disagree",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(operation):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_conflict",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "owner_names_another_effect",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_conflict",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "effect_journal_unreadable",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_unavailable",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "reconcile_again",
+          "type": "string"
+        },
+        "cause": {
+          "const": "work_unreachable",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(operation|attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_unavailable",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "ledger_folder_unreadable",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(operation):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_unavailable",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "owner_record_unreadable",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_unavailable",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "work_cannot_say",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(operation):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_indeterminate",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "name_attempt",
+          "type": "string"
+        },
+        "cause": {
+          "const": "reference_names_another_attempt",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(operation):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_indeterminate",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "owner_record_not_an_outcome",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_indeterminate",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "lost_record_unreadable",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_indeterminate",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "executor_gone",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(attempt):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_lost",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    },
+    {
+      "properties": {
+        "act_owed": {
+          "const": "check_by_hand",
+          "type": "string"
+        },
+        "cause": {
+          "const": "owner_record_gone",
+          "type": "string"
+        },
+        "inspect": {
+          "properties": {
+            "reference": {
+              "pattern": "^session:[^/]+/(operation):[^/]+$"
+            }
+          }
+        },
+        "kind": {
+          "const": "effect_unconfirmed",
+          "type": "string"
+        },
+        "reason": {
+          "const": "reconcile_lost",
+          "type": "string"
+        },
+        "retry_helps": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause"
+      ]
+    }
+  ],
+  "properties": {
+    "act_owed": {
+      "enum": [
+        "reconcile_again",
+        "check_by_hand",
+        "name_attempt"
+      ],
+      "type": "string"
+    },
+    "cause": {
+      "enum": [
+        "work_undecided",
+        "attempt_running",
+        "executor_may_settle",
+        "work_payloads_disagree",
+        "owner_names_another_effect",
+        "effect_journal_unreadable",
+        "work_unreachable",
+        "ledger_folder_unreadable",
+        "owner_record_unreadable",
+        "work_cannot_say",
+        "reference_names_another_attempt",
+        "owner_record_not_an_outcome",
+        "lost_record_unreadable",
+        "executor_gone",
+        "owner_record_gone"
+      ],
+      "type": "string"
+    },
+    "inspect": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^(action|command|workflow)(\\.[a-z][a-z0-9_-]*)+$",
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        "reference": {
+          "maxLength": 174,
+          "minLength": 37,
+          "pattern": "^session:rk_[0-9A-HJKMNP-TV-Z]{26}(/(operation|attempt):[^/]+)?$",
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 174
+        }
+      },
+      "required": [
+        "action",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "kind": {
+      "enum": [
+        "effect_unconfirmed",
+        "cleanup_stuck",
+        "obligation_unplaced"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "enum": [
+        "reconcile_pending",
+        "reconcile_conflict",
+        "reconcile_unavailable",
+        "reconcile_indeterminate",
+        "reconcile_lost"
+      ],
+      "type": "string"
+    },
+    "reference": {
+      "maxLength": 174,
+      "minLength": 37,
+      "pattern": "^session:rk_[0-9A-HJKMNP-TV-Z]{26}(/(operation|attempt):[^/]+)?$",
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 174
+    },
+    "retry_helps": {
+      "type": "boolean"
+    },
+    "schema": {
+      "const": "hv.work-unresolved/1",
+      "type": "string"
+    },
+    "served_act": {
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^(action|command|workflow)(\\.[a-z][a-z0-9_-]*)+$",
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 64
+    }
+  },
+  "required": [
+    "schema",
+    "reference",
+    "kind",
+    "reason",
+    "cause",
+    "act_owed",
+    "inspect",
+    "retry_helps"
+  ],
+  "title": "Unresolved work outcome (hv.work-unresolved/1)",
+  "type": "object"
+}

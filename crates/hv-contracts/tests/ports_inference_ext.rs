@@ -183,8 +183,11 @@ fn commission_budget_capacity_words_and_state_round_trip() {
         run_budget: Some(RunBudgetState {
             ceiling_micro_usd: MicroDollars(100),
             settled_micro_usd: MicroDollars(40),
+            estimated_micro_usd: MicroDollars(3),
             reserved_micro_usd: MicroDollars(60),
             unpriced_calls: 2,
+            priced_calls: 4,
+            unpriced_unheld_calls: 1,
         }),
     };
     let json = serde_json::to_string(&error).expect("encode");
@@ -192,6 +195,80 @@ fn commission_budget_capacity_words_and_state_round_trip() {
     assert!(json.contains("commission_budget"));
     let decoded: InferenceError = serde_json::from_str(&json).expect("decode");
     assert_eq!(decoded, error);
+}
+
+/// VIBE-3167: the budget state keeps what was settled, what is estimated and
+/// what has no price apart, and says how many calls its sums count and how
+/// many unpriced API-key calls have no reservation held now. Every member is
+/// required: an absent money figure would read as zero to one reader and as
+/// unknown to another. The type has shipped in no generation, so the earlier
+/// four-member form is refused, not read with defaults.
+#[test]
+fn run_budget_state_carries_seven_required_members() {
+    let full = json!({
+        "ceiling_micro_usd": 100,
+        "settled_micro_usd": 40,
+        "estimated_micro_usd": 3,
+        "reserved_micro_usd": 50,
+        "unpriced_calls": 2,
+        "priced_calls": 4,
+        "unpriced_unheld_calls": 1,
+    });
+    let decoded = serde_json::from_value::<RunBudgetState>(full.clone());
+    assert!(
+        decoded.is_ok(),
+        "OBSERVED {:?} for the seven-member state; EXPECTED it decoded",
+        decoded.as_ref().err()
+    );
+    assert_eq!(
+        serde_json::to_value(decoded.unwrap()).expect("encode"),
+        full,
+        "OBSERVED another encoding of the seven-member state; EXPECTED the same members back"
+    );
+
+    let earlier = json!({
+        "ceiling_micro_usd": 100,
+        "settled_micro_usd": 40,
+        "reserved_micro_usd": 60,
+        "unpriced_calls": 2,
+    });
+    assert!(
+        serde_json::from_value::<RunBudgetState>(earlier).is_err(),
+        "OBSERVED the earlier four-member state decoded; EXPECTED it refused: the estimate \
+         and the two counts are required"
+    );
+    for member in [
+        "estimated_micro_usd",
+        "priced_calls",
+        "unpriced_unheld_calls",
+    ] {
+        let mut missing = full.clone();
+        missing.as_object_mut().expect("an object").remove(member);
+        assert!(
+            serde_json::from_value::<RunBudgetState>(missing).is_err(),
+            "OBSERVED a state without `{member}` decoded; EXPECTED it refused"
+        );
+    }
+    // The unheld calls are a part of the unpriced calls, never more.
+    let mut more_unheld = full.clone();
+    more_unheld["unpriced_unheld_calls"] = json!(3);
+    assert!(
+        serde_json::from_value::<RunBudgetState>(more_unheld).is_err(),
+        "OBSERVED a state with 3 unheld calls among 2 unpriced calls decoded; EXPECTED it \
+         refused: the unheld calls are a part of the unpriced calls"
+    );
+    let mut all_unheld = full.clone();
+    all_unheld["unpriced_unheld_calls"] = json!(2);
+    assert!(
+        serde_json::from_value::<RunBudgetState>(all_unheld).is_ok(),
+        "OBSERVED a state whose unpriced calls are all unheld refused; EXPECTED it decoded"
+    );
+    let mut unknown = full;
+    unknown["unexpected"] = json!(true);
+    assert!(
+        serde_json::from_value::<RunBudgetState>(unknown).is_err(),
+        "OBSERVED a state with an unknown member decoded; EXPECTED it refused"
+    );
 }
 
 /// The closed detail word of a team pool with no applicable settings revision
