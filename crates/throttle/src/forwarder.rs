@@ -1238,12 +1238,37 @@ struct HeaderOutcomeGuard<'a> {
     usage: Option<AttemptUsage>,
 }
 
+/// The closed class word of an upstream HTTP status, for the outcome log line
+/// (VIBE-3433). The first real paid call was rejected by the provider and the
+/// line named a failure kind and no status, so nobody could tell a refused
+/// key from a refused request. The words say whose the rejection is: the
+/// key's (`authentication`, `permission`, `billing`, `rate`), the request's
+/// or the model's (`request`, `not_found`), or the provider's own
+/// (`overloaded`, `server`). `no_status` when no response head arrived. The
+/// line carries the number and this word, never a header or a body.
+pub(crate) fn upstream_status_class(status: Option<u16>) -> &'static str {
+    match status {
+        None => "no_status",
+        Some(401) => "authentication",
+        Some(402) => "billing",
+        Some(403) => "permission",
+        Some(404) => "not_found",
+        Some(429) => "rate",
+        Some(503 | 529) => "overloaded",
+        Some(400..=499) => "request",
+        Some(500..=599) => "server",
+        Some(_) => "other",
+    }
+}
+
 impl Drop for HeaderOutcomeGuard<'_> {
     fn drop(&mut self) {
         if let Some(outcome) = &self.terminal {
             tracing::warn!(account = self.account, failure = ?outcome.failure,
                 stage = ?outcome.stage, effect = ?outcome.effect,
-                recovery = ?outcome.recovery, "upstream attempt outcome");
+                recovery = ?outcome.recovery, http_status = ?self.http_status,
+                status_class = upstream_status_class(self.http_status),
+                "upstream attempt outcome");
             if let Some(usage) = self.usage.take() {
                 let now_ms = crate::state::now_ms_pub();
                 let kind = outcome
@@ -1317,6 +1342,35 @@ impl Drop for HeaderOutcomeGuard<'_> {
 mod tests {
     use super::*;
     use crate::provider::Provider;
+
+    /// VIBE-3433: the outcome log line classes the upstream status in closed
+    /// words, so a reader of the log can tell whose a rejection is without a
+    /// header, a body or a secret.
+    #[test]
+    fn the_outcome_log_line_classes_the_upstream_status_in_closed_words() {
+        for (status, class) in [
+            (None, "no_status"),
+            (Some(400), "request"),
+            (Some(401), "authentication"),
+            (Some(402), "billing"),
+            (Some(403), "permission"),
+            (Some(404), "not_found"),
+            (Some(413), "request"),
+            (Some(422), "request"),
+            (Some(429), "rate"),
+            (Some(500), "server"),
+            (Some(503), "overloaded"),
+            (Some(504), "server"),
+            (Some(529), "overloaded"),
+            (Some(302), "other"),
+        ] {
+            assert_eq!(
+                upstream_status_class(status),
+                class,
+                "OBSERVED another class for the upstream status {status:?}; EXPECTED {class}"
+            );
+        }
+    }
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
