@@ -1,0 +1,149 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795077900000,
+  "answer": {
+    "kind": "page",
+    "body": {
+      "revision": "sl1.6f3a9c2e41d7b805",
+      "complete": true,
+      "counts": {
+        "needs_you": 2,
+        "working": 3,
+        "ended": 6,
+        "total": 12
+      },
+      "rows": [
+        {
+          "readable": "yes",
+          "session": "rk_01KA7M3Q8R2T4V6W8X0Y1Z3A5B",
+          "thread": "th_01KA7M3QC0",
+          "title": "Port the journal reader",
+          "name": "journal-reader",
+          "created_at_unix_ms": 1795071720000,
+          "last_activity_unix_ms": 1795077667000,
+          "archived_at_unix_ms": null,
+          "live": "yes",
+          "turn": {
+            "id": "tu_01KA7R0D4E",
+            "state": "awaiting_approval"
+          },
+          "last_turn": {
+            "ended_at_unix_ms": 1795075950000,
+            "end": "completed"
+          },
+          "attention": {
+            "state": "open",
+            "kind": "permission",
+            "count": 2,
+            "oldest_opened_at_unix_ms": 1795077655000,
+            "subject": "Run cargo test in crates/hv-engine?"
+          },
+          "role": "implement",
+          "commission": "cm_01KA7M2Z9Y",
+          "workspace_root": "/home/person/work/hypervibe"
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA7M3Q8R2T4V6W8X0Y1Z3A5B",
+          "thread": "th_01KA7M9T2V",
+          "title": "Review the reader’s tests",
+          "created_at_unix_ms": 1795073400000,
+          "last_activity_unix_ms": 1795076401000,
+          "archived_at_unix_ms": null,
+          "live": "yes",
+          "turn": null,
+          "last_turn": {
+            "ended_at_unix_ms": 1795076401000,
+            "end": "completed"
+          },
+          "attention": {
+            "state": "none"
+          },
+          "role": "review",
+          "commission": "cm_01KA7M2Z9Y",
+          "workspace_root": "/home/person/work/hypervibe"
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA7N5C9D1E3F5G7H9J2K4M6N",
+          "thread": "th_01KA7N5CF3",
+          "title": "Measure the list on a large home",
+          "created_at_unix_ms": 1795074600000,
+          "last_activity_unix_ms": 1795075544000,
+          "archived_at_unix_ms": null,
+          "live": "no",
+          "turn": {
+            "id": "tu_01KA7P8G6H",
+            "state": "running"
+          },
+          "last_turn": {
+            "ended_at_unix_ms": 1795075092000,
+            "end": "interrupted"
+          },
+          "attention": {
+            "state": "none"
+          },
+          "role": null,
+          "workspace_root": "/home/person/work/perf-lab"
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA6Z8P0Q2R4S6T8V0W2X4Y6Z",
+          "thread": "th_01KA6Z8PA1",
+          "title": "Fix the cursor refusal",
+          "created_at_unix_ms": 1795054500000,
+          "last_activity_unix_ms": 1795057329000,
+          "archived_at_unix_ms": null,
+          "live": "no",
+          "turn": null,
+          "last_turn": {
+            "ended_at_unix_ms": 1795057329000,
+            "end": "completed"
+          },
+          "attention": {
+            "state": "none"
+          },
+          "role": "hyper",
+          "workspace_root": "/home/person/work/hypervibe"
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA7P1A3B5C7D9E1F3G5H7J9K",
+          "thread": null,
+          "created_at_unix_ms": 1795077840000,
+          "last_activity_unix_ms": 1795077840000,
+          "archived_at_unix_ms": null,
+          "live": "unknown",
+          "turn": null,
+          "last_turn": null,
+          "attention": {
+            "state": "none"
+          },
+          "role": null
+        },
+        {
+          "readable": "yes",
+          "session": "rk_01KA5X7M9N1P3Q5R7S9T1V3W5X",
+          "thread": "th_01KA5X7MB8",
+          "title": "Try the old loader",
+          "name": "loader-try",
+          "created_at_unix_ms": 1794992400000,
+          "last_activity_unix_ms": 1794995223000,
+          "archived_at_unix_ms": 1795019400000,
+          "live": "no",
+          "turn": null,
+          "last_turn": {
+            "ended_at_unix_ms": 1794995223000,
+            "end": "failed"
+          },
+          "attention": {
+            "state": "none"
+          },
+          "role": null,
+          "workspace_root": "/home/person/work/loader"
+        }
+      ],
+      "next": "c1.MDFLQTVYN005TjFQM1E1UjdTOVQxVjNXNVg"
+    }
+  }
+}
