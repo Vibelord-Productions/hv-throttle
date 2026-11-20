@@ -134,9 +134,54 @@ run_old() {
     grep -Fq "test $old_detector ... ok" "$out/old-$mode.stdout.log"
 }
 
+run_old_expected_red() {
+    local mode="$1" features=()
+    if [ "$mode" = "keyed" ]; then
+        features=(--features sqlite)
+    else
+        features=(--no-default-features)
+    fi
+    set +e
+    timeout 3000 env \
+        THROTTLE_WAY_BACK_MODE="$mode" \
+        THROTTLE_WAY_BACK_JSON="$out/json-state.json" \
+        THROTTLE_WAY_BACK_KEYED="$out/keyed-state.json" \
+        cargo test --locked -p throttle "${features[@]}" --test pr1775_way_back_state "$old_detector" -- --exact \
+        >"$out/old-$mode.plant.stdout.log" 2>"$out/old-$mode.plant.stderr.log"
+    local status=$?
+    set -e
+    if [ "$status" -eq 0 ] || ! grep -Fq "test $old_detector ... FAILED" "$out/old-$mode.plant.stdout.log"; then
+        echo "SABOTAGE MISSED: the old $mode way-back detector" >&2
+        exit 1
+    fi
+    printf 'old %s way-back detector ... RED AS PLANTED\n' "$mode"
+}
+
 git checkout -q "$pinned_line"
 run_old json "$out/json-state.json"
+rm -f "$out/keyed-state.json"
 run_old keyed "$out/keyed-state.json"
+git checkout -q "$starting_ref"
+git reset --hard -q "$starting_head"
+
+# Plant a known-row change. The older line must read the member's new fixture
+# and fail by name in both durable forms, proving the way-back test is live.
+python3 -I - "$source_file" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = "                cooldown_until_ms: 123_456,\n"
+if text.count(needle) != 1:
+    raise SystemExit("the known cooldown fixture is not unique")
+path.write_text(text.replace(needle, "                cooldown_until_ms: 123_457,\n", 1))
+PY
+run_member_fixture
+git checkout -q "$pinned_line"
+run_old_expected_red json
+rm -f "$out/keyed-state.json"
+run_old_expected_red keyed
 git checkout -q "$starting_ref"
 git reset --hard -q "$starting_head"
 
@@ -170,4 +215,4 @@ fi
 printf '%s ... RED AS PLANTED\n' "$member_detector"
 cp "$out/state.rs.original" "$source_file"
 git diff --exit-code -- "$source_file"
-echo "state way-back JSON and keyed-store checks passed; the undeclared-grant plant was red by name"
+echo "state way-back JSON and keyed-store checks passed; the old-line known-row plant and undeclared-grant plant were red by name"
