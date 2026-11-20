@@ -25,10 +25,17 @@
 //! Node, control, service, inference and capabilities crates never enable
 //! the feature; `tests/dependency_gate.rs` enforces that. The envelope,
 //! index and schema modules are feature-free.
+//!
+//! [`session_list`] holds `hv.session-list/1`, the one list of the sessions
+//! and conversations of an installation's home that `hyper session list`
+//! answers: a read of the engine program, not of one engine, so it is no
+//! `rocket.app/1` method. It is feature-free too: hypervibe-service and
+//! Lanes read the document without the body protocol.
 
 pub mod envelope;
 pub mod index;
 pub mod schema;
+pub mod session_list;
 
 #[cfg(feature = "conv-rocket-app")]
 pub mod rocket_app;

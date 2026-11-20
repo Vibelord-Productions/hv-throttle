@@ -21805,9 +21805,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         };
         let reserve =
-            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+            native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
         let scope = principal.organization.as_deref().unwrap_or("local");
-        match gate.admit(scope, commission_id.as_str(), budget, reserve) {
+        let pool = native::run_budget::PoolBilling::of(&context);
+        match gate.admit_for(scope, commission_id.as_str(), budget, reserve, pool) {
             Ok(hold) => run_hold = Some(hold),
             Err(refusal) => return native::run_budget::refusal_response(&refusal),
         }
@@ -21868,6 +21869,12 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     if let Some(hold) = team_hold.as_mut() {
         hold.dispatching();
     }
+    // From here a run hold that is dropped with no outcome (the caller hung
+    // up) is kept where an API key can serve: the provider may bill a call
+    // nobody saw end (VIBE-3167).
+    if let Some(hold) = run_hold.as_mut() {
+        hold.dispatching(native::run_budget::PoolBilling::of(&context));
+    }
     let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
@@ -21891,6 +21898,20 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         if let Some(hold) = team_hold {
             hold.settle(true).await;
         }
+        // The run's reservation. A provider that answered with a status
+        // generated nothing and bills nothing, and a call the serve loop
+        // refused was never sent: released. A call that was SENT and never
+        // answered (its header stage ended by a timeout or a transport end,
+        // or an attempt was parked) may still be billed: the hold is dropped
+        // as it is, and where an API key can serve its drop keeps it (the
+        // security reviewer's R1 on VIBE-3167).
+        if let Some(hold) = run_hold.take() {
+            if native::run_budget::sent_and_unanswered(&context.attempts()) {
+                drop(hold);
+            } else {
+                hold.release();
+            }
+        }
         if status == StatusCode::TOO_MANY_REQUESTS {
             claim.release_refused();
             return native::capacity_response(
@@ -21901,6 +21922,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         claim.release();
         return native::failed_response(status, &request, &context);
     }
+    let run_context = context.clone();
     let streamed = native::stream_response(
         response,
         request,
@@ -21919,9 +21941,39 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         None => streamed,
     };
     match run_hold {
-        Some(hold) => native::run_budget::settle_when_body_ends(streamed, hold),
+        Some(hold) => native::run_budget::settle_when_body_ends(streamed, hold, run_context),
         None => streamed,
     }
+}
+
+/// The run budget's reservation for a native-route call (VIBE-3433): the
+/// request's own output limit and its prompt at list price
+/// ([`crate::native_inference::run_budget::reservation_micros`]). The limit is the rendered
+/// body's `max_tokens`; a body that carries none is reserved at the catalogue
+/// row's output maximum, the most the provider may write for the model. A
+/// model with no price, a cache TTL the price table cannot hold, or a model
+/// whose maximum is not known reserves 0, which the gate treats as a call it
+/// cannot count.
+fn native_run_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 {
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let fast = value.as_ref().is_some_and(body_speed_is_fast);
+    let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
+        return 0;
+    };
+    let carried = value
+        .as_ref()
+        .and_then(|value| value.get("max_tokens"))
+        .and_then(serde_json::Value::as_u64);
+    let Some(output_limit) = carried.or_else(|| overflow_output_maximum(s, model)) else {
+        return 0;
+    };
+    crate::native_inference::run_budget::reservation_micros(
+        model,
+        fast,
+        cache_ttl,
+        u64::try_from(body.len()).unwrap_or(u64::MAX),
+        output_limit,
+    )
 }
 
 /// The team budget's reservation for a native-route call (team wave PR 6):

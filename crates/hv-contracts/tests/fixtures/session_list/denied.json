@@ -1,0 +1,10 @@
+{
+  "schema": "hv.session-list/1",
+  "observed_at_unix_ms": 1795078140000,
+  "answer": {
+    "kind": "denied",
+    "body": {
+      "reason": "journal_folder_unreadable"
+    }
+  }
+}
