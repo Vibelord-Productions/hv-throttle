@@ -115,6 +115,7 @@ exports_files(
         "src/identity/device_grant.rs",
         "src/identity/device_grant/schema.rs",
         "src/identity/introspection.rs",
+        "src/installation/engine_fact.rs",
         "src/installation/enrollment.rs",
         "src/installation/home.rs",
         "src/installation/migration.rs",
