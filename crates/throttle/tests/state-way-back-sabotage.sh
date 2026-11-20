@@ -198,8 +198,8 @@ from pathlib import Path
 path = Path(sys.argv[1])
 text = path.read_text()
 needle = (
-    "    // WAY_BACK_NO_GRANT_FIXTURE_ANCHOR\n"
-    "    let mut data = StateData {\n"
+    "        // WAY_BACK_NO_GRANT_FIXTURE_ANCHOR\n"
+    "        let mut data = StateData {\n"
 )
 replacement = needle + "        // sabotage: an undeclared grant row reaches the fixture\n"
 replacement += "        credit_grant_spend: HashMap::from([(String::from(\"undeclared\"), 1)]),\n"
