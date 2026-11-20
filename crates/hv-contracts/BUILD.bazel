@@ -150,6 +150,7 @@ exports_files(
         "src/refusal.rs",
         "src/run_receipt/join.rs",
         "src/run_receipt/mod.rs",
+        "src/run_receipt/record.rs",
         "src/run_receipt/schema.rs",
         "src/schema.rs",
         "src/settings.rs",
