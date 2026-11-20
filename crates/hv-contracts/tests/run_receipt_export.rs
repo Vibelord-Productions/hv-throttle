@@ -1148,3 +1148,47 @@ fn the_largest_legal_run_record_fits_the_byte_bound() {
         })
     );
 }
+
+/// A document that decodes always has a record. An id may hold `#`, which
+/// no run of an attempt id may: a document whose run holds it beside an
+/// attempt passes the schema (the alphabet is the id's) and is refused by
+/// the decoder with the attempt id's own words. Without an attempt the same
+/// run names a record.
+#[test]
+fn a_document_whose_run_cannot_name_an_attempt_is_refused_at_decode() {
+    let (_, document, _) = record_goldens()
+        .remove("complete.json")
+        .expect("the golden");
+    let mut value = serde_json::to_value(&document).expect("serialize");
+    value["run"] = json!("run#1");
+    assert!(
+        valid(&schema::record_document(), &value),
+        "the schema cannot see it: the id alphabet holds the separator"
+    );
+    let bytes = serde_json::to_vec(&value).expect("bytes");
+    let observed = record::decode(&bytes);
+    assert!(
+        matches!(observed, Err(RunRecordError::Run { .. })),
+        "OBSERVED {:?}",
+        observed.map(|document| document.run)
+    );
+    value["attempts"] = json!([]);
+    let bytes = serde_json::to_vec(&value).expect("bytes");
+    let decoded = record::decode(&bytes).expect("no attempt, no attempt id");
+    assert!(decoded.into_record().is_ok());
+}
+
+/// A document built by hand is checked before it becomes a record.
+#[test]
+fn a_hand_built_document_is_checked_before_it_becomes_a_record() {
+    let (_, mut document, _) = record_goldens()
+        .remove("complete.json")
+        .expect("the golden");
+    document.schema = "hypervibe.run-record/2".to_owned();
+    assert_eq!(
+        document.into_record(),
+        Err(RunRecordError::Schema {
+            found: "hypervibe.run-record/2".to_owned()
+        })
+    );
+}
