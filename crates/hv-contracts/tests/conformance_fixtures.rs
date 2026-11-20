@@ -305,9 +305,12 @@ fn approvals_race() -> Built {
         ItemStatus::Interrupted,
         common::approval_of(2, ApprovalKind::FileChange, None),
     );
+    // A denied approval ends `denied`, with the decision on its body: what
+    // the engine has written since 10 November 2026. This stream held it as
+    // `completed` until 20 November 2026.
     let denied = item(
         10,
-        ItemStatus::Completed,
+        ItemStatus::Denied,
         common::approval_of(3, ApprovalKind::Permissions, Some(ApprovalDecision::Deny)),
     );
     let mut stream = Stream::new();
@@ -1258,6 +1261,69 @@ fn tool_cancelled() -> Built {
     (stream.completed(), expected)
 }
 
+/// S3: a call that asks and is denied. The call is announced, its approval
+/// opens, the call waits for it, the person denies, the request closes as
+/// answered, and the call ends denied without running: its output is the
+/// word the model was told. The approval item itself ends `denied`, as the
+/// engine writes it.
+fn approval_denied() -> Built {
+    let requests = server_requests();
+    let command = &requests[0];
+    let call = item(
+        7,
+        ItemStatus::Denied,
+        ItemBody::Tool(ToolBody {
+            output: Some(common::content("denied by you")),
+            ..announced("shell", "cargo test -p pool select::", "call-7")
+        }),
+    );
+    let asked = item(
+        8,
+        ItemStatus::AwaitingApproval,
+        common::approval_of(1, ApprovalKind::Command, None),
+    );
+    let denied = item(
+        8,
+        ItemStatus::Denied,
+        common::approval_of(1, ApprovalKind::Command, Some(ApprovalDecision::Deny)),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: earlier(&call, ItemStatus::Pending),
+    });
+    stream.durable(EventPayload::ItemStarted { item: asked });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: earlier(&call, ItemStatus::AwaitingApproval),
+        covered_through: None,
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: command.clone(),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: denied.clone(),
+    });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(command),
+            WithdrawalReason::Answered,
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemCompleted { item: call.clone() });
+    let expected = expectation(
+        "approval_denied",
+        &[ConformanceLeg::C3],
+        vec![
+            expect_item(&call, &["shell"], &[], false),
+            expect_item(&denied, &["cargo test"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
 /// S4: a call that policy refuses before it runs. Nobody is asked. The
 /// refusal is the call's output; it has no exit code and no duration.
 fn tool_refused() -> Built {
@@ -1382,6 +1448,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("runtime_facts", runtime_facts()),
         ("tool_pending", tool_pending()),
         ("tool_cancelled", tool_cancelled()),
+        ("approval_denied", approval_denied()),
         ("tool_refused", tool_refused()),
         ("model_substituted", model_substituted()),
         ("tool_interrupted", tool_interrupted()),
@@ -1425,8 +1492,8 @@ fn the_checked_in_streams_match_the_builders() {
         .collect();
     assert_eq!(
         built.len(),
-        18,
-        "twelve streams, S15's commission_cards and the five scenes of 20 November 2026"
+        19,
+        "twelve streams, S15's commission_cards and the six scenes of 20 November 2026"
     );
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {

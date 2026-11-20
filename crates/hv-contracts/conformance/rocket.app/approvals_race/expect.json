@@ -61,8 +61,8 @@
       "risk_flags": [
         "network"
       ],
-      "status": "completed",
-      "status_role": null
+      "status": "denied",
+      "status_role": "muted"
     }
   ],
   "stream": "approvals_race"
