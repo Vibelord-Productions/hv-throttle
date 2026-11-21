@@ -43,6 +43,17 @@ fn a_reference_is_a_product_name_a_size_and_a_digest_and_refuses_any_other_membe
             with(reference(), "sha256", json!(&SHA[..63])),
         ),
         ("an empty copy", with(reference(), "bytes", json!(0))),
+        ("an id that climbs", with(reference(), "id", json!("../x"))),
+        ("an id with a slash", with(reference(), "id", json!("a/b"))),
+        ("a hidden id", with(reference(), "id", json!(".env"))),
+        (
+            "a name that reads as an option",
+            with(reference(), "name", json!("-rf")),
+        ),
+        (
+            "an id that reads as an option",
+            with(reference(), "id", json!("-rf")),
+        ),
         (
             "the bytes themselves",
             with(reference(), "data", json!("aGVsbG8=")),
