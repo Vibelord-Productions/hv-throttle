@@ -1001,7 +1001,12 @@ fn result_cards() -> Built {
             ),
             expect_item(
                 &late,
-                &["inconclusive", "cost unknown", "receiver usr-host"],
+                &[
+                    "inconclusive",
+                    "cost unknown",
+                    "receiver usr-host",
+                    "no decision yet",
+                ],
                 &["pass"],
                 false,
             ),
