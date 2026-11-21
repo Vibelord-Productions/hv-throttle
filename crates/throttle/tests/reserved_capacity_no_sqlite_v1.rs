@@ -174,10 +174,14 @@ fn config(scratch: &Path) -> Config {
         telemetry: false,
         ..ServerConfig::default()
     };
-    let mut classifier = throttle::config::ClassifierConfig::default();
-    classifier.enabled = false;
-    let mut bridge = throttle::config::BridgeConfig::default();
-    bridge.enabled = false;
+    let classifier = throttle::config::ClassifierConfig {
+        enabled: false,
+        ..Default::default()
+    };
+    let bridge = throttle::config::BridgeConfig {
+        enabled: false,
+        ..Default::default()
+    };
 
     Config {
         schema_version: 5,
