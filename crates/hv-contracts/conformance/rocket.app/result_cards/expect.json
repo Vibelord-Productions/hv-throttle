@@ -28,7 +28,8 @@
       ],
       "risk_flags": [],
       "status": "awaiting_approval",
-      "status_role": "status-approval"
+      "status_role": null,
+      "status_role_absent": "status-approval"
     },
     {
       "actions": [
@@ -51,7 +52,8 @@
       ],
       "risk_flags": [],
       "status": "completed",
-      "status_role": null
+      "status_role": null,
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -68,12 +70,22 @@
       "must_show": [
         "inconclusive",
         "cost unknown",
-        "receiver usr-host"
+        "receiver usr-host",
+        "no decision yet"
       ],
       "risk_flags": [],
       "status": "awaiting_approval",
-      "status_role": "status-approval"
+      "status_role": null,
+      "status_role_absent": "status-approval"
     }
   ],
+  "status_row": {
+    "must_hide": [
+      "needs approval"
+    ],
+    "must_show": [],
+    "role": null,
+    "role_absent": "status-approval"
+  },
   "stream": "result_cards"
 }

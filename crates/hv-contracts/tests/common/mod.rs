@@ -265,6 +265,7 @@ pub fn message(role: MessageRole, text: Option<&str>) -> ItemBody {
         role,
         text: text.map(content),
         truncated: false,
+        attachments: Default::default(),
     })
 }
 
@@ -329,6 +330,8 @@ pub fn tool() -> ItemBody {
         mcp_outcome: None,
         structured: Some(test_table()),
         attempt_owner: Some(AttemptOwner::Throttle),
+        origin: None,
+        operation: None,
     })
 }
 
@@ -345,6 +348,8 @@ pub fn failed_tool() -> ItemBody {
         mcp_outcome: Some(McpCallOutcome::ToolError),
         structured: None,
         attempt_owner: None,
+        origin: None,
+        operation: None,
     })
 }
 
@@ -455,6 +460,10 @@ pub fn result_request(verdict: VerdictSummary) -> ResultRequest {
         )),
         producer: producer(),
         receiver: Some(receiver()),
+        commission: None,
+        task: None,
+        instructions: None,
+        elapsed_ms: None,
     }
 }
 
@@ -482,6 +491,7 @@ pub fn result_card(n: u32, decision: Option<ResultAnswer>) -> ItemBody {
         generation: Generation(1),
         result: Box::new(result_request(pass())),
         decision,
+        recorded: None,
     })
 }
 

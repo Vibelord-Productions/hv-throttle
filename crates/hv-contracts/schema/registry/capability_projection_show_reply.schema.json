@@ -128,6 +128,36 @@
               "blocked": {
                 "type": "boolean"
               },
+              "contributions": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "applied": {
+                      "type": "boolean"
+                    },
+                    "count": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "count",
+                    "applied"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 66,
+                "type": "array"
+              },
               "enabled": {
                 "type": "boolean"
               },
@@ -240,7 +270,8 @@
               "authorized",
               "generation",
               "blocked",
-              "last_check"
+              "last_check",
+              "contributions"
             ],
             "type": "object"
           },
