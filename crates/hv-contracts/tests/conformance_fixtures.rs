@@ -246,6 +246,12 @@ fn approval_waiting() -> Built {
     stream.durable(EventPayload::RequestOpened {
         request: requests[0].clone(),
     });
+    // The stream is read while the approval waits: it ends on a lagged
+    // resync, as checkpoint_watermark does, which keeps what the client
+    // holds (no reread), so the turn still runs and the request is open.
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
     let mut expected = expectation(
         "approval_waiting",
         &[ConformanceLeg::C3],
@@ -1587,8 +1593,9 @@ fn the_checked_in_streams_match_the_builders() {
         .collect();
     assert_eq!(
         built.len(),
-        19,
-        "twelve streams, S15's commission_cards and the six scenes of 20 November 2026"
+        20,
+        "twelve streams, S15's commission_cards, the six scenes of 20 November 2026 and \
+         approval_waiting (the kit's status row, 21 November 2026)"
     );
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
