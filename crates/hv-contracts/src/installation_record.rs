@@ -748,8 +748,7 @@ impl SubjectReadiness {
     /// and this start derives none: [`OWN_RECORD_LEAD`], then this
     /// readiness's own sentence verbatim (rocket-ux-mockup's r6).
     pub fn own_record_sentence(&self) -> String {
-        let _ = OWN_RECORD_LEAD;
-        self.sentence()
+        format!("{OWN_RECORD_LEAD} {}", self.sentence())
     }
 
     /// The person's sentence (rocket-ux-mockup's FINAL record with r2,
