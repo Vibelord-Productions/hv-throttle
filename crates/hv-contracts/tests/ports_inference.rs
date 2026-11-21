@@ -214,15 +214,16 @@ fn unknown_and_repeated_members_are_refused() {
         error.to_string().contains("missing field `role`"),
         "{error}"
     );
-    // A part refuses unknown members too.
+    // A part refuses unknown members too. (`is_error` is a member of a tool
+    // result since VIBE-3628, so the unknown member here is another.)
     let json = mutate(
         &fixture("message.user_results.json"),
         r#""content":"14 passed\nexit code 0""#,
-        r#""content":"14 passed\nexit code 0","is_error":false"#,
+        r#""content":"14 passed\nexit code 0","status":"ok""#,
     );
     let error = serde_json::from_str::<PromptMessage>(&json).expect_err("unknown member");
     assert!(
-        error.to_string().contains("unknown field `is_error`"),
+        error.to_string().contains("unknown field `status`"),
         "{error}"
     );
 }
