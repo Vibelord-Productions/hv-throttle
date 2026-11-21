@@ -102,6 +102,20 @@ pub const COMPOSITION_COUNT: usize = 12;
 /// Evidence references on one probe row.
 pub const PROBE_EVIDENCE_MAX: usize = 4;
 
+/// The opening word of the detail of a cutover refusal past the fence: a
+/// state for a person to decide, where an earlier run may have placed the
+/// target. It is a reader's handle until [`RefusalReason`] carries the
+/// reason. Read a detail with [`cutover_refusal_is_ambiguous_store`].
+pub const CUTOVER_AMBIGUOUS_STORE: &str = "ambiguous_store";
+
+/// Whether a cutover refusal's detail opens with
+/// [`CUTOVER_AMBIGUOUS_STORE`] before its first colon.
+pub fn cutover_refusal_is_ambiguous_store(detail: &str) -> bool {
+    detail
+        .split_once(':')
+        .is_some_and(|(word, _)| word == CUTOVER_AMBIGUOUS_STORE)
+}
+
 /// The version a migration schema string names, if it is one.
 pub fn schema_version(schema: &str) -> Option<u32> {
     let digits = schema.strip_prefix(MIGRATION_SCHEMA_PREFIX)?;
