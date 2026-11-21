@@ -286,6 +286,31 @@ fn multi_part_messages_round_trip() {
     assert_eq!(one.text(), None);
 }
 
+// VIBE-3628: a tool result carries the engine's error flag, so a denied or
+// refused call reaches the provider as an error, never as a success.
+#[test]
+fn a_tool_result_carries_the_engines_error_flag() {
+    let denied: PromptMessage = round_trip("message.denied_tool_result.json");
+    assert_eq!(denied.parts().len(), 1);
+    // An explicit `false` is the absent flag: it decodes and is not written
+    // again, so the earlier golden stays byte for byte.
+    let earlier = fixture("message.one_tool_result.json");
+    let spelled = mutate(
+        &earlier,
+        r#""content":"14 passed""#,
+        r#""content":"14 passed","is_error":false"#,
+    );
+    let decoded: PromptMessage = serde_json::from_str(&spelled).expect("an explicit false");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    // `null` is not a flag.
+    let null = mutate(
+        &earlier,
+        r#""content":"14 passed""#,
+        r#""content":"14 passed","is_error":null"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&null).is_err());
+}
+
 // req: THR-FR-02
 #[test]
 fn a_reasoning_part_carries_no_payload() {
