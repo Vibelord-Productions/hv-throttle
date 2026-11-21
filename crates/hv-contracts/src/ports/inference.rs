@@ -345,7 +345,7 @@ pub struct InferenceRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunBudget {
-    /// `ceiling_micro_usd` is filled by hv-agent at run start from the sealed `TaskSpec.budget.inference_micro_usd` (S15, HV-02) and `unpriced` from the sealed `CommissionBudget.unpriced`; Throttle enforces the sealed figure and defines no second budget; it never crosses rocket.app/1.
+    /// Filled by the engine at a commissioned call (row 5b-9): `ceiling_micro_usd` from the budget sealed in Work (`TaskSpec.budget.inference_micro_usd`, S15, HV-02), and `unpriced` Refuse whenever a budget is sealed, so a route with no catalogue price is refused by name (`commission_budget_unpriced`); a commission sealed with no budget sends no `RunBudget`. Throttle enforces the sealed figure and defines no second budget; it never crosses rocket.app/1.
     /// The positive whole-micro-USD ceiling sealed for the commission.
     #[serde(deserialize_with = "deserialize_positive_micro_dollars")]
     pub ceiling_micro_usd: MicroDollars,
