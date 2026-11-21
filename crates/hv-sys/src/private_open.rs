@@ -229,7 +229,7 @@ mod tests {
             Some(PrivateOpenError::WrongKind)
         );
         let fifo = scratch.0.join("fifo");
-        let made = std::process::Command::new("mkfifo")
+        let made = crate::command::child_command("mkfifo")
             .arg("-m")
             .arg("600")
             .arg(&fifo)
