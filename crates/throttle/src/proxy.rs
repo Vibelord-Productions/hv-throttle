@@ -15370,8 +15370,17 @@ impl Dialect for AnthropicDialect {
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
                 if let Some(context) = native.as_ref() {
+                    // The scope names the model the native route sends: the
+                    // rendered body's own `model`, which is the catalogue
+                    // entry's upstream model (else the requested model), the
+                    // same string the native route's scope check hashes
+                    // (`native_inference_route`, `scope_model`). Never the
+                    // resolver's target: native passthrough does not send
+                    // it, and for an account with no pin it is the provider's
+                    // default, so only the default model's scope could be
+                    // served again (VIBE-3642).
                     let scope = crate::native_inference::reasoning_scope_token(
-                        &target_model,
+                        &model,
                         hv_contracts::model::Engine::Native,
                         &account_name,
                     );
@@ -21662,6 +21671,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         request.model.pool.as_str(),
         request.model.model.as_str(),
     );
+    // The model the scope names: the catalogue entry's upstream model, else
+    // the requested model. It is the rendered body's `model` (the plan's
+    // upstream model), which the serve loop hashes when it mints the scope,
+    // so both sides take ONE string (VIBE-3642).
     let scope_model = entry.as_ref().map_or_else(
         || request.model.model.as_str(),
         |entry| entry.upstream_model.as_str(),
