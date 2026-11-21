@@ -649,6 +649,10 @@ wire_enum! {
         PairingRejected = "pairing_rejected",
         /// Nobody confirmed the pending pairing in time: it is discarded.
         PairingUnconfirmed = "pairing_unconfirmed",
+        /// No session of the binding's person by that id: one word for a session that does not exist and
+        /// one whose person is not the binding's `acts_for`, so the answer never tells which (rocket-review's
+        /// D1). The open handler answers it, and so does the engine at the hello.
+        SessionUnknown = "session_unknown",
     }
 }
 
@@ -663,6 +667,7 @@ impl DeviceSocketRefusal {
             | Self::ReferenceOtherSession
             | Self::PairingRejected => 403,
             Self::RateLimited => 429,
+            Self::SessionUnknown => 404,
             Self::CodeUnknown
             | Self::CodeExpired
             | Self::CodeUsed

@@ -232,6 +232,7 @@ fn the_refusals_are_closed_words_in_this_order_with_their_status() {
             ("reference_other_session", 403),
             ("pairing_rejected", 403),
             ("pairing_unconfirmed", 410),
+            ("session_unknown", 404),
         ]
     );
     assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
