@@ -60,6 +60,8 @@ pub struct PeerExecutable {
     pub file: File,
     /// The peer's pid at identification.
     pub pid: u32,
+    /// The process start time read while the pidfd was held.
+    pub start_time: u64,
     /// How the process was identified.
     pub identified_by: IdentifiedBy,
     /// The link's text when it was opened, when readable. Informational: a
@@ -72,7 +74,6 @@ pub struct PeerExecutable {
 pub trait ProcessProbe {
     /// The process's start time in clock ticks since boot (`/proc/<pid>/stat`
     /// field 22).
-    #[cfg(test)]
     fn start_time(&self, pid: u32) -> io::Result<u64>;
     /// Open the process's executable through `/proc/<pid>/exe`, read-only.
     fn open_executable(&self, pid: u32) -> io::Result<File>;
@@ -187,6 +188,7 @@ pub fn executable_of_pidfd<P: ProcessProbe>(
         ));
     }
     let pid = probe.pidfd_pid(pidfd)?;
+    let start_time = probe.start_time(pid)?;
     let file = probe.open_executable(pid)?;
     let path = probe.executable_path(pid);
     if !probe.pidfd_alive(pidfd)? {
@@ -198,6 +200,7 @@ pub fn executable_of_pidfd<P: ProcessProbe>(
     Ok(PeerExecutable {
         file,
         pid,
+        start_time,
         identified_by: IdentifiedBy::Pidfd,
         path,
     })
@@ -228,7 +231,6 @@ fn unsupported() -> io::Error {
 }
 
 impl ProcessProbe for KernelProbe {
-    #[cfg(test)]
     fn start_time(&self, pid: u32) -> io::Result<u64> {
         #[cfg(target_os = "linux")]
         {
@@ -331,7 +333,7 @@ impl ProcessProbe for KernelProbe {
 /// Field 22 (`starttime`) of a `/proc/<pid>/stat` line. The command name
 /// (field 2) is parenthesised and may hold spaces and parentheses, so the
 /// fields are counted after its last `)`.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn parse_start_time(stat: &str) -> Option<u64> {
     crate::process_handle::parse_start_ticks(stat)
 }

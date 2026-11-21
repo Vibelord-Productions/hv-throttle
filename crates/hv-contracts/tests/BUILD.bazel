@@ -1208,7 +1208,6 @@ hv_integration_test(
         "//crates/hv-engine:src/reconcile.rs",
         "//crates/hv-engine:src/result.rs",
         "//crates/hv-engine:src/session.rs",
-        "//crates/hv-engine:src/session_registry.rs",
         "//crates/hv-engine:src/store.rs",
         "//crates/hv-engine:src/store_port.rs",
         "//crates/hv-engine:src/turn.rs",

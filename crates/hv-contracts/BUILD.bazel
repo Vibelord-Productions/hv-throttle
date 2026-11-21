@@ -42,6 +42,8 @@ exports_files(
         "conformance/rocket.app/streaming_resume/expect.json",
         "conformance/rocket.app/tool_cancelled/events.jsonl",
         "conformance/rocket.app/tool_cancelled/expect.json",
+        "conformance/rocket.app/tool_denied/events.jsonl",
+        "conformance/rocket.app/tool_denied/expect.json",
         "conformance/rocket.app/tool_interrupted/events.jsonl",
         "conformance/rocket.app/tool_interrupted/expect.json",
         "conformance/rocket.app/tool_pending/events.jsonl",
