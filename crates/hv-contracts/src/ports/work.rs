@@ -1698,4 +1698,59 @@ pub trait WorkPort {
         let _ = (scope, commission, begun_by, operation, ending);
         Err(WorkError::Unavailable)
     }
+
+    /// One page of the tasks the caller's record scope holds, in task id
+    /// order, after `after` (a task id of that same scope, from the last
+    /// page's [`TasksPage::next`]). The owner reads them through its
+    /// scope index and never reads another scope's record: a task of
+    /// another scope is not in the page and is never named.
+    ///
+    /// # Errors
+    ///
+    /// The default answers [`WorkError::Unavailable`], so a port that does
+    /// not serve the list fails closed; Work's owner implements it.
+    fn tasks(&mut self, scope: &WorkScope, after: Option<&str>) -> Result<TasksPage, WorkError> {
+        let _ = (scope, after);
+        Err(WorkError::Unavailable)
+    }
+}
+
+/// The most tasks in one [`TasksPage`].
+pub const TASKS_PAGE_MAX: usize = 100;
+
+/// One task of a [`TasksPage`]: what `hyper work list` prints. A member Work
+/// does not hold for the task is left out, never `null`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSummary {
+    /// The task id.
+    pub task: String,
+    /// Its record scope.
+    pub scope: String,
+    /// Its TaskSpec revision.
+    pub revision: u64,
+    /// Its stage key (`backlog`, `in_progress`, `in_review`, `done`); absent
+    /// when its open commission could not be read. No stage is guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// Its outcome, as its TaskSpec states it.
+    pub outcome: String,
+    /// Its open commission, when one is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_commission: Option<String>,
+}
+
+/// One page of [`WorkPort::tasks`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TasksPage {
+    /// The page's tasks, in task id order.
+    pub tasks: crate::ident::BoundedVec<TaskSummary, TASKS_PAGE_MAX>,
+    /// The task id to ask after for the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// Whether the list is whole: true only when the owner's scope index
+    /// records that it covers every task, and this is the last page. A
+    /// short page never reads as whole on its own.
+    pub complete: bool,
 }

@@ -223,6 +223,15 @@ request!(WorkCommissionViewRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
 });
+// One page of `WorkPort::tasks`: the tasks of the caller's record scope
+// after `after`. It is decoded by the service's `command.work.list`
+// handler; no session socket method carries it, so no older holder ever
+// meets it. (The `request!` macro takes no attributes, so this is a plain
+// comment.)
+request!(WorkTasksRequest {
+    scope: WorkScopeRequest,
+    after: Option<String>,
+});
 
 /// A control for a submitted attempt. `control` is read under the
 /// crate's object-enum name: an elicitation answer is a one-member object.
