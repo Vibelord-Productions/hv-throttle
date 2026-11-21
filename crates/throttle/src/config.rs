@@ -10087,6 +10087,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// VIBE-3641 R2: a key in a table that decides money is refused by name
+    /// when this service does not know it. Before, a misspelt overflow budget,
+    /// classifier limit or account budget was dropped without a word and its
+    /// default applied. Each arm also loads the correctly spelt key, so the
+    /// refusal is the key's and nothing else's. SABOTAGE: drop
+    /// `deny_unknown_fields` on `RawApiOverflow`, `RawClassifier` or
+    /// `RawAccount` and that arm turns red.
+    #[test]
+    fn a_mistyped_key_in_a_table_that_decides_money_is_refused_by_name() {
+        let dir = temp_dir("config-money-table-keys");
+        let path = dir.join("config.toml");
+        let base = "schema_version = 4\n[pools.claude]\nport = 8082\n\
+                    [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                    credential_source = \"throttle_store\"\ncredential_id = \"main\"\n";
+        for (spelt, mistyped, key) in [
+            (
+                "[pools.claude.overflow]\ndaily_budget_usd = 5.0\n",
+                "[pools.claude.overflow]\ndaily_budget_us = 5.0\n",
+                "daily_budget_us",
+            ),
+            (
+                "[classifier]\nmax_rpm = 30\n",
+                "[classifier]\nmax_rmp = 30\n",
+                "max_rmp",
+            ),
+            (
+                "fable_credit_budget_usd = 5.0\n",
+                "fable_credit_budget_us = 5.0\n",
+                "fable_credit_budget_us",
+            ),
+        ] {
+            load_config_text(&path, &format!("{base}{spelt}"))
+                .unwrap_or_else(|error| panic!("the spelt key loads: {spelt:?}: {error:#}"));
+            let error = load_config_text(&path, &format!("{base}{mistyped}"))
+                .expect_err("a mistyped key in a money table is refused, not dropped");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("unknown field") && message.contains(key),
+                "the refusal names the unknown key {key}: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R3: an account's provider word this service does not know is
+    /// refused naming the account and the word. Before, an unknown word became
+    /// the default provider (Anthropic) without a word, so under
+    /// `[pools.claude]` a misspelt provider served as the default. The
+    /// accepted spellings (case folding and aliases) still load. SABOTAGE:
+    /// return the alias-aware parse's default for an unknown word and the
+    /// refusal arms turn red.
+    #[test]
+    fn an_unknown_provider_word_is_refused_naming_the_account_and_the_word() {
+        let dir = temp_dir("config-provider-word");
+        let path = dir.join("config.toml");
+        let account = |pool: &str, provider: &str| {
+            let port = if pool == "codex" { 8083 } else { 8082 };
+            format!(
+                "schema_version = 4\n[pools.{pool}]\nport = {port}\n\
+                 [[pools.{pool}.accounts]]\nname = \"main\"\nprovider = \"{provider}\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        for (pool, provider) in [("claude", "ANTHROPIC"), ("codex", "codex")] {
+            load_config_text(&path, &account(pool, provider)).unwrap_or_else(|error| {
+                panic!("an accepted spelling loads: {pool} {provider}: {error:#}")
+            });
+        }
+        for (pool, provider) in [("claude", "antropic"), ("codex", "opneai")] {
+            let error = load_config_text(&path, &account(pool, provider))
+                .expect_err("an unknown provider word is refused, not defaulted");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("'main'") && message.contains(&format!("'{provider}'")),
+                "the refusal names the account and the word {provider}: {message}"
+            );
+            assert!(
+                message.contains("unknown provider"),
+                "the refusal says the word is unknown, not only that the pool refuses it: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R4: a routing word this service does not know is refused
+    /// naming the key and the word. Before, an unknown word under
+    /// `[pools.<pool>]` or `[server]` became the default (maximus) without a
+    /// word. The accepted words still load. SABOTAGE: map an unknown word to
+    /// the default again and the refusal arms turn red.
+    #[test]
+    fn an_unknown_routing_word_is_refused_naming_the_key_and_the_word() {
+        let dir = temp_dir("config-routing-word");
+        let path = dir.join("config.toml");
+        let config = |server: &str, pool: &str| {
+            format!(
+                "schema_version = 4\n[server]\nhost = \"127.0.0.1\"\n{server}\
+                 [pools.claude]\nport = 8082\n{pool}\
+                 [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        let resolved = load_config_text(&path, &config("", "routing_strategy = \"round-robin\"\n"))
+            .unwrap_or_else(|error| panic!("an accepted routing word loads: {error:#}"));
+        assert_eq!(resolved.server.routing_strategy, RoutingStrategy::Carousel);
+        load_config_text(&path, &config("routing_strategy = \"stagger\"\n", ""))
+            .unwrap_or_else(|error| panic!("an accepted [server] routing word loads: {error:#}"));
+        for (server, pool, key) in [
+            ("", "routing_strategy = \"maximun\"\n", "pools.claude.routing_strategy"),
+            ("routing_strategy = \"maximun\"\n", "", "server.routing_strategy"),
+        ] {
+            let error = load_config_text(&path, &config(server, pool))
+                .expect_err("an unknown routing word is refused, not defaulted");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains(key) && message.contains("'maximun'"),
+                "the refusal names {key} and the word: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// BEY-7181: `[bridge].codex_remote_compaction_v2` is an additive,
     /// default-off boolean. Absent (or an absent `[bridge]` table) resolves to
     /// `false`; an explicit boolean is honored; a non-boolean value refuses
