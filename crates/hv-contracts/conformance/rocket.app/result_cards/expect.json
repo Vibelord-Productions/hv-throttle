@@ -79,5 +79,13 @@
       "status_role_absent": "status-approval"
     }
   ],
+  "status_row": {
+    "must_hide": [
+      "needs approval"
+    ],
+    "must_show": [],
+    "role": null,
+    "role_absent": "status-approval"
+  },
   "stream": "result_cards"
 }

@@ -85,6 +85,8 @@ pub mod fd_flags;
 pub mod fd_pass;
 #[cfg(unix)]
 pub mod fs;
+#[cfg(target_os = "linux")]
+pub mod judged_walk;
 #[cfg(unix)]
 pub mod local_socket;
 #[cfg(target_os = "linux")]

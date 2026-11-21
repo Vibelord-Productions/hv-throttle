@@ -51,5 +51,6 @@
       "status_role_absent": null
     }
   ],
+  "status_row": null,
   "stream": "tool_denied"
 }

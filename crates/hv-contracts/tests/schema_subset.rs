@@ -1751,6 +1751,12 @@ fn expectation_sample() -> Expectation {
         hidden_text: BoundedVec::empty(),
         gaps: BoundedVec::empty(),
         final_turn_state: TurnState::AwaitingApproval,
+        status_row: Some(StatusRowExpectation {
+            must_show: common::labels(&["needs approval"]),
+            must_hide: BoundedVec::empty(),
+            role: Some(Role::StatusApproval),
+            role_absent: None,
+        }),
     }
 }
 

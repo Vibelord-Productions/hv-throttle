@@ -31,5 +31,6 @@
       "status_role_absent": null
     }
   ],
+  "status_row": null,
   "stream": "pty_block"
 }
