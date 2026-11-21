@@ -23,7 +23,7 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{Id, ShortText};
+use crate::ident::Id;
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 
@@ -51,6 +51,9 @@ pub enum DeviceSocketFormError {
     /// Not three non-empty base64url segments joined by `.`, at most 8192 bytes.
     #[error("device.proof: not a compact DPoP proof")]
     Proof,
+    /// Not `hypervibe-pair:` and a pairing code, or not the offer's own code.
+    #[error("device.qr: not `hypervibe-pair:` and the offer's own pairing code")]
+    Qr,
 }
 
 macro_rules! secret_text {
@@ -100,8 +103,33 @@ secret_text!(
     /// A one-time pairing code: 8 to 32 bytes of upper-case letters, digits and `-`, read by a person.
     PairingCode,
     Code,
-    |t: &str| form(t, 8, 32, |b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+    is_code
 );
+
+/// The pairing code's form: 8 to 32 bytes of upper-case letters, digits and `-`.
+fn is_code(text: &str) -> bool {
+    form(text, 8, 32, |b| {
+        b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-'
+    })
+}
+
+/// The scheme a pairing QR payload starts with; the rest is the offer's code.
+pub const PAIRING_QR_PREFIX: &str = "hypervibe-pair:";
+
+secret_text!(
+    /// The QR payload of an offer: [`PAIRING_QR_PREFIX`] and the offer's pairing code. It carries the code,
+    /// so it is a secret like the code (rocket-review's F1 on DS-1): its `Debug` prints only its length.
+    PairingQr,
+    Qr,
+    |t: &str| t.strip_prefix(PAIRING_QR_PREFIX).is_some_and(is_code)
+);
+
+impl PairingQr {
+    /// The payload for `code`.
+    pub fn for_code(code: &PairingCode) -> Self {
+        Self(format!("{PAIRING_QR_PREFIX}{}", code.as_str()))
+    }
+}
 
 secret_text!(
     /// A connection's one-time reference: 16 to 128 base64url characters, single use, bound to one device
@@ -176,16 +204,51 @@ impl From<DpopThumbprint> for String {
     }
 }
 
-/// The offer the service mints for the person who asked (`hyper device pair`).
+/// The offer the service mints for the person who asked (`hyper device pair`). Its QR payload is its own
+/// code and nothing else: an offer whose `qr` names another code is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "PairingOfferWire")]
 pub struct PairingOffer {
     /// The one-time code.
     pub code: PairingCode,
-    /// The QR payload that carries the code for a camera.
-    pub qr: ShortText,
+    /// The QR payload that carries the code for a camera, [`PairingQr::for_code`] of [`Self::code`].
+    pub qr: PairingQr,
     /// When the offer dies, in Unix milliseconds.
     pub expires_at_ms: u64,
+}
+
+impl PairingOffer {
+    /// The offer of `code`, with its QR payload made from it.
+    pub fn new(code: PairingCode, expires_at_ms: u64) -> Self {
+        let qr = PairingQr::for_code(&code);
+        Self {
+            code,
+            qr,
+            expires_at_ms,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairingOfferWire {
+    code: PairingCode,
+    qr: PairingQr,
+    expires_at_ms: u64,
+}
+
+impl TryFrom<PairingOfferWire> for PairingOffer {
+    type Error = DeviceSocketFormError;
+    fn try_from(wire: PairingOfferWire) -> Result<Self, Self::Error> {
+        if wire.qr != PairingQr::for_code(&wire.code) {
+            return Err(DeviceSocketFormError::Qr);
+        }
+        Ok(Self {
+            code: wire.code,
+            qr: wire.qr,
+            expires_at_ms: wire.expires_at_ms,
+        })
+    }
 }
 
 /// The phone's claim of an offer, on `hv-device.sock` through the relay; its `DPoP` header proves the key.

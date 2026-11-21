@@ -4,7 +4,7 @@
 
 use hv_contracts::device_socket::{
     ConnectionOpened, DeviceBinding, DeviceSocketFormError, DeviceSocketRefusal, DpopProof,
-    DpopThumbprint, OneTimeReference, PairingClaim, PairingCode, PairingOffer,
+    DpopThumbprint, OneTimeReference, PairingClaim, PairingCode, PairingOffer, PairingQr,
 };
 use hv_contracts::model::WireEnum;
 use serde_json::{Value, json};
@@ -181,6 +181,20 @@ fn an_offer_refuses_a_qr_that_is_not_its_own_code() {
         let refused = serde_json::from_value::<PairingOffer>(with(offer(), "qr", bad.clone()));
         assert!(refused.is_err(), "{bad} must be refused");
     }
+}
+
+// The service mints an offer from its code; the QR payload is made from the code, never typed apart.
+#[test]
+fn an_offer_made_from_a_code_carries_that_code_as_its_qr() {
+    let code = PairingCode::new(CODE).expect("a code");
+    let made = PairingOffer::new(code.clone(), 1_795_000_000_000);
+    assert_eq!(made.qr, PairingQr::for_code(&code));
+    assert_eq!(serde_json::to_value(&made).expect("encode"), offer());
+    assert_eq!(
+        PairingQr::new("hypervibe-pair:7KQ4"),
+        Err(DeviceSocketFormError::Qr)
+    );
+    assert!(!format!("{:?}", made.qr).contains(CODE));
 }
 
 #[test]
