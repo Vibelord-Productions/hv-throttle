@@ -17,11 +17,13 @@
 //! where it is decoded.
 
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Id, Label, Name};
 use crate::model::wire_enum;
+use crate::ports::identity::NativeSessionId;
 
 /// The longest product-made name of a stored copy, in bytes.
 pub const STORED_NAME_MAX_BYTES: usize = 64;
@@ -149,6 +151,9 @@ pub enum UploadFormError {
     /// A refused outcome without its word, or with a reference.
     #[error("upload.refused: a refused outcome carries its word and no reference")]
     Refused,
+    /// A staged name that is not `stage-` and 32 lowercase hexadecimal digits.
+    #[error("upload.staged_name: not a staged name the place mints")]
+    StagedName,
 }
 
 fn product_name(name: &str) -> bool {
@@ -367,4 +372,65 @@ wire_enum! {
         /// The model service reports it used the attachment as model input.
         UsedAsInput = "used_as_input",
     }
+}
+
+/// The name a staged copy has in the place's staging folder before the service commits it: `stage-` and 32
+/// lowercase hexadecimal digits from 16 random bytes. It is minted by the place's own act, never from the
+/// dropped name, so a commit can name only a staged file and never a path, `..` or another file of the place
+/// (the coordinator's final form of the add-file staging act, 21 November 2026).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StagedName(String);
+
+impl StagedName {
+    /// Read a staged name as a commit names it; anything but the minted form is refused, before any file is
+    /// opened.
+    pub fn parse(text: &str) -> Result<Self, UploadFormError> {
+        let hex = text
+            .strip_prefix(STAGED_NAME_PREFIX)
+            .ok_or(UploadFormError::StagedName)?;
+        if hex.len() == 32
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(UploadFormError::StagedName)
+        }
+    }
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The prefix of every staged name.
+pub const STAGED_NAME_PREFIX: &str = "stage-";
+
+/// The staged name for 16 bytes of entropy (the caller reads them from the system).
+pub fn staged_name(entropy: [u8; 16]) -> StagedName {
+    let mut name = String::with_capacity(STAGED_NAME_PREFIX.len() + 32);
+    name.push_str(STAGED_NAME_PREFIX);
+    for byte in entropy {
+        name.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+        name.push(char::from(b"0123456789abcdef"[usize::from(byte & 0x0f)]));
+    }
+    StagedName(name)
+}
+
+/// The session's uploads place: `state/hypervibe-service/uploads/<session>` under `home`, the one form
+/// the client and the service's handler both use. The client prints a stored copy's path as this folder
+/// joined with the stored name; the path is what this machine answers and is never stored. A session id
+/// is `rk_` and 26 Crockford base32 characters, so it can never name a path of its own.
+pub fn place_dir(home: &Path, session: &NativeSessionId) -> PathBuf {
+    home.join("state")
+        .join("hypervibe-service")
+        .join("uploads")
+        .join(session.as_str())
+}
+
+/// The session's staging folder: [`place_dir`] joined with `.staging`, the one form the client and the
+/// service's handler both use.
+pub fn staging_dir(home: &Path, session: &NativeSessionId) -> PathBuf {
+    place_dir(home, session).join(".staging")
 }
