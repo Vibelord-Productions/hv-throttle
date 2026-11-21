@@ -450,3 +450,17 @@ fn the_check_value_and_the_offers_url_have_one_rule_each() {
         );
     }
 }
+
+// rocket-review's D1 (the coordinator: both checks): one closed word answers
+// a session that does not exist and one whose person is not the binding's, so
+// the answer never tells which; 404, as "no such session" reads.
+#[test]
+fn a_session_not_of_the_bindings_person_reads_as_unknown() {
+    let word: DeviceSocketRefusal =
+        serde_json::from_value(json!("session_unknown")).expect("a closed word");
+    assert_eq!(word.http_status(), 404);
+    let answer = json!({"schema": "hypervibe.device-admission/1", "outcome": "refused", "reason": "session_unknown"});
+    let read: AdmissionAnswer =
+        serde_json::from_value(answer.clone()).expect("an admission refusal");
+    assert_eq!(serde_json::to_value(&read).expect("encode"), answer);
+}
