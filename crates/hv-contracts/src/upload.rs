@@ -382,10 +382,21 @@ wire_enum! {
 pub struct StagedName(String);
 
 impl StagedName {
-    /// Read a staged name as a commit names it; anything but the minted form is refused. Stub.
+    /// Read a staged name as a commit names it; anything but the minted form is refused, before any file is
+    /// opened.
     pub fn parse(text: &str) -> Result<Self, UploadFormError> {
-        let _ = text;
-        Err(UploadFormError::StagedName)
+        let hex = text
+            .strip_prefix(STAGED_NAME_PREFIX)
+            .ok_or(UploadFormError::StagedName)?;
+        if hex.len() == 32
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(UploadFormError::StagedName)
+        }
     }
     /// The name as text.
     pub fn as_str(&self) -> &str {
@@ -393,15 +404,27 @@ impl StagedName {
     }
 }
 
-/// The staged name for 16 bytes of entropy (the caller reads them from the system). Stub.
+/// The prefix of every staged name.
+pub const STAGED_NAME_PREFIX: &str = "stage-";
+
+/// The staged name for 16 bytes of entropy (the caller reads them from the system).
 pub fn staged_name(entropy: [u8; 16]) -> StagedName {
-    let _ = entropy;
-    StagedName(String::new())
+    let mut name = String::with_capacity(STAGED_NAME_PREFIX.len() + 32);
+    name.push_str(STAGED_NAME_PREFIX);
+    for byte in entropy {
+        name.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+        name.push(char::from(b"0123456789abcdef"[usize::from(byte & 0x0f)]));
+    }
+    StagedName(name)
 }
 
 /// The session's staging folder in the uploads place: `state/hypervibe-service/uploads/<session>/.staging`
-/// under `home`, the one form the client and the service's handler both use. Stub.
+/// under `home`, the one form the client and the service's handler both use. A session id is `rk_` and 26
+/// Crockford base32 characters, so it can never name a path of its own.
 pub fn staging_dir(home: &Path, session: &NativeSessionId) -> PathBuf {
-    let _ = session;
-    home.to_path_buf()
+    home.join("state")
+        .join("hypervibe-service")
+        .join("uploads")
+        .join(session.as_str())
+        .join(".staging")
 }
