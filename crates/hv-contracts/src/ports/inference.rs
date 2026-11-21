@@ -1150,9 +1150,13 @@ pub enum Part {
         /// model sent, so a tool cannot mark its own result an error and a
         /// model cannot clear one. A renderer writes the provider's error
         /// mark from it. Additive: written only when set; an absent member
-        /// and an explicit `false` both read as `false`, and `null` is
-        /// refused.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        /// reads as `false`, and an explicit `false` or `null` is refused
+        /// (record word 4's absent-only rule).
+        #[serde(
+            default,
+            deserialize_with = "crate::ident::only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         is_error: bool,
     },
     /// An attachment, carried inline.
@@ -1448,9 +1452,13 @@ pub enum PromptRole {
         /// mark from it. A result has exactly one carrier: this flag for a
         /// Tool-role message, [`Part::ToolResult`]'s for a result inside a
         /// User-role message. Additive: written only when set; an absent
-        /// member and an explicit `false` both read as `false`, and `null` is
-        /// refused.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        /// member reads as `false`, and an explicit `false` or `null` is
+        /// refused (record word 4's absent-only rule).
+        #[serde(
+            default,
+            deserialize_with = "crate::ident::only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         is_error: bool,
     },
 }

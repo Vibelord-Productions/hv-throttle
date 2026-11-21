@@ -62,8 +62,9 @@ pub struct ListedKind {
     pub word: u32,
 }
 
-/// The members word 4 adds as absent-only: ten rows, the bound of the
-/// decision row. A later member needs a later word.
+/// The members word 4 adds as absent-only: eleven rows, the bound of the
+/// decision row (the tool result's error flag has two stored carriers, the
+/// Tool role and the tool-result part). A later member needs a later word.
 pub const ABSENT_ONLY_MEMBERS: &[AbsentOnlyMember] = &[
     AbsentOnlyMember {
         document: "rocket.app/1",
@@ -131,6 +132,13 @@ pub const ABSENT_ONLY_MEMBERS: &[AbsentOnlyMember] = &[
     AbsentOnlyMember {
         document: "hv.inference/1",
         type_name: "PromptRole::Tool",
+        member: "is_error",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "hv.inference/1",
+        type_name: "Part::ToolResult",
         member: "is_error",
         pointer: "",
         word: 4,

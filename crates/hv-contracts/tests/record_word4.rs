@@ -287,7 +287,7 @@ fn w4_null_recorded_refused() {
 // by hand.
 
 use hv_contracts::conversation::rocket_app::word4::{ABSENT_ONLY_MEMBERS, AbsentOnlyMember};
-use hv_contracts::ports::inference::PromptRole;
+use hv_contracts::ports::inference::{Part, PromptRole};
 
 /// The fixture folder.
 fn word4_dir() -> std::path::PathBuf {
@@ -325,6 +325,7 @@ fn reencode(type_name: &str, text: &str) -> Result<String, String> {
         "ToolBody" => again::<ToolBody>(text),
         "MessageBody" => again::<MessageBody>(text),
         "PromptRole::Tool" => again::<PromptRole>(text),
+        "Part::ToolResult" => again::<Part>(text),
         other => panic!("no decoder arm for {other}"),
     }
 }
@@ -393,7 +394,13 @@ fn row_instances(row: &AbsentOnlyMember) -> RowInstances {
             json!({"tool": {"call_id": "call-1"}}),
             "/tool",
             vec![json!(true)],
-            None,
+            Some(json!(false)),
+        ),
+        ("Part::ToolResult", "is_error") => (
+            json!({"tool_result": {"call_id": "call-1", "content": "not run"}}),
+            "/tool_result",
+            vec![json!(true)],
+            Some(json!(false)),
         ),
         (type_name, member) => panic!("no instances for {type_name}.{member}: add them"),
     }

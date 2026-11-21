@@ -611,10 +611,10 @@ fn the_absent_only_table_is_checked_both_ways() {
     );
 }
 
-/// The table is word 4's ten rows, every one of word 4, and none on Thread.
+/// The table is word 4's eleven rows, every one of word 4, and none on Thread.
 #[test]
 fn the_absent_only_table_is_word_fours_ten_rows() {
-    assert_eq!(ABSENT_ONLY_MEMBERS.len(), 10, "the decision row's bound");
+    assert_eq!(ABSENT_ONLY_MEMBERS.len(), 11, "the decision row's bound");
     for row in ABSENT_ONLY_MEMBERS {
         assert_eq!(row.word, 4, "{}.{}", row.type_name, row.member);
         assert_ne!(row.type_name, "Thread", "E2: {}", row.member);
