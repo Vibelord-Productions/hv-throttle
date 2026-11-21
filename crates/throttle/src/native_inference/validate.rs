@@ -182,7 +182,7 @@ pub fn open_turn(messages: &[PromptMessage]) -> Option<usize> {
     let answered = messages[last + 1..].iter().any(|message| {
         let by_role = matches!(
             &message.role,
-            PromptRole::Tool { call_id } if calls.contains(&call_id.as_str())
+            PromptRole::Tool { call_id, .. } if calls.contains(&call_id.as_str())
         );
         let by_part = message.parts().iter().any(|part| {
             matches!(part, Part::ToolResult { call_id, .. } if calls.contains(&call_id.as_str()))
@@ -349,7 +349,7 @@ pub fn tool_results_pair(messages: &[PromptMessage]) -> bool {
             _ => false,
         };
         let mut ids: Vec<&str> = Vec::new();
-        if let PromptRole::Tool { call_id } = &message.role {
+        if let PromptRole::Tool { call_id, .. } = &message.role {
             ids.push(call_id.as_str());
         }
         for part in message.parts() {
@@ -641,6 +641,7 @@ mod tests {
         Part::ToolResult {
             call_id: Id::new(call).unwrap(),
             content: Content::new("ok").unwrap(),
+            is_error: false,
         }
     }
 
@@ -1087,6 +1088,7 @@ mod tests {
         message(
             PromptRole::Tool {
                 call_id: Id::new(call).unwrap(),
+                is_error: false,
             },
             vec![Part::Text {
                 text: Content::new("ok").unwrap(),
