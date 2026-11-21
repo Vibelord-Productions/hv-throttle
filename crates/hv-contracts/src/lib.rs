@@ -106,6 +106,12 @@
 //!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
 //!   BEY-7715), whose 15-case conformance suite the cargo feature
 //!   `conformance` compiles;
+//! * [`device_pairing`], the pairing fact's one rule: whether a personal
+//!   install holds a live device pairing, judged by every wall of the phone's
+//!   relay road with the reader handed in (LNS-FR-46);
+//! * [`device_socket`], the device road on `hv-device.sock` (HVS-FR-06 and
+//!   FR-07): a pairing offer and claim, the binding a paired phone acts by,
+//!   a connection's one-time reference and the closed words it is refused with;
 //! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
 //!   the variable names (provider and Throttle credentials, socket paths,
 //!   device-pairing material, grant tokens and other secrets) no process an
@@ -143,6 +149,8 @@ pub mod command;
 pub mod contribution;
 pub mod control;
 pub mod conversation;
+pub mod device_pairing;
+pub mod device_socket;
 pub mod effect;
 pub mod env_scrub;
 pub mod eval;
