@@ -5,6 +5,7 @@
 use crate::config::RoutingStrategy;
 use crate::plan_health::{AccountFacts, AccountFailureTrack, PlanHealth, WindowFacts};
 use anyhow::Result;
+#[cfg(feature = "sqlite")]
 use hv_sys::crypto_init::ensure;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
