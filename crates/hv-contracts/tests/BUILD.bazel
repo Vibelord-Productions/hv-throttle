@@ -513,6 +513,7 @@ hv_integration_test(
         "//apps/hv-node:Cargo.toml",
         "//apps/hv-service:Cargo.toml",
         "//apps/hv:Cargo.toml",
+        "//apps/lanes-web:Cargo.toml",
         "//apps/throttle-rc:Cargo.toml",
         "//crates/graphlake-core:Cargo.toml",
         "//crates/graphlake-wire:Cargo.toml",

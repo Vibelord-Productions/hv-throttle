@@ -1,0 +1,34 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "throttle/paid",
+      "value": 1740000,
+      "title": "paid today",
+      "unit": "micro_usd",
+      "observed_at_unix_ms": 1794999988000
+    },
+    {
+      "id": "reactor/supervisor.reading",
+      "value": {
+        "key": "held",
+        "reason": "an update is being activated",
+        "word": "held"
+      },
+      "title": "supervisor"
+    },
+    {
+      "id": "lanes/host.load",
+      "value": 4200,
+      "unit": "centi_percent"
+    },
+    {
+      "id": "platform/hosts.connected",
+      "absent": {
+        "code": "not_served"
+      },
+      "title": "hosts"
+    }
+  ]
+}
