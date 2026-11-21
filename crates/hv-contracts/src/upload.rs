@@ -418,19 +418,19 @@ pub fn staged_name(entropy: [u8; 16]) -> StagedName {
     StagedName(name)
 }
 
-/// The session's uploads place: `state/hypervibe-service/uploads/<session>` under `home`. (Cases
-/// commit: a stub; the change commit gives its form.)
-pub fn place_dir(home: &Path, _session: &NativeSessionId) -> PathBuf {
-    home.to_path_buf()
-}
-
-/// The session's staging folder in the uploads place: `state/hypervibe-service/uploads/<session>/.staging`
-/// under `home`, the one form the client and the service's handler both use. A session id is `rk_` and 26
-/// Crockford base32 characters, so it can never name a path of its own.
-pub fn staging_dir(home: &Path, session: &NativeSessionId) -> PathBuf {
+/// The session's uploads place: `state/hypervibe-service/uploads/<session>` under `home`, the one form
+/// the client and the service's handler both use. The client prints a stored copy's path as this folder
+/// joined with the stored name; the path is what this machine answers and is never stored. A session id
+/// is `rk_` and 26 Crockford base32 characters, so it can never name a path of its own.
+pub fn place_dir(home: &Path, session: &NativeSessionId) -> PathBuf {
     home.join("state")
         .join("hypervibe-service")
         .join("uploads")
         .join(session.as_str())
-        .join(".staging")
+}
+
+/// The session's staging folder: [`place_dir`] joined with `.staging`, the one form the client and the
+/// service's handler both use.
+pub fn staging_dir(home: &Path, session: &NativeSessionId) -> PathBuf {
+    place_dir(home, session).join(".staging")
 }
