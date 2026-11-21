@@ -719,6 +719,7 @@ fn card_of(
             generation: request.generation,
             result: result.clone(),
             decision,
+            recorded: None,
         }),
     )
 }
@@ -871,7 +872,7 @@ fn result_cards() -> Built {
     let unknown_cost = result_request_of(
         8,
         VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
-        ResultCost::Unknown {},
+        ResultCost::Unknown { reason: None },
     );
     let late = card_of(15, &unknown_cost, ItemStatus::AwaitingApproval, None);
     let mut stream = Stream::new();
@@ -1161,6 +1162,8 @@ fn announced(tool: &str, summary: &str, call: &str) -> ToolBody {
         mcp_outcome: None,
         structured: None,
         attempt_owner: None,
+        origin: None,
+        operation: None,
     }
 }
 

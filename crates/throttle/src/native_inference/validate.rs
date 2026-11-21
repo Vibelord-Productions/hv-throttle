@@ -169,7 +169,7 @@ pub fn open_turn(messages: &[PromptMessage]) -> Option<usize> {
     let answered = messages[last + 1..].iter().any(|message| {
         let by_role = matches!(
             &message.role,
-            PromptRole::Tool { call_id } if calls.contains(&call_id.as_str())
+            PromptRole::Tool { call_id, .. } if calls.contains(&call_id.as_str())
         );
         let by_part = message.parts().iter().any(|part| {
             matches!(part, Part::ToolResult { call_id, .. } if calls.contains(&call_id.as_str()))
@@ -561,6 +561,7 @@ mod tests {
         Part::ToolResult {
             call_id: Id::new(call).unwrap(),
             content: Content::new("ok").unwrap(),
+            is_error: false,
         }
     }
 

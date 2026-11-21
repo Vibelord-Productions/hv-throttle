@@ -401,7 +401,7 @@ fn the_diff_is_a_diff_reference() {
 
 #[test]
 fn a_pending_or_unknown_cost_stays_itself_and_is_never_zero() {
-    let unknown = serde_json::to_value(ResultCost::Unknown {}).expect("cost");
+    let unknown = serde_json::to_value(ResultCost::Unknown { reason: None }).expect("cost");
     assert_eq!(unknown, json!({ "kind": "unknown", "body": {} }));
     let line = common::label("$0.42 over 2 attempts");
     let known = serde_json::to_value(ResultCost::Known { line: line.clone() }).expect("cost");
@@ -409,7 +409,10 @@ fn a_pending_or_unknown_cost_stays_itself_and_is_never_zero() {
         known,
         json!({ "kind": "known", "body": { "line": "$0.42 over 2 attempts" } })
     );
-    assert_ne!(ResultCost::Unknown {}, ResultCost::Known { line });
+    assert_ne!(
+        ResultCost::Unknown { reason: None },
+        ResultCost::Known { line }
+    );
     // Pending (usage not settled yet) round-trips as a kind of its own,
     // through the codec too, and is neither zero nor unknown.
     let pending = serde_json::to_value(ResultCost::Pending {}).expect("cost");
@@ -418,7 +421,7 @@ fn a_pending_or_unknown_cost_stays_itself_and_is_never_zero() {
         serde_json::from_value::<ResultCost>(pending).expect("pending"),
         ResultCost::Pending {}
     );
-    assert_ne!(ResultCost::Pending {}, ResultCost::Unknown {});
+    assert_ne!(ResultCost::Pending {}, ResultCost::Unknown { reason: None });
     let mut request = result_request();
     if let ServerRequestPayload::Result(card) = &mut request.payload {
         card.cost = ResultCost::Pending {};
