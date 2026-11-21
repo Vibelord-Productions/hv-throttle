@@ -59,8 +59,23 @@ pub enum JournalEncodingRefusal {
 /// The encoding the journal document `bytes` names, read from its one
 /// top-level `encoding` member.
 pub fn journal_encoding(bytes: &[u8]) -> Result<JournalEncoding, JournalEncodingRefusal> {
-    let _ = bytes;
-    Ok(JournalEncoding::Readable(""))
+    let document: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(bytes).map_err(|_| JournalEncodingRefusal::NotAnObject)?;
+    let Some(member) = document.get("encoding") else {
+        return Ok(JournalEncoding::NoEncoding);
+    };
+    let serde_json::Value::String(named) = member else {
+        return Err(JournalEncodingRefusal::EncodingNotAString);
+    };
+    if let Some(read) = JOURNAL_ENCODINGS_READ
+        .into_iter()
+        .find(|encoding| encoding == named)
+    {
+        return Ok(JournalEncoding::Readable(read));
+    }
+    Label::new(named)
+        .map(JournalEncoding::Unreadable)
+        .map_err(|_| JournalEncodingRefusal::EncodingNotALabel)
 }
 
 #[cfg(test)]
