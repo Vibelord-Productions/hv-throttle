@@ -180,8 +180,16 @@ impl RecordRefusal {
     /// Details). It fills `‹refusal›` in [`SubjectWord::RecordRefused`]'s
     /// sentence.
     pub fn plain(&self) -> String {
-        let _ = self;
-        String::new()
+        match self {
+            Self::Missing { .. } => "it is missing".to_owned(),
+            Self::Unreadable { .. } => format!("it is larger than {MAX_RECORD_BYTES} bytes"),
+            Self::Unparsable { .. } => "it is not a well-formed installation record".to_owned(),
+            Self::WrongSchema { .. } => "it is another kind of record".to_owned(),
+            Self::ProfileNotServed { .. } => {
+                "it names a profile this version does not serve".to_owned()
+            }
+            Self::Invalid { field, .. } => format!("its field {field} is not valid"),
+        }
     }
 }
 
@@ -470,8 +478,18 @@ pub struct Step<'a> {
 /// The judge every walk calls at each step: the kind first, then the
 /// custody rule of a folder or of the record.
 pub fn judge_step(starting_uid: u32, step: &Step<'_>) -> Result<(), Untrusted> {
-    let _ = (starting_uid, step);
-    Ok(())
+    match (step.kind, step.last) {
+        (StepKind::Link, _) => Err(Untrusted::new(UntrustedCause::Link, "is a link")),
+        (StepKind::Folder, false) => {
+            folder_custody(starting_uid, step.inside_home, step.uid, step.mode)
+        }
+        (_, false) => Err(Untrusted::new(UntrustedCause::WrongKind, "is not a folder")),
+        (StepKind::File, true) => record_custody(starting_uid, step.uid, step.mode),
+        (_, true) => Err(Untrusted::new(
+            UntrustedCause::WrongKind,
+            "is not a regular file",
+        )),
+    }
 }
 
 /// How a walk ended.
@@ -704,16 +722,47 @@ impl SubjectReadiness {
     /// The person's sentence (rocket-ux-mockup's FINAL record with r2,
     /// e80167e2ff97def0). The human line prints this only.
     pub fn sentence(&self) -> String {
-        let _ = self;
-        String::new()
+        match &self.facts {
+            ReadinessFacts::Subject { installation_id } => {
+                format!("Runs here are yours, on installation {installation_id}.")
+            }
+            ReadinessFacts::NoInstallation { home } => format!(
+                "No installation record in {}, so runs use the product's settings only.",
+                home.display()
+            ),
+            ReadinessFacts::NotTrusted { path, last, cause } => format!(
+                "The installation record is not trusted, so runs use the product's settings \
+                 only: {} {}. {}",
+                path.display(),
+                rule_phrase(*cause, *last),
+                step_sentence(*cause)
+            ),
+            ReadinessFacts::Refused { refusal } => format!(
+                "The installation record cannot be read: {}. Runs do not start until it can be \
+                 read; Details names its path.",
+                refusal.plain()
+            ),
+            ReadinessFacts::HomeInWorkspace { home } => format!(
+                "{} is inside this workspace, so runs use the product's settings only.",
+                home.display()
+            ),
+        }
     }
 }
 
 /// The closed person phrase of a cause (`‹rule›`). A wrong kind reads by
 /// where it is: a step on the way, or the record.
 pub fn rule_phrase(cause: UntrustedCause, last: bool) -> &'static str {
-    let _ = (cause, last);
-    ""
+    match cause {
+        UntrustedCause::Link => "is a link",
+        UntrustedCause::WrongKind if last => "is not a file",
+        UntrustedCause::WrongKind => "is not a folder",
+        UntrustedCause::ForeignOwner => "belongs to another user",
+        UntrustedCause::WritableByOthers => "can be written by others",
+        UntrustedCause::ReadableByOthers => "can be read by others",
+        UntrustedCause::Unreadable => "could not be read",
+        UntrustedCause::AnotherInstaller => "was made by another user",
+    }
 }
 
 /// The one step a person can take, by the kind of cause (`‹step›`).
