@@ -61,13 +61,95 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "title": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 256
+              },
+              "unit": {
+                "enum": [
+                  "count",
+                  "ms",
+                  "bytes",
+                  "micro_usd",
+                  "centi_percent",
+                  "tokens"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              },
+              "needs_person": {
+                "const": true,
+                "type": "boolean"
+              },
+              "observed_at_unix_ms": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "scope": {
+                "additionalProperties": false,
+                "properties": {
+                  "conversation": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  "node": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 128
+                  },
+                  "workspace": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 128
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              "stale_age_ms": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 256
+              },
               "value": {
                 "oneOf": [
-                  {
-                    "maximum": 9223372036854775807,
-                    "minimum": -9223372036854775808,
-                    "type": "integer"
-                  },
                   {
                     "additionalProperties": false,
                     "properties": {
@@ -88,6 +170,13 @@
                       "since_unix_ms": {
                         "minimum": 0,
                         "type": "integer"
+                      },
+                      "word": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "text",
+                        "x-lanes-max-bytes": 256
                       }
                     },
                     "required": [
@@ -242,6 +331,13 @@
               "stale_age_ms": {
                 "minimum": 0,
                 "type": "integer"
+              },
+              "title": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 256
               }
             },
             "required": [
