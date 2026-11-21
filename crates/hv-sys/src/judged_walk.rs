@@ -367,7 +367,6 @@ fn stat(fd: BorrowedFd<'_>) -> io::Result<libc::stat> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::{symlink, MetadataExt as _, PermissionsExt as _};
     use std::sync::atomic::{AtomicU32, Ordering};
 
