@@ -1,7 +1,24 @@
-//! The device road on `hv-device.sock` (HVS-FR-06 pairing, HVS-FR-07 the relay-only socket): the documents
-//! a phone and the service exchange to pair once and to open a connection, and the closed words they refuse
-//! with. Stub: the forms are cut in the next commit.
+//! The device road on `hv-device.sock` (HVS-FR-06 pairing, HVS-FR-07 the relay-only socket; the coordinator's
+//! device-socket member of 21 November 2026, with hypervibe-service's shapes).
+//!
+//! * The OFFER ([`PairingOffer`]) is asked on the command socket by the person's own uid (`hyper device pair`):
+//!   that uid is the person, and nothing else may ask. It carries a one-time [`PairingCode`], its QR payload and
+//!   an expiry. One offer stands per person; a new one replaces the old.
+//! * The CLAIM ([`PairingClaim`]) arrives only on `hv-device.sock` through the relay: the code and the
+//!   [`DpopThumbprint`] of the key it binds, with a [`DpopProof`] made with that same key in the request's
+//!   `DPoP` header, so the claim proves the key it binds.
+//! * The answer is the [`DeviceBinding`]: the device, the person it acts for, the key it is bound to and the
+//!   binding's revision. A paired phone acts with its person's rights (HVS-FR-06 revision 30): there is no
+//!   rights list and no scope member, and the device grant is retired from use.
+//! * An OPEN of a connection, relay-only, is answered with a [`ConnectionOpened`]: a single-use
+//!   [`OneTimeReference`] bound to the device and its key, with a short expiry the service's handler sets.
+//! * Every refusal is one closed [`DeviceSocketRefusal`] word with its HTTP status. `not_from_relay` is decided
+//!   by the socket's peer admission, never by a header. The command `hyper device pair` exits 1 on a refusal.
+//!
+//! A code, a reference and a proof are secrets: their `Debug` prints their length only, and no error text
+//! carries them.
 
+use std::fmt;
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
@@ -10,93 +27,180 @@ use crate::ident::{Id, ShortText};
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 
-/// A one-time pairing code. Stub.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairingCode(String);
-
-impl PairingCode {
-    /// Read a code. Stub: refuses every code.
-    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
-        let _ = text;
-        Err(DeviceSocketFormError::Code)
-    }
+/// Whether `text` is `min..=max` bytes, each `ok`.
+fn form(text: &str, min: usize, max: usize, ok: impl Fn(u8) -> bool) -> bool {
+    (min..=max).contains(&text.len()) && text.bytes().all(ok)
 }
 
-/// A DPoP key's JWK SHA-256 thumbprint. Stub.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DpopThumbprint(String);
-
-impl DpopThumbprint {
-    /// Read a thumbprint. Stub: refuses every thumbprint.
-    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
-        let _ = text;
-        Err(DeviceSocketFormError::Thumbprint)
-    }
+fn base64url(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
 
-/// A connection's one-time reference. Stub.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OneTimeReference(String);
-
-impl OneTimeReference {
-    /// Read a reference. Stub: refuses every reference.
-    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
-        let _ = text;
-        Err(DeviceSocketFormError::Reference)
-    }
-}
-
-/// A DPoP proof. Stub.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DpopProof(String);
-
-impl DpopProof {
-    /// Read a proof. Stub: refuses every proof.
-    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
-        let _ = text;
-        Err(DeviceSocketFormError::Proof)
-    }
-}
-
-/// Why a form was refused at decode.
+/// Why a form was refused at decode. It names the form, never the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DeviceSocketFormError {
-    /// Not a pairing code.
+    /// Not 8 to 32 bytes of upper-case letters, digits and `-`.
     #[error("device.code: not a pairing code")]
     Code,
-    /// Not a thumbprint.
+    /// Not 43 base64url characters (a JWK SHA-256 thumbprint, RFC 7638).
     #[error("device.thumbprint: not a JWK SHA-256 thumbprint")]
     Thumbprint,
-    /// Not a one-time reference.
+    /// Not 16 to 128 base64url characters.
     #[error("device.reference: not a one-time connection reference")]
     Reference,
-    /// Not a DPoP proof.
+    /// Not three non-empty base64url segments joined by `.`, at most 8192 bytes.
     #[error("device.proof: not a compact DPoP proof")]
     Proof,
 }
 
-/// The offer. Stub.
+macro_rules! secret_text {
+    ($(#[$meta:meta])* $name:ident, $error:ident, $check:expr) => {
+        $(#[$meta])*
+        #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            /// Read the form; anything else is refused.
+            pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
+                if $check(text) {
+                    Ok(Self(text.to_owned()))
+                } else {
+                    Err(DeviceSocketFormError::$error)
+                }
+            }
+            /// The value, for the one place that must send or compare it; never log it.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = DeviceSocketFormError;
+            fn try_from(text: String) -> Result<Self, Self::Error> {
+                Self::new(&text)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> String {
+                value.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!(stringify!($name), "(<{} bytes>)"), self.0.len())
+            }
+        }
+    };
+}
+
+secret_text!(
+    /// A one-time pairing code: 8 to 32 bytes of upper-case letters, digits and `-`, read by a person.
+    PairingCode,
+    Code,
+    |t: &str| form(t, 8, 32, |b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+);
+
+secret_text!(
+    /// A connection's one-time reference: 16 to 128 base64url characters, single use, bound to one device
+    /// and its key.
+    OneTimeReference,
+    Reference,
+    |t: &str| form(t, 16, 128, base64url)
+);
+
+/// A DPoP proof (RFC 9449) as the `DPoP` header carries it: a compact JWS, three non-empty base64url segments
+/// joined by `.`, at most 8192 bytes. Read from a header, never from a document member.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DpopProof(String);
+
+impl DpopProof {
+    /// Read the form; anything else is refused.
+    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
+        let segments: Vec<&str> = text.split('.').collect();
+        if text.len() <= 8192
+            && segments.len() == 3
+            && segments
+                .iter()
+                .all(|s| !s.is_empty() && s.bytes().all(base64url))
+        {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(DeviceSocketFormError::Proof)
+        }
+    }
+    /// The proof, for the one place that verifies it; never log it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for DpopProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DpopProof(<{} bytes>)", self.0.len())
+    }
+}
+
+/// A DPoP key's JWK SHA-256 thumbprint (RFC 7638): 43 base64url characters. Not a secret.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct DpopThumbprint(String);
+
+impl DpopThumbprint {
+    /// Read the form; anything else is refused.
+    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
+        if form(text, 43, 43, base64url) {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(DeviceSocketFormError::Thumbprint)
+        }
+    }
+    /// The thumbprint.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for DpopThumbprint {
+    type Error = DeviceSocketFormError;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(&text)
+    }
+}
+
+impl From<DpopThumbprint> for String {
+    fn from(value: DpopThumbprint) -> String {
+        value.0
+    }
+}
+
+/// The offer the service mints for the person who asked (`hyper device pair`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PairingOffer {
-    /// The code.
+    /// The one-time code.
     pub code: PairingCode,
-    /// The QR payload.
+    /// The QR payload that carries the code for a camera.
     pub qr: ShortText,
     /// When the offer dies, in Unix milliseconds.
     pub expires_at_ms: u64,
 }
 
-/// The claim. Stub.
+/// The phone's claim of an offer, on `hv-device.sock` through the relay; its `DPoP` header proves the key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PairingClaim {
-    /// The code.
+    /// The code the person read or scanned.
     pub code: PairingCode,
-    /// The key it binds.
+    /// The thumbprint of the key the claim binds.
     pub thumbprint: DpopThumbprint,
 }
 
-/// The binding. Stub.
+/// What a paired phone acts by: no rights list and no scope (it acts with its person's rights).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeviceBinding {
     /// The paired device.
     pub device: Id,
@@ -104,52 +208,72 @@ pub struct DeviceBinding {
     pub acts_for: PrincipalRef,
     /// The key it is bound to.
     pub thumbprint: DpopThumbprint,
-    /// The binding's revision.
+    /// The binding's revision, from 1.
     pub revision: NonZeroU64,
 }
 
-/// The opened connection. Stub.
+/// An opened connection's single-use reference, bound to the device and its key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConnectionOpened {
     /// The one-time reference.
     pub reference: OneTimeReference,
-    /// The device.
+    /// The device it is bound to.
     pub device: Id,
-    /// When the reference dies, in Unix milliseconds.
+    /// When the reference dies, in Unix milliseconds (the handler's setting, not a contract constant).
     pub expires_at_ms: u64,
 }
 
 wire_enum! {
-    /// Why the device road refused. Stub: three words missing.
+    /// Why the device road refused. Closed: a new word is a revision of this contract.
     pub enum DeviceSocketRefusal {
-        /// Stub.
+        /// No offer stands with this code.
         CodeUnknown = "code_unknown",
-        /// Stub.
+        /// The offer died.
         CodeExpired = "code_expired",
-        /// Stub.
+        /// The offer was already claimed.
         CodeUsed = "code_used",
-        /// Stub.
+        /// Too many wrong codes against one offer: the offer died.
+        CodeAttemptsExhausted = "code_attempts_exhausted",
+        /// The request carries no DPoP proof.
         DpopMissing = "dpop_missing",
-        /// Stub.
+        /// The proof does not verify, or is not of the bound key.
         DpopInvalid = "dpop_invalid",
-        /// Stub.
+        /// The proof was seen before.
         DpopReplayed = "dpop_replayed",
-        /// Stub.
+        /// The bearer token does not verify.
         TokenInvalid = "token_invalid",
-        /// Stub.
+        /// The bearer token's time is over.
         TokenExpired = "token_expired",
-        /// Stub.
+        /// No binding stands for this device.
+        DeviceUnknown = "device_unknown",
+        /// The device is paused.
         DevicePaused = "device_paused",
-        /// Stub.
+        /// The device is revoked.
         DeviceRevoked = "device_revoked",
-        /// Stub.
+        /// The peer is not the relay (the socket's peer admission).
         NotFromRelay = "not_from_relay",
+        /// Too many requests: try later.
+        RateLimited = "rate_limited",
     }
 }
 
 impl DeviceSocketRefusal {
-    /// The HTTP status the socket answers it with. Stub.
+    /// The HTTP status the socket answers it with.
     pub fn http_status(self) -> u16 {
-        500
+        match self {
+            Self::CodeAttemptsExhausted => 410,
+            Self::DevicePaused | Self::DeviceRevoked | Self::NotFromRelay => 403,
+            Self::RateLimited => 429,
+            Self::CodeUnknown
+            | Self::CodeExpired
+            | Self::CodeUsed
+            | Self::DpopMissing
+            | Self::DpopInvalid
+            | Self::DpopReplayed
+            | Self::TokenInvalid
+            | Self::TokenExpired
+            | Self::DeviceUnknown => 401,
+        }
     }
 }
