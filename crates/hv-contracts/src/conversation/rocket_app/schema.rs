@@ -506,7 +506,10 @@ impl WireSchema for super::item::ToolOrigin {
                 (
                     "package",
                     object(vec![
-                        required::<crate::package::PackageId>("package"),
+                        // An id's schema, not `PackageId`'s pattern: the Swift
+                        // generator reads no `pattern` on a plain string. The Rust
+                        // decoder still refuses an id that is not reverse-domain.
+                        required_schema("package", crate::ident::Id::schema()),
                         required::<Digest>("generation"),
                     ]),
                 ),
