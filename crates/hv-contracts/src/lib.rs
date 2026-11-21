@@ -143,6 +143,7 @@ pub mod command;
 pub mod contribution;
 pub mod control;
 pub mod conversation;
+pub mod device_pairing;
 pub mod effect;
 pub mod env_scrub;
 pub mod eval;

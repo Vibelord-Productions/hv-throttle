@@ -1,0 +1,129 @@
+//! The pairing fact: whether a personal install holds a live device pairing (LNS-FR-46; the
+//! coordinator's condition (6) of 21 November 2026: nothing for a phone on an install with no
+//! phone). The ONE rule every wall calls: Reactor's role preparer (the relay role starts only
+//! with a live pairing), lanes-host's relay role (at start, at each upgrade and at each
+//! heartbeat), and the engine's relay bind. hypervibe-service's writer (service-device) writes
+//! the fact with [`PAIRED_PATH`] and [`paired_line`].
+//!
+//! The fact is one line, `paired <n> <revision>\n`: `n >= 1` live bindings and the binding
+//! store's revision, both decimal `u64` with no sign and no leading zero, nothing after the
+//! newline. With no live binding the file is absent. It names no device, key or address.
+//!
+//! This module is pure (integration's ruling): [`liveness`] is handed the reader, so the file is
+//! judged on the handle the caller read it through (hv-sys's `read_private` walks
+//! [`PAIRED_PATH`] beneath the home with no link followed and judges the folder and the file each
+//! on its own held handle), never by a path after the fact. Its answers name a closed word,
+//! never a path or a uid.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// The fact's path relative to the installation home (`$HYPER_HOME`).
+pub const PAIRED_PATH: &str = "state/hypervibe-service/devices/paired";
+/// The first word of the fact's line.
+pub const PAIRED_WORD: &str = "paired";
+/// The longest fact a reader takes: the word, two `u64`s, two spaces and the newline.
+pub const PAIRED_MAX_BYTES: usize = PAIRED_WORD.len() + 1 + 20 + 1 + 20 + 1;
+
+/// The fact's path under `home`.
+pub fn paired_path(home: &Path) -> PathBuf {
+    // RED (the pairing rule's failing-tests commit): not built yet.
+    home.to_path_buf()
+}
+
+/// The fact's line for `devices` live bindings at `revision`: `paired <n> <revision>\n`. The
+/// writer's one spelling; `devices` must be at least one (with none, the file is absent).
+pub fn paired_line(devices: u64, revision: u64) -> String {
+    // RED (the pairing rule's failing-tests commit): not built yet.
+    let _ = (devices, revision);
+    String::new()
+}
+
+/// Why a reader could not read the fact on safe handles: the folder (`devices/` or a folder on
+/// the way) or the file itself. It carries no path and no uid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingReadFault {
+    /// A folder on the way is a link, not a folder, not the person's or open to others.
+    Folder,
+    /// The fact is a link, not a regular file, not the person's or open to others.
+    File,
+}
+
+/// Why no live pairing stands: a closed word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotLiveWord {
+    /// No fact: no live binding.
+    Absent,
+    /// A folder on the way to the fact is not safe to read through.
+    Folder,
+    /// The fact is not a safe file.
+    UnsafeFile,
+    /// The fact is not exactly one `paired <n> <revision>` line with `n >= 1`.
+    Form,
+}
+
+impl NotLiveWord {
+    /// The word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Folder => "folder",
+            Self::UnsafeFile => "unsafe_file",
+            Self::Form => "form",
+        }
+    }
+}
+
+impl fmt::Display for NotLiveWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.word())
+    }
+}
+
+/// Whether a live pairing stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Liveness {
+    /// A live pairing: the number of live bindings and the store's revision.
+    Live {
+        /// Live bindings, at least one.
+        devices: u64,
+        /// The binding store's revision.
+        revision: u64,
+    },
+    /// No live pairing, and why.
+    NotLive(NotLiveWord),
+}
+
+impl Liveness {
+    /// Whether it is [`Liveness::Live`].
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Live { .. })
+    }
+}
+
+/// A decimal `u64` with no sign and no leading zero.
+fn decimal(text: &str) -> Option<u64> {
+    let canonical = !text.is_empty()
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    if canonical { text.parse().ok() } else { None }
+}
+
+/// Read the fact's bytes: exactly `paired <n> <revision>\n` with `n >= 1`.
+pub fn parse_paired(bytes: &[u8]) -> Liveness {
+    // RED (the pairing rule's failing-tests commit): not built yet.
+    let _ = (bytes, decimal("0"));
+    Liveness::NotLive(NotLiveWord::Absent)
+}
+
+/// Whether `home` holds a live pairing, read by `read` at [`paired_path`]: `Ok(None)` means
+/// absent, a fault means the folder or the file was not safe, and the bytes (at most
+/// [`PAIRED_MAX_BYTES`] are looked at) are parsed by [`parse_paired`].
+pub fn liveness(
+    home: &Path,
+    read: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, PairingReadFault>,
+) -> Liveness {
+    // RED (the pairing rule's failing-tests commit): not built yet.
+    let _ = read(home);
+    Liveness::NotLive(NotLiveWord::Absent)
+}
