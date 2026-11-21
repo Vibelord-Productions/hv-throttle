@@ -144,12 +144,22 @@ fn status_role(item: &Item) -> Option<Role> {
     match item.status {
         ItemStatus::Running => Some(Role::StatusWorking),
         ItemStatus::Failed | ItemStatus::Refused => Some(Role::StatusError),
+        // A Result awaiting acceptance is not an approval: no role is
+        // required, and status-approval is excluded (status_role_absent).
+        ItemStatus::AwaitingApproval if matches!(item.body, ItemBody::Result(_)) => None,
         ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
         ItemStatus::AwaitingInput => Some(Role::StatusInput),
         ItemStatus::Substituted | ItemStatus::Interrupted => Some(Role::Warning),
         ItemStatus::Cancelled | ItemStatus::Denied => Some(Role::Muted),
         ItemStatus::Completed | ItemStatus::Pending => None,
     }
+}
+
+/// The role no span of `item`'s row may carry: status-approval for a Result
+/// awaiting acceptance (member 14), none for every other item.
+fn status_role_absent(item: &Item) -> Option<Role> {
+    (matches!(item.body, ItemBody::Result(_)) && item.status == ItemStatus::AwaitingApproval)
+        .then_some(Role::StatusApproval)
 }
 
 /// The expectation for `item` as the stream leaves it.
@@ -168,6 +178,7 @@ fn expect_item(
         kind: item.body.kind(),
         status: item.status,
         status_role: status_role(item),
+        status_role_absent: status_role_absent(item),
         must_show: labels(must_show),
         must_hide: labels(must_hide),
         collapsed_by_default: collapsed,

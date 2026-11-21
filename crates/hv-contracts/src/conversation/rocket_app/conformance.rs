@@ -142,6 +142,12 @@ pub struct ItemExpectation {
     /// `None` when any role will do.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub status_role: Option<Role>,
+    /// A role no span of the item's row carries when the colour tier is not
+    /// plain; `None` when no role is excluded. A Result awaiting acceptance
+    /// names `status-approval` here: it is not an approval, so neither its
+    /// words nor its style may say so (member 14, 21 November 2026).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub status_role_absent: Option<Role>,
     /// Substrings that must appear in the item's compact line or expanded
     /// body.
     pub must_show: BoundedVec<Label, LIST_MAX>,
