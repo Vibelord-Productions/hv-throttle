@@ -169,13 +169,27 @@ impl std::error::Error for PrivateReadError {}
 /// `O_NOFOLLOW` (a link anywhere is refused), the file's own folder is judged
 /// private on its handle ([`judge`]), then the file on its handle, which is
 /// the handle read. `root` itself must be a real folder at its last
-/// component; folders above the file's own are walked, not judged private.
+/// component. Every folder on the walk, `root` included, must be the
+/// effective uid's, judged on its handle (integration's ruling: a folder
+/// another uid holds could swap the euid's own folders between two reads);
+/// their modes are not judged, since a home's layout may leave them 0755.
 /// `relative` is plain names only (no `..`, `.`, root or prefix): anything
 /// else is refused as the file's [`PrivateOpenError::Io`] `InvalidInput`.
 pub fn read_private_beneath(
     root: &Path,
     relative: &Path,
     max: usize,
+) -> Result<Option<Vec<u8>>, PrivateReadError> {
+    read_beneath_as(root, relative, max, crate::local_socket::effective_uid())
+}
+
+/// [`read_private_beneath`] with the uid the walk's folders must belong to
+/// given, so a test can show a foreign owner without a second uid.
+fn read_beneath_as(
+    root: &Path,
+    relative: &Path,
+    max: usize,
+    euid: u32,
 ) -> Result<Option<Vec<u8>>, PrivateReadError> {
     let invalid = || PrivateReadError::File(PrivateOpenError::Io(io::ErrorKind::InvalidInput));
     let mut names = Vec::new();
@@ -203,6 +217,7 @@ pub fn read_private_beneath(
             })));
         }
     };
+    owned_by(&folder, euid).map_err(PrivateReadError::Folder)?;
     for name in &names {
         folder = match open_in(&folder, name, DIR_FLAGS) {
             Ok(next) => next,
@@ -213,6 +228,7 @@ pub fn read_private_beneath(
                 })));
             }
         };
+        owned_by(&folder, euid).map_err(PrivateReadError::Folder)?;
     }
     judge(&folder, Kind::Dir).map_err(PrivateReadError::Folder)?;
     let file = match open_in(&folder, &file_name, FILE_FLAGS) {
@@ -247,6 +263,19 @@ fn open_refusal(error: &io::Error, is_link: impl FnOnce() -> bool) -> PrivateOpe
         Some(libc::ENOTDIR) if is_link() => PrivateOpenError::Link,
         Some(libc::ENOTDIR) => PrivateOpenError::WrongKind,
         _ => PrivateOpenError::Io(error.kind()),
+    }
+}
+
+/// The held folder belongs to `euid`, read on its handle.
+fn owned_by(folder: &File, euid: u32) -> Result<(), PrivateOpenError> {
+    let owner = folder
+        .metadata()
+        .map_err(|error| PrivateOpenError::Io(error.kind()))?
+        .uid();
+    if owner == euid {
+        Ok(())
+    } else {
+        Err(PrivateOpenError::ForeignOwner { owner })
     }
 }
 
@@ -586,5 +615,27 @@ mod tests {
                 "OBSERVED {relative:?} read"
             );
         }
+    }
+
+    /// integration's ruling: a folder on the walk held by another uid
+    /// refuses on the folder side. CI cannot chown, so the walk is asked for
+    /// a uid that is not this process's: every folder then reads foreign,
+    /// and the first one (the root) refuses.
+    #[test]
+    fn a_folder_on_the_walk_held_by_another_uid_refuses_on_the_folder_side() {
+        let home = pairing_home("rb-owner", Some((b"paired 1 7\n", 0o600)));
+        let euid = crate::local_socket::effective_uid();
+        let other = euid.wrapping_add(1);
+        assert_eq!(
+            read_beneath_as(&home.0, Path::new(PAIRED), 64, other),
+            Err(PrivateReadError::Folder(PrivateOpenError::ForeignOwner {
+                owner: euid
+            })),
+            "OBSERVED a walk through folders of another uid read"
+        );
+        assert_eq!(
+            read_beneath_as(&home.0, Path::new(PAIRED), 64, euid),
+            Ok(Some(b"paired 1 7\n".to_vec()))
+        );
     }
 }
