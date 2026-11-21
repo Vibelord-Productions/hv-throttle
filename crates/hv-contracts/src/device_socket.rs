@@ -23,7 +23,7 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::Id;
+use crate::ident::{Id, Label};
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 use crate::ports::identity::NativeSessionId;
@@ -52,9 +52,15 @@ pub enum DeviceSocketFormError {
     /// Not three non-empty base64url segments joined by `.`, at most 8192 bytes.
     #[error("device.proof: not a compact DPoP proof")]
     Proof,
-    /// Not `hypervibe-pair:` and a pairing code, or not the offer's own code.
-    #[error("device.qr: not `hypervibe-pair:` and the offer's own pairing code")]
+    /// Not the offer's own authority, `/pair#` and the offer's own code.
+    #[error("device.qr: not the offer's own authority, /pair# and its own pairing code")]
     Qr,
+    /// Not an https origin in its one canonical form.
+    #[error("device.authority: not a canonical https origin")]
+    Authority,
+    /// Not three groups of four base64url characters joined by a space.
+    #[error("device.check: not a pairing check value")]
+    Check,
 }
 
 macro_rules! secret_text {
@@ -114,21 +120,168 @@ fn is_code(text: &str) -> bool {
     })
 }
 
-/// The scheme a pairing QR payload starts with; the rest is the offer's code.
-pub const PAIRING_QR_PREFIX: &str = "hypervibe-pair:";
+/// What joins an offer's authority and its code in the QR payload: the path the phone scans to and the
+/// fragment that holds the code (the phone reads the origin and the fragment; hyper-swift, 21 Nov 2026).
+pub const PAIRING_QR_PATH: &str = "/pair#";
 
 secret_text!(
-    /// The QR payload of an offer: [`PAIRING_QR_PREFIX`] and the offer's pairing code. It carries the code,
+    /// The QR payload of an offer: the URL the phone scans, `<authority>/pair#<code>`. It carries the code,
     /// so it is a secret like the code (rocket-review's F1 on DS-1): its `Debug` prints only its length.
     PairingQr,
     Qr,
-    |t: &str| t.strip_prefix(PAIRING_QR_PREFIX).is_some_and(is_code)
+    |t: &str| t
+        .split_once(PAIRING_QR_PATH)
+        .is_some_and(|(authority, code)| is_authority(authority) && is_code(code))
 );
 
 impl PairingQr {
-    /// The payload for `code`.
-    pub fn for_code(code: &PairingCode) -> Self {
-        Self(format!("{PAIRING_QR_PREFIX}{}", code.as_str()))
+    /// The payload of an offer of `code` at `authority`.
+    pub fn for_offer(authority: &RelayAuthority, code: &PairingCode) -> Self {
+        Self(format!(
+            "{}{PAIRING_QR_PATH}{}",
+            authority.as_str(),
+            code.as_str()
+        ))
+    }
+}
+
+/// The address the phone reaches this computer at, named by the person at pairing (the coordinator's
+/// decision of 21 November 2026; rocket-review's F2, F3, F5): an https origin in ONE canonical form,
+/// `https://<host>[:<port>]`. The host is ASCII only (an internationalized name in its punycode form):
+/// lower-case letters, digits, `.` and `-`, or a bracketed IPv6 literal; the port is written only when it is
+/// not 443; no user information, path, query or fragment; at most 255 bytes. The phone pins it and compares
+/// it byte for byte; it is recorded with the binding, and a new address needs a new pairing. Not a secret.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RelayAuthority(String);
+
+impl RelayAuthority {
+    /// Read the canonical form; anything else is refused.
+    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
+        if is_authority(text) {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(DeviceSocketFormError::Authority)
+        }
+    }
+    /// The origin.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RelayAuthority {
+    type Error = DeviceSocketFormError;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(&text)
+    }
+}
+
+impl From<RelayAuthority> for String {
+    fn from(value: RelayAuthority) -> String {
+        value.0
+    }
+}
+
+/// Whether `text` is an https origin in its canonical form ([`RelayAuthority`]).
+fn is_authority(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("https://") else {
+        return false;
+    };
+    if text.len() > 255 {
+        return false;
+    }
+    let (host_ok, port) = match rest.strip_prefix('[') {
+        // A bracketed IPv6 literal: lower-case hex digits, `:` and `.`.
+        Some(inner) => match inner.split_once(']') {
+            Some((literal, after)) => {
+                let literal_ok = !literal.is_empty()
+                    && literal.bytes().all(|b| {
+                        b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b':' || b == b'.'
+                    });
+                match after {
+                    "" => (literal_ok, None),
+                    _ => match after.strip_prefix(':') {
+                        Some(port) => (literal_ok, Some(port)),
+                        None => (false, None),
+                    },
+                }
+            }
+            None => (false, None),
+        },
+        // A DNS name in lower-case ASCII (punycode for an internationalized name).
+        None => {
+            let (host, port) = match rest.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (rest, None),
+            };
+            let host_ok = !host.is_empty()
+                && host.split('.').all(|label| {
+                    !label.is_empty()
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                });
+            (host_ok, port)
+        }
+    };
+    let port_ok = match port {
+        None => true,
+        Some(port) => {
+            !port.is_empty()
+                && !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|n| n != 443)
+        }
+    };
+    host_ok && port_ok
+}
+
+/// The value both screens show so the person can confirm a pairing on this computer (rocket-review's
+/// F7): the first 12 characters of a key's JWK SHA-256 thumbprint, in three groups of four joined by a
+/// space ("NzbL sXh8 uDCc"). Each side computes it from the key it holds or was given (this computer
+/// from the CLAIMED key, the phone from its own), never from a value the other side sent. Not a secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PairingCheck(String);
+
+impl PairingCheck {
+    /// The check value of `thumbprint`.
+    pub fn of(thumbprint: &DpopThumbprint) -> Self {
+        let head = &thumbprint.as_str()[..12];
+        Self(format!("{} {} {}", &head[..4], &head[4..8], &head[8..12]))
+    }
+    /// Read the form; anything else is refused.
+    pub fn new(text: &str) -> Result<Self, DeviceSocketFormError> {
+        let groups: Vec<&str> = text.split(' ').collect();
+        if groups.len() == 3
+            && groups
+                .iter()
+                .all(|g| g.len() == 4 && g.bytes().all(base64url))
+        {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(DeviceSocketFormError::Check)
+        }
+    }
+    /// The value as shown.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PairingCheck {
+    type Error = DeviceSocketFormError;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(&text)
+    }
+}
+
+impl From<PairingCheck> for String {
+    fn from(value: PairingCheck) -> String {
+        value.0
     }
 }
 
@@ -140,10 +293,25 @@ secret_text!(
     |t: &str| form(t, 16, 128, base64url)
 );
 
-/// A DPoP proof (RFC 9449) as the `DPoP` header carries it: a compact JWS, three non-empty base64url segments
-/// joined by `.`, at most 8192 bytes. Read from a header, never from a document member.
-#[derive(Clone, PartialEq, Eq)]
+/// A DPoP proof (RFC 9449): a compact JWS, three non-empty base64url segments joined by `.`, at most 8192
+/// bytes. On the device socket it is read from the `DPoP` header; the one document member that carries it
+/// is the device admission's `proof`, which the engine passes on from the hello unread.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct DpopProof(String);
+
+impl TryFrom<String> for DpopProof {
+    type Error = DeviceSocketFormError;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(&text)
+    }
+}
+
+impl From<DpopProof> for String {
+    fn from(value: DpopProof) -> String {
+        value.0
+    }
+}
 
 impl DpopProof {
     /// Read the form; anything else is refused.
@@ -205,25 +373,29 @@ impl From<DpopThumbprint> for String {
     }
 }
 
-/// The offer the service mints for the person who asked (`hyper device pair`). Its QR payload is its own
-/// code and nothing else: an offer whose `qr` names another code is refused.
+/// The offer the service mints for the person who asked (`hyper device pair`), at the address the person
+/// named. Its QR payload is its own authority and its own code and nothing else: an offer whose `qr` names
+/// another authority or another code is refused. Without an address the service mints no offer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "PairingOfferWire")]
 pub struct PairingOffer {
     /// The one-time code.
     pub code: PairingCode,
-    /// The QR payload that carries the code for a camera, [`PairingQr::for_code`] of [`Self::code`].
+    /// The address the phone pins (F2).
+    pub authority: RelayAuthority,
+    /// The QR payload, [`PairingQr::for_offer`] of [`Self::authority`] and [`Self::code`].
     pub qr: PairingQr,
     /// When the offer dies, in Unix milliseconds.
     pub expires_at_ms: u64,
 }
 
 impl PairingOffer {
-    /// The offer of `code`, with its QR payload made from it.
-    pub fn new(code: PairingCode, expires_at_ms: u64) -> Self {
-        let qr = PairingQr::for_code(&code);
+    /// The offer of `code` at `authority`, with its QR payload made from them.
+    pub fn new(code: PairingCode, authority: RelayAuthority, expires_at_ms: u64) -> Self {
+        let qr = PairingQr::for_offer(&authority, &code);
         Self {
             code,
+            authority,
             qr,
             expires_at_ms,
         }
@@ -234,6 +406,7 @@ impl PairingOffer {
 #[serde(deny_unknown_fields)]
 struct PairingOfferWire {
     code: PairingCode,
+    authority: RelayAuthority,
     qr: PairingQr,
     expires_at_ms: u64,
 }
@@ -241,11 +414,12 @@ struct PairingOfferWire {
 impl TryFrom<PairingOfferWire> for PairingOffer {
     type Error = DeviceSocketFormError;
     fn try_from(wire: PairingOfferWire) -> Result<Self, Self::Error> {
-        if wire.qr != PairingQr::for_code(&wire.code) {
+        if wire.qr != PairingQr::for_offer(&wire.authority, &wire.code) {
             return Err(DeviceSocketFormError::Qr);
         }
         Ok(Self {
             code: wire.code,
+            authority: wire.authority,
             qr: wire.qr,
             expires_at_ms: wire.expires_at_ms,
         })
@@ -260,6 +434,70 @@ pub struct PairingClaim {
     pub code: PairingCode,
     /// The thumbprint of the key the claim binds.
     pub thumbprint: DpopThumbprint,
+    /// The phone's own short name, as data; drawn as text, never read as an instruction.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub name: Option<Label>,
+}
+
+/// The answer to a claim: a PENDING pairing, not a binding (rocket-review's F7). No reference can be
+/// minted for the device until the person confirms on this computer that both screens show the same
+/// [`PairingCheck`]; a mismatch, or no answer by `confirm_by_ms`, discards it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairingClaimed {
+    /// The device the claim would pair.
+    pub device: Id,
+    /// The check value of the CLAIMED key, which this computer shows.
+    pub check: PairingCheck,
+    /// The address recorded for the pairing; the phone compares it with the one it pinned.
+    pub authority: RelayAuthority,
+    /// When the pending pairing is discarded unconfirmed: the offer's own expiry.
+    pub confirm_by_ms: u64,
+}
+
+/// The phone's question, with the claimed key's proof: what became of my claim?
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimStatusRequest {
+    /// The device the claim named.
+    pub device: Id,
+}
+
+/// What became of a claim.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClaimStatus {
+    /// Not confirmed yet; ask again.
+    Pending {
+        /// When it is discarded unconfirmed.
+        confirm_by_ms: u64,
+    },
+    /// Confirmed: the binding stands.
+    Active {
+        /// The binding.
+        binding: DeviceBinding,
+    },
+    /// Refused: [`DeviceSocketRefusal::PairingRejected`], [`DeviceSocketRefusal::PairingUnconfirmed`], or a
+    /// word of the socket's admission.
+    Refused {
+        /// Why.
+        reason: DeviceSocketRefusal,
+    },
+}
+
+/// The person's answer on THIS computer, over the service's command socket from the person's own uid,
+/// never over the device socket: do both screens show the same value?
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmPairing {
+    /// The pending device.
+    pub device: Id,
+    /// Whether the person says the values match.
+    pub matches: bool,
 }
 
 /// What a paired phone acts by: no rights list and no scope (it acts with its person's rights).
@@ -272,6 +510,9 @@ pub struct DeviceBinding {
     pub acts_for: PrincipalRef,
     /// The key it is bound to.
     pub thumbprint: DpopThumbprint,
+    /// The address recorded with it (F5); each proof's `htu` names it (F3), and a new address needs a new
+    /// pairing.
+    pub authority: RelayAuthority,
     /// The binding's revision, from 1.
     pub revision: NonZeroU64,
 }
@@ -301,6 +542,73 @@ pub struct ConnectionOpened {
     pub session: NativeSessionId,
     /// When the reference dies, in Unix milliseconds (the handler's setting, not a contract constant).
     pub expires_at_ms: u64,
+}
+
+/// The device admission's schema word, `hypervibe.device-admission/1`, on every admission document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdmissionSchema {
+    /// Revision 1.
+    #[serde(rename = "hypervibe.device-admission/1")]
+    V1,
+}
+
+/// What the engine asks the service over `session.sock`, from its own uid only (service-device's shape,
+/// the coordinator's placement): admit a hello's reference, or readmit a live stream by its admission.
+/// The session is the one the engine serves, never one the phone names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AdmissionRequest {
+    /// Admit a hello: the reference, the session the engine serves, and the phone's proof carried in the
+    /// hello (its `ath` binds the reference).
+    Admit {
+        /// The schema word.
+        schema: AdmissionSchema,
+        /// The one-time reference.
+        reference: OneTimeReference,
+        /// The session the engine serves.
+        session: NativeSessionId,
+        /// The phone's proof, passed on unread.
+        proof: DpopProof,
+    },
+    /// Readmit a live stream: is its pairing still standing?
+    Readmit {
+        /// The schema word.
+        schema: AdmissionSchema,
+        /// The admission the stream was given.
+        admission: Id,
+    },
+}
+
+/// The service's answer to an admission request. `unavailable` is NOT a refusal word: the service could
+/// not decide, and the engine refuses the hello or closes the stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AdmissionAnswer {
+    /// Admitted: no grants member; a paired phone acts with its person's rights (HVS-FR-06).
+    Admitted {
+        /// The schema word.
+        schema: AdmissionSchema,
+        /// The admission id; not a credential (only the socket's uid can present it).
+        admission: Id,
+        /// The device.
+        device: Id,
+        /// The person it acts for.
+        acts_for: PrincipalRef,
+        /// When the admission must be renewed by a readmit, in Unix milliseconds.
+        expires_at_ms: u64,
+    },
+    /// Refused by a closed word of the device road.
+    Refused {
+        /// The schema word.
+        schema: AdmissionSchema,
+        /// Why.
+        reason: DeviceSocketRefusal,
+    },
+    /// The service could not decide.
+    Unavailable {
+        /// The schema word.
+        schema: AdmissionSchema,
+    },
 }
 
 wire_enum! {
@@ -337,6 +645,14 @@ wire_enum! {
         /// The reference was minted for another session than the one it is
         /// presented for. Nothing is opened, and the reference is not spent.
         ReferenceOtherSession = "reference_other_session",
+        /// The person said the two screens do not show the same value: the pending pairing is discarded.
+        PairingRejected = "pairing_rejected",
+        /// Nobody confirmed the pending pairing in time: it is discarded.
+        PairingUnconfirmed = "pairing_unconfirmed",
+        /// No session of the binding's person by that id: one word for a session that does not exist and
+        /// one whose person is not the binding's `acts_for`, so the answer never tells which (rocket-review's
+        /// D1). The open handler answers it, and so does the engine at the hello.
+        SessionUnknown = "session_unknown",
     }
 }
 
@@ -344,12 +660,14 @@ impl DeviceSocketRefusal {
     /// The HTTP status the socket answers it with.
     pub fn http_status(self) -> u16 {
         match self {
-            Self::CodeAttemptsExhausted => 410,
+            Self::CodeAttemptsExhausted | Self::PairingUnconfirmed => 410,
             Self::DevicePaused
             | Self::DeviceRevoked
             | Self::NotFromRelay
-            | Self::ReferenceOtherSession => 403,
+            | Self::ReferenceOtherSession
+            | Self::PairingRejected => 403,
             Self::RateLimited => 429,
+            Self::SessionUnknown => 404,
             Self::CodeUnknown
             | Self::CodeExpired
             | Self::CodeUsed
