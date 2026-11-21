@@ -151,6 +151,7 @@ fn the_one_text_shape_before_parts_is_byte_identical() {
         tool.role,
         PromptRole::Tool {
             call_id: Token::new("toolu_01").expect("id")
+            is_error: false,
         }
     );
     assert_eq!(
@@ -1579,6 +1580,7 @@ fn largest_catalog_model() -> CatalogModel {
 fn tool_role() -> PromptRole {
     PromptRole::Tool {
         call_id: token::<ID_MAX_BYTES>(0),
+        is_error: false,
     }
 }
 
@@ -3088,5 +3090,32 @@ fn account_connect_started_auth_url_is_absent_never_null() {
         )
         .is_err(),
         "OBSERVED a null auth_url accepted; EXPECTED a decode refusal"
+    );
+}
+
+// VIBE-3628 (a): the Tool role's flag is typed; a role built with it set
+// writes it, and an ordinary result writes nothing new.
+#[test]
+fn the_tool_role_flag_is_typed_and_written_when_set() {
+    let denied: PromptMessage = round_trip("message.denied_tool_text.json");
+    assert!(matches!(
+        &denied.role,
+        PromptRole::Tool { call_id, is_error: true } if call_id.as_str() == "toolu_01"
+    ));
+    let role = PromptRole::Tool {
+        call_id: Id::new("toolu_01").expect("id"),
+        is_error: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&role).expect("encode"),
+        r#"{"tool":{"call_id":"toolu_01","is_error":true}}"#
+    );
+    let ordinary = PromptRole::Tool {
+        call_id: Id::new("toolu_01").expect("id"),
+        is_error: false,
+    };
+    assert_eq!(
+        serde_json::to_string(&ordinary).expect("encode"),
+        r#"{"tool":{"call_id":"toolu_01"}}"#
     );
 }

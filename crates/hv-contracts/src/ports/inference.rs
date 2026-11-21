@@ -1434,10 +1434,24 @@ pub enum PromptRole {
     User,
     /// The model.
     Assistant,
-    /// The result of the tool call `call_id`.
+    /// The result of the tool call `call_id`: the shape of every result the
+    /// engine sends.
     Tool {
         /// The model's call id the result answers.
         call_id: Id,
+        /// The result is an error (VIBE-3628): the call was denied by the
+        /// person or refused by the engine, and the message's text is the
+        /// product's fixed sentence for that decision. The engine sets it ONLY
+        /// from its own decision record, never from a tool's output, its exit
+        /// code or anything the model sent, so a tool that ran and failed
+        /// stays an ordinary result. A renderer writes the provider's error
+        /// mark from it. A result has exactly one carrier: this flag for a
+        /// Tool-role message, [`Part::ToolResult`]'s for a result inside a
+        /// User-role message. Additive: written only when set; an absent
+        /// member and an explicit `false` both read as `false`, and `null` is
+        /// refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
     },
 }
 

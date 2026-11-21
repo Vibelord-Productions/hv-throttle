@@ -193,7 +193,7 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         }
         match &message.role {
             PromptRole::System => system.extend(blocks),
-            PromptRole::Tool { call_id } => {
+            PromptRole::Tool { call_id, .. } => {
                 if blocks.is_empty() {
                     continue;
                 }
@@ -598,6 +598,7 @@ mod tests {
                 PromptMessage::from_text(
                     PromptRole::Tool {
                         call_id: Id::new(id).unwrap(),
+                        is_error: false,
                     },
                     Content::new(text).unwrap(),
                     Provenance::Tool,
@@ -664,6 +665,7 @@ mod tests {
             PromptMessage::from_text(
                 PromptRole::Tool {
                     call_id: Id::new(id).unwrap(),
+                    is_error: false,
                 },
                 Content::new(text).unwrap(),
                 Provenance::Tool,
