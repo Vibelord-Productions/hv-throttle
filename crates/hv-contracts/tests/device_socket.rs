@@ -4,7 +4,8 @@
 
 use hv_contracts::device_socket::{
     ConnectionOpened, DeviceBinding, DeviceSocketFormError, DeviceSocketRefusal, DpopProof,
-    DpopThumbprint, OneTimeReference, PairingClaim, PairingCode, PairingOffer, PairingQr,
+    DpopThumbprint, OneTimeReference, OpenConnection, PairingClaim, PairingCode, PairingOffer,
+    PairingQr,
 };
 use hv_contracts::model::WireEnum;
 use serde_json::{Value, json};
@@ -29,7 +30,8 @@ fn binding() -> Value {
            "thumbprint": THUMB, "revision": 1})
 }
 fn opened() -> Value {
-    json!({"reference": REFERENCE, "device": "dev-1", "expires_at_ms": 1_795_000_060_000u64})
+    json!({"reference": REFERENCE, "device": "dev-1", "session": "rk_01JC3X9V8Q7M5N4P2R1T0W6YZA",
+           "expires_at_ms": 1_795_000_060_000u64})
 }
 
 fn round_trip<T: serde::de::DeserializeOwned + serde::Serialize>(v: Value, what: &str) {
@@ -220,6 +222,7 @@ fn the_refusals_are_closed_words_in_this_order_with_their_status() {
             ("device_revoked", 403),
             ("not_from_relay", 403),
             ("rate_limited", 429),
+            ("reference_other_session", 403),
         ]
     );
     assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
@@ -246,4 +249,29 @@ fn a_reference_for_another_session_is_refused_by_a_closed_word() {
         serde_json::from_value(json!("reference_other_session")).expect("a closed word");
     assert_eq!(word.wire(), "reference_other_session");
     assert_eq!(word.http_status(), 403);
+}
+
+// The open request names the one session; it refuses any other member and a
+// text that is not a session id. An opening without its session is refused.
+#[test]
+fn the_open_request_names_one_session_and_an_opening_must_carry_it() {
+    let open: OpenConnection =
+        serde_json::from_value(json!({"session": SESSION})).expect("an open request");
+    assert_eq!(open.session.as_str(), SESSION);
+    for bad in [
+        json!({}),
+        json!({"session": "not-a-session"}),
+        json!({"session": SESSION, "lane": "l-1"}),
+    ] {
+        assert!(
+            serde_json::from_value::<OpenConnection>(bad.clone()).is_err(),
+            "{bad} must be refused"
+        );
+    }
+    let mut without = opened();
+    without
+        .as_object_mut()
+        .expect("an object")
+        .remove("session");
+    assert!(serde_json::from_value::<ConnectionOpened>(without).is_err());
 }

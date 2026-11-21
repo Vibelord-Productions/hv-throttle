@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::ident::Id;
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
+use crate::ports::identity::NativeSessionId;
 
 /// Whether `text` is `min..=max` bytes, each `ok`.
 fn form(text: &str, min: usize, max: usize, ok: impl Fn(u8) -> bool) -> bool {
@@ -275,7 +276,20 @@ pub struct DeviceBinding {
     pub revision: NonZeroU64,
 }
 
-/// An opened connection's single-use reference, bound to the device and its key.
+/// A paired device's request to open a connection to ONE session (the
+/// coordinator's amendment of 21 November 2026). Its `DPoP` header proves the
+/// device's key; the session is the only thing the reference will open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenConnection {
+    /// The one session the connection opens.
+    pub session: NativeSessionId,
+}
+
+/// An opened connection's single-use reference, bound to the device, its key
+/// and the ONE session it opens. A reference presented for any other session
+/// is refused ([`DeviceSocketRefusal::ReferenceOtherSession`]); used once, it
+/// is spent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionOpened {
@@ -283,6 +297,8 @@ pub struct ConnectionOpened {
     pub reference: OneTimeReference,
     /// The device it is bound to.
     pub device: Id,
+    /// The one session it opens, as the open request named it.
+    pub session: NativeSessionId,
     /// When the reference dies, in Unix milliseconds (the handler's setting, not a contract constant).
     pub expires_at_ms: u64,
 }
@@ -318,6 +334,9 @@ wire_enum! {
         NotFromRelay = "not_from_relay",
         /// Too many requests: try later.
         RateLimited = "rate_limited",
+        /// The reference was minted for another session than the one it is
+        /// presented for. Nothing is opened, and the reference is not spent.
+        ReferenceOtherSession = "reference_other_session",
     }
 }
 
@@ -326,7 +345,10 @@ impl DeviceSocketRefusal {
     pub fn http_status(self) -> u16 {
         match self {
             Self::CodeAttemptsExhausted => 410,
-            Self::DevicePaused | Self::DeviceRevoked | Self::NotFromRelay => 403,
+            Self::DevicePaused
+            | Self::DeviceRevoked
+            | Self::NotFromRelay
+            | Self::ReferenceOtherSession => 403,
             Self::RateLimited => 429,
             Self::CodeUnknown
             | Self::CodeExpired
