@@ -27,16 +27,13 @@ pub const PAIRED_MAX_BYTES: usize = PAIRED_WORD.len() + 1 + 20 + 1 + 20 + 1;
 
 /// The fact's path under `home`.
 pub fn paired_path(home: &Path) -> PathBuf {
-    // RED (the pairing rule's failing-tests commit): not built yet.
-    home.to_path_buf()
+    home.join(PAIRED_PATH)
 }
 
 /// The fact's line for `devices` live bindings at `revision`: `paired <n> <revision>\n`. The
 /// writer's one spelling; `devices` must be at least one (with none, the file is absent).
 pub fn paired_line(devices: u64, revision: u64) -> String {
-    // RED (the pairing rule's failing-tests commit): not built yet.
-    let _ = (devices, revision);
-    String::new()
+    format!("{PAIRED_WORD} {devices} {revision}\n")
 }
 
 /// Why a reader could not read the fact on safe handles: the folder (`devices/` or a folder on
@@ -111,9 +108,28 @@ fn decimal(text: &str) -> Option<u64> {
 
 /// Read the fact's bytes: exactly `paired <n> <revision>\n` with `n >= 1`.
 pub fn parse_paired(bytes: &[u8]) -> Liveness {
-    // RED (the pairing rule's failing-tests commit): not built yet.
-    let _ = (bytes, decimal("0"));
-    Liveness::NotLive(NotLiveWord::Absent)
+    let form = Liveness::NotLive(NotLiveWord::Form);
+    if bytes.len() > PAIRED_MAX_BYTES {
+        return form;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return form;
+    };
+    let Some(line) = text.strip_suffix('\n') else {
+        return form;
+    };
+    let mut words = line.split(' ');
+    let (Some(word), Some(devices), Some(revision), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return form;
+    };
+    match (word == PAIRED_WORD, decimal(devices), decimal(revision)) {
+        (true, Some(devices), Some(revision)) if devices >= 1 => {
+            Liveness::Live { devices, revision }
+        }
+        _ => form,
+    }
 }
 
 /// Whether `home` holds a live pairing, read by `read` at [`paired_path`]: `Ok(None)` means
@@ -123,7 +139,10 @@ pub fn liveness(
     home: &Path,
     read: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, PairingReadFault>,
 ) -> Liveness {
-    // RED (the pairing rule's failing-tests commit): not built yet.
-    let _ = read(home);
-    Liveness::NotLive(NotLiveWord::Absent)
+    match read(&paired_path(home)) {
+        Ok(None) => Liveness::NotLive(NotLiveWord::Absent),
+        Ok(Some(bytes)) => parse_paired(&bytes),
+        Err(PairingReadFault::Folder) => Liveness::NotLive(NotLiveWord::Folder),
+        Err(PairingReadFault::File) => Liveness::NotLive(NotLiveWord::UnsafeFile),
+    }
 }
