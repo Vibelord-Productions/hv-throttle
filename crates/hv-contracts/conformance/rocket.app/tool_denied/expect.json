@@ -27,7 +27,8 @@
       ],
       "risk_flags": [],
       "status": "denied",
-      "status_role": "muted"
+      "status_role": "muted",
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -46,7 +47,8 @@
         "network"
       ],
       "status": "denied",
-      "status_role": "muted"
+      "status_role": "muted",
+      "status_role_absent": null
     }
   ],
   "stream": "tool_denied"

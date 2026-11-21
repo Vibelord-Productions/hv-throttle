@@ -27,7 +27,8 @@
       ],
       "risk_flags": [],
       "status": "completed",
-      "status_role": null
+      "status_role": null,
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -49,7 +50,8 @@
       ],
       "risk_flags": [],
       "status": "completed",
-      "status_role": null
+      "status_role": null,
+      "status_role_absent": null
     }
   ],
   "stream": "tool_pending"

@@ -27,7 +27,8 @@
       ],
       "risk_flags": [],
       "status": "refused",
-      "status_role": "status-error"
+      "status_role": "status-error",
+      "status_role_absent": null
     }
   ],
   "stream": "tool_refused"

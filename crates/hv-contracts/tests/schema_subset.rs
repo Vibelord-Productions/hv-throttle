@@ -1740,6 +1740,7 @@ fn expectation_sample() -> Expectation {
             kind: item.body.kind(),
             status: item.status,
             status_role: Some(Role::StatusApproval),
+            status_role_absent: None,
             must_show: common::labels(&["cargo test"]),
             must_hide: BoundedVec::empty(),
             collapsed_by_default: false,

@@ -2678,6 +2678,7 @@ impl WireSchema for ItemExpectation {
             required::<ItemKind>("kind"),
             required::<super::item::ItemStatus>("status"),
             required_nullable::<Role>("status_role"),
+            required_nullable::<Role>("status_role_absent"),
             required::<BoundedVec<Label, LIST_MAX>>("must_show"),
             required::<BoundedVec<Label, LIST_MAX>>("must_hide"),
             required::<bool>("collapsed_by_default"),
