@@ -1,0 +1,533 @@
+//! A file opened for reading that follows no link at its last component, and
+//! the uploads place's staging: a private folder, and a new file written up
+//! to a bound.
+//!
+//! [`open_regular_nofollow`] opens `path` read-only with `O_NOFOLLOW` and
+//! `O_NONBLOCK`, then decides on the OPENED descriptor, never on the path:
+//! its `fstat` must be a regular file, and the device and inode it returns
+//! come from that same `fstat`. A directory opens read-only on Linux, so it is
+//! refused by that check, as are a FIFO, a socket and a device; `O_NONBLOCK`
+//! keeps a FIFO planted at the path from hanging the open and changes nothing
+//! for a regular file's reads.
+//!
+//! The limit: `O_NOFOLLOW` covers the LAST component only. A link in a parent
+//! folder is still followed, so a caller that must not follow one checks the
+//! folders itself (their owner and mode, from the root down), or uses
+//! `beneath` where Linux allows it. This works on every unix, macOS too.
+//!
+//! # Staging (row 5c-18 (3); Reactor's conditions, 21 November 2026)
+//!
+//! `hyper session add-file` streams standard input into the session's
+//! staging folder as the person's own uid, then asks the service to keep the
+//! staged file. [`ensure_private_dir`] makes and checks the folder below the
+//! machine folder; [`write_bounded_new`] creates one new file in it and copies
+//! at most the bound; [`random_bytes`] gives the entropy the staged name is
+//! minted from. Each folder is judged by W1's rule ([`private_folder_verdict`]):
+//! a real folder (no link), of the effective uid, writable by no group and no
+//! other user; the staging folder itself is exactly 0700. Only the effective
+//! uid can write any folder on that path, so no other user can swap a folder
+//! between the check and the create, and the create follows no link at the
+//! file. std and the existing libc only, no `unsafe` of its own. The service
+//! trusts none of what the client wrote: it re-opens the staged file and
+//! counts and digests it itself.
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+/// Open `path` for reading, following no link at its last component, and
+/// answer the file with its device and inode, read from the opened
+/// descriptor. Anything but a regular file is refused with
+/// [`io::ErrorKind::InvalidInput`]; a link at the last component is refused
+/// by the open itself.
+pub fn open_regular_nofollow(path: &Path) -> io::Result<(File, u64, u64)> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if !opened.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    Ok((file, opened.dev(), opened.ino()))
+}
+
+/// Why a private folder or a bounded new file was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoundedWriteError {
+    /// More than `bound` bytes came; the file was removed whole.
+    OverBound {
+        /// The bound, in bytes.
+        bound: u64,
+    },
+    /// A folder on the way is not this user's private folder, or a name or a
+    /// relative path is not one this act takes: the reason.
+    NotPrivate(String),
+    /// The operating system refused, by kind; anything written was removed.
+    Io(io::ErrorKind),
+}
+
+/// W1's rule for one folder, as a pure verdict: a real folder (not a link),
+/// owned by `euid`, writable by no group and no other user, and exactly 0700
+/// when `exact` asks it. `mode` is the folder's `st_mode`.
+pub fn private_folder_verdict(
+    is_dir: bool,
+    is_symlink: bool,
+    owner: u32,
+    mode: u32,
+    euid: u32,
+    exact: bool,
+) -> Result<(), String> {
+    if is_symlink {
+        return Err("is a link".to_owned());
+    }
+    if !is_dir {
+        return Err("is not a folder".to_owned());
+    }
+    if owner != euid {
+        return Err(format!("belongs to uid {owner}, not {euid}"));
+    }
+    let permissions = mode & 0o7777;
+    if permissions & 0o022 != 0 {
+        return Err(format!("is writable by others (mode {permissions:o})"));
+    }
+    if exact && permissions != 0o700 {
+        return Err(format!("is mode {permissions:o}, not 700"));
+    }
+    Ok(())
+}
+
+/// Judge the folder at `path` by [`private_folder_verdict`], from its own
+/// `lstat`, never through a link.
+fn check_folder(path: &Path, euid: u32, exact: bool) -> Result<(), BoundedWriteError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let meta =
+        std::fs::symlink_metadata(path).map_err(|error| BoundedWriteError::Io(error.kind()))?;
+    let kind = meta.file_type();
+    private_folder_verdict(
+        kind.is_dir(),
+        kind.is_symlink(),
+        meta.uid(),
+        meta.mode(),
+        euid,
+        exact,
+    )
+    .map_err(|reason| BoundedWriteError::NotPrivate(format!("{} {reason}", path.display())))
+}
+
+/// Make `home/rel` a private folder and answer its path. The machine folder
+/// `home` and every existing folder below it are judged by W1's rule; each
+/// missing one is created at 0700 and judged again after the create (a link
+/// or a foreign folder that raced in is refused); the last must be exactly
+/// 0700. `rel` is relative, of plain components only.
+pub fn ensure_private_dir(home: &Path, rel: &Path) -> Result<PathBuf, BoundedWriteError> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let parts: Vec<_> = rel.components().collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(BoundedWriteError::NotPrivate(format!(
+            "{} is not a relative path of plain folder names",
+            rel.display()
+        )));
+    }
+    let euid = crate::local_socket::effective_uid();
+    check_folder(home, euid, false)?;
+    let mut path = home.to_path_buf();
+    let last = parts.len() - 1;
+    for (index, part) in parts.into_iter().enumerate() {
+        path.push(part);
+        let exact = index == last;
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => check_folder(&path, euid, exact)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(BoundedWriteError::Io(error.kind())),
+                }
+                check_folder(&path, euid, exact)?;
+            }
+            Err(error) => return Err(BoundedWriteError::Io(error.kind())),
+        }
+    }
+    Ok(path)
+}
+
+/// Create `dir/name` as a new file of mode 0600, following no link, and copy
+/// at most `bound` bytes of `reader` into it; answer the bytes written. `dir`
+/// is judged again by W1's rule and must be exactly 0700; `name` is one
+/// component. A name that exists, even as a link, is refused by the
+/// exclusive create. Past the bound, or on any error after the create, the
+/// file is removed whole.
+pub fn write_bounded_new(
+    dir: &Path,
+    name: &str,
+    reader: &mut impl Read,
+    bound: u64,
+) -> Result<u64, BoundedWriteError> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err(BoundedWriteError::NotPrivate(format!(
+            "{name:?} is not one file name"
+        )));
+    }
+    check_folder(dir, crate::local_socket::effective_uid(), true)?;
+    let path = dir.join(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(|error| BoundedWriteError::Io(error.kind()))?;
+    let copied = io::copy(
+        &mut reader.by_ref().take(bound.saturating_add(1)),
+        &mut file,
+    )
+    .and_then(|written| file.sync_all().map(|()| written));
+    drop(file);
+    match copied {
+        Ok(written) if written > bound => {
+            let _ = std::fs::remove_file(&path);
+            Err(BoundedWriteError::OverBound { bound })
+        }
+        Ok(written) => Ok(written),
+        Err(error) => {
+            let _ = std::fs::remove_file(&path);
+            Err(BoundedWriteError::Io(error.kind()))
+        }
+    }
+}
+
+/// `N` bytes from the system's random source (`/dev/urandom`).
+pub fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0_u8; N];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ensure_private_dir, open_regular_nofollow, private_folder_verdict, random_bytes,
+        write_bounded_new, BoundedWriteError,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// A scratch folder for one test, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "hv-sys-fs-{}-{name}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("a scratch folder");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_regular_file_opens_with_the_device_and_inode_of_its_path() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let scratch = Scratch::new("regular");
+        let path = scratch.0.join("record");
+        fs::write(&path, b"one line\n").expect("a regular file");
+        let fresh = fs::metadata(&path).expect("its metadata");
+        let opened = open_regular_nofollow(&path)
+            .map(|(_, dev, ino)| (dev, ino))
+            .map_err(|error| error.to_string());
+        assert_eq!(
+            opened,
+            Ok((fresh.dev(), fresh.ino())),
+            "OBSERVED {opened:?}; EXPECTED the file opened with the device and inode a fresh metadata of its path reads"
+        );
+    }
+
+    #[test]
+    fn a_link_at_the_last_component_is_refused() {
+        let scratch = Scratch::new("link");
+        let target = scratch.0.join("target");
+        fs::write(&target, b"one line\n").expect("a regular file");
+        let link = scratch.0.join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("a link");
+        let opened = open_regular_nofollow(&link).map(|(_, dev, ino)| (dev, ino));
+        assert!(
+            opened.is_err(),
+            "OBSERVED {opened:?}; EXPECTED a link at the last component refused"
+        );
+    }
+
+    #[test]
+    fn a_folder_is_refused() {
+        let scratch = Scratch::new("folder");
+        let opened = open_regular_nofollow(&scratch.0).map(|(_, dev, ino)| (dev, ino));
+        assert!(
+            opened.is_err(),
+            "OBSERVED {opened:?}; EXPECTED a folder refused"
+        );
+    }
+
+    #[test]
+    fn a_fifo_is_refused_without_hanging() {
+        let scratch = Scratch::new("fifo");
+        let fifo = scratch.0.join("fifo");
+        let made = crate::command::child_command("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("the mkfifo program");
+        assert!(made.success(), "mkfifo did not make {}", fifo.display());
+        let (send, receive) = mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let opened = open_regular_nofollow(&path).map(|(_, dev, ino)| (dev, ino));
+            let _ = send.send(opened.is_err());
+        });
+        let answered = receive.recv_timeout(Duration::from_secs(10));
+        assert_eq!(
+            answered,
+            Ok(true),
+            "OBSERVED {answered:?} (a timeout means the open hung); EXPECTED a FIFO refused at once"
+        );
+    }
+
+    // ---- staging (Reactor's conditions: each test has a plant that drops its bound) ----
+
+    fn private(scratch: &Scratch) -> std::path::PathBuf {
+        ensure_private_dir(&scratch.0, std::path::Path::new("uploads/s-1/.staging"))
+            .expect("a private folder")
+    }
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::symlink_metadata(path).expect("metadata").mode() & 0o7777
+    }
+
+    #[test]
+    fn missing_folders_are_made_0700_and_the_path_is_answered() {
+        let scratch = Scratch::new("ensure");
+        let dir = private(&scratch);
+        assert_eq!(dir, scratch.0.join("uploads/s-1/.staging"));
+        for folder in ["uploads", "uploads/s-1", "uploads/s-1/.staging"] {
+            assert_eq!(mode_of(&scratch.0.join(folder)), 0o700, "{folder}");
+        }
+        // A second call judges what is there and answers the same path.
+        assert_eq!(private(&scratch), dir);
+    }
+
+    #[test]
+    fn a_link_on_the_way_to_the_staging_folder_is_refused() {
+        let scratch = Scratch::new("ensure-link");
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir(&elsewhere).expect("a folder");
+        std::os::unix::fs::symlink(&elsewhere, scratch.0.join("uploads")).expect("a link");
+        let made = ensure_private_dir(&scratch.0, std::path::Path::new("uploads/s-1/.staging"));
+        assert!(
+            matches!(made, Err(BoundedWriteError::NotPrivate(ref reason)) if reason.contains("is a link")),
+            "OBSERVED {made:?}; EXPECTED the link refused by name"
+        );
+        assert!(
+            !elsewhere.join("s-1").exists(),
+            "nothing made through the link"
+        );
+    }
+
+    #[test]
+    fn a_relative_path_that_climbs_or_is_absolute_is_refused() {
+        let scratch = Scratch::new("ensure-rel");
+        for rel in ["../out", "/abs", "a/../b", ""] {
+            let made = ensure_private_dir(&scratch.0, std::path::Path::new(rel));
+            assert!(
+                matches!(made, Err(BoundedWriteError::NotPrivate(_))),
+                "{rel:?}: {made:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_writable_by_its_group_or_others_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for loose in [0o770, 0o707] {
+            let scratch = Scratch::new("loose");
+            let dir = private(&scratch);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(loose)).expect("chmod");
+            let written = write_bounded_new(&dir, "stage-a", &mut &b"x"[..], 10);
+            assert!(
+                matches!(written, Err(BoundedWriteError::NotPrivate(ref reason)) if reason.contains("writable by others")),
+                "mode {loose:o}: OBSERVED {written:?}"
+            );
+            assert!(!dir.join("stage-a").exists());
+        }
+    }
+
+    #[test]
+    fn the_folder_verdict_refuses_a_foreign_owner_a_link_a_file_and_a_loose_mode() {
+        let me = 1000;
+        assert_eq!(
+            private_folder_verdict(true, false, me, 0o40700, me, true),
+            Ok(())
+        );
+        assert_eq!(
+            private_folder_verdict(true, false, me, 0o40755, me, false),
+            Ok(())
+        );
+        let refused = [
+            (
+                private_folder_verdict(true, false, 0, 0o40700, me, true),
+                "belongs to uid 0",
+            ),
+            (
+                private_folder_verdict(true, true, me, 0o40700, me, true),
+                "is a link",
+            ),
+            (
+                private_folder_verdict(false, false, me, 0o100600, me, true),
+                "is not a folder",
+            ),
+            (
+                private_folder_verdict(true, false, me, 0o40720, me, false),
+                "writable by others",
+            ),
+            (
+                private_folder_verdict(true, false, me, 0o40702, me, false),
+                "writable by others",
+            ),
+            (
+                private_folder_verdict(true, false, me, 0o40755, me, true),
+                "not 700",
+            ),
+        ];
+        for (verdict, words) in refused {
+            assert!(
+                matches!(&verdict, Err(reason) if reason.contains(words)),
+                "{verdict:?} lacks {words:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn exactly_the_bound_is_written_whole_at_0600() {
+        let scratch = Scratch::new("bound");
+        let dir = private(&scratch);
+        let written = write_bounded_new(&dir, "stage-a", &mut &b"12345"[..], 5);
+        assert_eq!(written, Ok(5));
+        assert_eq!(fs::read(dir.join("stage-a")).expect("the file"), b"12345");
+        assert_eq!(mode_of(&dir.join("stage-a")), 0o600);
+    }
+
+    #[test]
+    fn one_byte_over_the_bound_is_refused_and_leaves_no_file() {
+        let scratch = Scratch::new("over");
+        let dir = private(&scratch);
+        let written = write_bounded_new(&dir, "stage-a", &mut &b"123456"[..], 5);
+        assert_eq!(written, Err(BoundedWriteError::OverBound { bound: 5 }));
+        assert!(
+            !dir.join("stage-a").exists(),
+            "OBSERVED a file left past the bound"
+        );
+    }
+
+    /// A reader that gives three bytes and then fails.
+    struct Breaks(usize);
+
+    impl std::io::Read for Breaks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "cut"));
+            }
+            let n = self.0.min(buf.len());
+            buf[..n].fill(b'x');
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_reader_that_fails_part_way_leaves_no_file() {
+        let scratch = Scratch::new("breaks");
+        let dir = private(&scratch);
+        let written = write_bounded_new(&dir, "stage-a", &mut Breaks(3), 100);
+        assert_eq!(
+            written,
+            Err(BoundedWriteError::Io(std::io::ErrorKind::BrokenPipe))
+        );
+        assert!(
+            !dir.join("stage-a").exists(),
+            "OBSERVED a partial file left"
+        );
+    }
+
+    #[test]
+    fn an_existing_name_is_refused_and_left_untouched() {
+        let scratch = Scratch::new("exists");
+        let dir = private(&scratch);
+        fs::write(dir.join("stage-a"), b"first").expect("a file");
+        let written = write_bounded_new(&dir, "stage-a", &mut &b"second"[..], 100);
+        assert_eq!(
+            written,
+            Err(BoundedWriteError::Io(std::io::ErrorKind::AlreadyExists))
+        );
+        assert_eq!(fs::read(dir.join("stage-a")).expect("the file"), b"first");
+    }
+
+    #[test]
+    fn a_link_at_the_name_is_refused_and_its_target_untouched() {
+        let scratch = Scratch::new("name-link");
+        let dir = private(&scratch);
+        let target = scratch.0.join("target");
+        fs::write(&target, b"keep").expect("a file");
+        std::os::unix::fs::symlink(&target, dir.join("stage-a")).expect("a link");
+        let written = write_bounded_new(&dir, "stage-a", &mut &b"over"[..], 100);
+        assert!(written.is_err(), "OBSERVED {written:?}");
+        assert_eq!(fs::read(&target).expect("the target"), b"keep");
+    }
+
+    #[test]
+    fn a_name_that_is_not_one_component_is_refused() {
+        let scratch = Scratch::new("names");
+        let dir = private(&scratch);
+        for name in ["", ".", "..", "a/b", "../x"] {
+            let written = write_bounded_new(&dir, name, &mut &b"x"[..], 10);
+            assert!(
+                matches!(written, Err(BoundedWriteError::NotPrivate(_))),
+                "{name:?}: {written:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn random_bytes_fill_the_array_and_two_reads_differ() {
+        let first = random_bytes::<16>().expect("random bytes");
+        let second = random_bytes::<16>().expect("random bytes");
+        assert_ne!(
+            first, second,
+            "two 16-byte reads that agree mean the source is not random"
+        );
+    }
+}

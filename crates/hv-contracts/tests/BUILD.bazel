@@ -33,6 +33,7 @@ exports_files(
         "design_alignment.rs",
         "device_grants.rs",
         "device_grants_export.rs",
+        "device_pairing.rs",
         "device_socket.rs",
         "edit_answer.rs",
         "effect.rs",
@@ -622,6 +623,25 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         "//crates/hv-contracts:schema/device-grants/device_grants.schema.json",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "device_pairing",
+    package = "crates/hv-contracts",
+    crate_name = "device_pairing",
+    crate_root = "device_pairing.rs",
+    srcs = ["device_pairing.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
         ":all_files",
     ],
     size = "medium",
