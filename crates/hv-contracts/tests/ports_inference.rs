@@ -150,7 +150,7 @@ fn the_one_text_shape_before_parts_is_byte_identical() {
     assert_eq!(
         tool.role,
         PromptRole::Tool {
-            call_id: Token::new("toolu_01").expect("id")
+            call_id: Token::new("toolu_01").expect("id"),
             is_error: false,
         }
     );
