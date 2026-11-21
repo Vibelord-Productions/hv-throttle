@@ -171,6 +171,7 @@ exports_files(
         "src/refusal.rs",
         "src/registry/mod.rs",
         "src/registry/schema.rs",
+        "src/relay_socket.rs",
         "src/run_receipt/join.rs",
         "src/run_receipt/mod.rs",
         "src/run_receipt/schema.rs",
