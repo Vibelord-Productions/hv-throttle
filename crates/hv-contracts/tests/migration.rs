@@ -1669,3 +1669,27 @@ fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     );
 }
+
+#[test]
+fn a_cutover_refusal_past_the_fence_is_read_by_its_opening_word() {
+    assert_eq!(CUTOVER_AMBIGUOUS_STORE, "ambiguous_store");
+    for (detail, expected) in [
+        (
+            "ambiguous_store: source and target have different heads",
+            true,
+        ),
+        ("ambiguous_store:", true),
+        ("target_exists: the destination store already exists", false),
+        ("the store is an ambiguous_store: decide", false),
+        ("x ambiguous_store: decide", false),
+        ("ambiguous_stores: decide", false),
+        ("ambiguous_store", false),
+        ("", false),
+    ] {
+        assert_eq!(
+            cutover_refusal_is_ambiguous_store(detail),
+            expected,
+            "OBSERVED another reading of {detail:?}; EXPECTED {expected}"
+        );
+    }
+}
