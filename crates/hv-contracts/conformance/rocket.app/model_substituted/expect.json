@@ -29,7 +29,8 @@
       ],
       "risk_flags": [],
       "status": "substituted",
-      "status_role": "warning"
+      "status_role": "warning",
+      "status_role_absent": null
     }
   ],
   "stream": "model_substituted"
