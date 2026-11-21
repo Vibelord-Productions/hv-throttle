@@ -2012,3 +2012,37 @@ fn start_order_problems(name: &str, events: &[Event]) -> Vec<String> {
     }
     problems
 }
+
+/// Member 14's kit statement (integration's form of 21 November 2026, Rocket!'s
+/// (a)): a Result awaiting acceptance is not an approval, so its expectation
+/// requires no status role and names `status-approval` as a role no span of its
+/// row may carry; every other item excludes none. Read from the committed kit,
+/// so the statement is the kit's, not the leg's.
+#[test]
+fn a_waiting_result_states_that_its_row_carries_no_approval_role() {
+    let path = conformance_dir().join("result_cards").join("expect.json");
+    let text = fs::read_to_string(&path).expect("result_cards/expect.json");
+    let expect: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let items = expect["items"].as_array().expect("items");
+    for item in items {
+        let id = item["item"].as_str().expect("item id");
+        let waiting_result = item["kind"] == "result" && item["status"] == "awaiting_approval";
+        let (role, absent) = (&item["status_role"], item.get("status_role_absent"));
+        if waiting_result {
+            assert!(
+                role.is_null(),
+                "{id}: a waiting Result requires no status role"
+            );
+            assert_eq!(
+                absent.and_then(|value| value.as_str()),
+                Some("status-approval"),
+                "{id}: a waiting Result names status-approval as absent"
+            );
+        } else {
+            assert!(
+                absent.is_some_and(|value| value.is_null()),
+                "{id}: no role is excluded, written null"
+            );
+        }
+    }
+}
