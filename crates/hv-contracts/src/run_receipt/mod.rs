@@ -1144,16 +1144,21 @@ pub enum LineCost {
         /// Why it is not known.
         reason: UnknownReason,
     },
-    /// The engine refused the call before anything was sent, so it cost
-    /// nothing: a known zero with the refusal's cause, never an unknown cost
-    /// and never a bare zero. Inference lines only. Its ONE source is the
-    /// engine's own stored record of that operation's refusal before send
-    /// (row 5b-9's follow-up, the coordinator's form of 21 November 2026); it
-    /// is never inferred from absent fields (no request id, no usage fact, no
-    /// tokens). A call that was sent and whose usage fact is lost stays
-    /// [`LineCost::Unknown`].
+    /// The call was refused before any byte of it reached the provider, so
+    /// it cost nothing: a known zero with the refusal's cause, never an
+    /// unknown cost and never a bare zero. Inference lines only. It is a
+    /// before-send refusal at the head (a closed cause, today
+    /// `commission_budget`, which the model service answers at admission),
+    /// with no upstream attempt, no usage fact and no reservation taken. Its
+    /// ONE source is the engine's own stored record of that operation's
+    /// refusal (row 5b-9's follow-up, the coordinator's form of 21 November
+    /// 2026; the boundary at the provider, rocket-review's corrected
+    /// condition); it is never inferred from absent fields (no request id,
+    /// no usage fact, no tokens). A call whose request reached upstream, or
+    /// whose stream began, is [`LineCost::Unknown`] (`call_not_completed`)
+    /// or priced, never not sent.
     NotSent {
-        /// Why the engine refused it before sending.
+        /// Why the call was refused before it reached the provider.
         cause: NotSentCause,
     },
 }
@@ -1237,9 +1242,10 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// Why the engine refused a call before anything was sent: the cause of a
-    /// [`LineCost::NotSent`] line, a closed word of the engine's capacity
-    /// refusal.
+    /// Why a call was refused before any byte of it reached the provider:
+    /// the cause of a [`LineCost::NotSent`] line, a closed word of a
+    /// before-send refusal at the head, with no upstream attempt, no usage
+    /// fact and no reservation taken.
     pub enum NotSentCause {
         /// The commission's sealed budget does not cover the call (row 5b-9).
         CommissionBudget = "commission_budget",

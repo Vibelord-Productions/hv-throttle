@@ -1209,7 +1209,7 @@ fn instances() -> Vec<(String, &'static str, Value)> {
     // measured (`unknown`): never zero.
     for (word, cost) in [
         ("pending", ResultCost::Pending {}),
-        ("unknown", ResultCost::Unknown {}),
+        ("unknown", ResultCost::Unknown { reason: None }),
     ] {
         let mut request = common::server_requests().remove(5);
         if let ServerRequestPayload::Result(card) = &mut request.payload {

@@ -33,6 +33,8 @@ use crate::ident::{
     ShortText, TABLE_COLUMNS_MAX,
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, RiskFlag, wire_enum};
+use crate::package::PackageId;
+use crate::upload::UploadRef;
 
 /// An action id a client may offer for an item (PRD section 5B.22 rule 2:
 /// "the action ids it offers"). Action ids are strings, not behaviour.
@@ -482,6 +484,20 @@ pub struct MessageBody {
     pub text: Option<Content>,
     /// Whether the text is longer than this chunk and must be paged.
     pub truncated: bool,
+    /// The files a person attached, as references to stored copies in the
+    /// uploads place (row 5c-18; record word 4, R11): never their bytes,
+    /// their content or a local path, and only files whose upload finished.
+    /// Absent when there are none, and in a record written before word 4.
+    #[serde(default, skip_serializing_if = "no_attachments")]
+    pub attachments: BoundedVec<UploadRef, MESSAGE_ATTACHMENTS_MAX>,
+}
+
+/// The most files one message attaches (record word 4, R11). The per-file
+/// byte limit is the uploads place's setting, not a record bound.
+pub const MESSAGE_ATTACHMENTS_MAX: usize = 32;
+
+fn no_attachments(attachments: &BoundedVec<UploadRef, MESSAGE_ATTACHMENTS_MAX>) -> bool {
+    attachments.is_empty()
 }
 
 /// Controls sent, withheld, or unreported by the reply's inference call.
@@ -574,6 +590,58 @@ pub struct ToolBody {
     /// `attempt.owner`, PRD RKT-CE-8).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub attempt_owner: Option<AttemptOwner>,
+    /// Where the tool comes from: built in, or a package's generation
+    /// (record word 4, R6; hypervibe-plugins). Absent when not reported, and
+    /// in a record written before word 4; never written as `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin: Option<ToolOrigin>,
+    /// The operation, when the tool's own definition declares it as a read
+    /// or a search (record word 4, R7): written by the engine from the
+    /// native tool, never guessed from a tool's name. Absent for every
+    /// other tool, an MCP tool included; a client then keeps the tool's own
+    /// name.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub operation: Option<ToolOperation>,
+}
+
+/// Where a tool comes from (record word 4, R6), adjacently tagged (`kind`,
+/// `body`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ToolOrigin {
+    /// A tool the build carries.
+    BuiltIn {},
+    /// A package's tool, at the generation the run pins.
+    Package {
+        /// The package.
+        package: PackageId,
+        /// The generation: the package revision digest, as a
+        /// [`crate::package::RunPin`] names it.
+        generation: Digest,
+    },
+}
+
+wire_enum! {
+    /// The operation a tool's own definition declares (record word 4, R7).
+    pub enum ToolOperation {
+        /// It reads a file.
+        Read = "read",
+        /// It searches files.
+        Search = "search",
+    }
 }
 
 /// A file change.
