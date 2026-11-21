@@ -648,7 +648,7 @@ impl AdmissionAnswer {
     /// absent; `None` for a refusal or an unavailable answer.
     pub fn link_level(&self) -> Option<DeviceLinkLevel> {
         match self {
-            Self::Admitted { .. } => Some(DeviceLinkLevel::ReadOnly),
+            Self::Admitted { level, .. } => Some(level.unwrap_or(DeviceLinkLevel::ReadOnly)),
             Self::Refused { .. } | Self::Unavailable { .. } => None,
         }
     }
@@ -659,7 +659,12 @@ fn converse_only<'de, D>(deserializer: D) -> Result<Option<DeviceLinkLevel>, D::
 where
     D: serde::Deserializer<'de>,
 {
-    DeviceLinkLevel::deserialize(deserializer).map(Some)
+    match DeviceLinkLevel::deserialize(deserializer)? {
+        DeviceLinkLevel::ReadOnly => Err(serde::de::Error::custom(
+            "device.admission: read_only is spelled by absence",
+        )),
+        level => Ok(Some(level)),
+    }
 }
 
 wire_enum! {
