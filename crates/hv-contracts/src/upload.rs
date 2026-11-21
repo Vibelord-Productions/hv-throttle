@@ -48,8 +48,12 @@ struct UploadRefWire {
 /// Why a reference or an outcome was refused at decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UploadFormError {
+    /// The id is not product-made (the same alphabet as a stored name): a reader resolves a reference
+    /// only by its id in the session's place record, and an id never climbs or hides.
+    #[error("upload.id: the id is not product-made")]
+    Id,
     /// The stored name is not a product-made name: 1 to [`STORED_NAME_MAX_BYTES`] bytes of ASCII letters,
-    /// digits, `.`, `_` and `-`, not beginning with `.`.
+    /// digits, `.`, `_` and `-`, not beginning with `.` or `-`.
     #[error("upload.name: the stored name is not a product-made name")]
     Name,
     /// The digest is not 64 lowercase hexadecimal digits.
@@ -70,6 +74,7 @@ fn product_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= STORED_NAME_MAX_BYTES
         && !name.starts_with('.')
+        && !name.starts_with('-')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -85,6 +90,9 @@ fn sha256_hex(digest: &str) -> bool {
 impl TryFrom<UploadRefWire> for UploadRef {
     type Error = UploadFormError;
     fn try_from(w: UploadRefWire) -> Result<Self, Self::Error> {
+        if !product_name(w.id.as_str()) {
+            return Err(UploadFormError::Id);
+        }
         if !product_name(w.name.as_str()) {
             return Err(UploadFormError::Name);
         }
