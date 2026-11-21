@@ -188,7 +188,7 @@ impl TryFrom<ReadingWire> for Reading {
             Some(true) => true,
             Some(false) => return Err("needs_person is written only when true"),
         };
-        if wire.unit.is_some() && !matches!(outcome, Outcome::Value(Value::Figure(_))) {
+        if wire.unit.is_some() && !matches!(&outcome, Outcome::Value(value) if value.is_figure()) {
             return Err("unit is written only beside a figure");
         }
         Ok(Self {
@@ -348,6 +348,13 @@ pub enum Value {
     State(StateValue),
     /// Declared columns' cells, bounded rows.
     Table(TableValue),
+}
+
+impl Value {
+    /// Whether the value is a figure, the one kind a unit may stand beside.
+    fn is_figure(&self) -> bool {
+        matches!(self, Self::Figure(_))
+    }
 }
 
 /// A state reading.
