@@ -143,7 +143,10 @@ wire_enum! {
     /// outbox carries the fact (SPEC-GL GL-03). The store instance is the
     /// fact's `source.store_id`, not part of the authority.
     pub enum Authority {
-        /// The service store, `hv_control`.
+        /// The service's stores: the control store, `hv_control`, and the
+        /// retained-context store, `ctx`, which is a store of its own under
+        /// the same writer (decision A63). A fact's `source.store_id` tells
+        /// them apart.
         Service = "service",
         /// Throttle's inference store, `hv_inference` (not yet a producer).
         Throttle = "throttle",

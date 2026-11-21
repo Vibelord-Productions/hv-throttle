@@ -1,0 +1,62 @@
+{
+  "$id": "session_list_request.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "after": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 512
+    },
+    "group": {
+      "enum": [
+        "needs_you",
+        "working",
+        "ended",
+        "all"
+      ],
+      "type": "string"
+    },
+    "if_revision": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "include_archived": {
+      "type": "boolean"
+    },
+    "limit": {
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "role": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 64
+    },
+    "rows": {
+      "enum": [
+        "conversation",
+        "session"
+      ],
+      "type": "string"
+    },
+    "title_contains": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "text",
+      "x-lanes-max-bytes": 256
+    }
+  },
+  "required": [],
+  "title": "Session list request (hv.session-list/1)",
+  "type": "object"
+}

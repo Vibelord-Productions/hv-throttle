@@ -1,0 +1,81 @@
+{
+  "$id": "capability_projection_show_request.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "view": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "skill_listing": {
+              "additionalProperties": false,
+              "properties": {
+                "role": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                }
+              },
+              "required": [
+                "role"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "skill_listing"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "tool_listing"
+        },
+        {
+          "const": "package_listing"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "completion_names": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "package",
+                    "skill",
+                    "tool"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "completion_names"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "workspace": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    }
+  },
+  "required": [
+    "workspace",
+    "view"
+  ],
+  "title": "Capability registry projection show request",
+  "type": "object"
+}

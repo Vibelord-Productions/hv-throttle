@@ -8,9 +8,10 @@
 //! source tree back), and a missing, differing or stale file fails. Every
 //! stream decodes under the conversation body fixture, starts with a
 //! `thread_updated` event and ends with a `turn_completed` or `resync`
-//! event, carries cursors on its durable events in order and none on its
-//! live ones, and its expectation names only items the stream holds, with
-//! the kind, status and actions the folded stream gives them.
+//! event, or after its last turn's completion with result cards started and
+//! their requests open, carries cursors on its durable events in order and
+//! none on its live ones, and its expectation names only items the stream
+//! holds, with the kind, status and actions the folded stream gives them.
 //!
 //! Streams C1 to C4 hold only the first cut's item kinds, so the existing
 //! renderer can claim them unchanged; C5 to C9 need the renderer extension
@@ -90,10 +91,28 @@ impl Stream {
         self.started_then_completed(started, done);
     }
 
-    fn completed(mut self) -> Vec<Event> {
+    fn completed(self) -> Vec<Event> {
+        self.ended(turn_completed())
+    }
+
+    /// The stream closed by its turn's completion, then each result card
+    /// that hangs from that ended turn: its item started, its request opened.
+    fn completed_then_cards(mut self, cards: &[(Item, ServerRequest)]) -> Vec<Event> {
         self.durable(EventPayload::TurnCompleted {
             turn: turn_completed(),
         });
+        for (card, request) in cards {
+            self.durable(EventPayload::ItemStarted { item: card.clone() });
+            self.durable(EventPayload::RequestOpened {
+                request: request.clone(),
+            });
+        }
+        self.events
+    }
+
+    /// The stream closed by `turn` as the turn ended.
+    fn ended(mut self, turn: Turn) -> Vec<Event> {
+        self.durable(EventPayload::TurnCompleted { turn });
         self.events
     }
 }
@@ -280,8 +299,9 @@ fn streaming_resume() -> Built {
     (stream.events, expected)
 }
 
-/// C3: one committed answer from another client and its withdrawal here, a
-/// request superseded by a newer one, and this client's own answer.
+/// C3: one committed answer from another client and its withdrawal here,
+/// this client's own answer, and a request a person's interrupt withdraws,
+/// in the order the engine writes each.
 fn approvals_race() -> Built {
     let requests = server_requests();
     let (command, change, permissions) = (&requests[0], &requests[1], &requests[2]);
@@ -297,15 +317,18 @@ fn approvals_race() -> Built {
         ItemStatus::Completed,
         common::approval_of(1, ApprovalKind::Command, Some(ApprovalDecision::AllowOnce)),
     );
-    let superseded = item(
-        9,
-        ItemStatus::Interrupted,
-        common::approval_of(2, ApprovalKind::FileChange, None),
-    );
+    // A denied approval ends `denied`, with the decision on its body: what
+    // the engine has written since 10 November 2026. This stream held it as
+    // `completed` until 20 November 2026.
     let denied = item(
+        9,
+        ItemStatus::Denied,
+        common::approval_of(2, ApprovalKind::FileChange, Some(ApprovalDecision::Deny)),
+    );
+    let cancelled = item(
         10,
-        ItemStatus::Completed,
-        common::approval_of(3, ApprovalKind::Permissions, Some(ApprovalDecision::Deny)),
+        ItemStatus::Cancelled,
+        common::approval_of(3, ApprovalKind::Permissions, None),
     );
     let mut stream = Stream::new();
     stream.durable(EventPayload::ItemStarted {
@@ -314,11 +337,9 @@ fn approvals_race() -> Built {
     stream.durable(EventPayload::RequestOpened {
         request: command.clone(),
     });
-    // Another client's answer committed first: the item shows its decision
-    // and this client's request closes as answered.
-    stream.durable(EventPayload::ItemCompleted {
-        item: committed.clone(),
-    });
+    // Another client's answer committed first: this client's request closes
+    // as answered, then the item shows its decision (the engine closes a tool
+    // approval before it ends the item).
     stream.durable(EventPayload::RequestClosed {
         withdrawal: Withdrawal::new(
             &DecisionIdentity::of_request(command),
@@ -326,44 +347,51 @@ fn approvals_race() -> Built {
         )
         .expect("withdrawal"),
     });
+    stream.durable(EventPayload::ItemCompleted {
+        item: committed.clone(),
+    });
+    // This client's own answer: the answering client is sent no close.
     stream.durable(EventPayload::ItemStarted {
         item: open(2, ApprovalKind::FileChange),
     });
     stream.durable(EventPayload::RequestOpened {
         request: change.clone(),
     });
-    stream.durable(EventPayload::RequestClosed {
-        withdrawal: Withdrawal::superseded(
-            &DecisionIdentity::of_request(change),
-            permissions.operation_id.clone(),
-        )
-        .expect("withdrawal"),
-    });
     stream.durable(EventPayload::ItemCompleted {
-        item: superseded.clone(),
+        item: denied.clone(),
     });
+    // A person interrupts the turn while the permissions approval waits: the
+    // request closes as cancelled, then the approval item ends cancelled,
+    // then the turn ends interrupted (hv-engine's `end_interrupted`).
     stream.durable(EventPayload::ItemStarted {
         item: open(3, ApprovalKind::Permissions),
     });
     stream.durable(EventPayload::RequestOpened {
         request: permissions.clone(),
     });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(permissions),
+            WithdrawalReason::Cancelled,
+        )
+        .expect("withdrawal"),
+    });
     stream.durable(EventPayload::ItemCompleted {
-        item: denied.clone(),
+        item: cancelled.clone(),
     });
     let expected = expectation(
         "approvals_race",
         &[ConformanceLeg::C3],
         vec![
             expect_item(&committed, &["cargo test"], &[], false),
-            expect_item(&superseded, &["cargo test"], &[], false),
             expect_item(&denied, &["cargo test"], &[], false),
+            expect_item(&cancelled, &["cargo test"], &[], false),
         ],
         &[],
         Vec::new(),
-        TurnState::Completed,
+        TurnState::Interrupted,
     );
-    (stream.completed(), expected)
+    (stream.ended(common::turn_interrupted()), expected)
 }
 
 /// C4: readable, summary and opaque reasoning. The opaque block never
@@ -470,13 +498,10 @@ fn agents_workflow() -> Built {
         ItemBody::Plan(common::plan_body()),
     );
     let mut stream = Stream::new();
-    stream.durable(EventPayload::ItemStarted { item: plan.clone() });
-    stream.durable(EventPayload::WorkflowUpdated {
-        run: common::workflow_run_view(),
-    });
-    stream.durable(EventPayload::ItemStarted {
-        item: stage.clone(),
-    });
+    // Items start in the order of their ids, each after its parent, as the
+    // engine mints them: the two agents run and end, then the stage starts,
+    // then the plan waits for input (the order since 20 November 2026; the
+    // stream started the plan and the stage first until then).
     for (done, card) in [(&reviewer, &finished), (&lost, &abandoned)] {
         let started = Item {
             body: ItemBody::Agent(AgentCard {
@@ -493,14 +518,21 @@ fn agents_workflow() -> Built {
             agent: card.clone(),
         });
     }
+    stream.durable(EventPayload::WorkflowUpdated {
+        run: common::workflow_run_view(),
+    });
+    stream.durable(EventPayload::ItemStarted {
+        item: stage.clone(),
+    });
+    stream.durable(EventPayload::ItemStarted { item: plan.clone() });
     let expected = expectation(
         "agents_workflow",
         &[ConformanceLeg::C6],
         vec![
-            expect_item(&plan, &["Make pool selection"], &[], false),
-            expect_item(&stage, &["Implement"], &[], false),
             expect_item(&reviewer, &["review"], &[], false),
             expect_item(&lost, &["abandoned"], &[], false),
+            expect_item(&stage, &["Implement"], &[], false),
+            expect_item(&plan, &["Make pool selection"], &[], false),
         ],
         &[],
         Vec::new(),
@@ -659,6 +691,9 @@ fn result_request_of(n: u32, verdict: VerdictSummary, cost: ResultCost) -> Serve
     request.item = common::approval_item_id(n);
     let mut result = common::result_request(verdict);
     result.cost = cost;
+    // The engine opens a result request with the card's own Work operation
+    // as its operation id (hv-engine's `open_result`).
+    result.work_operation_id = request.operation_id.clone();
     request.payload = ServerRequestPayload::Result(Box::new(result));
     request
 }
@@ -691,9 +726,10 @@ fn card_of(
 /// C10: Result cards (J8). A pass still waits and reads "awaiting
 /// acceptance"; a result with no verdict reads not checked and says what
 /// blocked it, its cost is still pending, and another client's reject, with
-/// its reason, commits first; an inconclusive result is withdrawn when its
-/// turn is cancelled, with its cost unknown and its receiver unknown (RK2:
-/// the member is null, never invented). Every card names its producer.
+/// its reason, commits first; an inconclusive result whose cost nobody knows
+/// is opened for the turn after it ended and still awaits acceptance when
+/// the stream ends, with its receiver (the engine always names one). Every
+/// card names its producer.
 /// Neither a pending nor an unknown cost reads as zero, and neither card
 /// without a passing verdict reads as a pass.
 /// The commission card (S15): a `/hypercode` draft awaiting the person
@@ -781,15 +817,16 @@ fn commission_cards() -> Built {
     stream.durable(EventPayload::RequestOpened {
         request: request.clone(),
     });
+    // The engine completes an answered card first, then closes its request.
+    stream.durable(EventPayload::ItemCompleted {
+        item: committed.clone(),
+    });
     stream.durable(EventPayload::RequestClosed {
         withdrawal: Withdrawal::new(
             &DecisionIdentity::of_request(&request),
             WithdrawalReason::Answered,
         )
         .expect("withdrawal"),
-    });
-    stream.durable(EventPayload::ItemCompleted {
-        item: committed.clone(),
     });
     let expected = expectation(
         "commission_cards",
@@ -818,14 +855,6 @@ fn result_cards() -> Built {
         VerdictSummary::unverified(short("no worker")),
         ResultCost::Pending {},
     );
-    let mut inconclusive = result_request_of(
-        8,
-        VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
-        ResultCost::Unknown {},
-    );
-    if let ServerRequestPayload::Result(result) = &mut inconclusive.payload {
-        result.receiver = None;
-    }
     let open = card_of(13, &waiting, ItemStatus::AwaitingApproval, None);
     let rejected = card_of(
         14,
@@ -833,7 +862,18 @@ fn result_cards() -> Built {
         ItemStatus::Completed,
         Some(common::reject(RejectCategory::InsufficientEvidence)),
     );
-    let withdrawn = card_of(15, &inconclusive, ItemStatus::Interrupted, None);
+    // A card whose cost nobody knows, opened for the turn after it ended and
+    // still awaiting acceptance when the stream ends: hv-engine's
+    // `open_result` hangs a card from a completed turn, starts its item and
+    // opens its request, and writes nothing more until an answer or a newer
+    // card (Rocket!'s read of 20 November 2026). Unknown is never zero. The
+    // engine always names the receiver, so the card does.
+    let unknown_cost = result_request_of(
+        8,
+        VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
+        ResultCost::Unknown {},
+    );
+    let late = card_of(15, &unknown_cost, ItemStatus::AwaitingApproval, None);
     let mut stream = Stream::new();
     stream.durable(EventPayload::ItemStarted { item: open.clone() });
     stream.durable(EventPayload::RequestOpened {
@@ -856,22 +896,6 @@ fn result_cards() -> Built {
             WithdrawalReason::Answered,
         )
         .expect("withdrawal"),
-    });
-    stream.durable(EventPayload::ItemStarted {
-        item: card_of(15, &inconclusive, ItemStatus::AwaitingApproval, None),
-    });
-    stream.durable(EventPayload::RequestOpened {
-        request: inconclusive.clone(),
-    });
-    stream.durable(EventPayload::RequestClosed {
-        withdrawal: Withdrawal::new(
-            &DecisionIdentity::of_request(&inconclusive),
-            WithdrawalReason::Cancelled,
-        )
-        .expect("withdrawal"),
-    });
-    stream.durable(EventPayload::ItemCompleted {
-        item: withdrawn.clone(),
     });
     let expected = expectation(
         "result_cards",
@@ -902,8 +926,8 @@ fn result_cards() -> Built {
                 false,
             ),
             expect_item(
-                &withdrawn,
-                &["inconclusive", "cost unknown", "receiver unknown"],
+                &late,
+                &["inconclusive", "cost unknown", "receiver usr-host"],
                 &["pass"],
                 false,
             ),
@@ -912,7 +936,10 @@ fn result_cards() -> Built {
         Vec::new(),
         TurnState::Completed,
     );
-    (stream.completed(), expected)
+    (
+        stream.completed_then_cards(&[(late.clone(), unknown_cost.clone())]),
+        expected,
+    )
 }
 
 /// HV-CT-16: the watermark heals a missing chunk on a live or fresh client.
@@ -1119,6 +1146,315 @@ fn runtime_facts() -> Built {
 }
 
 /// Every stream, by directory name.
+/// A tool call as the engine announces it: pending, with a summary and
+/// nothing else (no output, no exit, no duration, no attempt).
+fn announced(tool: &str, summary: &str, call: &str) -> ToolBody {
+    ToolBody {
+        tool: name(tool),
+        summary: common::label(summary),
+        call_id: common::id(call),
+        output: None,
+        exit_code: None,
+        duration_ms: None,
+        truncated: false,
+        attempt: None,
+        mcp_outcome: None,
+        structured: None,
+        attempt_owner: None,
+    }
+}
+
+/// `done`, a tool item, as it stood earlier in `status`: not ended, and with
+/// the body of a call that has shown nothing yet.
+fn earlier(done: &Item, status: ItemStatus) -> Item {
+    let ItemBody::Tool(body) = &done.body else {
+        unreachable!("a tool item")
+    };
+    Item {
+        status,
+        body: ItemBody::Tool(ToolBody {
+            output: None,
+            exit_code: None,
+            duration_ms: None,
+            truncated: false,
+            attempt: None,
+            mcp_outcome: None,
+            structured: None,
+            attempt_owner: None,
+            ..body.clone()
+        }),
+        ..running(done)
+    }
+}
+
+/// S1 (the scenes of 20 November 2026): a call that waits behind a running
+/// one. Every call is announced pending; the second stays pending until the
+/// first has ended, then runs and completes.
+fn tool_pending() -> Built {
+    let first = item(
+        80,
+        ItemStatus::Completed,
+        ItemBody::Tool(ToolBody {
+            output: Some(common::content("Finished `dev` profile in 2.10s")),
+            exit_code: Some(0),
+            duration_ms: Some(2_100),
+            ..announced("shell", "cargo check -p pool", "call-80")
+        }),
+    );
+    let second = item(
+        81,
+        ItemStatus::Completed,
+        ItemBody::Tool(ToolBody {
+            output: Some(common::content("Finished `dev` profile in 12.40s")),
+            exit_code: Some(0),
+            duration_ms: Some(12_400),
+            ..announced("shell", "cargo build -p pool", "call-81")
+        }),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: earlier(&first, ItemStatus::Pending),
+    });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: earlier(&first, ItemStatus::Running),
+        covered_through: None,
+    });
+    stream.durable(EventPayload::ItemStarted {
+        item: earlier(&second, ItemStatus::Pending),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: first.clone(),
+    });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: earlier(&second, ItemStatus::Running),
+        covered_through: None,
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: second.clone(),
+    });
+    let expected = expectation(
+        "tool_pending",
+        &[ConformanceLeg::C1],
+        vec![
+            expect_item(&first, &["cargo check -p pool"], &[], false),
+            expect_item(&second, &["cargo build -p pool"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// S2: a call that a person stops. What it wrote is kept; it has a duration
+/// and no exit code.
+fn tool_cancelled() -> Built {
+    let stopped = item(
+        82,
+        ItemStatus::Cancelled,
+        ItemBody::Tool(ToolBody {
+            output: Some(common::content(
+                "bench select/1k ... 412 ns/iter\nbench select/10k ... 4,090 ns/iter\nbench select/100k ...",
+            )),
+            duration_ms: Some(8_300),
+            ..announced("shell", "cargo bench -p pool", "call-82")
+        }),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: earlier(&stopped, ItemStatus::Pending),
+    });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: earlier(&stopped, ItemStatus::Running),
+        covered_through: None,
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: stopped.clone(),
+    });
+    let expected = expectation(
+        "tool_cancelled",
+        &[ConformanceLeg::C1],
+        vec![expect_item(&stopped, &["shell"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// S3: a call that asks and is denied. The call is announced, its approval
+/// opens, the call waits for it, the person denies, the request closes as
+/// answered, the approval item ends `denied`, and the call ends denied
+/// without running: its output is the word the model was told. The events
+/// stand in the order the engine writes them.
+fn tool_denied() -> Built {
+    let requests = server_requests();
+    let command = &requests[0];
+    let call = item(
+        7,
+        ItemStatus::Denied,
+        ItemBody::Tool(ToolBody {
+            output: Some(common::content("denied by you")),
+            ..announced("shell", "cargo test -p pool select::", "call-7")
+        }),
+    );
+    let asked = item(
+        8,
+        ItemStatus::AwaitingApproval,
+        common::approval_of(1, ApprovalKind::Command, None),
+    );
+    let denied = item(
+        8,
+        ItemStatus::Denied,
+        common::approval_of(1, ApprovalKind::Command, Some(ApprovalDecision::Deny)),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: earlier(&call, ItemStatus::Pending),
+    });
+    stream.durable(EventPayload::ItemStarted { item: asked });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: earlier(&call, ItemStatus::AwaitingApproval),
+        covered_through: None,
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: command.clone(),
+    });
+    // The engine's order: the answer closes the request first, then
+    // completes the approval item, then resolves the call
+    // (hv-engine's `request_answer`).
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(command),
+            WithdrawalReason::Answered,
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: denied.clone(),
+    });
+    stream.durable(EventPayload::ItemCompleted { item: call.clone() });
+    let expected = expectation(
+        "tool_denied",
+        &[ConformanceLeg::C3],
+        vec![
+            expect_item(&call, &["shell"], &[], false),
+            expect_item(&denied, &["cargo test"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// S4: a call that policy refuses before it runs. Nobody is asked. The
+/// refusal is the call's output; it has no exit code and no duration.
+fn tool_refused() -> Built {
+    let refused = item(
+        84,
+        ItemStatus::Refused,
+        ItemBody::Tool(ToolBody {
+            output: Some(common::content(
+                "refused: ../shared/cache is outside the workspace",
+            )),
+            ..announced("shell", "rm -rf ../shared/cache", "call-84")
+        }),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: earlier(&refused, ItemStatus::Pending),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: refused.clone(),
+    });
+    let expected = expectation(
+        "tool_refused",
+        &[ConformanceLeg::C1],
+        vec![expect_item(&refused, &["shell"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// S5: a message that another model served than the one the session pins.
+/// The item names both models and ends substituted. This scene is built from
+/// the contract alone: `substituted` is a word of the contract that no engine
+/// source writes on 20 November 2026 (Rocket!'s read; the engine writes the
+/// two models on an item, and not the status word).
+fn model_substituted() -> Built {
+    let pinned = item(
+        85,
+        ItemStatus::Substituted,
+        message(
+            MessageRole::Assistant,
+            Some("Select reads the 7-day window."),
+        ),
+    );
+    let mut served = pinned.requested_model.clone().expect("a model item");
+    served.model = name("sonnet");
+    let substituted = Item {
+        served_model: Some(served),
+        ..pinned
+    };
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: running(&substituted),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: substituted.clone(),
+    });
+    let expected = expectation(
+        "model_substituted",
+        &[ConformanceLeg::C1],
+        vec![expect_item(
+            &substituted,
+            &["Select reads the 7-day window."],
+            &[],
+            false,
+        )],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// S6: a call that the engine interrupts with its turn. The two lines it
+/// wrote are kept; it has no exit code. The turn ends interrupted.
+fn tool_interrupted() -> Built {
+    let cut = item(
+        86,
+        ItemStatus::Interrupted,
+        ItemBody::Tool(ToolBody {
+            output: Some(common::content(
+                "running 14 tests\ntest select::window ... ok",
+            )),
+            ..announced("shell", "cargo test -p pool -- --nocapture", "call-86")
+        }),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: earlier(&cut, ItemStatus::Pending),
+    });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: earlier(&cut, ItemStatus::Running),
+        covered_through: None,
+    });
+    stream.durable(EventPayload::ItemCompleted { item: cut.clone() });
+    let expected = expectation(
+        "tool_interrupted",
+        &[ConformanceLeg::C1],
+        vec![expect_item(&cut, &["shell"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Interrupted,
+    );
+    (stream.ended(common::turn_interrupted()), expected)
+}
+
 fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
     let built = [
         ("transcript", transcript()),
@@ -1134,6 +1470,12 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("commission_cards", commission_cards()),
         ("checkpoint_watermark", checkpoint_watermark()),
         ("runtime_facts", runtime_facts()),
+        ("tool_pending", tool_pending()),
+        ("tool_cancelled", tool_cancelled()),
+        ("tool_denied", tool_denied()),
+        ("tool_refused", tool_refused()),
+        ("model_substituted", model_substituted()),
+        ("tool_interrupted", tool_interrupted()),
     ];
     built
         .into_iter()
@@ -1172,7 +1514,11 @@ fn the_checked_in_streams_match_the_builders() {
         .into_iter()
         .map(|(name, events, expected)| (name, files_of(&events, &expected)))
         .collect();
-    assert_eq!(built.len(), 13, "twelve streams and S15's commission_cards");
+    assert_eq!(
+        built.len(),
+        19,
+        "twelve streams, S15's commission_cards and the six scenes of 20 November 2026"
+    );
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
             for entry in fs::read_dir(&root).expect("read the kit") {
@@ -1254,6 +1600,46 @@ fn fold(events: &[Event]) -> Vec<Item> {
         .collect()
 }
 
+/// How a stream may end: with `turn_completed` or `resync`; or, after its
+/// last turn's completion, with result cards that hang from that ended turn,
+/// each card's item started awaiting acceptance and then its request opened,
+/// and nothing else. hv-engine's `open_result` makes a result card only for
+/// a turn that has completed, and no turn event follows it (Rocket!'s read
+/// of 20 November 2026).
+fn end_problem(name: &str, events: &[Event]) -> Option<String> {
+    if let Some(EventPayload::TurnCompleted { .. } | EventPayload::Resync { .. }) =
+        events.last().map(|event| &event.payload)
+    {
+        return None;
+    }
+    let Some(ended) = events
+        .iter()
+        .rposition(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }))
+    else {
+        return Some(format!(
+            "{name}: the last event is not turn_completed or resync"
+        ));
+    };
+    let after = &events[ended + 1..];
+    let cards_only = after.len().is_multiple_of(2)
+        && after
+            .chunks(2)
+            .all(|pair| match (&pair[0].payload, &pair[1].payload) {
+                (EventPayload::ItemStarted { item }, EventPayload::RequestOpened { request }) => {
+                    item.status == ItemStatus::AwaitingApproval
+                        && matches!(item.body, ItemBody::Result(_))
+                        && matches!(request.payload, ServerRequestPayload::Result(_))
+                        && request.item == item.id
+                }
+                _ => false,
+            });
+    (!cards_only).then(|| {
+        format!(
+            "{name}: after its last turn_completed the stream holds more than result cards started and opened"
+        )
+    })
+}
+
 /// Every rule a stream and its expectation break.
 fn stream_problems(name: &str, events: &[Event], expected: &Expectation) -> Vec<String> {
     let mut problems = Vec::new();
@@ -1261,12 +1647,7 @@ fn stream_problems(name: &str, events: &[Event], expected: &Expectation) -> Vec<
         Some(EventPayload::ThreadUpdated { .. }) => {}
         _ => problems.push(format!("{name}: the first event is not thread_updated")),
     }
-    match events.last().map(|event| &event.payload) {
-        Some(EventPayload::TurnCompleted { .. } | EventPayload::Resync { .. }) => {}
-        _ => problems.push(format!(
-            "{name}: the last event is not turn_completed or resync"
-        )),
-    }
+    problems.extend(end_problem(name, events));
     let mut last_cursor = 0u32;
     for (index, event) in events.iter().enumerate() {
         match (&event.cursor, live_only(&event.payload)) {
@@ -1444,4 +1825,187 @@ fn every_line_and_expectation_decodes_strictly() {
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(back, expected, "{name}");
     }
+}
+
+/// What a request is, for the engine's order of its close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestSort {
+    /// A tool approval: command, file change or permissions.
+    ToolApproval,
+    /// A result card.
+    ResultCard,
+    /// A commission card.
+    CommissionCard,
+    /// Another kind of request.
+    Other,
+}
+
+fn request_sort(payload: &ServerRequestPayload) -> RequestSort {
+    match payload {
+        ServerRequestPayload::ApprovalCommand(_)
+        | ServerRequestPayload::ApprovalFileChange(_)
+        | ServerRequestPayload::ApprovalPermissions(_) => RequestSort::ToolApproval,
+        ServerRequestPayload::Result(_) => RequestSort::ResultCard,
+        ServerRequestPayload::Commission(_) => RequestSort::CommissionCard,
+        _ => RequestSort::Other,
+    }
+}
+
+/// Every close in `events` that the engine cannot write, by the close's
+/// reason (hv-engine, read on 20 November 2026). `answered`: a tool approval
+/// closes before its item ends, a card completes before it closes.
+/// `cancelled`: only a tool approval of an interrupted turn, closed before
+/// its item ends. `generation_ended`: either order (live, the close comes
+/// first; the recovery after a restart ends the item first). `superseded`:
+/// only a result card, completed before it closes.
+fn close_order_problems(name: &str, events: &[Event]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut sorts = BTreeMap::new();
+    let mut ends = BTreeMap::new();
+    for (at, event) in events.iter().enumerate() {
+        if let EventPayload::ItemCompleted { item } = &event.payload {
+            ends.entry(item.id.clone()).or_insert(at);
+        }
+    }
+    for (at, event) in events.iter().enumerate() {
+        match &event.payload {
+            EventPayload::RequestOpened { request } => {
+                sorts.insert(request.request.clone(), request_sort(&request.payload));
+            }
+            EventPayload::RequestClosed { withdrawal } => {
+                let Some(&sort) = sorts.get(&withdrawal.request) else {
+                    problems.push(format!(
+                        "{name}: {} closes and was never opened",
+                        withdrawal.request
+                    ));
+                    continue;
+                };
+                let (request, item) = (&withdrawal.request, &withdrawal.item);
+                let ended_before = ends.get(item).is_some_and(|end| *end < at);
+                let card = matches!(sort, RequestSort::ResultCard | RequestSort::CommissionCard);
+                match withdrawal.reason {
+                    WithdrawalReason::Answered if sort == RequestSort::ToolApproval && ended_before => {
+                        problems.push(format!(
+                            "{name}: {request} is an answered tool approval and closes after its item {item} ends; the engine closes it first"
+                        ));
+                    }
+                    WithdrawalReason::Answered if card && !ended_before => {
+                        problems.push(format!(
+                            "{name}: {request} is an answered card and closes before its item {item} completes; the engine completes the card first"
+                        ));
+                    }
+                    WithdrawalReason::Cancelled if sort != RequestSort::ToolApproval => {
+                        problems.push(format!(
+                            "{name}: {request} closes as cancelled, and only a tool approval of an interrupted turn is cancelled"
+                        ));
+                    }
+                    WithdrawalReason::Cancelled if ended_before => problems.push(format!(
+                        "{name}: {request} closes as cancelled after its item {item} ends; the engine closes it first"
+                    )),
+                    WithdrawalReason::Superseded if sort != RequestSort::ResultCard => {
+                        problems.push(format!(
+                            "{name}: {request} closes as superseded, and only a result card is superseded"
+                        ));
+                    }
+                    WithdrawalReason::Superseded if !ended_before => problems.push(format!(
+                        "{name}: {request} is a superseded result card and closes before its item {item} completes; the engine completes the old card first"
+                    )),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    problems
+}
+
+/// Every stream of the kit closes each request as hv-engine can write it,
+/// by the close's reason (read on 20 November 2026; see
+/// `close_order_problems`). A scene the engine cannot write is a fault of the
+/// kit.
+#[test]
+fn every_request_closes_in_the_engines_order_for_its_kind() {
+    let mut problems = Vec::new();
+    for (name, events, _) in streams() {
+        problems.extend(close_order_problems(name, &events));
+        problems.extend(start_order_problems(name, &events));
+        problems.extend(result_operation_problems(name, &events));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every result request in `events` whose operation id is not its card's
+/// Work operation: hv-engine opens a result request with the card's own
+/// `work_operation_id` as its operation id (`open_result`, read on
+/// 20 November 2026).
+fn result_operation_problems(name: &str, events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::RequestOpened { request } => match &request.payload {
+                ServerRequestPayload::Result(result)
+                    if request.operation_id != result.work_operation_id =>
+                {
+                    Some(format!(
+                        "{name}: {} opens with operation {:?} and its card names the Work operation {:?}; the engine opens it with the card's own",
+                        request.request, request.operation_id, result.work_operation_id
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The item an event carries whole, if any.
+fn carried_item(payload: &EventPayload) -> Option<&Item> {
+    match payload {
+        EventPayload::ItemStarted { item }
+        | EventPayload::ItemCheckpoint { item, .. }
+        | EventPayload::ItemCompleted { item } => Some(item),
+        _ => None,
+    }
+}
+
+/// Every start in `events` that the engine cannot write. hv-engine mints an
+/// item, its parent and its start time when it writes the item's first
+/// event (Rocket!'s read of 20 November 2026), so an item whose parent the
+/// stream holds starts after that parent has started, and start times never
+/// decrease along the stream. A parent the stream does not hold is an item
+/// from before the scene.
+fn start_order_problems(name: &str, events: &[Event]) -> Vec<String> {
+    let held: BTreeSet<&ItemId> = events
+        .iter()
+        .filter_map(|event| carried_item(&event.payload))
+        .map(|item| &item.id)
+        .collect();
+    let mut problems = Vec::new();
+    let mut started: BTreeSet<&ItemId> = BTreeSet::new();
+    let mut latest: Option<(&ItemId, u64)> = None;
+    for event in events {
+        let EventPayload::ItemStarted { item } = &event.payload else {
+            continue;
+        };
+        if let Some(parent) = &item.parent
+            && held.contains(parent)
+            && !started.contains(parent)
+        {
+            problems.push(format!(
+                "{name}: {} starts before its parent {parent} has started",
+                item.id
+            ));
+        }
+        if let Some((before, at)) = latest
+            && item.started_at_unix_ms < at
+        {
+            problems.push(format!(
+                "{name}: {} starts at {} after {before}, which started later at {at}",
+                item.id, item.started_at_unix_ms
+            ));
+        }
+        latest = Some((&item.id, item.started_at_unix_ms));
+        started.insert(&item.id);
+    }
+    problems
 }

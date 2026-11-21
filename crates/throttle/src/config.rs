@@ -995,12 +995,37 @@ pub(crate) fn remove_private_config_scratch(path: &Path) -> Result<()> {
     reclaim_private_temp_residue(path, "private configuration scratch")
 }
 
+// Backup suffix and the two recovery labels used by the private config writer.
+// Every migration backup must participate in both lineage replay and cleanup.
+const CONFIG_MIGRATION_BACKUPS: [(&str, &str, &str); 4] = [
+    (
+        "toml.bak-inline-secrets",
+        "inline-backup-pending",
+        "inline-backup-publish-anchor",
+    ),
+    (
+        "toml.bak-pre-v6",
+        "pre-v6-backup-pending",
+        "pre-v6-backup-publish-anchor",
+    ),
+    (
+        "toml.bak-pre-v5",
+        "pre-v5-backup-pending",
+        "pre-v5-backup-publish-anchor",
+    ),
+    (
+        "toml.bak-pre-v4",
+        "pre-v4-backup-pending",
+        "pre-v4-backup-publish-anchor",
+    ),
+];
+
 /// Every additional deterministic whole-config or scratch name adopted by the
 /// private-config owner. The set includes released-writer residues and current
 /// backup/scratch recovery names. Active config staging and publish-anchor names
 /// are handled separately; recovery never scans a directory or uses a glob.
 fn legacy_private_config_temp_paths(path: &Path) -> Vec<(&'static str, PathBuf)> {
-    vec![
+    let mut paths = vec![
         ("codex-reconcile", legacy_codex_config_temp_path(path)),
         (
             "shannon-gateway",
@@ -1013,23 +1038,13 @@ fn legacy_private_config_temp_paths(path: &Path) -> Vec<(&'static str, PathBuf)>
             "validation-scratch",
             private_config_validation_scratch_path(path),
         ),
-        (
-            "inline-backup-pending",
-            private_config_pending_path(&path.with_extension("toml.bak-inline-secrets")),
-        ),
-        (
-            "inline-backup-publish-anchor",
-            private_config_publish_anchor_path(&path.with_extension("toml.bak-inline-secrets")),
-        ),
-        (
-            "pre-v4-backup-pending",
-            private_config_pending_path(&path.with_extension("toml.bak-pre-v4")),
-        ),
-        (
-            "pre-v4-backup-publish-anchor",
-            private_config_publish_anchor_path(&path.with_extension("toml.bak-pre-v4")),
-        ),
-    ]
+    ];
+    for (suffix, pending_label, anchor_label) in CONFIG_MIGRATION_BACKUPS {
+        let backup = path.with_extension(suffix);
+        paths.push((pending_label, private_config_pending_path(&backup)));
+        paths.push((anchor_label, private_config_publish_anchor_path(&backup)));
+    }
+    paths
 }
 
 #[cfg(test)]
@@ -3440,6 +3455,21 @@ struct RawApiOverflow {
     /// preserves the A15 never-bottom-out waterfall.
     #[serde(default)]
     excluded_model_families: Vec<String>,
+    /// Operator-declared Anthropic Console API credit grant. This is separate
+    /// from the daily budget because provider subscriber credits have their own
+    /// expiry and do not roll over with the local budget day.
+    #[serde(default)]
+    credit_envelope: Option<RawApiCreditEnvelope>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawApiCreditEnvelope {
+    grant_id: String,
+    grant_usd: f64,
+    /// UTC RFC3339 (`YYYY-MM-DDTHH:MM:SSZ`) or a decimal Unix-second value.
+    expires_at: String,
+    source: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -3598,6 +3628,22 @@ pub struct ApiOverflowConfig {
     /// honest 429 once its subscription share is exhausted rather than billing
     /// the premium metered rate.
     pub excluded_model_families: Vec<String>,
+    /// An explicit, operator-managed Anthropic Console grant. Absence means
+    /// that no provider credit is assumed or authorized.
+    pub credit_envelope: Option<ApiCreditEnvelope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ApiCreditEnvelope {
+    pub grant_id: String,
+    pub grant_usd: f64,
+    /// Canonical integer amount used by the durable provider-credit ledger.
+    #[serde(skip)]
+    pub grant_micros: u64,
+    pub expires_at: String,
+    #[serde(skip)]
+    pub expires_at_epoch_secs: u64,
+    pub source: String,
 }
 
 impl ApiOverflowConfig {
@@ -3644,8 +3690,96 @@ impl Default for ApiOverflowConfig {
             normal_target_usd: 100.0,
             emergency_ceiling_usd: None,
             excluded_model_families: Vec::new(),
+            credit_envelope: None,
         }
     }
+}
+
+fn parse_credit_expiry(value: &str) -> Result<u64> {
+    if let Ok(epoch) = value.parse::<u64>() {
+        return Ok(epoch);
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        bail!(
+            "credit_envelope.expires_at must be Unix seconds or UTC RFC3339 (YYYY-MM-DDTHH:MM:SSZ)"
+        );
+    }
+    let number = |range: std::ops::Range<usize>| -> Result<u64> {
+        std::str::from_utf8(&bytes[range])
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .context("credit_envelope.expires_at contains a non-numeric component")
+    };
+    let year = number(0..4)? as i64;
+    let month = number(5..7)? as i64;
+    let day = number(8..10)? as i64;
+    let hour = number(11..13)?;
+    let minute = number(14..16)?;
+    let second = number(17..19)?;
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+        bail!("credit_envelope.expires_at is outside the UTC calendar range");
+    }
+    let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        2 if leap_year => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=days_in_month).contains(&day) {
+        bail!("credit_envelope.expires_at is outside the UTC calendar range");
+    }
+    // Proleptic Gregorian conversion anchored at Unix day 0.
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = (if adjusted_year >= 0 {
+        adjusted_year
+    } else {
+        adjusted_year - 399
+    }) / 400;
+    let year_of_era = adjusted_year - era * 400;
+    let month_index = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146097 + day_of_era - 719468;
+    if days < 0 {
+        bail!("credit_envelope.expires_at must not be before the Unix epoch");
+    }
+    Ok((days as u64) * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+fn resolve_credit_envelope(raw: Option<RawApiCreditEnvelope>) -> Result<Option<ApiCreditEnvelope>> {
+    let Some(raw) = raw else { return Ok(None) };
+    let grant_id = raw.grant_id.trim();
+    if grant_id.is_empty() || grant_id.len() > 128 {
+        bail!("credit_envelope.grant_id must contain 1..=128 non-whitespace bytes");
+    }
+    let source = raw.source.trim();
+    if source.is_empty() || source.len() > 128 {
+        bail!("credit_envelope.source must contain 1..=128 non-whitespace bytes");
+    }
+    if !raw.grant_usd.is_finite() || raw.grant_usd < 0.0 {
+        bail!("credit_envelope.grant_usd must be finite and non-negative");
+    }
+    let grant_micros = crate::pricing::usd_to_micros(raw.grant_usd)
+        .map_err(|_| anyhow::anyhow!("credit_envelope.grant_usd exceeds the signed ledger range"))?
+        .0;
+    let expires_at_epoch_secs = parse_credit_expiry(raw.expires_at.trim())?;
+    Ok(Some(ApiCreditEnvelope {
+        grant_id: grant_id.to_owned(),
+        grant_usd: raw.grant_usd,
+        grant_micros,
+        expires_at: raw.expires_at.trim().to_owned(),
+        expires_at_epoch_secs,
+        source: source.to_owned(),
+    }))
 }
 
 /// N9/A2: enabling the paid overflow lane requires an explicit daily budget. The
@@ -4534,7 +4668,10 @@ pub const ATTACHMENT_REFERENCES_SCHEMA_VERSION: u32 = 4;
 /// Schema v5 adds the strict local reserved-capacity money authority. An older
 /// binary must reject a v5 config rather than silently ignore active bookings.
 pub const RESERVED_CAPACITY_SCHEMA_VERSION: u32 = 5;
-pub const CONFIG_SCHEMA_VERSION: u32 = RESERVED_CAPACITY_SCHEMA_VERSION;
+/// Schema v6 adds the Claude API grant. Admission reserves credit before
+/// dispatch. Settlement records the measured cost, including any overage.
+pub const API_CREDIT_ENVELOPE_SCHEMA_VERSION: u32 = 6;
+pub const CONFIG_SCHEMA_VERSION: u32 = API_CREDIT_ENVELOPE_SCHEMA_VERSION;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -4972,6 +5109,9 @@ pub struct PoolsConfig {
     /// and `AccountConfig` literals; an account absent from the map was built
     /// programmatically with an explicit value and reads as declared.
     pub plan_type_sources: BTreeMap<String, PlanTypeSource>,
+    /// Accounts explicitly configured with no credential source. An account
+    /// whose configured credential could not be resolved is still recoverable.
+    pub accounts_without_credential_source: BTreeSet<String>,
     /// Strict root `[router]` (SEC-10, D9), stored here to preserve public
     /// `Config` literals; read through [`Config::router`].
     pub router: RouterConfig,
@@ -5237,6 +5377,7 @@ impl Default for PoolsConfig {
             model_catalog: crate::model_catalog::ModelCatalogConfig::default(),
             profiles: ProviderProfilesConfig::default(),
             plan_type_sources: BTreeMap::new(),
+            accounts_without_credential_source: BTreeSet::new(),
             router: RouterConfig::default(),
             inference: InferenceConfig::default(),
         }
@@ -5598,9 +5739,27 @@ fn selected_secret_with_env(
     env(key).or_else(|| values.get(key).cloned())
 }
 
-fn resolve_overflow(raw: Option<RawApiOverflow>, default_key_env: &str) -> ApiOverflowConfig {
+fn require_credit_envelope_schema(schema_version: i64) -> Result<()> {
+    if schema_version < i64::from(API_CREDIT_ENVELOPE_SCHEMA_VERSION) {
+        bail!("credit_envelope requires schema_version >= {API_CREDIT_ENVELOPE_SCHEMA_VERSION}");
+    }
+    Ok(())
+}
+
+fn resolve_overflow(
+    raw: Option<RawApiOverflow>,
+    default_key_env: &str,
+    schema_version: u32,
+    pool: PoolKind,
+) -> Result<ApiOverflowConfig> {
     let raw = raw.unwrap_or_default();
-    ApiOverflowConfig {
+    if raw.credit_envelope.is_some() {
+        require_credit_envelope_schema(i64::from(schema_version))?;
+        if pool != PoolKind::Claude {
+            bail!("credit_envelope is supported only on the Claude pool");
+        }
+    }
+    Ok(ApiOverflowConfig {
         enabled: raw.enabled.unwrap_or(false),
         account: raw.account,
         daily_budget_usd: raw.daily_budget_usd.unwrap_or(500.0),
@@ -5615,7 +5774,8 @@ fn resolve_overflow(raw: Option<RawApiOverflow>, default_key_env: &str) -> ApiOv
         normal_target_usd: raw.normal_target_usd.unwrap_or(100.0),
         emergency_ceiling_usd: raw.emergency_ceiling_usd,
         excluded_model_families: raw.excluded_model_families,
-    }
+        credit_envelope: resolve_credit_envelope(raw.credit_envelope)?,
+    })
 }
 
 /// Suffix of the legacy overflow-budget override. The product prefix is
@@ -5772,7 +5932,7 @@ fn validate_stream_idle_timeout(seconds: u64, scope: &str) -> Result<()> {
     Ok(())
 }
 
-fn resolve_pool(raw: Option<RawPool>, kind: PoolKind) -> Result<PoolConfig> {
+fn resolve_pool(raw: Option<RawPool>, kind: PoolKind, schema_version: u32) -> Result<PoolConfig> {
     let defaults = match kind {
         PoolKind::Claude => PoolConfig::claude_default(),
         PoolKind::Codex => PoolConfig::codex_default(),
@@ -5801,7 +5961,7 @@ fn resolve_pool(raw: Option<RawPool>, kind: PoolKind) -> Result<PoolConfig> {
         PoolKind::Zai => "ZAI_API_KEY",
         _ => "OPENAI_API_KEY",
     };
-    let overflow = resolve_overflow(raw.overflow, key_env);
+    let overflow = resolve_overflow(raw.overflow, key_env, schema_version, kind)?;
     if kind == PoolKind::Kimi && overflow.enabled {
         bail!(
             "pools.kimi.overflow is unsupported: Kimi is an isolated subscription pool and has no paid-overflow money authority"
@@ -6333,16 +6493,25 @@ fn load_config_text_with_broker(
     let muse_code_raw_pool = raw.pools.muse_code.clone();
     let zai_raw_pool = raw.pools.zai.clone();
     let mut pools = PoolsConfig {
-        claude: resolve_pool(claude_raw_pool.clone(), PoolKind::Claude)?,
-        codex: resolve_pool(codex_raw_pool.clone(), PoolKind::Codex)?,
-        kimi: resolve_pool(kimi_raw_pool.clone(), PoolKind::Kimi)?,
-        deepseek: resolve_pool(deepseek_raw_pool.clone(), PoolKind::DeepSeek)?,
-        muse_code: resolve_pool(muse_code_raw_pool.clone(), PoolKind::MuseCode)?,
-        zai: resolve_pool(zai_raw_pool.clone(), PoolKind::Zai)?,
+        claude: resolve_pool(claude_raw_pool.clone(), PoolKind::Claude, schema_version)?,
+        codex: resolve_pool(codex_raw_pool.clone(), PoolKind::Codex, schema_version)?,
+        kimi: resolve_pool(kimi_raw_pool.clone(), PoolKind::Kimi, schema_version)?,
+        deepseek: resolve_pool(
+            deepseek_raw_pool.clone(),
+            PoolKind::DeepSeek,
+            schema_version,
+        )?,
+        muse_code: resolve_pool(
+            muse_code_raw_pool.clone(),
+            PoolKind::MuseCode,
+            schema_version,
+        )?,
+        zai: resolve_pool(zai_raw_pool.clone(), PoolKind::Zai, schema_version)?,
         reserved_capacity,
         model_catalog: raw.model_catalog.clone(),
         profiles: raw.profiles.clone(),
         plan_type_sources: BTreeMap::new(),
+        accounts_without_credential_source: BTreeSet::new(),
         router: resolve_router(raw.router.as_ref()),
         inference: resolve_inference(raw.inference.as_ref())?,
     };
@@ -6657,7 +6826,12 @@ fn load_config_text_with_broker(
         ),
     }
 
-    let mut api_overflow = resolve_overflow(raw.api_overflow.clone(), "ANTHROPIC_API_KEY");
+    let mut api_overflow = resolve_overflow(
+        raw.api_overflow.clone(),
+        "ANTHROPIC_API_KEY",
+        schema_version,
+        PoolKind::Claude,
+    )?;
     if schema_version < NATIVE_POOLS_SCHEMA_VERSION {
         api_overflow.account = api_overflow.account.or_else(|| {
             std::env::var(
@@ -6671,6 +6845,18 @@ fn load_config_text_with_broker(
             api_overflow.budget_explicit = true;
         }
         pools.claude.overflow = api_overflow.clone();
+    } else if let Some(alias) = api_overflow.credit_envelope.take() {
+        if let Some(pool_grant) = &pools.claude.overflow.credit_envelope {
+            if pool_grant.grant_id != alias.grant_id
+                || pool_grant.grant_micros != alias.grant_micros
+                || pool_grant.expires_at_epoch_secs != alias.expires_at_epoch_secs
+                || pool_grant.source != alias.source
+            {
+                bail!("conflicting Claude credit grants in api_overflow and pools.claude.overflow");
+            }
+        } else {
+            pools.claude.overflow.credit_envelope = Some(alias);
+        }
     }
 
     // A reserved-only daemon is a valid v5 serving shape: the composition root
@@ -6855,7 +7041,12 @@ fn load_config_text_with_broker(
                 .as_deref()
                 .and_then(|var| selected_secret(&env_values, var))
                 .map(|key| Credential::Apikey { key }),
-            CredentialSourceKind::None => None,
+            CredentialSourceKind::None => {
+                pools
+                    .accounts_without_credential_source
+                    .insert(resolved_name.clone());
+                None
+            }
             CredentialSourceKind::Recorded => Some(Credential::Apikey {
                 key: crate::credential::RECORDED_MARKER.to_owned(),
             }),
@@ -7763,11 +7954,7 @@ fn recover_config_migration_from_lineage(
         }
     }
 
-    for suffix in [
-        "toml.bak-inline-secrets",
-        "toml.bak-pre-v5",
-        "toml.bak-pre-v4",
-    ] {
+    for (suffix, _, _) in CONFIG_MIGRATION_BACKUPS {
         let backup = path.with_extension(suffix);
         let Some(bytes) = read_private_file_bounded(
             &backup,
@@ -7842,6 +8029,22 @@ fn compute_config_migration(
         });
     }
 
+    // Check the declared schema before migration can promote a grant to v6.
+    let pool_overflows = root
+        .get("pools")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|pools| pools.values())
+        .filter_map(|pool| pool.get("overflow"));
+    if root
+        .get("api_overflow")
+        .into_iter()
+        .chain(pool_overflows)
+        .any(|overflow| overflow.get("credit_envelope").is_some())
+    {
+        require_credit_envelope_schema(old_schema)?;
+    }
+
     // Native-pool v2 already has the correct topology. Its v3 migration only
     // adds attachment references; rebuilding pools here would lose accounts.
     if old_schema >= NATIVE_POOLS_SCHEMA_VERSION as i64 {
@@ -7870,10 +8073,10 @@ fn compute_config_migration(
         bind_config_migration_lineage(&mut root, original);
         let migrated = toml::to_string_pretty(&root)?;
         let (claude_names, codex_names) = native_account_names(&root);
-        // A schema-v4 file is the immediate pre-image of the reserved-capacity
-        // schema-v5 boundary. Keep that rollback receipt distinct from the
-        // older topology migration's pre-v4 evidence.
-        let backup_suffix = if old_schema >= ATTACHMENT_REFERENCES_SCHEMA_VERSION as i64 {
+        // Preserve the rollback image for each schema boundary the relay crossed.
+        let backup_suffix = if old_schema >= i64::from(RESERVED_CAPACITY_SCHEMA_VERSION) {
+            "toml.bak-pre-v6"
+        } else if old_schema >= i64::from(ATTACHMENT_REFERENCES_SCHEMA_VERSION) {
             "toml.bak-pre-v5"
         } else {
             "toml.bak-pre-v4"
@@ -8300,7 +8503,7 @@ pub fn config_template(accounts: &[(&str, &str)]) -> String {
 /// plan. `Some` produces exactly the [`config_template`] bytes.
 pub fn config_template_with_plans(accounts: &[(&str, Option<&str>)]) -> String {
     let mut out = String::from(
-        "schema_version = 5\n\n[server]\nhost = \"127.0.0.1\"\ncontrol_port = 19081\nlog_level = \"info\"\n\n[pools.claude]\nport = 8082\nrouting_strategy = \"maximus\"\n\n[pools.claude.traffic_control]\nqueue_capacity = 256\nqueue_wait_ms = 90000\nsubscription_wait_ms = 250\nmax_upstream_attempts = 8\nmax_in_flight = 64\nmax_in_flight_per_trace = 16\ninitial_account_concurrency = 2\nmax_account_concurrency = 16\ninitial_rpm_per_account = 10\nmax_rpm_per_account = 60\n\n[pools.claude.overflow]\nenabled = false\nkey_env = \"ANTHROPIC_API_KEY\"\ndaily_budget_usd = 500.0\nwarmup_requests = 3\nwarmup_ms = 20000\nmax_output_tokens = 32768\n\n[pools.codex]\nport = 8083\nrouting_strategy = \"maximus\"\n\n[pools.codex.traffic_control]\nqueue_capacity = 256\nqueue_wait_ms = 90000\nsubscription_wait_ms = 250\nmax_upstream_attempts = 8\nmax_in_flight = 64\nmax_in_flight_per_trace = 16\ninitial_account_concurrency = 2\nmax_account_concurrency = 16\ninitial_rpm_per_account = 10\nmax_rpm_per_account = 60\n\n[pools.codex.overflow]\nenabled = false\nkey_env = \"OPENAI_API_KEY\"\ndaily_budget_usd = 500.0\nwarmup_requests = 3\nwarmup_ms = 20000\nmax_output_tokens = 32768\n# Paid overflow controls:\n# normal_target_usd = 100.0            # advisory status/Fleet threshold\n# emergency_ceiling_usd = 1500.0       # live legacy cap; can only lower daily_budget_usd\n\n[classifier]\n# Advisory-only side-calls, off by default. Enabling this requires `account`\n# to name an anthropic-api attachment that has a credential — the default\n# `api-overflow` account only exists once [pools.claude.overflow] is enabled.\n# Without one, every advisory call degrades to allow-without-advice.\nenabled = false\nupstream_url = \"https://api.anthropic.com\"\nmodel = \"claude-sonnet-5\"\naccount = \"api-overflow\"\ndecision_mode = \"positive-only\"\ntimeout_ms = 3000\ndaily_budget_usd = 100.0\nmax_concurrency = 2\nmax_rpm = 30\ncache_ttl_secs = 600\nmax_payload_bytes = 8192\n\n# Phase-8 A10/D3+D6 compatibility spelling. The historical workload rows are\n# aliases for one provider-pool latency objective and must remain identical.\n# [tier_targets]\n# max_attempts = 3\n# request_deadline_ms = 90000\n# drain_deadline_ms = 45000\n# target_utilization_at_reset = 0.95   # enforced band [0.90, 0.98]\n# [tier_targets.autoswarm]\n# queue_target_ms = 2000\n# first_token_target_ms = 28000\n# [tier_targets.priority_sessions]\n# queue_target_ms = 2000\n# first_token_target_ms = 28000\n# [tier_targets.best_effort]\n# queue_target_ms = 2000\n# first_token_target_ms = 28000\n\n[bridge]\nenabled = true\nconcurrency_per_provider = 2\nqueue_capacity = 32\ntimeout_secs = 1800\nmax_depth = 1\nretention_hours = 24\nnetwork_ceiling = \"allowlisted\"\n",
+        "schema_version = 6\n\n[server]\nhost = \"127.0.0.1\"\ncontrol_port = 19081\nlog_level = \"info\"\n\n[pools.claude]\nport = 8082\nrouting_strategy = \"maximus\"\n\n[pools.claude.traffic_control]\nqueue_capacity = 256\nqueue_wait_ms = 90000\nsubscription_wait_ms = 250\nmax_upstream_attempts = 8\nmax_in_flight = 64\nmax_in_flight_per_trace = 16\ninitial_account_concurrency = 2\nmax_account_concurrency = 16\ninitial_rpm_per_account = 10\nmax_rpm_per_account = 60\n\n[pools.claude.overflow]\nenabled = false\nkey_env = \"ANTHROPIC_API_KEY\"\ndaily_budget_usd = 500.0\nwarmup_requests = 3\nwarmup_ms = 20000\nmax_output_tokens = 32768\n\n[pools.codex]\nport = 8083\nrouting_strategy = \"maximus\"\n\n[pools.codex.traffic_control]\nqueue_capacity = 256\nqueue_wait_ms = 90000\nsubscription_wait_ms = 250\nmax_upstream_attempts = 8\nmax_in_flight = 64\nmax_in_flight_per_trace = 16\ninitial_account_concurrency = 2\nmax_account_concurrency = 16\ninitial_rpm_per_account = 10\nmax_rpm_per_account = 60\n\n[pools.codex.overflow]\nenabled = false\nkey_env = \"OPENAI_API_KEY\"\ndaily_budget_usd = 500.0\nwarmup_requests = 3\nwarmup_ms = 20000\nmax_output_tokens = 32768\n# Paid overflow controls:\n# normal_target_usd = 100.0            # advisory status/Fleet threshold\n# emergency_ceiling_usd = 1500.0       # live legacy cap; can only lower daily_budget_usd\n\n[classifier]\n# Advisory-only side-calls, off by default. Enabling this requires `account`\n# to name an anthropic-api attachment that has a credential — the default\n# `api-overflow` account only exists once [pools.claude.overflow] is enabled.\n# Without one, every advisory call degrades to allow-without-advice.\nenabled = false\nupstream_url = \"https://api.anthropic.com\"\nmodel = \"claude-sonnet-5\"\naccount = \"api-overflow\"\ndecision_mode = \"positive-only\"\ntimeout_ms = 3000\ndaily_budget_usd = 100.0\nmax_concurrency = 2\nmax_rpm = 30\ncache_ttl_secs = 600\nmax_payload_bytes = 8192\n\n# Phase-8 A10/D3+D6 compatibility spelling. The historical workload rows are\n# aliases for one provider-pool latency objective and must remain identical.\n# [tier_targets]\n# max_attempts = 3\n# request_deadline_ms = 90000\n# drain_deadline_ms = 45000\n# target_utilization_at_reset = 0.95   # enforced band [0.90, 0.98]\n# [tier_targets.autoswarm]\n# queue_target_ms = 2000\n# first_token_target_ms = 28000\n# [tier_targets.priority_sessions]\n# queue_target_ms = 2000\n# first_token_target_ms = 28000\n# [tier_targets.best_effort]\n# queue_target_ms = 2000\n# first_token_target_ms = 28000\n\n[bridge]\nenabled = true\nconcurrency_per_provider = 2\nqueue_capacity = 32\ntimeout_secs = 1800\nmax_depth = 1\nretention_hours = 24\nnetwork_ceiling = \"allowlisted\"\n",
     );
     for (name, plan_type) in accounts {
         let plan_line = plan_type
@@ -10635,9 +10838,9 @@ allowed_models = ["gpt-5.4"]
         let error = try_load_config_from_str(&old).unwrap_err().to_string();
         assert!(error.contains("[reserved_capacity] requires schema_version >= 5"));
 
-        let newer = reserved_capacity_v5().replacen("schema_version = 5", "schema_version = 6", 1);
+        let newer = reserved_capacity_v5().replacen("schema_version = 5", "schema_version = 7", 1);
         let error = try_load_config_from_str(&newer).unwrap_err().to_string();
-        assert!(error.contains("newer than this throttle supports (5)"));
+        assert!(error.contains("newer than this throttle supports (6)"));
     }
 
     #[test]
@@ -12951,6 +13154,117 @@ daily_budget_usd = 500
     }
 
     #[test]
+    fn credit_envelope_alias_reaches_the_claude_pool_and_detects_conflicts() {
+        let grant = |table, id, expiry| {
+            format!(
+            "[{table}.credit_envelope]\ngrant_id = '{id}'\ngrant_usd = 5.0\nexpires_at = '{expiry}'\nsource = 'console'\n"
+        )
+        };
+        let legacy = grant("api_overflow", "monthly", "4102444800");
+        let canonical = grant("pools.claude.overflow", "monthly", "2100-01-01T00:00:00Z");
+        let base = "schema_version = 6\n[pools.claude.overflow]\ndaily_budget_usd = 37.0\n";
+        for declarations in [
+            legacy.clone(),
+            canonical.clone(),
+            format!("{legacy}{canonical}"),
+        ] {
+            let config = try_load_config_from_str(&format!("{base}{declarations}")).unwrap();
+            let pool = &config.pools.claude.overflow;
+            assert_eq!(pool.credit_envelope.as_ref().unwrap().grant_id, "monthly");
+            assert_eq!(config.api_overflow.credit_envelope, pool.credit_envelope);
+            assert_eq!(pool.daily_budget_usd, 37.0);
+            assert!(!pool.enabled);
+            assert!(config.pools.codex.overflow.credit_envelope.is_none());
+        }
+        let other = grant("pools.claude.overflow", "other-grant", "4102444800");
+        let error = try_load_config_from_str(&format!("{base}{legacy}{other}")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("conflicting Claude credit grants"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn credit_envelope_requires_schema_six_and_the_claude_pool() {
+        fn grant(schema: u32, table: &str) -> String {
+            format!(
+                "schema_version = {schema}\n[{table}.credit_envelope]\ngrant_id = 'monthly'\ngrant_usd = 1.0\nexpires_at = '4102444800'\nsource = 'console'\n"
+            )
+        }
+        for table in ["api_overflow", "pools.claude.overflow"] {
+            let error = try_load_config_from_str(&grant(5, table))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("credit_envelope requires schema_version >= 6"),
+                "{table}: {error}"
+            );
+        }
+        for pool in ["codex", "kimi", "deepseek", "muse-code", "zai"] {
+            let error = try_load_config_from_str(&grant(6, &format!("pools.{pool}.overflow")))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("credit_envelope is supported only on the Claude pool"),
+                "{pool}: {error}"
+            );
+        }
+        let config = try_load_config_from_str(&grant(6, "pools.claude.overflow")).unwrap();
+        assert_eq!(
+            config
+                .pools
+                .claude
+                .overflow
+                .credit_envelope
+                .unwrap()
+                .grant_id,
+            "monthly"
+        );
+    }
+
+    #[test]
+    fn credit_envelope_keeps_identity_expiry_and_rejects_bad_values() {
+        let resolved = resolve_credit_envelope(Some(RawApiCreditEnvelope {
+            grant_id: "anthropic-console-grant-2026-11".into(),
+            grant_usd: 100.0,
+            expires_at: "2026-12-01T00:00:00Z".into(),
+            source: "anthropic-subscriber".into(),
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(resolved.grant_id, "anthropic-console-grant-2026-11");
+        assert_eq!(resolved.grant_usd, 100.0);
+        assert_eq!(resolved.grant_micros, 100_000_000);
+        assert_eq!(resolved.expires_at, "2026-12-01T00:00:00Z");
+        assert!(resolved.expires_at_epoch_secs > 1_700_000_000);
+
+        let expired = resolve_credit_envelope(Some(RawApiCreditEnvelope {
+            grant_id: "g".into(),
+            grant_usd: 1.0,
+            expires_at: "0".into(),
+            source: "operator".into(),
+        }));
+        assert!(expired.is_ok(), "expiry is enforced at admission, not load");
+
+        for (grant_usd, expires_at) in [
+            (-1.0, "1"),
+            (f64::NAN, "1"),
+            (1.0, "bad"),
+            (1.0, "2026-02-31T00:00:00Z"),
+        ] {
+            assert!(resolve_credit_envelope(Some(RawApiCreditEnvelope {
+                grant_id: "g".into(),
+                grant_usd,
+                expires_at: expires_at.into(),
+                source: "operator".into(),
+            }))
+            .is_err());
+        }
+    }
+
+    #[test]
     fn overflow_enabled_without_explicit_budget_is_refused() {
         // N9/A2: enabling the paid overflow lane inherits the $500/day (~$15k/mo)
         // default silently. That default is not authorization — the operator must
@@ -13021,7 +13335,7 @@ model = "qwen-test"
         )
         .unwrap();
         let preview = migrate_config_file(&path, false, None).unwrap();
-        assert!(preview.contains("schema_version = 5"));
+        assert!(preview.contains("schema_version = 6"));
         assert!(preview.contains("[pools.claude]"));
         assert!(preview.contains("[pools.codex]"));
         assert!(preview.contains("[[pools.claude.accounts]]"));
@@ -13216,6 +13530,85 @@ api_key = "planted-unbound-key"
         let _ = std::fs::remove_dir_all(xdg);
     }
 
+    // BEY-8713 regression coverage
+    #[test]
+    #[cfg(unix)]
+    fn schema_six_migration_recovers_from_v5_with_an_existing_pre_v5_backup() {
+        let xdg = tempfile::tempdir().unwrap();
+        let managed = xdg.path().join(APP_NAME);
+        std::fs::create_dir(&managed).unwrap();
+        let path = managed.join("config.toml");
+        let predecessor = r#"schema_version = 5
+[pools.claude]
+[[pools.claude.accounts]]
+name = "intended"
+provider = "anthropic-api"
+credential_source = "local-store"
+credential_id = "claude/intended"
+api_key = "fixture-migration-key"
+"#;
+        let historical = predecessor.replacen("schema_version = 5", "schema_version = 4", 1);
+        let pre_v5 = path.with_extension("toml.bak-pre-v5");
+        std::fs::write(&pre_v5, &historical).unwrap();
+        std::fs::write(&path, predecessor).unwrap();
+
+        let preview = migrate_config_file(&path, false, None).unwrap();
+        let crashed = run_config_migration_helper(&path, xdg.path(), true);
+        assert_eq!(crashed.code(), Some(86), "migration must reach publication");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), preview);
+        assert_eq!(
+            std::fs::read(path.with_extension("toml.bak-pre-v6")).unwrap(),
+            predecessor.as_bytes()
+        );
+        assert!(!managed.join("credentials.json").exists());
+
+        assert!(run_config_migration_helper(&path, xdg.path(), false).success());
+        let credentials = std::fs::read_to_string(managed.join("credentials.json")).unwrap();
+        assert!(credentials.contains("fixture-migration-key"));
+        assert_eq!(std::fs::read_to_string(pre_v5).unwrap(), historical);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), preview);
+    }
+
+    fn assert_schema_six_grant_refused_before_upgrade(table: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let base = config_template(&[("main", "max")]).replacen(
+            "schema_version = 6",
+            "schema_version = 5",
+            1,
+        );
+        let predecessor = format!(
+            "{base}\n[{table}.credit_envelope]\ngrant_id = 'fixture'\ngrant_usd = 1.0\nexpires_at = '4102444800'\nsource = 'operator'\n"
+        );
+        std::fs::write(&path, &predecessor).unwrap();
+
+        let preflight = validate_setup_config_text(&path, &predecessor).map(|_| ());
+        let preview = migrate_config_file(&path, false, None).map(|_| ());
+        let apply = migrate_config_file(&path, true, None).map(|_| ());
+        for (entry, result) in [("setup", preflight), ("preview", preview), ("apply", apply)] {
+            let error = result.expect_err(entry);
+            assert!(
+                format!("{error:#}").contains("credit_envelope requires schema_version >= 6"),
+                "{entry}: {error:#}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), predecessor);
+        assert!(!path.with_extension("toml.bak-pre-v5").exists());
+        assert!(!path.with_extension("toml.bak-pre-v6").exists());
+    }
+
+    // BEY-8713 regression coverage
+    #[test]
+    fn schema_six_migration_refuses_a_v5_legacy_grant() {
+        assert_schema_six_grant_refused_before_upgrade("api_overflow");
+    }
+
+    // BEY-8713 regression coverage
+    #[test]
+    fn schema_six_migration_refuses_a_v5_pool_grant() {
+        assert_schema_six_grant_refused_before_upgrade("pools.claude.overflow");
+    }
+
     #[test]
     fn schema_v4_to_v5_apply_keeps_an_exact_pre_v5_rollback_image() {
         let dir = temp_dir("migration-v4-v5-backup");
@@ -13239,7 +13632,7 @@ credential_id = \"main\"\n";
         std::fs::write(&historic, b"historic-pre-v4").unwrap();
 
         let migrated = migrate_config_file(&path, true, None).unwrap();
-        assert!(migrated.contains("schema_version = 5"));
+        assert!(migrated.contains("schema_version = 6"));
         assert_eq!(
             std::fs::read(path.with_extension("toml.bak-pre-v5")).unwrap(),
             original,
@@ -13341,7 +13734,7 @@ credential_source = "codex_auth_file"
         .unwrap();
         let preview = migrate_config_file(&path, false, None).unwrap();
         let migrated: toml::Value = toml::from_str(&preview).unwrap();
-        assert_eq!(migrated["schema_version"].as_integer(), Some(5));
+        assert_eq!(migrated["schema_version"].as_integer(), Some(6));
         let claude = migrated["pools"]["claude"]["accounts"].as_array().unwrap();
         let codex = migrated["pools"]["codex"]["accounts"].as_array().unwrap();
         assert_eq!(claude.len(), 1);

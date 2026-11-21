@@ -37,7 +37,9 @@ use super::{Refusal, StoreError};
 
 // The team daily budget through both adapters (team wave PR 6): a child
 // module, so it shares this harness's fixtures and its PostgreSQL server.
+mod commission_ledger;
 mod cursor_scope;
+mod session_ledger;
 mod spent_jti;
 mod team_budget;
 mod team_usage;
