@@ -62,12 +62,90 @@ pub struct ListedKind {
     pub word: u32,
 }
 
-/// The members word 4 adds as absent-only. STUB of the cases commit: empty,
-/// so the subset gate and the table's bound read red until the change.
-pub const ABSENT_ONLY_MEMBERS: &[AbsentOnlyMember] = &[];
+/// The members word 4 adds as absent-only: ten rows, the bound of the
+/// decision row. A later member needs a later word.
+pub const ABSENT_ONLY_MEMBERS: &[AbsentOnlyMember] = &[
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ResultRequest",
+        member: "commission",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ResultRequest",
+        member: "task",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ResultRequest",
+        member: "instructions",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ResultRequest",
+        member: "elapsed_ms",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ResultCost",
+        member: "reason",
+        pointer: "/oneOf/2/properties/body",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ResultCard",
+        member: "recorded",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ToolBody",
+        member: "origin",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "ToolBody",
+        member: "operation",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name: "MessageBody",
+        member: "attachments",
+        pointer: "",
+        word: 4,
+    },
+    AbsentOnlyMember {
+        document: "hv.inference/1",
+        type_name: "PromptRole::Tool",
+        member: "is_error",
+        pointer: "",
+        word: 4,
+    },
+];
 
-/// The new values of required enums word 4 admits. STUB: empty.
-pub const WORD4_VALUES: &[ListedValue] = &[];
+/// The new values of required enums word 4 admits.
+pub const WORD4_VALUES: &[ListedValue] = &[ListedValue {
+    type_name: "TurnState",
+    value: "cancelled",
+    word: 4,
+}];
 
-/// The new engine record kinds word 4 admits. STUB: empty.
-pub const WORD4_KINDS: &[ListedKind] = &[];
+/// The new engine record kinds word 4 admits.
+pub const WORD4_KINDS: &[ListedKind] = &[ListedKind {
+    kind: "turn_instructions",
+    word: 4,
+}];

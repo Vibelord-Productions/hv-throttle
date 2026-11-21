@@ -487,8 +487,14 @@ pub struct MessageBody {
     /// The files a person attached, as references to stored copies in the
     /// uploads place (row 5c-18; record word 4, R11): never their bytes,
     /// their content or a local path, and only files whose upload finished.
-    /// Absent when there are none, and in a record written before word 4.
-    #[serde(default, skip_serializing_if = "no_attachments")]
+    /// Absent when there are none, and in a record written before word 4;
+    /// never written as `null` or as an empty list (one state, one form: a
+    /// present empty list is refused).
+    #[serde(
+        default,
+        deserialize_with = "some_attachments",
+        skip_serializing_if = "no_attachments"
+    )]
     pub attachments: BoundedVec<UploadRef, MESSAGE_ATTACHMENTS_MAX>,
 }
 
@@ -498,6 +504,23 @@ pub const MESSAGE_ATTACHMENTS_MAX: usize = 32;
 
 fn no_attachments(attachments: &BoundedVec<UploadRef, MESSAGE_ATTACHMENTS_MAX>) -> bool {
     attachments.is_empty()
+}
+
+/// Read a present `attachments` member: a list of one or more references. An
+/// empty list is refused, since "none" is written as absence.
+fn some_attachments<'de, D>(
+    deserializer: D,
+) -> Result<BoundedVec<UploadRef, MESSAGE_ATTACHMENTS_MAX>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let attachments = BoundedVec::<UploadRef, MESSAGE_ATTACHMENTS_MAX>::deserialize(deserializer)?;
+    if attachments.is_empty() {
+        return Err(serde::de::Error::custom(
+            "attachments: none is written as absence, never as an empty list",
+        ));
+    }
+    Ok(attachments)
 }
 
 /// Controls sent, withheld, or unreported by the reply's inference call.
