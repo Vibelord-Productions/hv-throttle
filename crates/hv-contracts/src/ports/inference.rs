@@ -228,6 +228,24 @@ pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 *
 /// [`InferenceEvent::Failed`] rather than write a longer line of any other
 /// event; a client refuses a longer line as a framing error.
 pub const INFERENCE_EVENT_LINE_MAX_BYTES: usize = 1024 * 1024;
+/// A liveness line of the `hv.inference/1` event stream (VIBE-3629). Stub of
+/// the cases commit.
+pub const INFERENCE_LIVENESS_LINE: &[u8] = b"";
+/// The `hv.inference/1` media type. Stub of the cases commit.
+pub const INFERENCE_MEDIA_TYPE: &str = "";
+/// The accept media-type parameter of a reader that takes liveness lines.
+/// Stub of the cases commit.
+pub const INFERENCE_LIVENESS_PARAMETER: &str = "";
+/// The accept value such a reader sends. Stub of the cases commit.
+pub const INFERENCE_ACCEPT_WITH_LIVENESS: &str = "";
+/// Whether `line` is a liveness line. Stub of the cases commit.
+pub fn is_liveness_line(_line: &[u8]) -> bool {
+    false
+}
+/// Whether an accept value asks for liveness lines. Stub of the cases commit.
+pub fn accept_takes_liveness(_accept: &str) -> bool {
+    false
+}
 /// Bytes of an [`InferenceEvent::ToolCall`] line kept for everything but
 /// its arguments: 1,024. They hold the tag, the member names, the call id
 /// (an [`Id`], at most [`crate::ident::ID_MAX_BYTES`]), the tool (a
@@ -2953,6 +2971,52 @@ pub trait InferenceStream {
 
     /// Close the call upstream. The engine never calls `next_event` after this.
     fn cancel(&mut self);
+
+    /// Why the transport cut the stream, when one of its time limits did
+    /// (VIBE-3629): read by the engine at the `Interrupted` it returned,
+    /// before the stream is dropped, to choose the cut's sentence. Off the
+    /// wire: nothing stored or sent names it, and the stored code stays
+    /// `stream_interrupted`. `None`, the default, is today's cut (the idle
+    /// bound, a disconnect, a stream with no such limit) and keeps today's
+    /// words. A stream that wraps another answers what the inner one does.
+    fn cut_cause(&self) -> Option<StreamCut> {
+        None
+    }
+}
+
+/// A cut by one of the transport's time limits (VIBE-3629): the cause, the
+/// limit that was reached, and so the setting that holds it. In-process
+/// only: never sent and never stored; the engine stores only the sentence it
+/// chooses by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamCut {
+    /// Which limit.
+    pub cause: StreamCutCause,
+    /// The limit's value the stream was built with.
+    pub limit: std::time::Duration,
+}
+
+/// The time limit that cut a model call's stream (VIBE-3629), as
+/// [`InferenceStream::cut_cause`] answers it. Closed: a cause no build knows
+/// cannot be answered. Stub of the cases commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StreamCutCause {
+    /// No content event came before the first-content bound.
+    FirstContentTimeLimit,
+    /// The call ran past its whole-call bound.
+    CallTimeLimit,
+}
+
+impl StreamCutCause {
+    /// The registered setting that holds this limit. Stub of the cases commit.
+    pub fn setting(self) -> &'static str {
+        ""
+    }
+
+    /// The cause's one word. Stub of the cases commit.
+    pub fn word(self) -> &'static str {
+        ""
+    }
 }
 
 /// The inference port (PRD RKT-TH-0): start one model call through
