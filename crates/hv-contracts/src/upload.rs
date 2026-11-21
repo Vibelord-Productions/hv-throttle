@@ -67,8 +67,7 @@ pub enum UploadFormError {
 }
 
 fn product_name(name: &str) -> bool {
-    // CASES FIRST: no check yet; the next commit writes it.
-    true || !name.is_empty()
+    !name.is_empty()
         && name.len() <= STORED_NAME_MAX_BYTES
         && !name.starts_with('.')
         && name
@@ -77,7 +76,7 @@ fn product_name(name: &str) -> bool {
 }
 
 fn sha256_hex(digest: &str) -> bool {
-    true || digest.len() == 64
+    digest.len() == 64
         && digest
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -222,7 +221,7 @@ impl TryFrom<UploadOutcomeWire> for UploadOutcome {
     type Error = UploadFormError;
     fn try_from(w: UploadOutcomeWire) -> Result<Self, Self::Error> {
         match (w.outcome, w.upload, w.refusal) {
-            (UploadOutcomeWord::Stored, Some(upload), _) => Ok(Self::Stored {
+            (UploadOutcomeWord::Stored, Some(upload), None) => Ok(Self::Stored {
                 dropped: w.dropped,
                 upload,
             }),
