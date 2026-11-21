@@ -1122,7 +1122,8 @@ impl MemoryEvents {
     }
 }
 
-/// The cost of one line: exactly one of settled, estimated or unknown.
+/// The cost of one line: exactly one of settled, estimated, unknown or not
+/// sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LineCost {
@@ -1143,14 +1144,28 @@ pub enum LineCost {
         /// Why it is not known.
         reason: UnknownReason,
     },
+    /// The engine refused the call before anything was sent, so it cost
+    /// nothing: a known zero with the refusal's cause, never an unknown cost
+    /// and never a bare zero. Inference lines only. Its ONE source is the
+    /// engine's own stored record of that operation's refusal before send
+    /// (row 5b-9's follow-up, the coordinator's form of 21 November 2026); it
+    /// is never inferred from absent fields (no request id, no usage fact, no
+    /// tokens). A call that was sent and whose usage fact is lost stays
+    /// [`LineCost::Unknown`].
+    NotSent {
+        /// Why the engine refused it before sending.
+        cause: NotSentCause,
+    },
 }
 
 impl LineCost {
-    /// The amount of a settled or estimated line; `None` for an unknown one.
+    /// The amount of a settled or estimated line, zero for a line not sent;
+    /// `None` for an unknown one.
     pub fn amount(&self) -> Option<MicroDollars> {
         match self {
             LineCost::Settled { micros } | LineCost::Estimated { micros, .. } => Some(*micros),
             LineCost::Unknown { .. } => None,
+            LineCost::NotSent { .. } => Some(MicroDollars(0)),
         }
     }
 
@@ -1206,6 +1221,28 @@ wire_enum! {
         /// attempt or a usage fact before its settlement. It carries no
         /// amount. Inference lines.
         PendingSettlement = "pending_settlement",
+        /// The call ended before the provider reported its use (row 5b-4).
+        /// Inference lines.
+        CallNotCompleted = "call_not_completed",
+        /// The provider did not report how much the call used (row 5b-4).
+        /// Inference lines.
+        UsageNotReported = "usage_not_reported",
+        /// The served model, or the speed asked for, has no listed price
+        /// (row 5b-4). Inference lines.
+        RateNotListed = "rate_not_listed",
+        /// The computed amount does not fit the stored integer (row 5b-4).
+        /// Inference lines.
+        AmountOutOfRange = "amount_out_of_range",
+    }
+}
+
+wire_enum! {
+    /// Why the engine refused a call before anything was sent: the cause of a
+    /// [`LineCost::NotSent`] line, a closed word of the engine's capacity
+    /// refusal.
+    pub enum NotSentCause {
+        /// The commission's sealed budget does not cover the call (row 5b-9).
+        CommissionBudget = "commission_budget",
     }
 }
 
@@ -1274,6 +1311,11 @@ pub struct CostTotals {
     pub estimated_lines: u32,
     /// How many lines are unknown.
     pub unknown_lines: u32,
+    /// How many lines were not sent: a known zero each, so they add nothing
+    /// to a sum and keep a total complete. Written only when not zero, so a
+    /// receipt without such a line is written byte for byte as before.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_sent_lines: u32,
     /// Whether no line is unknown. Only a complete total is a full cost.
     pub complete: bool,
     /// The known token total: over every line that carries token counts,
@@ -1288,6 +1330,12 @@ pub struct CostTotals {
     /// lines without a model call total `0`.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub tokens: Option<u64>,
+}
+
+/// Whether a count is zero: an additive count member is written only when
+/// it is not.
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl CostTotals {
@@ -1316,6 +1364,7 @@ impl CostTotals {
             estimated_micros: None,
             estimated_lines: 0,
             unknown_lines: 0,
+            not_sent_lines: 0,
             complete: true,
             tokens: None,
         };
@@ -1342,6 +1391,9 @@ impl CostTotals {
                 LineCost::Unknown { .. } => {
                     totals.unknown_lines = count(totals.unknown_lines)?;
                     totals.complete = false;
+                }
+                LineCost::NotSent { .. } => {
+                    totals.not_sent_lines = count(totals.not_sent_lines)?;
                 }
             }
         }
@@ -1963,8 +2015,13 @@ fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
                         | UnknownReason::PendingFact
                         | UnknownReason::NotPriced
                         | UnknownReason::PendingSettlement
+                        | UnknownReason::CallNotCompleted
+                        | UnknownReason::UsageNotReported
+                        | UnknownReason::RateNotListed
+                        | UnknownReason::AmountOutOfRange
                 )
         }
+        LineCost::NotSent { .. } => inference,
     };
     if fits {
         Ok(())

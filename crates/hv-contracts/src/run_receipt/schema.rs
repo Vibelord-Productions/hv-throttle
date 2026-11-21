@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AttemptState, CapacityBasis, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
-    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome, Settlement,
-    UnknownReason, UnverifiedReason, Valuation,
+    NotSentCause, RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome,
+    Settlement, UnknownReason, UnverifiedReason, Valuation,
 };
 use crate::conversation::index::AnsweredVia;
 use crate::eval::{Outcome, RejectCategory};
@@ -211,6 +211,7 @@ fn line_cost() -> Value {
             ("basis", wire::<EstimateBasis>()),
         ]),
         object(vec![("state", constant("unknown")), ("reason", wire::<UnknownReason>())]),
+        object(vec![("state", constant("not_sent")), ("cause", wire::<NotSentCause>())]),
     ]})
 }
 
@@ -282,7 +283,7 @@ fn cost_line() -> Value {
 }
 
 fn totals() -> Value {
-    object(vec![
+    let mut totals = object(vec![
         ("settled_micros", nullable(unsigned())),
         ("settled_lines", count()),
         ("estimated_micros", nullable(unsigned())),
@@ -290,7 +291,10 @@ fn totals() -> Value {
         ("unknown_lines", count()),
         ("complete", boolean()),
         ("tokens", nullable(unsigned())),
-    ])
+    ]);
+    // Additive: written only when not zero, so it is not required.
+    totals["properties"]["not_sent_lines"] = count();
+    totals
 }
 
 fn attempt() -> Value {

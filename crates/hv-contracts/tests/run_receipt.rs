@@ -2904,3 +2904,24 @@ fn a_call_refused_before_sending_reads_not_sent_with_its_cause() {
         );
     }
 }
+
+/// A line not sent is a known zero: it adds nothing to a sum, keeps the total
+/// complete, and is counted apart; without such a line the count is not
+/// written at all.
+#[test]
+fn a_line_not_sent_keeps_the_total_complete_and_is_counted_apart() {
+    let not_sent = LineCost::NotSent {
+        cause: NotSentCause::CommissionBudget,
+    };
+    let lines = [(settled(30), None), (not_sent, None)];
+    let totals =
+        CostTotals::of_costs(lines.iter().map(|(cost, usage)| (cost, *usage))).expect("totals");
+    assert!(totals.complete);
+    assert_eq!(totals.not_sent_lines, 1);
+    assert_eq!(totals.settled_micros, Some(MicroDollars(30)));
+    assert_eq!(totals.unknown_lines, 0);
+    assert_eq!(to_value(&totals)["not_sent_lines"], json!(1));
+    let without = CostTotals::of_costs([(&settled(30), None)]).expect("totals");
+    assert!(to_value(&without).get("not_sent_lines").is_none());
+    assert_eq!(NotSentCause::ALL, [NotSentCause::CommissionBudget]);
+}
