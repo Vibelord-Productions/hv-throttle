@@ -84,6 +84,8 @@ pub mod fd_flags;
 #[cfg(target_os = "linux")]
 pub mod fd_pass;
 #[cfg(unix)]
+pub mod fs;
+#[cfg(unix)]
 pub mod local_socket;
 #[cfg(target_os = "linux")]
 pub mod memfd;

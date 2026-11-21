@@ -129,6 +129,7 @@ exports_files(
         "run_receipt.rs",
         "run_receipt_export.rs",
         "run_receipt_fixtures/mod.rs",
+        "run_subject.rs",
         "schema_drift.rs",
         "schema_subset.rs",
         "service_bootstrap.rs",
