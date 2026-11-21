@@ -3,9 +3,10 @@
 //! one closed list with their HTTP statuses.
 
 use hv_contracts::device_socket::{
+    AdmissionAnswer, AdmissionRequest, ClaimStatus, ClaimStatusRequest, ConfirmPairing,
     ConnectionOpened, DeviceBinding, DeviceSocketFormError, DeviceSocketRefusal, DpopProof,
-    DpopThumbprint, OneTimeReference, OpenConnection, PairingClaim, PairingCode, PairingOffer,
-    PairingQr,
+    DpopThumbprint, OneTimeReference, OpenConnection, PairingClaim, PairingClaimed, PairingCode,
+    PairingOffer, PairingQr,
 };
 use hv_contracts::model::WireEnum;
 use serde_json::{Value, json};
@@ -274,4 +275,134 @@ fn the_open_request_names_one_session_and_an_opening_must_carry_it() {
         .expect("an object")
         .remove("session");
     assert!(serde_json::from_value::<ConnectionOpened>(without).is_err());
+}
+
+// ------------------------------------------------- DS-1 amend 2 (F2, F3, F5, F7) and device admission
+
+const AUTHORITY: &str = "https://home.example.net:8443";
+
+fn offer_v2() -> Value {
+    json!({"code": CODE, "authority": AUTHORITY, "qr": format!("{AUTHORITY}/pair#{CODE}"),
+           "expires_at_ms": 1_795_000_000_000u64})
+}
+
+#[test]
+fn an_offer_names_the_authority_the_phone_pins_and_its_qr_is_that_url() {
+    let offer: PairingOffer =
+        serde_json::from_value(offer_v2()).expect("an offer with its authority");
+    assert_eq!(serde_json::to_value(&offer).expect("encode"), offer_v2());
+    assert!(!format!("{offer:?}").contains(CODE));
+    for bad in [
+        "http://home.example.net",
+        "https://Home.example.net",
+        "https://home.example.net:443",
+        "https://home.example.net/",
+        "https://user@home.example.net",
+        "https://home.example.net?x=1",
+        "https://",
+        "https://h\u{43e}me.example.net",
+    ] {
+        let wire = with(
+            with(offer_v2(), "authority", json!(bad)),
+            "qr",
+            json!(format!("{bad}/pair#{CODE}")),
+        );
+        assert!(
+            serde_json::from_value::<PairingOffer>(wire).is_err(),
+            "{bad} must be refused"
+        );
+    }
+    let other = with(
+        offer_v2(),
+        "qr",
+        json!(format!("https://other.example.net/pair#{CODE}")),
+    );
+    assert!(
+        serde_json::from_value::<PairingOffer>(other).is_err(),
+        "another authority's qr"
+    );
+}
+
+#[test]
+fn a_claim_answers_pending_and_the_phone_learns_the_outcome_by_status() {
+    let claim = json!({"code": CODE, "thumbprint": THUMB, "name": "Anna's phone"});
+    let read: PairingClaim = serde_json::from_value(claim.clone()).expect("a claim with a name");
+    assert_eq!(serde_json::to_value(&read).expect("encode"), claim);
+    let claimed = json!({"device": "dev-1", "check": "NzbL sXh8 uDCc", "authority": AUTHORITY,
+                         "confirm_by_ms": 1_795_000_000_000u64});
+    let read: PairingClaimed = serde_json::from_value(claimed.clone()).expect("a pending claim");
+    assert_eq!(serde_json::to_value(&read).expect("encode"), claimed);
+    let binding = json!({"device": "dev-1", "acts_for": {"kind": "person", "id": "local:1000", "org": "local"},
+                         "thumbprint": THUMB, "authority": AUTHORITY, "revision": 1});
+    for answer in [
+        json!({"state": "pending", "confirm_by_ms": 1_795_000_000_000u64}),
+        json!({"state": "active", "binding": binding}),
+        json!({"state": "refused", "reason": "pairing_rejected"}),
+        json!({"state": "refused", "reason": "pairing_unconfirmed"}),
+    ] {
+        let read: ClaimStatus = serde_json::from_value(answer.clone()).expect("a status answer");
+        assert_eq!(serde_json::to_value(&read).expect("encode"), answer);
+    }
+    let ask: ClaimStatusRequest =
+        serde_json::from_value(json!({"device": "dev-1"})).expect("a status ask");
+    assert_eq!(
+        serde_json::to_value(&ask).expect("encode"),
+        json!({"device": "dev-1"})
+    );
+    let confirm: ConfirmPairing =
+        serde_json::from_value(json!({"device": "dev-1", "matches": true}))
+            .expect("a confirmation");
+    assert_eq!(
+        serde_json::to_value(&confirm).expect("encode"),
+        json!({"device": "dev-1", "matches": true})
+    );
+    for (word, status) in [("pairing_rejected", 403), ("pairing_unconfirmed", 410)] {
+        let refusal: DeviceSocketRefusal =
+            serde_json::from_value(json!(word)).expect("a closed word");
+        assert_eq!(refusal.http_status(), status, "{word}");
+    }
+}
+
+#[test]
+fn the_engine_admits_a_hellos_reference_and_readmits_it_by_its_admission() {
+    let admit = json!({"schema": "hypervibe.device-admission/1", "op": "admit", "reference": REFERENCE,
+                       "session": SESSION, "proof": "eyJhbGciOiJFUzI1NiJ9.eyJodG0iOiJHRVQifQ.c2ln"});
+    let readmit =
+        json!({"schema": "hypervibe.device-admission/1", "op": "readmit", "admission": "adm-1"});
+    for request in [admit.clone(), readmit] {
+        let read: AdmissionRequest = serde_json::from_value(request.clone()).expect("a request");
+        assert_eq!(serde_json::to_value(&read).expect("encode"), request);
+    }
+    let read: AdmissionRequest = serde_json::from_value(admit).expect("an admit");
+    let printed = format!("{read:?}");
+    assert!(
+        !printed.contains(REFERENCE) && !printed.contains("c2ln"),
+        "{printed}"
+    );
+    for answer in [
+        json!({"schema": "hypervibe.device-admission/1", "outcome": "admitted", "admission": "adm-1",
+               "device": "dev-1", "acts_for": {"kind": "person", "id": "local:1000", "org": "local"},
+               "expires_at_ms": 1_795_000_060_000u64}),
+        json!({"schema": "hypervibe.device-admission/1", "outcome": "refused", "reason": "token_expired"}),
+        json!({"schema": "hypervibe.device-admission/1", "outcome": "unavailable"}),
+    ] {
+        let read: AdmissionAnswer = serde_json::from_value(answer.clone()).expect("an answer");
+        assert_eq!(serde_json::to_value(&read).expect("encode"), answer);
+    }
+    for bad in [
+        json!({"schema": "hypervibe.device-admission/2", "op": "readmit", "admission": "adm-1"}),
+        json!({"schema": "hypervibe.device-admission/1", "op": "renew", "admission": "adm-1"}),
+        json!({"schema": "hypervibe.device-admission/1", "op": "readmit", "admission": "adm-1", "grants": []}),
+    ] {
+        assert!(
+            serde_json::from_value::<AdmissionRequest>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        serde_json::from_value::<AdmissionAnswer>(json!({"schema": "hypervibe.device-admission/1",
+        "outcome": "refused", "reason": "unavailable"}))
+        .is_err(),
+        "unavailable is no refusal word"
+    );
 }

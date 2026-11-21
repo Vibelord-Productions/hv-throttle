@@ -303,6 +303,28 @@ pub struct ConnectionOpened {
     pub expires_at_ms: u64,
 }
 
+// Cases commit (DS-1 amend 2 and device admission): uninhabited stubs, so the
+// cases compile and every new document is refused; the next commit gives
+// their forms.
+/// Stub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PairingClaimed {}
+/// Stub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaimStatus {}
+/// Stub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaimStatusRequest {}
+/// Stub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfirmPairing {}
+/// Stub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdmissionRequest {}
+/// Stub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdmissionAnswer {}
+
 wire_enum! {
     /// Why the device road refused. Closed: a new word is a revision of this contract.
     pub enum DeviceSocketRefusal {
