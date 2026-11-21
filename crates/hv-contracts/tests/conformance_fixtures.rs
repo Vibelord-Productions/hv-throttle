@@ -144,12 +144,22 @@ fn status_role(item: &Item) -> Option<Role> {
     match item.status {
         ItemStatus::Running => Some(Role::StatusWorking),
         ItemStatus::Failed | ItemStatus::Refused => Some(Role::StatusError),
+        // A Result awaiting acceptance is not an approval: no role is
+        // required, and status-approval is excluded (status_role_absent).
+        ItemStatus::AwaitingApproval if matches!(item.body, ItemBody::Result(_)) => None,
         ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
         ItemStatus::AwaitingInput => Some(Role::StatusInput),
         ItemStatus::Substituted | ItemStatus::Interrupted => Some(Role::Warning),
         ItemStatus::Cancelled | ItemStatus::Denied => Some(Role::Muted),
         ItemStatus::Completed | ItemStatus::Pending => None,
     }
+}
+
+/// The role no span of `item`'s row may carry: status-approval for a Result
+/// awaiting acceptance (member 14), none for every other item.
+fn status_role_absent(item: &Item) -> Option<Role> {
+    (matches!(item.body, ItemBody::Result(_)) && item.status == ItemStatus::AwaitingApproval)
+        .then_some(Role::StatusApproval)
 }
 
 /// The expectation for `item` as the stream leaves it.
@@ -168,6 +178,7 @@ fn expect_item(
         kind: item.body.kind(),
         status: item.status,
         status_role: status_role(item),
+        status_role_absent: status_role_absent(item),
         must_show: labels(must_show),
         must_hide: labels(must_hide),
         collapsed_by_default: collapsed,
@@ -928,7 +939,12 @@ fn result_cards() -> Built {
             ),
             expect_item(
                 &late,
-                &["inconclusive", "cost unknown", "receiver usr-host"],
+                &[
+                    "inconclusive",
+                    "cost unknown",
+                    "receiver usr-host",
+                    "no decision yet",
+                ],
                 &["pass"],
                 false,
             ),
@@ -2011,4 +2027,38 @@ fn start_order_problems(name: &str, events: &[Event]) -> Vec<String> {
         started.insert(&item.id);
     }
     problems
+}
+
+/// Member 14's kit statement (integration's form of 21 November 2026, Rocket!'s
+/// (a)): a Result awaiting acceptance is not an approval, so its expectation
+/// requires no status role and names `status-approval` as a role no span of its
+/// row may carry; every other item excludes none. Read from the committed kit,
+/// so the statement is the kit's, not the leg's.
+#[test]
+fn a_waiting_result_states_that_its_row_carries_no_approval_role() {
+    let path = conformance_dir().join("result_cards").join("expect.json");
+    let text = fs::read_to_string(&path).expect("result_cards/expect.json");
+    let expect: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let items = expect["items"].as_array().expect("items");
+    for item in items {
+        let id = item["item"].as_str().expect("item id");
+        let waiting_result = item["kind"] == "result" && item["status"] == "awaiting_approval";
+        let (role, absent) = (&item["status_role"], item.get("status_role_absent"));
+        if waiting_result {
+            assert!(
+                role.is_null(),
+                "{id}: a waiting Result requires no status role"
+            );
+            assert_eq!(
+                absent.and_then(|value| value.as_str()),
+                Some("status-approval"),
+                "{id}: a waiting Result names status-approval as absent"
+            );
+        } else {
+            assert!(
+                absent.is_some_and(|value| value.is_null()),
+                "{id}: no role is excluded, written null"
+            );
+        }
+    }
 }

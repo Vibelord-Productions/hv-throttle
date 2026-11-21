@@ -31,7 +31,8 @@
       ],
       "risk_flags": [],
       "status": "running",
-      "status_role": "status-working"
+      "status_role": "status-working",
+      "status_role_absent": null
     }
   ],
   "stream": "checkpoint_watermark"
