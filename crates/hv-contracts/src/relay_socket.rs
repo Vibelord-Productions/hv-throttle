@@ -16,6 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 /// The lane root's state directory.
 pub const STATE_DIR: &str = "state";
 /// The directory of lane-derived sockets under [`STATE_DIR`].
@@ -55,16 +57,24 @@ pub enum RelaySocketError {
 /// [`LANE_ID_MAX_BYTES`] bytes (lanes-core's `ident::grammar`, pinned against it in
 /// lanes-runtime's tests).
 pub fn is_lane_id(text: &str) -> bool {
-    // RED (the setter member's failing-tests commit): not built yet.
-    text.is_empty() && !text.is_empty()
+    let first = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let rest = |byte: u8| first(byte) || byte == b'.' || byte == b'-';
+    match text.as_bytes().split_first() {
+        Some((&head, tail)) => {
+            text.len() <= LANE_ID_MAX_BYTES && first(head) && tail.iter().all(|&byte| rest(byte))
+        }
+        None => false,
+    }
 }
 
 /// The first [`H16_LEN`] lowercase hexadecimal digits of SHA-256 over `lane_id`'s UTF-8
 /// bytes, with no added newline.
 pub fn h16(lane_id: &str) -> String {
-    // RED (the setter member's failing-tests commit): not built yet.
-    let _ = lane_id;
-    "0".repeat(H16_LEN)
+    Sha256::digest(lane_id.as_bytes())
+        .iter()
+        .take(H16_LEN / 2)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The socket's name in [`HARNESS_DIR`]: `<h16>.sock`.
@@ -94,7 +104,19 @@ fn canonical_root(root: &Path) -> bool {
 /// empty segment, [`RelaySocketError::PathTooLong`] for a path over
 /// [`SOCKET_PATH_MAX_BYTES`].
 pub fn harness_socket_path(lane_root: &Path, lane_id: &str) -> Result<PathBuf, RelaySocketError> {
-    // RED (the setter member's failing-tests commit): not built yet.
-    let _ = (lane_root, lane_id, canonical_root(lane_root));
-    Err(RelaySocketError::LaneId)
+    if !is_lane_id(lane_id) {
+        return Err(RelaySocketError::LaneId);
+    }
+    if !canonical_root(lane_root) {
+        return Err(RelaySocketError::RootNotCanonical);
+    }
+    let path = lane_root
+        .join(STATE_DIR)
+        .join(HARNESS_DIR)
+        .join(socket_name(lane_id));
+    let bytes = path.as_os_str().len();
+    if bytes > SOCKET_PATH_MAX_BYTES {
+        return Err(RelaySocketError::PathTooLong { bytes });
+    }
+    Ok(path)
 }
