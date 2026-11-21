@@ -499,6 +499,28 @@ run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --all-features --test schema_drift --test conformance_fixtures`
 through buildctl, then copy the fetched files into place and commit them.
 
+Every stream closes each request in the order the engine writes it, by the
+close's reason: an answered tool approval closes before its item ends, an
+answered commission or result card completes before it closes, a request
+of a turn a person interrupts closes as `cancelled` before its item ends,
+and only a result card is `superseded`
+(`every_request_closes_in_the_engines_order_for_its_kind` holds it). The
+kit does not show two orders yet, and a client must not read it as
+covering them: after a restart, the recovery ends every open item of the
+turn first and then closes each open request as `generation_ended`; and a
+result card replaced by a newer one completes first, then closes as
+`superseded`.
+
+The same test holds each item's start: an item whose parent the stream
+holds starts after that parent has started, and start times never decrease
+along the stream. A stream may end after its last turn's completion with a
+result card started and its request open: the engine hangs a result card
+from a turn that has ended, and no turn event follows it (`result_cards`
+ends so, with a card whose cost is unknown). The client that answers a
+request is sent no close for it (`approvals_race`'s own deny). A result
+card with no receiver is a shape the contract allows and no engine road
+writes today, so no stream holds one.
+
 ## The run receipt
 
 `run_receipt` is `hypervibe.run-receipt/1`, one commissioned run's full
