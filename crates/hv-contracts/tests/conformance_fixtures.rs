@@ -28,7 +28,9 @@ use common::{
     BODY_MAX, T0, cursor, item, item_id, labels, message, name, server_requests, short, thread,
     thread_id, turn_completed, turn_running,
 };
-use hv_contracts::conversation::rocket_app::codec::{decode_document, decode_notification, encode};
+use hv_contracts::conversation::rocket_app::codec::{
+    decode, decode_document, decode_notification, encode,
+};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::eval::{Outcome, RejectCategory};
 
@@ -1894,6 +1896,27 @@ fn turn_waiting_is_live_only_in_the_kit() {
     let problems = stream_problems("artifacts_usage", &events, &expected);
     let wanted = format!("artifacts_usage: live event {at} has a cursor");
     assert!(problems.contains(&wanted), "missed {wanted}: {problems:?}");
+}
+
+/// The notification-only road gives, for every line of every recorded stream, exactly the value the full
+/// decode gives (the browser's conversation module decodes events by that road only).
+#[test]
+fn every_recorded_line_decodes_on_the_notification_only_road_as_the_full_decode_does() {
+    let mut lines_read = 0;
+    for (name, events, expected) in streams() {
+        let [(_, lines), _] = files_of(&events, &expected);
+        for (index, line) in lines.lines().enumerate() {
+            let full = match decode(line.as_bytes(), BODY_MAX) {
+                Ok(Message::Notification(notification)) => *notification,
+                other => panic!("{name} line {index}: the full decode gives {other:?}"),
+            };
+            let only = decode_notification(line.as_bytes(), BODY_MAX)
+                .unwrap_or_else(|error| panic!("{name} line {index}: {error}"));
+            assert_eq!(only, full, "{name} line {index}");
+            lines_read += 1;
+        }
+    }
+    assert!(lines_read > 0, "the recorded set holds lines");
 }
 
 #[test]
