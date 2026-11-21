@@ -141,6 +141,8 @@ exports_files(
         "src/installation/mod.rs",
         "src/installation/service_bootstrap.rs",
         "src/installation/version.rs",
+        "src/installation_record.rs",
+        "src/installation_record/tests.rs",
         "src/lib.rs",
         "src/mention.rs",
         "src/model.rs",
