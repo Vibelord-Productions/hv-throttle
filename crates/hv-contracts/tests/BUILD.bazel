@@ -1926,6 +1926,25 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "run_subject",
+    package = "crates/hv-contracts",
+    crate_name = "run_subject",
+    crate_root = "run_subject.rs",
+    srcs = ["run_subject.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "schema_drift",
     package = "crates/hv-contracts",
     crate_name = "schema_drift",
