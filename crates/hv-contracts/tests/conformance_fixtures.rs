@@ -203,7 +203,69 @@ fn expectation(
         hidden_text: labels(hidden_text),
         gaps: BoundedVec::new(gaps).expect("gaps"),
         final_turn_state,
+        status_row: None,
     }
+}
+
+/// The status row a stream leaves when the requests open at its end are the
+/// session's: an approval reads "needs approval" in status-approval, a
+/// Result awaiting acceptance reads neither (the coordinator's placement of
+/// 21 November 2026; Lanes' repair makes the terminal hold it).
+fn status_row(needs_approval: bool) -> StatusRowExpectation {
+    if needs_approval {
+        StatusRowExpectation {
+            must_show: labels(&["needs approval"]),
+            must_hide: BoundedVec::empty(),
+            role: Some(Role::StatusApproval),
+            role_absent: None,
+        }
+    } else {
+        StatusRowExpectation {
+            must_show: BoundedVec::empty(),
+            must_hide: labels(&["needs approval"]),
+            role: None,
+            role_absent: Some(Role::StatusApproval),
+        }
+    }
+}
+
+/// C3, the status row's positive half: a running turn whose one approval
+/// waits for its answer. The session's status row reads "needs approval",
+/// painted in status-approval.
+fn approval_waiting() -> Built {
+    // Its own item id (i-90): every reader that folds the kit's streams
+    // together by item id (hv-client's all_kinds goldens) keeps
+    // approvals_race's i-8 as that stream leaves it.
+    let waiting = item(
+        90,
+        ItemStatus::AwaitingApproval,
+        common::approval_of(1, ApprovalKind::Command, None),
+    );
+    let request = ServerRequest {
+        item: waiting.id.clone(),
+        ..server_requests()[0].clone()
+    };
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: waiting.clone(),
+    });
+    stream.durable(EventPayload::RequestOpened { request });
+    // The stream is read while the approval waits: it ends on a lagged
+    // resync, as checkpoint_watermark does, which keeps what the client
+    // holds (no reread), so the turn still runs and the request is open.
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
+    let mut expected = expectation(
+        "approval_waiting",
+        &[ConformanceLeg::C3],
+        vec![expect_item(&waiting, &["cargo test"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Running,
+    );
+    expected.status_row = Some(status_row(true));
+    (stream.events, expected)
 }
 
 /// C1: messages, tools, file changes and errors, with their compact forms
@@ -909,7 +971,7 @@ fn result_cards() -> Built {
         )
         .expect("withdrawal"),
     });
-    let expected = expectation(
+    let mut expected = expectation(
         "result_cards",
         &[ConformanceLeg::C10],
         vec![
@@ -953,6 +1015,10 @@ fn result_cards() -> Built {
         Vec::new(),
         TurnState::Completed,
     );
+    // Two Results wait for acceptance, no turn runs, nothing else is open:
+    // the status row reads no approval (the coordinator's placement of 21
+    // November 2026).
+    expected.status_row = Some(status_row(false));
     (
         stream.completed_then_cards(&[(late.clone(), unknown_cost.clone())]),
         expected,
@@ -1479,6 +1545,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("transcript", transcript()),
         ("streaming_resume", streaming_resume()),
         ("approvals_race", approvals_race()),
+        ("approval_waiting", approval_waiting()),
         ("reasoning_forms", reasoning_forms()),
         ("pty_block", pty_block()),
         ("agents_workflow", agents_workflow()),
@@ -1535,8 +1602,9 @@ fn the_checked_in_streams_match_the_builders() {
         .collect();
     assert_eq!(
         built.len(),
-        19,
-        "twelve streams, S15's commission_cards and the six scenes of 20 November 2026"
+        20,
+        "twelve streams, S15's commission_cards, the six scenes of 20 November 2026 and \
+         approval_waiting (the kit's status row, 21 November 2026)"
     );
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
@@ -2061,4 +2129,48 @@ fn a_waiting_result_states_that_its_row_carries_no_approval_role() {
             );
         }
     }
+}
+
+/// The kit's status row (rocket-review's finding on member 14, class C; the
+/// coordinator's placement of 21 November 2026): `result_cards`, whose only
+/// open requests at its end are Results awaiting acceptance, states a row
+/// that reads no "needs approval" and never status-approval;
+/// `approval_waiting`, with one approval waiting, states a row that reads
+/// "needs approval" in status-approval; every other stream states none,
+/// written null. Read from the committed kit, so the statement is the kit's.
+#[test]
+fn the_kit_states_the_status_row_of_a_waiting_result_and_of_a_waiting_approval() {
+    let mut stated = Vec::new();
+    for entry in fs::read_dir(conformance_dir()).expect("the kit") {
+        let dir = entry.expect("an entry").path();
+        let Ok(text) = fs::read_to_string(dir.join("expect.json")) else {
+            continue;
+        };
+        let expect: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let stream = expect["stream"].as_str().expect("stream").to_owned();
+        let row = expect.get("status_row").expect("status_row is written");
+        if row.is_null() {
+            continue;
+        }
+        let (show, hide) = (&row["must_show"], &row["must_hide"]);
+        let needs = serde_json::json!(["needs approval"]);
+        match stream.as_str() {
+            "result_cards" => {
+                assert_eq!(hide, &needs, "{stream}: hides the approval words");
+                assert_eq!(show, &serde_json::json!([]), "{stream}");
+                assert!(row["role"].is_null(), "{stream}: any role will do");
+                assert_eq!(row["role_absent"], "status-approval", "{stream}");
+            }
+            "approval_waiting" => {
+                assert_eq!(show, &needs, "{stream}: shows the approval words");
+                assert_eq!(hide, &serde_json::json!([]), "{stream}");
+                assert_eq!(row["role"], "status-approval", "{stream}");
+                assert!(row["role_absent"].is_null(), "{stream}");
+            }
+            other => panic!("{other}: a status row the kit does not name"),
+        }
+        stated.push(stream);
+    }
+    stated.sort();
+    assert_eq!(stated, ["approval_waiting", "result_cards"]);
 }

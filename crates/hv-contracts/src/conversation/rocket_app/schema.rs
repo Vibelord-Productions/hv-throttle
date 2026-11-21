@@ -25,7 +25,9 @@ use super::commission::{
     CommissionAnswer, CommissionCard, CommissionDecision, CommissionRecipe, CommissionSource,
     CommissionState, CommissionTerms,
 };
-use super::conformance::{ConformanceLeg, Expectation, ItemExpectation, Role};
+use super::conformance::{
+    ConformanceLeg, Expectation, ItemExpectation, Role, StatusRowExpectation,
+};
 use super::exec::{ExecLine, ExecResult, ExitReason, HeadlessHandling};
 use super::extensions::{DiscoveryEmptyReason, HookEntry, McpServerStatus, SkillEntry};
 use super::ids::{AgentId, ConnectionId, Cursor, ItemId, RequestId, RunId, ThreadId, TurnId};
@@ -2667,6 +2669,18 @@ impl WireSchema for Expectation {
             required::<BoundedVec<Label, LIST_MAX>>("hidden_text"),
             required::<BoundedVec<ItemId, LIST_MAX>>("gaps"),
             required::<super::thread::TurnState>("final_turn_state"),
+            required_nullable::<StatusRowExpectation>("status_row"),
+        ])
+    }
+}
+
+impl WireSchema for StatusRowExpectation {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<Label, LIST_MAX>>("must_show"),
+            required::<BoundedVec<Label, LIST_MAX>>("must_hide"),
+            required_nullable::<Role>("role"),
+            required_nullable::<Role>("role_absent"),
         ])
     }
 }

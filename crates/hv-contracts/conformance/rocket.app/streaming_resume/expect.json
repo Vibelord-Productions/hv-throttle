@@ -37,5 +37,6 @@
       "status_role_absent": null
     }
   ],
+  "status_row": null,
   "stream": "streaming_resume"
 }
