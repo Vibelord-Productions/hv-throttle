@@ -2961,6 +2961,25 @@ wire_enum! {
     }
 }
 
+/// The message a person reads on the error item of a model call that the
+/// commission's own budget refused before it was sent
+/// ([`CapacityCause::CommissionBudget`]; VIBE-3644, rocket-ux-mockup's
+/// ruling of 21 November 2026). The engine writes the item from this one
+/// constant, and a view that must tell this refusal from a daily budget's
+/// reads the same constant, never a copy of its words. The refusal's own
+/// detail stays the code's, never the message.
+pub const COMMISSION_BUDGET_REFUSED_SENTENCE: &str =
+    "The budget for this run does not cover the next model call · the call was not sent";
+
+/// The refusal detail of a [`CapacityCause::CommissionBudget`] refusal whose
+/// call would take the run past its sealed ceiling: the model service's
+/// own word on the wire (throttle `run_budget::REFUSED_DETAIL`). The same
+/// cause also carries `commission_budget_unpriced` (a route with no price)
+/// and `commission_budget_unread` (the run's spending could not be read);
+/// only this detail means the budget did not cover the call, so only it
+/// takes [`COMMISSION_BUDGET_REFUSED_SENTENCE`].
+pub const COMMISSION_BUDGET_REFUSED_DETAIL: &str = "commission_budget_refused";
+
 wire_enum! {
     /// Whose limit refused a call ([`InferenceError::Capacity`]). A Just me
     /// install has no team: its pool and concurrency refusals report
