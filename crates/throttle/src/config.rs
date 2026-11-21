@@ -3402,6 +3402,9 @@ impl Default for RawServer {
 /// lane used for warm-start (fast first prompts) and overflow (when the
 /// subscription pool is saturated), never as the steady-state default.
 #[derive(Debug, Clone, Deserialize, Default)]
+// VIBE-3641 R2: a key this table does not know is refused by name; it
+// decides money, so a misspelt limit never falls back to its default.
+#[serde(deny_unknown_fields)]
 struct RawApiOverflow {
     /// Master enable. Default false (opt-in).
     #[serde(default)]
@@ -3541,6 +3544,9 @@ struct RawTrafficControl {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+// VIBE-3641 R2: a key this table does not know is refused by name; it
+// decides money, so a misspelt limit never falls back to its default.
+#[serde(deny_unknown_fields)]
 struct RawClassifier {
     #[serde(default)]
     enabled: Option<bool>,
@@ -3927,6 +3933,9 @@ pub(crate) fn fable_credit_budget_micros(
 // / `fable_credit_budget_usd` are f64 config values; the duplicate-attachment
 // collapse only needs `PartialEq`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+// VIBE-3641 R2: a key an account does not know is refused by name; an
+// account's budget and provider decide money.
+#[serde(deny_unknown_fields)]
 struct RawAccount {
     name: String,
     /// The effective plan label plus whether this block declared it (DEF-625).
@@ -6023,11 +6032,11 @@ fn resolve_pool(raw: Option<RawPool>, kind: PoolKind, schema_version: u32) -> Re
     Ok(PoolConfig {
         port: raw.port.unwrap_or(defaults.port),
         stream_idle_timeout_secs: raw.stream_idle_timeout_secs,
-        routing_strategy: raw
-            .routing_strategy
-            .as_deref()
-            .and_then(RoutingStrategy::from_str)
-            .unwrap_or(defaults.routing_strategy),
+        routing_strategy: routing_strategy_word(
+            &format!("pools.{}.routing_strategy", kind.as_str()),
+            raw.routing_strategy.as_deref(),
+        )?
+        .unwrap_or(defaults.routing_strategy),
         traffic_control: resolve_traffic_control(raw.traffic_control, &defaults.traffic_control)?,
         overflow,
         daily_budget_usd,
@@ -6044,6 +6053,44 @@ fn scoped_account_name(kind: PoolKind, name: &str, schema_version: u32) -> Strin
     }
 }
 
+/// VIBE-3641 R3: an account's provider word, refused by name when this
+/// service does not know it. Case folding and aliases are accepted as
+/// [`Provider::from_known_name`] reads them; an unknown word never becomes
+/// the default provider, because the provider decides what a call costs.
+/// Absent is `None`: the pool's own default then applies.
+fn known_provider_word(account: &RawAccount) -> Result<Option<Provider>> {
+    let Some(word) = account.provider.as_deref() else {
+        return Ok(None);
+    };
+    match Provider::from_known_name(word) {
+        Some(provider) => Ok(Some(provider)),
+        None => {
+            let known: Vec<String> = Provider::all().map(|p| p.to_string()).collect();
+            bail!(
+                "Account '{}' names unknown provider '{}'; this service knows {}",
+                account.name,
+                word,
+                known.join(", ")
+            )
+        }
+    }
+}
+
+/// VIBE-3641 R4: a routing word, refused naming its key when this service
+/// does not know it, so a misspelt word never becomes the default strategy.
+/// Absent is `None`: the caller's default then applies.
+fn routing_strategy_word(key: &str, word: Option<&str>) -> Result<Option<RoutingStrategy>> {
+    let Some(word) = word else {
+        return Ok(None);
+    };
+    match RoutingStrategy::from_str(word) {
+        Some(strategy) => Ok(Some(strategy)),
+        None => bail!(
+            "{key} names unknown routing strategy '{word}'; this service knows reaper, carousel, cushion, optimal, maximus and stagger"
+        ),
+    }
+}
+
 /// Resolve one account's provider with the exact defaults, aliases, case
 /// folding, and pool-membership validation used by normal configuration
 /// loading.  Lock-owned automatic edits call this same function rather than
@@ -6053,18 +6100,14 @@ fn resolved_account_provider(
     account: &RawAccount,
     schema_version: u32,
 ) -> Result<Provider> {
-    let provider = account
-        .provider
-        .as_deref()
-        .map(Provider::from_str)
-        .unwrap_or_else(|| match kind {
-            PoolKind::Codex => Provider::OpenAI,
-            PoolKind::Kimi => Provider::Kimi,
-            PoolKind::DeepSeek => Provider::DeepSeek,
-            PoolKind::MuseCode => Provider::MuseCode,
-            PoolKind::Zai => Provider::Zai,
-            _ => Provider::Anthropic,
-        });
+    let provider = known_provider_word(account)?.unwrap_or(match kind {
+        PoolKind::Codex => Provider::OpenAI,
+        PoolKind::Kimi => Provider::Kimi,
+        PoolKind::DeepSeek => Provider::DeepSeek,
+        PoolKind::MuseCode => Provider::MuseCode,
+        PoolKind::Zai => Provider::Zai,
+        _ => Provider::Anthropic,
+    });
     match kind {
         PoolKind::Claude if !matches!(provider, Provider::Anthropic | Provider::AnthropicApi) => {
             bail!(
@@ -6728,6 +6771,12 @@ fn load_config_text_with_broker(
     let lanes_binding = raw.server.lanes_binding.clone().unwrap_or_default();
     lanes_binding.validate_for_listener(raw.server.remote_key.is_some())?;
 
+    // VIBE-3641 R4: the word is read at every schema version, so a word this
+    // service does not know is refused rather than becoming the default.
+    let server_routing_strategy = routing_strategy_word(
+        "server.routing_strategy",
+        raw.server.routing_strategy.as_deref(),
+    )?;
     let server = ServerConfig {
         host: raw.server.host,
         port: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
@@ -6748,11 +6797,7 @@ fn load_config_text_with_broker(
         routing_strategy: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
             pools.claude.routing_strategy
         } else {
-            raw.server
-                .routing_strategy
-                .as_deref()
-                .and_then(RoutingStrategy::from_str)
-                .unwrap_or_default()
+            server_routing_strategy.unwrap_or_default()
         },
         request_timeout_secs,
         connect_timeout_secs,
@@ -10084,6 +10129,135 @@ mod tests {
         toml::from_str::<RawConfig>("unrelated_root_key = true\n[router]\n")
             .expect("the root stays permissive beside a strict [router]");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R2: a key in a table that decides money is refused by name
+    /// when this service does not know it. Before, a misspelt overflow budget,
+    /// classifier limit or account budget was dropped without a word and its
+    /// default applied. Each arm also loads the correctly spelt key, so the
+    /// refusal is the key's and nothing else's. SABOTAGE: drop
+    /// `deny_unknown_fields` on `RawApiOverflow`, `RawClassifier` or
+    /// `RawAccount` and that arm turns red.
+    #[test]
+    fn a_mistyped_key_in_a_table_that_decides_money_is_refused_by_name() {
+        let dir = temp_dir("config-money-table-keys");
+        let path = dir.join("config.toml");
+        let base = "schema_version = 4\n[pools.claude]\nport = 8082\n\
+                    [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                    credential_source = \"throttle_store\"\ncredential_id = \"main\"\n";
+        for (spelt, mistyped, key) in [
+            (
+                "[pools.claude.overflow]\ndaily_budget_usd = 5.0\n",
+                "[pools.claude.overflow]\ndaily_budget_us = 5.0\n",
+                "daily_budget_us",
+            ),
+            (
+                "[classifier]\nmax_rpm = 30\n",
+                "[classifier]\nmax_rmp = 30\n",
+                "max_rmp",
+            ),
+            (
+                "fable_credit_budget_usd = 5.0\n",
+                "fable_credit_budget_us = 5.0\n",
+                "fable_credit_budget_us",
+            ),
+        ] {
+            load_config_text(&path, &format!("{base}{spelt}"))
+                .unwrap_or_else(|error| panic!("the spelt key loads: {spelt:?}: {error:#}"));
+            let error = load_config_text(&path, &format!("{base}{mistyped}"))
+                .expect_err("a mistyped key in a money table is refused, not dropped");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("unknown field") && message.contains(key),
+                "the refusal names the unknown key {key}: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R3: an account's provider word this service does not know is
+    /// refused naming the account and the word. Before, an unknown word became
+    /// the default provider (Anthropic) without a word, so under
+    /// `[pools.claude]` a misspelt provider served as the default. The
+    /// accepted spellings (case folding and aliases) still load. SABOTAGE:
+    /// return the alias-aware parse's default for an unknown word and the
+    /// refusal arms turn red.
+    #[test]
+    fn an_unknown_provider_word_is_refused_naming_the_account_and_the_word() {
+        let dir = temp_dir("config-provider-word");
+        let path = dir.join("config.toml");
+        let account = |pool: &str, provider: &str| {
+            let port = if pool == "codex" { 8083 } else { 8082 };
+            format!(
+                "schema_version = 4\n[pools.{pool}]\nport = {port}\n\
+                 [[pools.{pool}.accounts]]\nname = \"main\"\nprovider = \"{provider}\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        for (pool, provider) in [("claude", "ANTHROPIC"), ("codex", "codex")] {
+            load_config_text(&path, &account(pool, provider)).unwrap_or_else(|error| {
+                panic!("an accepted spelling loads: {pool} {provider}: {error:#}")
+            });
+        }
+        for (pool, provider) in [("claude", "antropic"), ("codex", "opneai")] {
+            let error = load_config_text(&path, &account(pool, provider))
+                .expect_err("an unknown provider word is refused, not defaulted");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("'main'") && message.contains(&format!("'{provider}'")),
+                "the refusal names the account and the word {provider}: {message}"
+            );
+            assert!(
+                message.contains("unknown provider"),
+                "the refusal says the word is unknown, not only that the pool refuses it: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R4: a routing word this service does not know is refused
+    /// naming the key and the word. Before, an unknown word under
+    /// `[pools.<pool>]` or `[server]` became the default (maximus) without a
+    /// word. The accepted words still load. SABOTAGE: map an unknown word to
+    /// the default again and the refusal arms turn red.
+    #[test]
+    fn an_unknown_routing_word_is_refused_naming_the_key_and_the_word() {
+        let dir = temp_dir("config-routing-word");
+        let path = dir.join("config.toml");
+        let config = |server: &str, pool: &str| {
+            format!(
+                "schema_version = 4\n[server]\nhost = \"127.0.0.1\"\n{server}\
+                 [pools.claude]\nport = 8082\n{pool}\
+                 [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        let resolved = load_config_text(&path, &config("", "routing_strategy = \"round-robin\"\n"))
+            .unwrap_or_else(|error| panic!("an accepted routing word loads: {error:#}"));
+        assert_eq!(resolved.server.routing_strategy, RoutingStrategy::Carousel);
+        load_config_text(&path, &config("routing_strategy = \"stagger\"\n", ""))
+            .unwrap_or_else(|error| panic!("an accepted [server] routing word loads: {error:#}"));
+        for (server, pool, key) in [
+            (
+                "",
+                "routing_strategy = \"maximun\"\n",
+                "pools.claude.routing_strategy",
+            ),
+            (
+                "routing_strategy = \"maximun\"\n",
+                "",
+                "server.routing_strategy",
+            ),
+        ] {
+            let error = load_config_text(&path, &config(server, pool))
+                .expect_err("an unknown routing word is refused, not defaulted");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains(key) && message.contains("'maximun'"),
+                "the refusal names {key} and the word: {message}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

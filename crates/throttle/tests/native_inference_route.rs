@@ -715,6 +715,7 @@ fn tool_result() -> Part {
     Part::ToolResult {
         call_id: Id::new("toolu_01").unwrap(),
         content: Content::new("a b").unwrap(),
+        is_error: false,
     }
 }
 
@@ -3872,6 +3873,139 @@ async fn the_same_reasoning_scope_sends_the_block_without_a_disposition() {
     assert_eq!(
         outcome.route.and_then(|route| route.reasoning_scope),
         Some(scope)
+    );
+}
+
+/// VIBE-3642, table-driven over EVERY row the catalogue serves: a follow-up
+/// that names its first call's own scope is served, on each model. The scope
+/// was minted on the account's provider-default model and checked on the
+/// requested model, so only the default's own scope could be served again:
+/// a session on any other model failed right after its first tool result. A
+/// new catalogue row is covered by this table the day it is listed.
+// req: THR-FR-11
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_listed_models_first_scope_is_served_again_on_its_follow_up() {
+    let daemon = start_daemon().await;
+    let document = catalog(&daemon.socket).await;
+    let rows: Vec<ModelRef> = document
+        .models
+        .iter()
+        .filter(|row| row.admitted)
+        .map(|row| row.model.clone())
+        .collect();
+    assert!(
+        rows.len() >= 2,
+        "the table needs the default row and at least one other; OBSERVED {rows:?}"
+    );
+    let mut refused = Vec::new();
+    for model in rows {
+        let session = format!("scope-{}", model.model.as_str());
+        let first = request(
+            daemon.revision,
+            model.clone(),
+            vec![text(PromptRole::User, "list files")],
+            Some(&session),
+        );
+        let reply = infer(&daemon.socket, &encode(&first)).await;
+        assert_eq!(
+            reply.status,
+            200,
+            "the first call on {}: {}",
+            model.model.as_str(),
+            String::from_utf8_lossy(&reply.body)
+        );
+        let scope = completed(&decode_events(&reply))
+            .route
+            .and_then(|route| route.reasoning_scope)
+            .unwrap_or_else(|| {
+                panic!("the first call on {} names its scope", model.model.as_str())
+            });
+        let mut follow_up = request(
+            daemon.revision,
+            model.clone(),
+            vec![
+                text(PromptRole::User, "list files"),
+                message(PromptRole::Assistant, vec![tool_use()]),
+                message(PromptRole::User, vec![tool_result()]),
+            ],
+            Some(&session),
+        );
+        follow_up.reasoning_scope = Some(scope);
+        let reply = infer(&daemon.socket, &encode(&follow_up)).await;
+        if reply.status != 200 {
+            refused.push(format!(
+                "{} -> {} {}",
+                model.model.as_str(),
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "OBSERVED follow-ups refused with their own first call's scope: {refused:?}; EXPECTED \
+         every listed model served again on its own scope (VIBE-3642)"
+    );
+}
+
+/// VIBE-3642, the two-account road (rocket-review's read on the published
+/// C5 and C6): a home with a subscription account and an API-key account,
+/// whose provider defaults differ (claude-sonnet-4-6 and claude-haiku-5-5).
+/// When the API-key account serves the default model's first call, the
+/// scope was minted on THAT account's default and checked on the requested
+/// model, so even the catalogue's default model failed after its first tool
+/// result.
+// req: THR-FR-11
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_default_models_scope_is_served_again_when_an_account_of_another_provider_default_serves(
+) {
+    let daemon = start_daemon_with(|config| {
+        let mut api = config.accounts[0].clone();
+        api.name = "acct-api".into();
+        api.provider = throttle::provider::Provider::AnthropicApi;
+        api.credential = Some(throttle::credential::Credential::Apikey {
+            key: "native-route-api-key".into(),
+        });
+        config.accounts.push(api);
+    })
+    .await;
+    daemon.state.set_pinned(Some("acct-api".to_owned()));
+    let first = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, "list files")],
+        Some("two-account-scope"),
+    );
+    let reply = infer(&daemon.socket, &encode(&first)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "the first call: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let scope = completed(&decode_events(&reply))
+        .route
+        .and_then(|route| route.reasoning_scope)
+        .expect("the first call names its scope");
+    let mut follow_up = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(PromptRole::Assistant, vec![tool_use()]),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("two-account-scope"),
+    );
+    follow_up.reasoning_scope = Some(scope);
+    let reply = infer(&daemon.socket, &encode(&follow_up)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "OBSERVED {} {}; EXPECTED the default model's follow-up served on the scope the \
+         API-key account's first call named (VIBE-3642, the two-account road)",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
     );
 }
 
