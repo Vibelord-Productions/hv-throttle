@@ -224,12 +224,13 @@ request!(WorkCommissionViewRequest {
     commission: CommissionId,
 });
 // One page of `WorkPort::tasks`: the tasks of the caller's record scope
-// after `after`. It is decoded by the service's `command.work.list`
-// handler; no session socket method carries it, so no older holder ever
-// meets it. (The `request!` macro takes no attributes, so this is a plain
-// comment.)
+// after `after`. The service fills the scope from the admitted caller and
+// takes none from the request, so the document carries no scope and no
+// session (hypervibe-service's R3; integration's condition 3). It is decoded
+// by the service's `command.work.list` handler; no session socket method
+// carries it, so no older holder ever meets it. (The `request!` macro takes
+// no attributes, so this is a plain comment.)
 request!(WorkTasksRequest {
-    scope: WorkScopeRequest,
     after: Option<String>,
 });
 
