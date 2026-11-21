@@ -762,6 +762,16 @@ pub const SUBJECT_MISMATCH: &str = "subject_mismatch";
 pub const SUBJECT_MISMATCH_SENTENCE: &str = "This conversation belongs to another installation \
      or person, so it does not open here. Its turns were not read, and nothing was changed.";
 
+/// The wire word of a conversation whose record holds `no_subject` from its
+/// first start while this start derives a subject: it keeps no subject
+/// (option (b), Rocket!'s and rocket-review's yes, 21 Nov 2026).
+pub const STARTED_WITHOUT_SUBJECT: &str = "started_without_subject";
+
+/// Its sentence, said once at each start of such a conversation
+/// (rocket-ux-mockup's record r4, bd60e9f4540ad8c3).
+pub const STARTED_WITHOUT_SUBJECT_SENTENCE: &str = "This conversation began without a trusted \
+     installation record, so it still uses the product's settings only.";
+
 /// The closed person phrase of a cause (`‹rule›`). A wrong kind reads by
 /// where it is: a step on the way, or the record.
 pub fn rule_phrase(cause: UntrustedCause, last: bool) -> &'static str {

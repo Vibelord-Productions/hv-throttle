@@ -7,10 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    MAX_RECORD_BYTES, ReadinessFacts, Reading, RecordRefusal, SUBJECT_MISMATCH,
-    SUBJECT_MISMATCH_SENTENCE, Step, StepKind, SubjectReadiness, SubjectWord, UntrustedCause,
-    Walked, folder_custody, is_installation_id, judge_step, parse, reading_of, record_custody,
-    rule_phrase,
+    MAX_RECORD_BYTES, ReadinessFacts, Reading, RecordRefusal, STARTED_WITHOUT_SUBJECT,
+    STARTED_WITHOUT_SUBJECT_SENTENCE, SUBJECT_MISMATCH, SUBJECT_MISMATCH_SENTENCE, Step, StepKind,
+    SubjectReadiness, SubjectWord, UntrustedCause, Walked, folder_custody, is_installation_id,
+    judge_step, parse, reading_of, record_custody, rule_phrase,
 };
 use crate::model::WireEnum as _;
 
@@ -435,5 +435,17 @@ fn a_start_of_another_subjects_session_is_refused_in_ruled_words() {
             "This conversation belongs to another installation or person, so it does not open here. Its turns were not read, and nothing was changed."
         ),
         "the mismatch refusal's code word and sentence are rocket-ux-mockup's (r3, 9de0efda55e2913d)"
+    );
+}
+
+#[test]
+fn a_conversation_that_began_without_a_subject_says_so_in_ruled_words() {
+    assert_eq!(
+        (STARTED_WITHOUT_SUBJECT, STARTED_WITHOUT_SUBJECT_SENTENCE),
+        (
+            "started_without_subject",
+            "This conversation began without a trusted installation record, so it still uses the product's settings only."
+        ),
+        "the word and sentence are rocket-ux-mockup's (r4, bd60e9f4540ad8c3)"
     );
 }
