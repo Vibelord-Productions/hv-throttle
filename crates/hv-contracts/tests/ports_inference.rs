@@ -311,6 +311,26 @@ fn a_tool_result_carries_the_engines_error_flag() {
     assert!(serde_json::from_str::<PromptMessage>(&null).is_err());
 }
 
+// VIBE-3628: the flag is a typed member of the part, and a result built
+// with it set writes it.
+#[test]
+fn the_error_flag_is_typed_and_written_when_set() {
+    let denied: PromptMessage = round_trip("message.denied_tool_result.json");
+    assert!(matches!(
+        &denied.parts()[0],
+        Part::ToolResult { is_error: true, content, .. } if content.as_str() == "not run"
+    ));
+    let built = Part::ToolResult {
+        call_id: Id::new("toolu_01").expect("id"),
+        content: content("not run"),
+        is_error: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&built).expect("encode"),
+        r#"{"tool_result":{"call_id":"toolu_01","content":"not run","is_error":true}}"#
+    );
+}
+
 // req: THR-FR-02
 #[test]
 fn a_reasoning_part_carries_no_payload() {
@@ -1564,6 +1584,7 @@ fn largest_parts() -> Vec<Part> {
         Part::ToolResult {
             call_id: token(0),
             content: text::<CONTENT_MAX_BYTES>(),
+            is_error: false,
         },
         largest_attachment(),
     ]

@@ -1140,8 +1140,20 @@ pub enum Part {
     ToolResult {
         /// The call id the result answers.
         call_id: Id,
-        /// The result.
+        /// The result. For a call the engine did not run (the person's
+        /// denial, the engine's refusal), the product's fixed sentence for
+        /// that decision, never text a tool or the model gave.
         content: Content,
+        /// The result is an error (VIBE-3628): the call was denied by the
+        /// person or refused by the engine. The engine sets it ONLY from its
+        /// own decision record, never from a tool's output or anything the
+        /// model sent, so a tool cannot mark its own result an error and a
+        /// model cannot clear one. A renderer writes the provider's error
+        /// mark from it. Additive: written only when set; an absent member
+        /// and an explicit `false` both read as `false`, and `null` is
+        /// refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
     },
     /// An attachment, carried inline.
     Attachment(InlineBlob),

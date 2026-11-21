@@ -561,6 +561,7 @@ mod tests {
         Part::ToolResult {
             call_id: Id::new(call).unwrap(),
             content: Content::new("ok").unwrap(),
+            is_error: false,
         }
     }
 
