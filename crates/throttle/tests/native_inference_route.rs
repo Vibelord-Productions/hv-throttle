@@ -3916,7 +3916,9 @@ async fn every_listed_models_first_scope_is_served_again_on_its_follow_up() {
         let scope = completed(&decode_events(&reply))
             .route
             .and_then(|route| route.reasoning_scope)
-            .unwrap_or_else(|| panic!("the first call on {} names its scope", model.model.as_str()));
+            .unwrap_or_else(|| {
+                panic!("the first call on {} names its scope", model.model.as_str())
+            });
         let mut follow_up = request(
             daemon.revision,
             model.clone(),
@@ -3954,8 +3956,8 @@ async fn every_listed_models_first_scope_is_served_again_on_its_follow_up() {
 /// result.
 // req: THR-FR-11
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_default_models_scope_is_served_again_when_an_account_of_another_provider_default_serves()
- {
+async fn the_default_models_scope_is_served_again_when_an_account_of_another_provider_default_serves(
+) {
     let daemon = start_daemon_with(|config| {
         let mut api = config.accounts[0].clone();
         api.name = "acct-api".into();
