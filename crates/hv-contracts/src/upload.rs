@@ -418,6 +418,12 @@ pub fn staged_name(entropy: [u8; 16]) -> StagedName {
     StagedName(name)
 }
 
+/// The session's uploads place: `state/hypervibe-service/uploads/<session>` under `home`. (Cases
+/// commit: a stub; the change commit gives its form.)
+pub fn place_dir(home: &Path, _session: &NativeSessionId) -> PathBuf {
+    home.to_path_buf()
+}
+
 /// The session's staging folder in the uploads place: `state/hypervibe-service/uploads/<session>/.staging`
 /// under `home`, the one form the client and the service's handler both use. A session id is `rk_` and 26
 /// Crockford base32 characters, so it can never name a path of its own.

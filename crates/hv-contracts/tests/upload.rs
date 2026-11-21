@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 
 use hv_contracts::upload::{
     AttachmentFact, STORED_NAME_MAX_BYTES, StagedName, UploadFormError, UploadOutcome, UploadRef,
-    UploadRefusal, staged_name, staging_dir, stored_name,
+    UploadRefusal, place_dir, staged_name, staging_dir, stored_name,
 };
 use serde_json::{Value, json};
 
@@ -302,5 +302,23 @@ fn the_staging_folder_is_the_places_one_form() {
         std::path::PathBuf::from(
             "/h/state/hypervibe-service/uploads/rk_01JC3X9V8Q7M5N4P2R1T0W6YZA/.staging"
         )
+    );
+}
+
+#[test]
+fn the_place_folder_holds_the_staging_folder() {
+    let session =
+        hv_contracts::ports::identity::NativeSessionId::parse("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA")
+            .expect("a session id");
+    let home = std::path::Path::new("/h");
+    assert_eq!(
+        place_dir(home, &session),
+        std::path::PathBuf::from(
+            "/h/state/hypervibe-service/uploads/rk_01JC3X9V8Q7M5N4P2R1T0W6YZA"
+        )
+    );
+    assert_eq!(
+        staging_dir(home, &session),
+        place_dir(home, &session).join(".staging")
     );
 }
