@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    MAX_RECORD_BYTES, ReadinessFacts, Reading, RecordRefusal, Step, StepKind, SubjectReadiness,
-    SubjectWord, UntrustedCause, Walked, folder_custody, is_installation_id, judge_step, parse,
-    reading_of, record_custody, rule_phrase,
+    MAX_RECORD_BYTES, ReadinessFacts, Reading, RecordRefusal, SUBJECT_MISMATCH,
+    SUBJECT_MISMATCH_SENTENCE, Step, StepKind, SubjectReadiness, SubjectWord, UntrustedCause,
+    Walked, folder_custody, is_installation_id, judge_step, parse, reading_of, record_custody,
+    rule_phrase,
 };
 use crate::model::WireEnum as _;
 
@@ -423,4 +424,16 @@ fn the_installation_id_keeps_its_one_form() {
         .filter(|(text, ok)| is_installation_id(text) != *ok)
         .collect();
     assert!(wrong.is_empty(), "OBSERVED ids judged wrongly {wrong:?}");
+}
+
+#[test]
+fn a_start_of_another_subjects_session_is_refused_in_ruled_words() {
+    assert_eq!(
+        (SUBJECT_MISMATCH, SUBJECT_MISMATCH_SENTENCE),
+        (
+            "subject_mismatch",
+            "This conversation belongs to another installation or person, so it does not open here. Its turns were not read, and nothing was changed."
+        ),
+        "the mismatch refusal's code word and sentence are rocket-ux-mockup's (r3, 9de0efda55e2913d)"
+    );
 }

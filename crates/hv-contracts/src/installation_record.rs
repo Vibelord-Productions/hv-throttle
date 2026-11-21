@@ -750,6 +750,18 @@ impl SubjectReadiness {
     }
 }
 
+/// The code word of a session start refused because the session's record
+/// names a subject other than the one this start derives (exit 77, Rocket!'s
+/// table). The record's refusal at a start opens with
+/// [`SubjectWord::RecordRefused`]'s wire word and its sentence.
+pub const SUBJECT_MISMATCH: &str = "subject_mismatch";
+
+/// The sentence of that refusal (rocket-ux-mockup's record r3,
+/// 9de0efda55e2913d): it names no ids; the start read the record, never the
+/// session's turns.
+pub const SUBJECT_MISMATCH_SENTENCE: &str = "This conversation belongs to another installation \
+     or person, so it does not open here. Its turns were not read, and nothing was changed.";
+
 /// The closed person phrase of a cause (`‹rule›`). A wrong kind reads by
 /// where it is: a step on the way, or the record.
 pub fn rule_phrase(cause: UntrustedCause, last: bool) -> &'static str {
