@@ -832,8 +832,14 @@ fn a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_instal
     );
 }
 
-/// Each package entry's kinds as (kind, count, applied), by package.
-fn package_kinds(projection: &Projection) -> Vec<(String, Vec<(String, u32, bool)>)> {
+/// One kind of a package entry: (kind, count, applied).
+type Standing = (String, u32, bool);
+
+/// A declared-kind refusal case: the kinds, the refused word, the reason.
+type DeclaredCase = (&'static [(&'static str, u32)], &'static str, &'static str);
+
+/// Each package entry's kinds, by package.
+fn package_kinds(projection: &Projection) -> Vec<(String, Vec<Standing>)> {
     projection
         .entries
         .iter()
@@ -886,7 +892,7 @@ fn the_package_listing_names_every_kind_a_package_contributes_as_declared_not_ap
         &View::PackageListing,
         &ListingBudgets::default(),
     );
-    let kinds = |rows: &[(&str, u32)]| -> Vec<(String, u32, bool)> {
+    let kinds = |rows: &[(&str, u32)]| -> Vec<Standing> {
         rows.iter()
             .map(|(kind, count)| ((*kind).to_owned(), *count, false))
             .collect()
@@ -919,7 +925,7 @@ fn the_package_listing_names_every_kind_a_package_contributes_as_declared_not_ap
 
 #[test]
 fn a_declared_kind_that_repeats_is_empty_or_names_skills_or_tools_is_refused_by_name() {
-    let cases: [(&[(&str, u32)], &str, &str); 4] = [
+    let cases: [DeclaredCase; 4] = [
         (&[("themes", 1), ("themes", 2)], "themes", "twice"),
         (&[("panels", 0)], "panels", "with no contribution"),
         (&[("skills", 1)], "skills", "carried item by item"),
