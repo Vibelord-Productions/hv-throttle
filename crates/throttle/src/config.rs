@@ -662,6 +662,7 @@ fn load_credentials_strict(path: &Path) -> Result<CredentialsStore> {
 }
 
 #[cfg(unix)]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn validate_reserved_credential_store_metadata(
     path: &Path,
     metadata: &std::fs::Metadata,
@@ -689,6 +690,7 @@ fn validate_reserved_credential_store_metadata(
 }
 
 #[cfg(not(unix))]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn validate_reserved_credential_store_metadata(
     _path: &Path,
     _metadata: &std::fs::Metadata,
@@ -699,6 +701,7 @@ fn validate_reserved_credential_store_metadata(
     Ok(())
 }
 
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn load_credentials_strict_for_reserved_startup(path: &Path) -> Result<CredentialsStore> {
     let Some(bytes) = read_private_file_bounded_with_metadata_check(
         path,
@@ -1687,6 +1690,7 @@ impl CredentialsStore {
     /// The explicit path keeps the production composition root and isolated
     /// detector on the same reader without changing legacy best-effort call
     /// sites or mutating the store.
+    #[cfg(feature = "sqlite")]
     pub(crate) fn load_strict_for_reserved_startup_at(path: &Path) -> Result<Self> {
         load_credentials_strict_for_reserved_startup(path)
     }
@@ -1747,6 +1751,7 @@ impl CredentialsStore {
     /// this read-only view to prove that one of its fixed upstream keys has not
     /// already escaped into generic routing custody. Names are deliberately
     /// omitted: the comparison is over redacted keyed identities only.
+    #[cfg(feature = "sqlite")]
     pub(crate) fn credentials(&self) -> impl Iterator<Item = &Credential> {
         self.accounts
             .values()

@@ -5,7 +5,12 @@
 //! One document holds the readings of the items one principal may see, at
 //! one read. Each reading is the item's id, its scope when it has one, and
 //! exactly one of a value in its kind's shape or `absent` with one of nine
-//! closed codes and the owner's word. The shape is the design system's
+//! closed codes and the owner's word. A reading may also carry the owner's
+//! need mark (`needs_person`, written only when true) and when the owner
+//! observed it (`observed_at_unix_ms`); a scope may name a conversation.
+//! Each was added in place under the pre-release rule (row 5a-11): every
+//! reader ships in the writer's release set, and a reading without them is
+//! written byte for byte as before. The shape is the design system's
 //! `OperationsReading` (design release 9.0.0, `components/index.d.ts`), so a
 //! web module hands the readings to the design system's models unchanged.
 //!
@@ -120,6 +125,13 @@ pub struct Reading {
     /// Set for a live document past its bound: its age in milliseconds. The
     /// value is kept.
     pub stale_age_ms: Option<u64>,
+    /// Whether the owner's state set marks this reading as asking a person
+    /// to act. Only the owner's mark sets it, never a figure, an age or
+    /// another item; it is written only when true.
+    pub needs_person: bool,
+    /// When the owner observed the value, in Unix milliseconds; `None` for
+    /// a reading no owner observed.
+    pub observed_at_unix_ms: Option<u64>,
 }
 
 /// A value, or why there is none: exactly one of the two members.
@@ -143,6 +155,10 @@ struct ReadingWire {
     absent: Option<Absent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stale_age_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    needs_person: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_at_unix_ms: Option<u64>,
 }
 
 impl TryFrom<ReadingWire> for Reading {
@@ -155,11 +171,18 @@ impl TryFrom<ReadingWire> for Reading {
             (Some(_), Some(_)) => return Err("a reading holds a value or absent, not both"),
             (None, None) => return Err("a reading holds a value or absent"),
         };
+        let needs_person = match wire.needs_person {
+            None => false,
+            Some(true) => true,
+            Some(false) => return Err("needs_person is written only when true"),
+        };
         Ok(Self {
             id: wire.id,
             scope: wire.scope,
             outcome,
             stale_age_ms: wire.stale_age_ms,
+            needs_person,
+            observed_at_unix_ms: wire.observed_at_unix_ms,
         })
     }
 }
@@ -176,11 +199,14 @@ impl From<Reading> for ReadingWire {
             value,
             absent,
             stale_age_ms: reading.stale_age_ms,
+            needs_person: reading.needs_person.then_some(true),
+            observed_at_unix_ms: reading.observed_at_unix_ms,
         }
     }
 }
 
-/// What a reading is about: the node or the workspace it names.
+/// What a reading is about: the node, the workspace or the conversation it
+/// names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
@@ -190,6 +216,10 @@ pub struct Scope {
     /// The workspace, by its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<Text<SCOPE_MAX>>,
+    /// The conversation, by its id: for a fact of one conversation, such as
+    /// an update that a restart of this session finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<Token<SCOPE_MAX>>,
 }
 
 /// Why a reading has no value: the contract's nine closed codes.
