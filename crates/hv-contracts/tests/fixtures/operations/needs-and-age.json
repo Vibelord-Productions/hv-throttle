@@ -1,0 +1,30 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "installation/update",
+      "scope": {
+        "conversation": "s-7f3a"
+      },
+      "value": {
+        "key": "waits",
+        "reason": "a session is open"
+      },
+      "needs_person": true,
+      "observed_at_unix_ms": 1794999995000
+    },
+    {
+      "id": "lanes/host.load",
+      "value": 3,
+      "observed_at_unix_ms": 1794999930000,
+      "stale_age_ms": 70000
+    },
+    {
+      "id": "throttle/paid",
+      "absent": {
+        "code": "no_reading"
+      }
+    }
+  ]
+}
