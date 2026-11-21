@@ -902,6 +902,16 @@ pub enum Lookup {
     Indeterminate,
 }
 
+/// The word that begins a [`WorkError::Refused`] reason when a page of
+/// [`WorkPort::tasks`] meets a stored member of the caller's own task that is
+/// not a contract value: the page is refused by name, never shown short. It
+/// crosses the wire inside a `WorkReply` of kind `error`. A person reads
+/// rocket-ux-mockup's ruled sentence (r2, 21 Nov 2026): "The task list could
+/// not be read: one of your tasks is stored in a form this version cannot
+/// read, so no part of the list is shown." then `code task_list_record_unfit`;
+/// the reason's member and task id go in Details, never in the sentence.
+pub const TASK_LIST_RECORD_UNFIT: &str = "task_list_record_unfit";
+
 /// Why Work refused a call.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
