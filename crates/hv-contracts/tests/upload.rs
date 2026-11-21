@@ -6,7 +6,8 @@ use hv_contracts::model::WireEnum;
 use std::num::NonZeroU32;
 
 use hv_contracts::upload::{
-    AttachmentFact, STORED_NAME_MAX_BYTES, UploadOutcome, UploadRef, UploadRefusal, stored_name,
+    AttachmentFact, STORED_NAME_MAX_BYTES, StagedName, UploadFormError, UploadOutcome, UploadRef,
+    UploadRefusal, staged_name, staging_dir, stored_name,
 };
 use serde_json::{Value, json};
 
@@ -248,4 +249,58 @@ fn every_stored_name_is_a_name_a_reference_takes_and_attempts_never_meet() {
     }
     let longest = stored_name(&long, attempt(u32::MAX)).expect("a stored name");
     assert!(longest.as_str().ends_with("-4294967295.pdf"), "{longest}");
+}
+
+#[test]
+fn a_staged_name_is_minted_from_entropy_and_reads_back() {
+    assert_eq!(
+        staged_name([0; 16]).as_str(),
+        format!("stage-{}", "0".repeat(32))
+    );
+    assert_eq!(
+        staged_name([0xab; 16]).as_str(),
+        format!("stage-{}", "ab".repeat(16))
+    );
+    let minted = staged_name([0x0f; 16]);
+    assert_eq!(
+        StagedName::parse(minted.as_str()),
+        Ok(minted.clone()),
+        "a minted name parses as itself"
+    );
+}
+
+#[test]
+fn a_commit_can_name_only_a_minted_staged_name() {
+    let hex = "0123456789abcdef0123456789abcdef";
+    assert!(StagedName::parse(&format!("stage-{hex}")).is_ok());
+    for bad in [
+        String::new(),
+        format!("stage-{}", hex.to_uppercase()),
+        format!("stage-{}", &hex[..31]),
+        format!("stage-{hex}0"),
+        format!("../stage-{hex}"),
+        format!("stage-{hex}/x"),
+        format!("Stage-{hex}"),
+        "report.pdf".to_owned(),
+        format!("stage-{}", "g".repeat(32)),
+    ] {
+        assert_eq!(
+            StagedName::parse(&bad),
+            Err(UploadFormError::StagedName),
+            "{bad:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn the_staging_folder_is_the_places_one_form() {
+    let session =
+        hv_contracts::ports::identity::NativeSessionId::parse("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA")
+            .expect("a session id");
+    assert_eq!(
+        staging_dir(std::path::Path::new("/h"), &session),
+        std::path::PathBuf::from(
+            "/h/state/hypervibe-service/uploads/rk_01JC3X9V8Q7M5N4P2R1T0W6YZA/.staging"
+        )
+    );
 }

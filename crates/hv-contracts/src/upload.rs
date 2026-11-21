@@ -17,11 +17,13 @@
 //! where it is decoded.
 
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Id, Label, Name};
 use crate::model::wire_enum;
+use crate::ports::identity::NativeSessionId;
 
 /// The longest product-made name of a stored copy, in bytes.
 pub const STORED_NAME_MAX_BYTES: usize = 64;
@@ -149,6 +151,9 @@ pub enum UploadFormError {
     /// A refused outcome without its word, or with a reference.
     #[error("upload.refused: a refused outcome carries its word and no reference")]
     Refused,
+    /// A staged name that is not `stage-` and 32 lowercase hexadecimal digits.
+    #[error("upload.staged_name: not a staged name the place mints")]
+    StagedName,
 }
 
 fn product_name(name: &str) -> bool {
@@ -367,4 +372,36 @@ wire_enum! {
         /// The model service reports it used the attachment as model input.
         UsedAsInput = "used_as_input",
     }
+}
+
+/// The name a staged copy has in the place's staging folder before the service commits it: `stage-` and 32
+/// lowercase hexadecimal digits from 16 random bytes. It is minted by the place's own act, never from the
+/// dropped name, so a commit can name only a staged file and never a path, `..` or another file of the place
+/// (the coordinator's final form of the add-file staging act, 21 November 2026).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StagedName(String);
+
+impl StagedName {
+    /// Read a staged name as a commit names it; anything but the minted form is refused. Stub.
+    pub fn parse(text: &str) -> Result<Self, UploadFormError> {
+        let _ = text;
+        Err(UploadFormError::StagedName)
+    }
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The staged name for 16 bytes of entropy (the caller reads them from the system). Stub.
+pub fn staged_name(entropy: [u8; 16]) -> StagedName {
+    let _ = entropy;
+    StagedName(String::new())
+}
+
+/// The session's staging folder in the uploads place: `state/hypervibe-service/uploads/<session>/.staging`
+/// under `home`, the one form the client and the service's handler both use. Stub.
+pub fn staging_dir(home: &Path, session: &NativeSessionId) -> PathBuf {
+    let _ = session;
+    home.to_path_buf()
 }
