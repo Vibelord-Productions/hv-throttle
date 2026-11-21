@@ -27,7 +27,8 @@
       ],
       "risk_flags": [],
       "status": "interrupted",
-      "status_role": "warning"
+      "status_role": "warning",
+      "status_role_absent": null
     }
   ],
   "stream": "tool_interrupted"

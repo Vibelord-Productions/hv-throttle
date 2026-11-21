@@ -27,7 +27,8 @@
       ],
       "risk_flags": [],
       "status": "cancelled",
-      "status_role": "muted"
+      "status_role": "muted",
+      "status_role_absent": null
     }
   ],
   "stream": "tool_cancelled"
