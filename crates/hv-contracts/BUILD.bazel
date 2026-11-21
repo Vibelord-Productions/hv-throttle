@@ -185,6 +185,7 @@ exports_files(
         "src/tools/result.rs",
         "src/tools/schema.rs",
         "src/tools/secret.rs",
+        "src/upload.rs",
         "src/usage.rs",
         "src/web_module.rs",
         "src/wire.rs",
