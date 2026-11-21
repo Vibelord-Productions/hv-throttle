@@ -1653,7 +1653,7 @@
         "kind": "record_set",
         "max_bytes": 1048576,
         "max_items": 24,
-        "schema": "lanes.layout/1"
+        "schema": "lanes.layout/2"
       },
       "unit": "none"
     },
