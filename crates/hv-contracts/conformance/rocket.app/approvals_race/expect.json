@@ -3,7 +3,7 @@
     "C3"
   ],
   "client_render_cases": [],
-  "final_turn_state": "completed",
+  "final_turn_state": "interrupted",
   "gaps": [],
   "hidden_text": [],
   "items": [
@@ -42,8 +42,8 @@
       "risk_flags": [
         "network"
       ],
-      "status": "interrupted",
-      "status_role": "warning"
+      "status": "denied",
+      "status_role": "muted"
     },
     {
       "actions": [
@@ -61,8 +61,8 @@
       "risk_flags": [
         "network"
       ],
-      "status": "completed",
-      "status_role": null
+      "status": "cancelled",
+      "status_role": "muted"
     }
   ],
   "stream": "approvals_race"

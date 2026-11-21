@@ -92,6 +92,10 @@ are bounded names from the action's authority. A code is required exactly for
 end means the record stays until released. Setting values remain descriptor-defined
 JSON; retained answers remain action-defined JSON. Configuration answers hold at
 most `CONFIG_SHOW_SETTINGS_MAX` settings (4,096).
+A configuration answer says in `stored_layers`, a required closed word, whether
+the stored settings layers were read: `not_read` (a setting's `scope: null` then
+says that the registered default is answered and no stored layer was looked
+at) or `read` (it then says that no layer sets the value).
 
 ## The engine's fact file
 
@@ -386,6 +390,20 @@ and `tests/fixtures/settings-registry.contract.json`, through
 registry, each with its authority and ticket. The pinned copies stay
 verbatim, and a test checks that neither holds an overlay word.
 
+## Whose a run is
+
+`identity::run_subject` holds the answer to whose a run is (row 5a-16). A
+`RunSubject` is exactly two ids, the person's `account` and this
+installation's `device`, with no other member. A `RunSubjectAnswer` names its
+`outcome`: `subject` with the subject, or `no_subject` with one closed
+`NoSubjectReason` (`another_user`, `no_installation`, `record_not_trusted`,
+`home_in_workspace`) and no subject. hv-control's one function answers it
+from the installation record and a uid the kernel read; the engine and the
+service return the same value by type. The ids are derived from the
+installation's operation id alone, so they are ids, never a credential or an
+identity claim: the kernel's uid and the files' owners separate users, not
+the ids. Nothing reads or writes the answer at the line yet.
+
 ## Session introspection
 
 `identity::introspection` holds `hypervibe.session-introspection/1`, the
@@ -494,6 +512,28 @@ fails on any difference. To regenerate both the schema export and the kit,
 run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --all-features --test schema_drift --test conformance_fixtures`
 through buildctl, then copy the fetched files into place and commit them.
+
+Every stream closes each request in the order the engine writes it, by the
+close's reason: an answered tool approval closes before its item ends, an
+answered commission or result card completes before it closes, a request
+of a turn a person interrupts closes as `cancelled` before its item ends,
+and only a result card is `superseded`
+(`every_request_closes_in_the_engines_order_for_its_kind` holds it). The
+kit does not show two orders yet, and a client must not read it as
+covering them: after a restart, the recovery ends every open item of the
+turn first and then closes each open request as `generation_ended`; and a
+result card replaced by a newer one completes first, then closes as
+`superseded`.
+
+The same test holds each item's start: an item whose parent the stream
+holds starts after that parent has started, and start times never decrease
+along the stream. A stream may end after its last turn's completion with a
+result card started and its request open: the engine hangs a result card
+from a turn that has ended, and no turn event follows it (`result_cards`
+ends so, with a card whose cost is unknown). The client that answers a
+request is sent no close for it (`approvals_race`'s own deny). A result
+card with no receiver is a shape the contract allows and no engine road
+writes today, so no stream holds one.
 
 ## The run receipt
 

@@ -21,9 +21,24 @@
                 "x-lanes-alphabet": "token",
                 "x-lanes-max-bytes": 128
               },
+              "needs_person": {
+                "const": true,
+                "type": "boolean"
+              },
+              "observed_at_unix_ms": {
+                "minimum": 0,
+                "type": "integer"
+              },
               "scope": {
                 "additionalProperties": false,
                 "properties": {
+                  "conversation": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
                   "node": {
                     "maxLength": 128,
                     "minLength": 1,
@@ -188,9 +203,24 @@
                 "x-lanes-alphabet": "token",
                 "x-lanes-max-bytes": 128
               },
+              "needs_person": {
+                "const": true,
+                "type": "boolean"
+              },
+              "observed_at_unix_ms": {
+                "minimum": 0,
+                "type": "integer"
+              },
               "scope": {
                 "additionalProperties": false,
                 "properties": {
+                  "conversation": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
                   "node": {
                     "maxLength": 128,
                     "minLength": 1,

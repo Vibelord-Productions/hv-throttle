@@ -30,7 +30,8 @@ use crate::quota;
 use crate::refusal_taxonomy::{local_429_reason_snapshot, Local429Reason};
 use crate::router;
 use crate::state::{
-    BillingStatus, BudgetActualUsage, BudgetSettlement, PricingDecision, RateLimitInfo, StateStore,
+    BillingStatus, BudgetActualUsage, BudgetSettlement, CreditGrantSpec, PricingDecision,
+    RateLimitInfo, StateStore,
 };
 use crate::telemetry::{RequestAttribution, SupabaseTelemetry, TelemetryClient};
 
@@ -5704,6 +5705,25 @@ fn status_body(
         .map(|name| s.state.account_spend_today_usd(name))
         .unwrap_or_default();
     let effective_daily_budget_usd = s.config.api_overflow.effective_daily_budget_usd();
+    let credit_envelope = s.config.api_overflow.credit_envelope.as_ref().filter(|_| s.pool_name == "claude").map(|grant| {
+        let snapshot = s.state.credit_envelope_snapshot(
+            &grant.grant_id,
+            grant.grant_micros,
+            grant.expires_at_epoch_secs,
+        );
+        json!({
+            "grant_id": grant.grant_id,
+            "grant_usd": snapshot.granted_micros as f64 / 1_000_000.0,
+            "source": grant.source,
+            "expires_at": grant.expires_at,
+            "settled_usd": (!snapshot.unreadable).then_some(snapshot.settled_micros as f64 / 1_000_000.0),
+            "held_usd": snapshot.held_micros as f64 / 1_000_000.0,
+            "remaining_usd": (!snapshot.unreadable).then_some(snapshot.remaining_micros as f64 / 1_000_000.0),
+            "unreadable": snapshot.unreadable,
+            "expired": snapshot.expired,
+            "provider_balance": "operator_declared",
+        })
+    });
     let unpriced_refusals =
         crate::refusal_taxonomy::overflow_unpriced_refusal_snapshot(&s.pool_name);
     // CAP-007: the overflow lane and the advisory classifier can be the SAME
@@ -5726,6 +5746,7 @@ fn status_body(
         // (DEF-136), and `0` disables paid dispatch.
         "effective_daily_budget_usd": effective_daily_budget_usd,
         "emergency_ceiling_usd": s.config.api_overflow.emergency_ceiling_usd,
+        "credit_envelope": credit_envelope,
         // Advisory only on the legacy actuator — it alerts, it never refuses.
         "soft_target_usd": s.config.api_overflow.normal_target_usd,
         "excluded_model_families": s.config.api_overflow.excluded_model_families,
@@ -8479,17 +8500,41 @@ fn reserve_overflow_budget_for_attempt(
         max_output_tokens,
     };
     let project = binding.map(crate::paid_ceiling::ProjectRef::of_binding);
-    match s.state.reserve_budget_within_ceiling(
-        account_name,
-        estimated_usd,
-        strict,
-        ov.daily_budget_usd,
-        crate::state::OverflowBudgetLimits {
-            emergency_ceiling_usd: ov.emergency_ceiling_usd,
-            project: project.as_ref(),
-            attempt,
-        },
-    ) {
+    // The declared Anthropic Console grant is a second, non-fungible budget
+    // authority. It applies only to the Claude API overflow pool; Codex and
+    // other providers keep their existing daily-budget behavior.
+    let credit = ov
+        .credit_envelope
+        .as_ref()
+        .filter(|_| s.pool_name == "claude")
+        .map(|grant| CreditGrantSpec {
+            grant_id: &grant.grant_id,
+            grant_micros: grant.grant_micros,
+            expires_at_epoch_secs: grant.expires_at_epoch_secs,
+        });
+    let limits = crate::state::OverflowBudgetLimits {
+        emergency_ceiling_usd: ov.emergency_ceiling_usd,
+        project: project.as_ref(),
+        attempt,
+    };
+    let reservation = match credit {
+        Some(credit) => s.state.reserve_budget_within_ceiling_with_credit(
+            account_name,
+            estimated_usd,
+            strict,
+            ov.daily_budget_usd,
+            limits,
+            credit,
+        ),
+        None => s.state.reserve_budget_within_ceiling(
+            account_name,
+            estimated_usd,
+            strict,
+            ov.daily_budget_usd,
+            limits,
+        ),
+    };
+    match reservation {
         Ok(id) => OverflowBudget::Reserved { id, cache_ttl },
         Err(crate::state::CeilingBudgetRefusal::OverBudget) => {
             OverflowBudget::OverBudget { estimated_usd }
@@ -21659,6 +21704,19 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
+            // The one line of a request refused before dispatch (VIBE-3561):
+            // the word, the control, the operation, the catalogue revision
+            // the request named and this service's own. Nothing of the
+            // request's content. Without it a refused call cannot be told
+            // from one that never arrived.
+            tracing::info!(
+                refusal = %refusal.refusal,
+                control = ?refusal.control,
+                operation_id = %identity.operation_id,
+                request_revision = request.catalog_revision.0,
+                current_revision = capability_epoch.unwrap_or(0),
+                "native request refused before dispatch"
+            );
             record_native_refusal(&s, &request, &refusal, now, &identity);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),

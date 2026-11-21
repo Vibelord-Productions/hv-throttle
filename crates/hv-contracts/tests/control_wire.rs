@@ -75,6 +75,34 @@ fn refused_fixtures_fail_decode() {
     }
 }
 
+/// The answer says whether the stored settings layers were read, by a closed
+/// word (VIBE-3588, truth first): `not_read` while the service answers the
+/// registered defaults alone, `read` for the member that reads them. Any
+/// other word, and a null, refuse.
+#[test]
+fn the_configuration_answer_says_by_a_closed_word_whether_stored_layers_were_read() {
+    let answer = fixture("config_show_answer.json");
+    assert_eq!(answer["stored_layers"], "not_read", "the fixture's word");
+    round_trip::<ConfigShowAnswer>(answer.clone());
+    let mut read = answer.clone();
+    read["stored_layers"] = json!("read");
+    round_trip::<ConfigShowAnswer>(read);
+    for other in [
+        json!("unknown"),
+        json!(""),
+        json!("NOT_READ"),
+        Value::Null,
+        json!(false),
+    ] {
+        let mut refused = answer.clone();
+        refused["stored_layers"] = other.clone();
+        assert!(
+            serde_json::from_value::<ConfigShowAnswer>(refused).is_err(),
+            "OBSERVED {other} decoded; EXPECTED the closed word refused"
+        );
+    }
+}
+
 #[test]
 fn configuration_preserves_existing_nulls_and_requires_answer_members() {
     let args: ConfigShowArguments = serde_json::from_value(json!({"workspace": null})).unwrap();
@@ -84,7 +112,7 @@ fn configuration_preserves_existing_nulls_and_requires_answer_members() {
     answer["settings"][0]["scope"] = Value::Null;
     answer["settings"][0]["value"] = Value::Null;
     round_trip::<ConfigShowAnswer>(answer.clone());
-    for name in ["revision", "workspace", "settings"] {
+    for name in ["revision", "workspace", "stored_layers", "settings"] {
         let mut missing = answer.clone();
         missing.as_object_mut().unwrap().remove(name);
         assert!(
