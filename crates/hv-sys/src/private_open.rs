@@ -113,7 +113,12 @@ pub fn open_private(path: &Path, kind: Kind) -> Result<File, PrivateOpenError> {
         .open(path)
         .map_err(|error| match error.raw_os_error() {
             Some(libc::ELOOP) => PrivateOpenError::Link,
-            Some(libc::ENOTDIR) => PrivateOpenError::WrongKind,
+            // With O_DIRECTORY, Linux answers ENOTDIR for a link as well as
+            // for a non-folder; lstat (which follows nothing) tells them apart.
+            Some(libc::ENOTDIR) => match std::fs::symlink_metadata(path) {
+                Ok(meta) if meta.file_type().is_symlink() => PrivateOpenError::Link,
+                _ => PrivateOpenError::WrongKind,
+            },
             _ => PrivateOpenError::Io(error.kind()),
         })?;
     judge(&file, kind)?;
@@ -246,8 +251,10 @@ mod tests {
         );
     }
 
-    /// The handle returned is the one judged: a file renamed over the path
-    /// after the judgement is not what the caller reads.
+    /// The handle returned keeps the object it opened: a file renamed over the
+    /// path after the call is not what the caller reads. (Whether the function
+    /// itself reopens by path between its judgement and its return is not
+    /// seen here: that window cannot be entered from a test.)
     #[test]
     fn the_handle_returned_is_the_object_judged_not_the_path_again() {
         let scratch = Scratch::new("swap");
