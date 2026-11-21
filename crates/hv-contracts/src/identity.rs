@@ -54,6 +54,7 @@
 
 pub mod device_grant;
 pub mod introspection;
+pub mod run_subject;
 
 use std::fmt;
 

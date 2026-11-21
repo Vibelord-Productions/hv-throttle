@@ -2687,6 +2687,32 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
 }
 
+#[test]
+fn account_connect_recording_operation_id_is_optional_and_never_null() {
+    use hv_contracts::ident::OperationId;
+    let operation = OperationId::from_fields(1_800_000_000_000, 7, 11);
+    let absent = serde_json::json!({
+        "start_recording": {"recording": "/tmp/fixture.sse"}
+    });
+    let with_operation = serde_json::json!({
+        "start_recording": {
+            "recording": "/tmp/fixture.sse",
+            "operation_id": operation
+        }
+    });
+    let decoded: AccountConnectMessage = serde_json::from_value(with_operation.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), with_operation);
+    let decoded: AccountConnectMessage = serde_json::from_value(absent.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), absent);
+    assert!(
+        serde_json::from_value::<AccountConnectMessage>(serde_json::json!({
+            "start_recording": {"recording": "/tmp/fixture.sse", "operation_id": null}
+        }))
+        .is_err(),
+        "OBSERVED null operation_id accepted; EXPECTED a decode refusal"
+    );
+}
+
 /// The custody statement is a closed pair: exactly `mode` and `text`, in one
 /// of the two combinations the daemon writes. Anything else is refused, so a
 /// reader never takes a third member, a crossed pair or a different text for
