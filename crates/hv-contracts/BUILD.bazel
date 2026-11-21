@@ -142,6 +142,7 @@ exports_files(
         "src/installation/service_bootstrap.rs",
         "src/installation/version.rs",
         "src/installation_record.rs",
+        "src/installation_record/sabotage-installation-record.sh",
         "src/installation_record/tests.rs",
         "src/lib.rs",
         "src/mention.rs",
