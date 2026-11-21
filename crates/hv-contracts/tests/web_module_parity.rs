@@ -376,3 +376,23 @@ fn pinned_copies_match_their_recorded_digests() {
         );
     }
 }
+
+/// lanes-web's row 16 (the web lane directory, 0.7): the Workspace module reads
+/// the lane directory through the named relay class `lane_directory`, never by
+/// naming the service's path. The manifest accepts the class; it still refuses
+/// the literal service prefix as a route family. Read by the route's word, so
+/// the case compiles before the class is listed.
+#[test]
+fn the_lane_directory_relay_class_is_accepted_and_its_literal_prefix_is_not() {
+    let mut value: Value = serde_json::from_str(EXAMPLE).expect("the example");
+    value["routes"] = serde_json::json!(["device", "lane_directory"]);
+    let accepted = WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap());
+    assert!(accepted.is_ok(), "lane_directory: {accepted:?}");
+    value["routes"] = serde_json::json!(["/platform/api/lanes/directory"]);
+    assert_eq!(
+        verdict(&WebModuleManifest::parse(
+            &serde_json::to_vec(&value).unwrap()
+        )),
+        "web_module.route_family"
+    );
+}

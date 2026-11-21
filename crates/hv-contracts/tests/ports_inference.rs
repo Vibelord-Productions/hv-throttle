@@ -294,16 +294,18 @@ fn multi_part_messages_round_trip() {
 fn a_tool_result_carries_the_engines_error_flag() {
     let denied: PromptMessage = round_trip("message.denied_tool_result.json");
     assert_eq!(denied.parts().len(), 1);
-    // An explicit `false` is the absent flag: it decodes and is not written
-    // again, so the earlier golden stays byte for byte.
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
     let earlier = fixture("message.one_tool_result.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
     let spelled = mutate(
         &earlier,
         r#""content":"14 passed""#,
         r#""content":"14 passed","is_error":false"#,
     );
-    let decoded: PromptMessage = serde_json::from_str(&spelled).expect("an explicit false");
-    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
     // `null` is not a flag.
     let null = mutate(
         &earlier,
@@ -340,16 +342,18 @@ fn the_error_flag_is_typed_and_written_when_set() {
 fn a_tool_role_carries_the_engines_error_flag() {
     let denied: PromptMessage = round_trip("message.denied_tool_text.json");
     assert_eq!(denied.provenance, Provenance::Tool);
-    // An explicit `false` is the absent flag: it decodes and is not written
-    // again, so the earlier golden stays byte for byte.
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
     let earlier = fixture("message.tool_text.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
     let spelled = mutate(
         &earlier,
         r#""call_id":"toolu_01""#,
         r#""call_id":"toolu_01","is_error":false"#,
     );
-    let decoded: PromptMessage = serde_json::from_str(&spelled).expect("an explicit false");
-    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
     let null = mutate(
         &earlier,
         r#""call_id":"toolu_01""#,
