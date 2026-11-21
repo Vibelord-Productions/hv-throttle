@@ -130,6 +130,7 @@ exports_files(
         "run_receipt.rs",
         "run_receipt_export.rs",
         "run_receipt_fixtures/mod.rs",
+        "run_subject.rs",
         "schema_drift.rs",
         "schema_subset.rs",
         "service_bootstrap.rs",
@@ -144,6 +145,7 @@ exports_files(
         "tools_native.rs",
         "tools_schema.rs",
         "tools_secret.rs",
+        "upload.rs",
         "web_module_parity.rs",
         "wire_a43_vectors.rs",
         "work_execution_frames.rs",
@@ -1944,6 +1946,25 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "run_subject",
+    package = "crates/hv-contracts",
+    crate_name = "run_subject",
+    crate_root = "run_subject.rs",
+    srcs = ["run_subject.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "schema_drift",
     package = "crates/hv-contracts",
     crate_name = "schema_drift",
@@ -2250,6 +2271,25 @@ hv_integration_test(
     crate_name = "tools_secret",
     crate_root = "tools_secret.rs",
     srcs = ["tools_secret.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "upload",
+    package = "crates/hv-contracts",
+    crate_name = "upload",
+    crate_root = "upload.rs",
+    srcs = ["upload.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
