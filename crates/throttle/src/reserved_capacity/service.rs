@@ -73,6 +73,7 @@ impl CreateBooking {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 pub struct ReleaseBooking {
     booking_id: String,
     idempotency_key: String,
@@ -598,6 +599,7 @@ impl ReservedCapacityService {
                 "capacity-booking epoch crosses a UTC day",
             ));
         }
+        #[cfg(feature = "sqlite")]
         let request_id = uuid::Uuid::new_v4().to_string();
         #[cfg(feature = "sqlite")]
         if let ServiceInner::Enabled {
@@ -671,6 +673,8 @@ impl ReservedCapacityService {
                 uuid::Uuid::new_v4().to_string(),
             );
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = now_ms;
         Err(not_available())
     }
 
@@ -695,6 +699,8 @@ impl ReservedCapacityService {
                 request_id: uuid::Uuid::new_v4().to_string(),
             });
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = (command, now_ms);
         Err(not_available())
     }
 
@@ -758,6 +764,8 @@ impl ReservedCapacityService {
                 DispatchAcquireOutcome::Acquired(result.dispatch)
             });
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = now_ms;
         Err(not_available())
     }
 
@@ -802,6 +810,8 @@ impl ReservedCapacityService {
                 model,
             );
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = provider;
         Ok(None)
     }
 
@@ -822,6 +832,8 @@ impl ReservedCapacityService {
                 MarkSubmittingOutcome::DoNotSend(result.dispatch)
             });
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = now_ms;
         Err(not_available())
     }
 
@@ -867,6 +879,8 @@ impl ReservedCapacityService {
                 integrity_error: result.integrity_error,
             });
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = now_ms;
         Err(not_available())
     }
 
@@ -898,6 +912,8 @@ impl ReservedCapacityService {
                 integrity_error: result.integrity_error,
             });
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = (reason, now_ms);
         Err(not_available())
     }
 
@@ -934,6 +950,8 @@ impl ReservedCapacityService {
                 integrity_error: result.integrity_error,
             });
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = now_ms;
         Err(not_available())
     }
 
@@ -949,6 +967,8 @@ impl ReservedCapacityService {
         if let ServiceInner::Enabled { store, .. } = &*self.inner {
             return store.recover_acquired_dispatch(dispatch_id, now_ms);
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = now_ms;
         Err(not_available())
     }
 
@@ -967,6 +987,8 @@ impl ReservedCapacityService {
             let report = store.recover_incomplete(now_ms, limit)?;
             return Ok(recovery_summary(report));
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = (now_ms, limit);
         Err(not_available())
     }
 
@@ -1000,6 +1022,8 @@ impl ReservedCapacityService {
                 ..RecoverySummary::default()
             });
         }
+        #[cfg(not(feature = "sqlite"))]
+        let _ = (now_ms, limit);
         Err(not_available())
     }
 
@@ -1100,6 +1124,8 @@ impl ReservedCapacityService {
         }
         #[cfg(not(feature = "sqlite"))]
         let _ = query;
+        #[cfg(not(feature = "sqlite"))]
+        let _ = now_ms;
         Err(not_available())
     }
 
@@ -1218,6 +1244,7 @@ impl ReservedCapacityService {
     }
 }
 
+#[cfg(feature = "sqlite")]
 fn filter_snapshot_events(
     mut snapshot: ReservedCapacitySnapshot,
     query: SnapshotQuery,
