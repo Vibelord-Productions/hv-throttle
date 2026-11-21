@@ -2,7 +2,9 @@
 //!
 //! Two pages decode and encode back to the same value: the glance's twelve
 //! items all `not_served`, and one mixed page with every kind of this
-//! version, absent cells, a scope, an owner's word and a stale age. Three
+//! version, absent cells, a scope, an owner's word and a stale age; and a
+//! page with the owner's need mark, each reading's observed time and a scope
+//! naming a conversation (row 5a-11). Three
 //! pages are refused: an absent code outside the nine, a reading with both
 //! a value and `absent`, and one reading over the list's bound. Inline cases
 //! refuse what the form keeps closed: unknown members, free JSON as a value,
@@ -87,6 +89,39 @@ fn a_mixed_page_decodes_each_kind_and_encodes_back() {
     assert_eq!(level.key.as_str(), "busy");
     assert_eq!(level.since_unix_ms, Some(1_794_999_990_000));
     assert_eq!(readings[3].stale_age_ms, Some(61_000));
+}
+
+#[test]
+fn a_page_with_the_need_mark_each_observed_time_and_a_conversation_encodes_back() {
+    // Through the bytes, so the check reads the members by their wire names.
+    let document = round_trip("needs-and-age.json");
+    let bytes = encode(&document).expect("encodes");
+    let written: Json = serde_json::from_slice(&bytes).expect("JSON");
+    let readings = written["readings"].as_array().expect("a list");
+    assert_eq!(readings[0]["needs_person"], json!(true));
+    assert_eq!(
+        readings[0]["observed_at_unix_ms"],
+        json!(1_794_999_995_000_u64)
+    );
+    assert_eq!(readings[0]["scope"]["conversation"], json!("s-7f3a"));
+    assert!(
+        readings[1].get("needs_person").is_none(),
+        "no mark is no need"
+    );
+    assert_eq!(
+        readings[1]["observed_at_unix_ms"],
+        json!(1_794_999_930_000_u64)
+    );
+    assert!(readings[2].get("observed_at_unix_ms").is_none());
+}
+
+#[test]
+fn a_reading_without_the_new_members_writes_neither() {
+    let document = round_trip("all-not-served.json");
+    let text = String::from_utf8(encode(&document).expect("encodes")).expect("UTF-8");
+    assert!(!text.contains("needs_person"), "{text}");
+    assert!(!text.contains("observed_at_unix_ms"), "{text}");
+    assert!(!text.contains("conversation"), "{text}");
 }
 
 #[test]
@@ -204,6 +239,30 @@ fn what_the_form_keeps_closed_is_refused() {
             json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [], "x": 1}),
         ),
         ("no schema", json!({"read_at_unix_ms": 1, "readings": []})),
+        (
+            "the need mark written as false",
+            base(json!({"id": "a/b", "value": 1, "needs_person": false})),
+        ),
+        (
+            "the need mark as a word",
+            base(json!({"id": "a/b", "value": 1, "needs_person": "yes"})),
+        ),
+        (
+            "an observed time below zero",
+            base(json!({"id": "a/b", "value": 1, "observed_at_unix_ms": -1})),
+        ),
+        (
+            "a conversation with a space",
+            base(json!({"id": "a/b", "value": 1, "scope": {"conversation": "s 1"}})),
+        ),
+        (
+            "a conversation over its bound",
+            base(json!({"id": "a/b", "value": 1, "scope": {"conversation": "s".repeat(129)}})),
+        ),
+        (
+            "a member added to a scope",
+            base(json!({"id": "a/b", "value": 1, "scope": {"session": "s1"}})),
+        ),
     ];
     // The detector reads a sound document first.
     assert!(

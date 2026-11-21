@@ -397,6 +397,20 @@ and `tests/fixtures/settings-registry.contract.json`, through
 registry, each with its authority and ticket. The pinned copies stay
 verbatim, and a test checks that neither holds an overlay word.
 
+## Whose a run is
+
+`identity::run_subject` holds the answer to whose a run is (row 5a-16). A
+`RunSubject` is exactly two ids, the person's `account` and this
+installation's `device`, with no other member. A `RunSubjectAnswer` names its
+`outcome`: `subject` with the subject, or `no_subject` with one closed
+`NoSubjectReason` (`another_user`, `no_installation`, `record_not_trusted`,
+`home_in_workspace`) and no subject. hv-control's one function answers it
+from the installation record and a uid the kernel read; the engine and the
+service return the same value by type. The ids are derived from the
+installation's operation id alone, so they are ids, never a credential or an
+identity claim: the kernel's uid and the files' owners separate users, not
+the ids. Nothing reads or writes the answer at the line yet.
+
 ## Session introspection
 
 `identity::introspection` holds `hypervibe.session-introspection/1`, the
