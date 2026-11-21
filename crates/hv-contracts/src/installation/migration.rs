@@ -138,15 +138,40 @@ pub fn cutover_step_id(store: &Id) -> Result<Id, BoundError> {
 }
 
 /// The path of an owner's backup copy of one store, under `home`:
-/// `state/<state_dir>/backup/<operation_id>/<store>.sqlite`. (Cases commit: a
-/// stub; the next commit gives its form.)
+/// `state/<state_dir>/backup/<operation_id>/<store>.sqlite` (row 5a-17 C2,
+/// rocket-review's final word). The ONE rule: the owner that writes the copy
+/// and the activation that checks it both call it, so there is no second
+/// spelling and no path on the wire. `state_dir` is the owner's declared
+/// state directory and `store` its store id, each 1 to 64 bytes of `a`-`z`,
+/// `0`-`9` and `-`, so neither can name `..`, a separator, a dot or a control
+/// character; the operation id is a canonical UUIDv7 by its own type.
 pub fn owner_backup_copy(
     home: &std::path::Path,
-    _state_dir: &str,
-    _operation_id: &OperationId,
-    _store: &Id,
+    state_dir: &str,
+    operation_id: &OperationId,
+    store: &Id,
 ) -> Result<std::path::PathBuf, BackupPathError> {
-    Ok(home.to_path_buf())
+    if !is_path_segment(state_dir) {
+        return Err(BackupPathError::StateDir);
+    }
+    if !is_path_segment(store.as_str()) {
+        return Err(BackupPathError::Store);
+    }
+    Ok(home
+        .join("state")
+        .join(state_dir)
+        .join("backup")
+        .join(operation_id.as_str())
+        .join(format!("{}.sqlite", store.as_str())))
+}
+
+/// One segment of an owner's backup path: 1 to 64 bytes of `a`-`z`, `0`-`9`
+/// and `-`.
+fn is_path_segment(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 /// Why [`owner_backup_copy`] refused to name a path.
