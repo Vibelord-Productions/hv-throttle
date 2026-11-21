@@ -368,6 +368,30 @@ fn kind_wrappers_refuse_other_kinds() {
     }
 }
 
+/// A notification frame whose method is not `event` is refused as a method mismatch on both roads, with
+/// the same error: the notification-only road keeps the full decode's method check.
+#[test]
+fn a_notification_whose_method_is_not_event_is_refused_alike_on_both_roads() {
+    let mut checked = 0;
+    for (name, message) in fixtures() {
+        if !matches!(message, Message::Notification(_)) {
+            continue;
+        }
+        let mut value = serde_json::to_value(&message).expect("value");
+        value["method"] = serde_json::json!("thread/start");
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        let full = decode(&bytes, BODY_MAX).map(|_| ());
+        let only = decode_notification(&bytes, BODY_MAX).map(|_| ());
+        assert!(
+            matches!(full, Err(DecodeError::MethodMismatch { .. })),
+            "{name}: the full decode gives {full:?}"
+        );
+        assert_eq!(only, full, "{name}: the notification-only road");
+        checked += 1;
+    }
+    assert!(checked > 0, "the fixtures hold notifications");
+}
+
 /// The notification-only road (the browser's conversation module decodes events only, so it links no
 /// request, response or error decoder; the coordinator's decision of 20 Nov, hyper's job b6dafb450299):
 /// a frame of another kind is refused BY ITS KIND from its shape alone, before its body is read, so even a
