@@ -4,10 +4,11 @@
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
-    DoctorReport, DoctorState, Document, ExternalArtifact, InstallationPolicy, KeyPurpose,
-    LocalInstallation, NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning,
-    SETTINGS_LAYER_SCHEMA, SettingsLayer, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED,
-    UNSIGNED, check_settings_layer, sha256_digest,
+    DoctorReport, DoctorState, Document, ExternalArtifact, FolderEntry, INSTALLER_NEED_MAX_BYTES,
+    INSTALLER_NEED_STORE_CUTOVER, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
+    Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SETTINGS_LAYER_SCHEMA, SettingsLayer,
+    SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED, check_settings_layer,
+    is_installer_need, sha256_digest,
 };
 use serde::de::DeserializeOwned;
 
@@ -490,6 +491,246 @@ fn closure_and_external_artifact_refuse_unknown_fields() {
 
 /// The internal (unsigned) release-set example with its build-time values
 /// filled in, as the packaging recipe writes them.
+/// A set of four artifacts whose `integrated-local` closure names the first
+/// three, in another order than the manifest's. The fourth, a team server's
+/// build, is in the set and outside that closure. Each file is three bytes.
+fn set_with_one_artifact_outside_the_closure() -> ReleaseSet {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    for (artifact, (id, fill)) in release.artifacts.iter_mut().zip([
+        ("artifact:hyper", "a"),
+        ("artifact:agent", "b"),
+        ("artifact:inferenced", "c"),
+    ]) {
+        artifact.id = id.into();
+        artifact.digest = "sha256:".to_owned() + &fill.repeat(64);
+        artifact.size = Some(3);
+    }
+    let mut team = release.artifacts[0].clone();
+    team.id = "artifact:service-team".into();
+    team.digest = "sha256:".to_owned() + &"d".repeat(64);
+    release.artifacts.push(team);
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
+        basis: "decision:docs/architecture/decisions.md@revision#L7".into(),
+    }];
+    release
+}
+
+/// A regular file of three bytes under the name and digest of `fill`.
+fn folder_file(fill: &str) -> FolderEntry {
+    FolderEntry {
+        name: format!("sha256-{}", fill.repeat(64)),
+        file: Some((3, "sha256:".to_owned() + &fill.repeat(64))),
+    }
+}
+
+/// The folder as the publishing step leaves it for `integrated-local`.
+fn the_closures_files() -> Vec<FolderEntry> {
+    ["a", "b", "c"].map(folder_file).to_vec()
+}
+
+fn published_refusal(set: &ReleaseSet, entries: &[FolderEntry]) -> String {
+    match set.check_published_folder("integrated-local", entries) {
+        Ok(files) => panic!("OBSERVED accepted with {files} file(s); EXPECTED a refusal"),
+        Err(refusal) => refusal,
+    }
+}
+
+#[test]
+fn a_published_folder_that_holds_exactly_the_closures_files_is_accepted() {
+    let set = set_with_one_artifact_outside_the_closure();
+    assert_eq!(
+        set.check_published_folder("integrated-local", &the_closures_files()),
+        Ok(3),
+        "EXPECTED the three files the closure names, in any listing order"
+    );
+    let mut reversed = the_closures_files();
+    reversed.reverse();
+    assert_eq!(
+        set.check_published_folder("integrated-local", &reversed),
+        Ok(3)
+    );
+}
+
+#[test]
+fn a_published_folder_that_lacks_a_file_of_the_closure_is_refused_by_the_artifacts_name() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries.remove(1);
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:agent: its file sha256-{} is not in the folder",
+            "b".repeat(64)
+        )
+    );
+    let refusal = published_refusal(&set, &[]);
+    assert!(
+        refusal.starts_with("artifact:hyper: its file "),
+        "OBSERVED {refusal}; EXPECTED the first artifact of the closure in the manifest's order"
+    );
+}
+
+#[test]
+fn a_published_folder_whose_closure_file_differs_in_size_or_bytes_is_refused() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries[2].file = Some((4, "sha256:".to_owned() + &"c".repeat(64)));
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:inferenced: sha256-{} is 4 bytes, the manifest names 3",
+            "c".repeat(64)
+        )
+    );
+    let mut entries = the_closures_files();
+    entries[0].file = Some((3, "sha256:".to_owned() + &"e".repeat(64)));
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:hyper: sha256-{} has the digest sha256:{}, the manifest names sha256:{}",
+            "a".repeat(64),
+            "e".repeat(64),
+            "a".repeat(64)
+        )
+    );
+    // A manifest that names no size still holds the bytes by their digest.
+    let mut unsized_set = set.clone();
+    for artifact in &mut unsized_set.artifacts {
+        artifact.size = None;
+    }
+    let mut entries = the_closures_files();
+    entries[2].file = Some((4, "sha256:".to_owned() + &"c".repeat(64)));
+    assert_eq!(
+        unsized_set.check_published_folder("integrated-local", &entries),
+        Ok(3)
+    );
+    entries[2].file = Some((4, "sha256:".to_owned() + &"e".repeat(64)));
+    let refusal = published_refusal(&unsized_set, &entries);
+    assert!(
+        refusal.starts_with("artifact:inferenced: ") && refusal.contains(" has the digest "),
+        "OBSERVED {refusal}; EXPECTED the digest refusal"
+    );
+}
+
+#[test]
+fn the_file_of_an_artifact_outside_the_named_closure_is_refused_by_name() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries.push(folder_file("d"));
+    let refusal = published_refusal(&set, &entries);
+    assert_eq!(
+        refusal,
+        format!(
+            "artifact:service-team: its file sha256-{} is in the folder and the artifact is outside integrated-local's closure",
+            "d".repeat(64)
+        )
+    );
+    // The whole set in one folder, as a recipe writes it, is not a folder
+    // published for one profile; and the outside file's own bytes do not
+    // matter to the refusal.
+    entries[3].file = Some((9, "sha256:".to_owned() + &"f".repeat(64)));
+    assert!(published_refusal(&set, &entries).starts_with("artifact:service-team: "));
+}
+
+#[test]
+fn a_folder_entry_that_no_artifact_of_the_set_names_is_refused_by_name() {
+    let set = set_with_one_artifact_outside_the_closure();
+    for stray in [format!("sha256-{}", "e".repeat(64)), "notes.txt".to_owned()] {
+        let mut entries = the_closures_files();
+        entries.push(FolderEntry {
+            name: stray.clone(),
+            file: Some((3, "sha256:".to_owned() + &"a".repeat(64))),
+        });
+        assert_eq!(
+            published_refusal(&set, &entries),
+            format!("{stray}: it is in the folder and no artifact of the set names it")
+        );
+    }
+}
+
+#[test]
+fn an_outside_artifact_that_shares_a_closure_files_digest_is_not_an_outside_file() {
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.artifacts[3].digest = set.artifacts[0].digest.clone();
+    assert_eq!(
+        set.check_published_folder("integrated-local", &the_closures_files()),
+        Ok(3),
+        "EXPECTED one file for two artifacts of one digest, named by the closure's artifact"
+    );
+    // Two artifacts of the closure with one digest are one file of the folder.
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.artifacts[1].digest = set.artifacts[0].digest.clone();
+    let entries = [folder_file("a"), folder_file("c")];
+    assert_eq!(
+        set.check_published_folder("integrated-local", &entries),
+        Ok(2)
+    );
+}
+
+#[test]
+fn a_folder_entry_that_is_no_regular_file_or_is_listed_twice_is_refused() {
+    let set = set_with_one_artifact_outside_the_closure();
+    let mut entries = the_closures_files();
+    entries[1].file = None;
+    assert_eq!(
+        published_refusal(&set, &entries),
+        format!(
+            "artifact:agent: sha256-{} is in the folder and is no regular file",
+            "b".repeat(64)
+        )
+    );
+    let mut entries = the_closures_files();
+    entries.push(FolderEntry {
+        name: "old".into(),
+        file: None,
+    });
+    assert_eq!(
+        published_refusal(&set, &entries),
+        "old: it is in the folder and no artifact of the set names it"
+    );
+    let mut entries = the_closures_files();
+    entries.push(folder_file("a"));
+    assert_eq!(
+        published_refusal(&set, &entries),
+        format!(
+            "sha256-{}: the folder's listing names it twice",
+            "a".repeat(64)
+        )
+    );
+}
+
+#[test]
+fn a_profile_without_a_closure_or_a_closure_naming_no_artifact_of_the_set_is_refused() {
+    let set = set_with_one_artifact_outside_the_closure();
+    assert_eq!(
+        set.check_published_folder("control.team", &the_closures_files()),
+        Err("the set declares no closure for control.team: nothing is published for it".to_owned())
+    );
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.closures[0].artifacts.push("artifact:absent".into());
+    assert_eq!(
+        published_refusal(&set, &the_closures_files()),
+        "artifact:absent: integrated-local's closure names it and the set carries no such artifact"
+    );
+    let mut set = set_with_one_artifact_outside_the_closure();
+    set.artifacts[2].digest = "c".repeat(64);
+    assert_eq!(
+        published_refusal(&set, &the_closures_files()),
+        "artifact:inferenced: digest without its prefix"
+    );
+}
+
 fn internal_release_set() -> (String, ReleaseSet) {
     let mut text = example_file("release-set-internal.json.example");
     for (marker, value) in [
@@ -1430,4 +1671,151 @@ fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
     policy.publishers[1].certificate.as_mut().unwrap().signature =
         "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1);
     assert!(invalid(policy.check_structure()).contains("byte limit"));
+}
+
+/// `ReleaseSet.installer_needs` (`hypervibe.release-set/1` revision 5): the
+/// words for what the installing program must know how to do. A set without
+/// a need is written without the member, so every set made before the
+/// member reads the same and an older program still reads a set that needs
+/// nothing.
+#[test]
+fn a_release_set_without_an_installer_need_is_written_without_the_member() {
+    let (_, example) = internal_release_set();
+    assert!(
+        example.installer_needs.is_empty(),
+        "the example needs nothing of its installer"
+    );
+    let written = serde_json::to_value(&example).expect("serialize");
+    assert!(
+        written.get("installer_needs").is_none(),
+        "OBSERVED the member in a set with no need; EXPECTED it omitted"
+    );
+    let read: ReleaseSet = serde_json::from_value(written).expect("read back");
+    assert_eq!(read, example);
+    assert_eq!(read.installer_needs_unknown(&[]), Vec::<&str>::new());
+}
+
+/// A set that names a need carries it through a write and a read, passes
+/// the check, and keeps the member in its signed payload: a need is part of
+/// what a publisher signs.
+#[test]
+fn a_release_set_carries_its_installer_needs_through_a_write_and_a_read() {
+    let (_, mut set) = internal_release_set();
+    set.installer_needs = vec![INSTALLER_NEED_STORE_CUTOVER.to_owned()];
+    set.check_unsigned().expect("a set with the cutover's need");
+    let written = serde_json::to_value(&set).expect("serialize");
+    assert_eq!(
+        written.get("installer_needs"),
+        Some(&serde_json::json!(["store-cutover"])),
+        "the member as a list of words"
+    );
+    let read: ReleaseSet = serde_json::from_value(written).expect("read back");
+    assert_eq!(read, set);
+    assert_eq!(
+        read.signed_payload().installer_needs,
+        ["store-cutover"],
+        "the signed payload keeps the needs"
+    );
+}
+
+/// The lever the member rests on: a program from before a member cannot
+/// read a set that carries it, because the document denies unknown members.
+/// Shown with a member no program knows; the same holds for
+/// `installer_needs` in a program built before it.
+#[test]
+fn a_set_with_a_member_the_reader_does_not_know_is_refused_whole() {
+    let (_, set) = internal_release_set();
+    let mut later = serde_json::to_value(&set).expect("serialize");
+    later.as_object_mut().expect("an object").insert(
+        "member_of_a_later_revision".to_owned(),
+        serde_json::json!(["x"]),
+    );
+    let refused = serde_json::from_value::<ReleaseSet>(later).expect_err("an unknown member");
+    assert!(
+        refused.to_string().contains("member_of_a_later_revision"),
+        "OBSERVED {refused}; EXPECTED the refusal to name the member"
+    );
+}
+
+/// What the installing program cannot do for a set: the set's needs that
+/// are not among the words the program knows, in the set's order.
+#[test]
+fn the_needs_an_installing_program_does_not_know_are_named_in_the_sets_order() {
+    let (_, mut set) = internal_release_set();
+    set.installer_needs = vec![
+        "later-step".to_owned(),
+        INSTALLER_NEED_STORE_CUTOVER.to_owned(),
+        "another-step".to_owned(),
+    ];
+    set.check_unsigned().expect("three words of the form");
+    assert_eq!(
+        set.installer_needs_unknown(&[INSTALLER_NEED_STORE_CUTOVER]),
+        ["later-step", "another-step"],
+        "a program that knows the cutover step alone"
+    );
+    assert_eq!(
+        set.installer_needs_unknown(&[]),
+        ["later-step", "store-cutover", "another-step"],
+        "a program that knows the member and no word"
+    );
+    assert_eq!(
+        set.installer_needs_unknown(&["another-step", "later-step", "store-cutover", "unused"]),
+        Vec::<&str>::new(),
+        "a program that knows every word"
+    );
+}
+
+/// The check holds the words' form and refuses a word twice. It does not
+/// judge whether a word is known: a later set's word must reach the
+/// installing program's own refusal, with its sentence.
+#[test]
+fn the_check_holds_the_form_of_an_installer_need_and_refuses_a_word_twice() {
+    let longest = "a".repeat(INSTALLER_NEED_MAX_BYTES);
+    for word in ["store-cutover", "a", "x9", "a-b-c", longest.as_str()] {
+        assert!(
+            is_installer_need(word),
+            "OBSERVED {word:?} refused; EXPECTED the form"
+        );
+    }
+    let long = "a".repeat(INSTALLER_NEED_MAX_BYTES + 1);
+    let not_words = [
+        "",
+        "Store-cutover",
+        "store_cutover",
+        "store cutover",
+        "-store",
+        "store-",
+        "store--cutover",
+        "store;cutover",
+        "store=cutover",
+        "st\u{f6}re",
+        "6.5",
+        long.as_str(),
+    ];
+    for word in not_words {
+        assert!(
+            !is_installer_need(word),
+            "OBSERVED {word:?} taken; EXPECTED it refused"
+        );
+        let (_, mut set) = internal_release_set();
+        set.installer_needs = vec![INSTALLER_NEED_STORE_CUTOVER.to_owned(), word.to_owned()];
+        let refused = set
+            .check_unsigned()
+            .expect_err("a word that is not of the form");
+        assert!(
+            matches!(&refused, ContractError::Invalid { document, detail } if *document == "release set" && detail.contains("installer need")),
+            "OBSERVED {refused:?} for {word:?}; EXPECTED the release set refused for its installer need"
+        );
+    }
+    let (_, mut twice) = internal_release_set();
+    twice.installer_needs = vec![
+        INSTALLER_NEED_STORE_CUTOVER.to_owned(),
+        "later-step".to_owned(),
+        INSTALLER_NEED_STORE_CUTOVER.to_owned(),
+    ];
+    let refused = twice.check_unsigned().expect_err("a word twice");
+    assert!(
+        matches!(&refused, ContractError::Invalid { detail, .. } if detail.contains("installer need") && detail.contains("store-cutover") && detail.contains("twice")),
+        "OBSERVED {refused:?}; EXPECTED the word named as appearing twice"
+    );
 }

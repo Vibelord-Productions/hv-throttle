@@ -70,7 +70,25 @@ hv_library(
     srcs = [":rust_srcs"],
     features = [
         "crypto-init",
+        "test-support",
         "tokio",
+    ],
+    tags = [
+        "hv-test-configuration",
+        "manual",
+    ],
+)
+
+# Test-scoped: the library as configuration `lanes` compiles it.
+hv_library(
+    name = "hv-sys_lanes",
+    package = "crates/hv-sys",
+    crate_name = "hv_sys",
+    crate_root = "src/lib.rs",
+    srcs = [":rust_srcs"],
+    features = [
+        "crypto-init",
+        "test-support",
     ],
     tags = [
         "hv-test-configuration",
@@ -91,6 +109,7 @@ hv_doc_test(
     crate = "//crates/hv-sys:hv-sys_hv_all",
     features = [
         "crypto-init",
+        "test-support",
         "tokio",
     ],
 )
@@ -112,6 +131,7 @@ hv_unit_test(
     crate = "//crates/hv-sys:hv-sys_hv_all",
     features = [
         "crypto-init",
+        "test-support",
         "tokio",
     ],
     data = [

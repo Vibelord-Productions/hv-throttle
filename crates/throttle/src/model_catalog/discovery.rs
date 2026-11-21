@@ -298,6 +298,25 @@ fn upstream(account: &AccountConfig) -> &str {
         .trim_end_matches('/')
 }
 
+/// What a source is reached at, as a member of its identity. A key or OAuth
+/// account's target is part of what it is. The recorded account's upstream is
+/// the model service's own replay listener, at an address the kernel chooses
+/// at every start of that listener (every recorded connect, every start of
+/// the service): it names no source, so the identity holds one fixed word in
+/// its place and a recorded home's revision is that of its content
+/// (VIBE-3561). Where the inventory is fetched from is not read from here.
+fn identity_target(account: &AccountConfig) -> &str {
+    if crate::recorded_binding::is_recorded_account(account) {
+        RECORDED_REPLAY_TARGET
+    } else {
+        upstream(account)
+    }
+}
+
+/// The recorded account's target in its source identity. Not a URL, so no
+/// account with a real target can share it.
+const RECORDED_REPLAY_TARGET: &str = "recorded-replay";
+
 fn source_spec(config: &Config, account: &AccountConfig) -> Result<SourceSpec> {
     let credential = account.credential.as_ref();
     let oauth = credential.and_then(Credential::as_oauth);
@@ -312,7 +331,7 @@ fn source_spec(config: &Config, account: &AccountConfig) -> Result<SourceSpec> {
     // does. Rotation alone therefore cannot discard last-good inventory.
     let identity = serde_json::json!({
         "pool": account_pool(account), "provider": account.provider.to_string(),
-        "account": account.name, "target": upstream(account), "kind": kind,
+        "account": account.name, "target": identity_target(account), "kind": kind,
         "reference": config.pools.model_catalog.source_identities.get(&account.name),
         "email": oauth.and_then(|oauth| oauth.email.as_deref()),
         "workspace": oauth.and_then(|oauth| oauth.chatgpt_account_id.as_deref()),
@@ -666,9 +685,12 @@ impl CatalogService {
         let path = cache_path.to_owned();
         // One bounded boot read, not per-poll work. The blocking pool also hosts
         // DNS; no history scan or request-rate producer is placed on it here.
-        let cache = tokio::task::spawn_blocking(move || read_cache(&path))
+        let Some(cache) = tokio::task::spawn_blocking(move || read_cache(&path))
             .await
-            .map_err(|_| anyhow::anyhow!("model inventory cache reader failed"))??;
+            .map_err(|_| anyhow::anyhow!("model inventory cache reader failed"))??
+        else {
+            return Ok(());
+        };
         let mut candidate = self.state.read().clone();
         candidate.persistence_dirty = false;
         candidate.contributions = cache
@@ -1850,10 +1872,12 @@ mod private_cache {
         Ok(metadata)
     }
 
-    pub(super) fn read(path: &Path) -> Result<Cache> {
+    pub(super) fn read(path: &Path) -> Result<Option<Cache>> {
         let (directory, name) = directory(path)?;
-        let file =
-            open_at(&directory, &name, libc::O_RDONLY).context("inventory cache unavailable")?;
+        let file = match open_at(&directory, &name, libc::O_RDONLY) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => result.context("inventory cache unavailable")?,
+        };
         if check(&file)?.len() > MAX_CACHE_BYTES as u64 {
             bail!("inventory cache exceeds 8 MiB");
         }
@@ -1866,7 +1890,7 @@ mod private_cache {
         let cache: Cache = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("invalid inventory cache JSON"))?;
         cache.validate()?;
-        Ok(cache)
+        Ok(Some(cache))
     }
 
     fn check_destination(directory: &File, name: &CString) -> Result<()> {
@@ -1926,7 +1950,7 @@ mod private_cache {
     }
 }
 
-fn read_cache(path: &Path) -> Result<Cache> {
+fn read_cache(path: &Path) -> Result<Option<Cache>> {
     #[cfg(unix)]
     {
         private_cache::read(path)
@@ -2788,7 +2812,10 @@ mod tests {
             assert_eq!(now.models[0].limits.context, maximum);
             assert_eq!(now.models[0].limits.output, 128_000);
             assert_eq!(now.models[0].limits.input, Some(maximum));
-            assert_eq!(read_cache(&path).unwrap().version, 1);
+            assert_eq!(
+                read_cache(&path).unwrap().expect("existing cache").version,
+                1
+            );
         }
         let generation = service.state.read().generation;
         service
@@ -2991,6 +3018,74 @@ mod tests {
         assert!(
             !snapshot.pools[0].preserve_missing,
             "explicit-only does not preserve old automatic omissions"
+        );
+    }
+
+    /// VIBE-3561: the recorded account's upstream is the service's own replay
+    /// listener, bound to a port the kernel chooses at every start of it. That
+    /// address is no part of what the account is, so it is no part of the
+    /// source's identity: a recorded home's revision is that of its content.
+    #[test]
+    fn a_recorded_accounts_revision_does_not_move_with_its_replay_listeners_address() {
+        let recorded = |address: &str, key: &str, model: &str| {
+            let mut config = config(&[Provider::Anthropic]);
+            let account = &mut config.accounts[0];
+            account.name = "recorded".into();
+            account.plan_type = "recorded".into();
+            account.credential = Some(Credential::Apikey {
+                key: format!("{}{key}", crate::credential::REPLAY_KEY_PREFIX),
+            });
+            account.upstream_url = Some(address.into());
+            account.model = Some(model.into());
+            config
+        };
+        let claude_scope = |snapshot: &super::super::ModelCatalogSnapshot| {
+            snapshot
+                .pools
+                .iter()
+                .find(|pool| pool.pool == "claude")
+                .map(|pool| pool.scope.clone())
+                .expect("OBSERVED no claude pool in the catalogue; EXPECTED one: the account is a source of it")
+        };
+        let first =
+            super::super::snapshot(&recorded("http://127.0.0.1:41001", "a", "claude-haiku-5-5"))
+                .unwrap();
+        let again =
+            super::super::snapshot(&recorded("http://127.0.0.1:41002", "b", "claude-haiku-5-5"))
+                .unwrap();
+        assert_eq!(
+            claude_scope(&again),
+            claude_scope(&first),
+            "OBSERVED another scope for the same recorded account behind another replay listener address; EXPECTED the same: the address is chosen at every start of the listener and is not the account's identity"
+        );
+        assert_eq!(
+            super::super::catalog_revision(&again),
+            super::super::catalog_revision(&first),
+            "OBSERVED another catalogue revision for the same recorded account behind another replay listener address; EXPECTED the same revision for the same content"
+        );
+        // The content still counts: the model a recording answers as.
+        let other_model = super::super::snapshot(&recorded(
+            "http://127.0.0.1:41001",
+            "a",
+            "claude-sonnet-5-5",
+        ))
+        .unwrap();
+        assert_ne!(
+            claude_scope(&other_model),
+            claude_scope(&first),
+            "OBSERVED one scope for two recorded models; EXPECTED two: the model is the recorded account's content"
+        );
+        // Only the recorded account's replay address is left out: a key
+        // account's target is its identity, as before.
+        let keyed = |target: &str| {
+            let mut config = config(&[Provider::Anthropic]);
+            config.accounts[0].upstream_url = Some(target.into());
+            config
+        };
+        assert_ne!(
+            claude_scope(&super::super::snapshot(&keyed("http://127.0.0.1:41001")).unwrap()),
+            claude_scope(&super::super::snapshot(&keyed("http://127.0.0.1:41002")).unwrap()),
+            "OBSERVED one scope for a key account under two targets; EXPECTED two: a key account's target is part of its identity"
         );
     }
 
@@ -4178,7 +4273,14 @@ mod tests {
             old_bytes, old,
             "atomic replacement must not mutate an open predecessor inode"
         );
-        assert_eq!(read_cache(&path).unwrap().sources.len(), 1);
+        assert_eq!(
+            read_cache(&path)
+                .unwrap()
+                .expect("existing cache")
+                .sources
+                .len(),
+            1
+        );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_cache(&path).is_err());
         assert!(write_cache(&path, &empty).is_err());
@@ -4217,13 +4319,18 @@ mod tests {
         write_cache(&nested.join("cache"), &empty).unwrap();
         write_cache(&parent_link.join("nested/cache"), &next).unwrap();
         assert_eq!(
-            read_cache(&nested.join("cache")).unwrap().sources.len(),
+            read_cache(&nested.join("cache"))
+                .unwrap()
+                .expect("existing cache")
+                .sources
+                .len(),
             1,
             "a write through an ancestor symlink must replace the canonical file"
         );
         assert_eq!(
             read_cache(&parent_link.join("nested/cache"))
                 .unwrap()
+                .expect("existing cache")
                 .sources
                 .len(),
             1
@@ -4285,7 +4392,7 @@ mod tests {
         symlink(&real, &alias).unwrap();
         let path = alias.join("data").join("model-catalog-v1.json");
         write_cache(&path, &empty_cache()).unwrap();
-        read_cache(&path).unwrap();
+        read_cache(&path).unwrap().expect("existing cache");
         let canonical = real.join("data").join("model-catalog-v1.json");
         let metadata = std::fs::symlink_metadata(&canonical).unwrap();
         assert!(metadata.file_type().is_file());
@@ -4293,7 +4400,9 @@ mod tests {
         // A symlinked FINAL data directory is the same injected-path case.
         let data_alias = root.path().join("data-alias");
         symlink(real.join("data"), &data_alias).unwrap();
-        read_cache(&data_alias.join("model-catalog-v1.json")).unwrap();
+        read_cache(&data_alias.join("model-catalog-v1.json"))
+            .unwrap()
+            .expect("existing cache");
         write_cache(&data_alias.join("model-catalog-v1.json"), &empty_cache()).unwrap();
         assert!(std::fs::symlink_metadata(&data_alias)
             .unwrap()
@@ -4322,7 +4431,7 @@ mod tests {
         private_dir(&group, 0o770);
         let path = group.join("model-catalog-v1.json");
         write_cache(&path, &empty_cache()).unwrap();
-        read_cache(&path).unwrap();
+        read_cache(&path).unwrap().expect("existing cache");
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600,
@@ -4335,7 +4444,7 @@ mod tests {
         private_dir(&shared.join("owned"), 0o700);
         let nested = shared.join("owned").join("model-catalog-v1.json");
         write_cache(&nested, &empty_cache()).unwrap();
-        read_cache(&nested).unwrap();
+        read_cache(&nested).unwrap().expect("existing cache");
         for mode in [0o777, 0o1777, 0o702] {
             let world = root.path().join(format!("world-{mode:o}"));
             private_dir(&world, mode);
@@ -4519,6 +4628,52 @@ mod tests {
         assert_eq!(projections(), 7);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_recovery_absent_catalog_cache_needs_no_warning() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model-catalog-v1.json");
+        let config = config(&[Provider::DeepSeek]);
+        let service = CatalogService::default();
+        let before = service.snapshot(&config).unwrap();
+        let result = service.restore(&config, &path).await;
+        assert!(
+            result.is_ok(),
+            "OBSERVED {result:?}; EXPECTED a missing cache to need no warning"
+        );
+        assert_eq!(
+            service.snapshot(&config).unwrap(),
+            before,
+            "OBSERVED a changed snapshot; EXPECTED the same fallback after a cache miss"
+        );
+        assert!(
+            !path.exists(),
+            "OBSERVED a created cache; EXPECTED restore to leave the file absent"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_recovery_unreadable_catalog_cache_still_needs_the_warning() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model-catalog-v1.json");
+        // A directory cannot be read as a cache, even by a privileged test worker.
+        std::fs::create_dir(&path).unwrap();
+        let config = config(&[Provider::DeepSeek]);
+        let service = CatalogService::default();
+        let before = service.snapshot(&config).unwrap();
+        let result = service.restore(&config, &path).await;
+        assert!(
+            result.is_err(),
+            "OBSERVED {result:?}; EXPECTED a refused cache to trigger the fallback warning"
+        );
+        assert_eq!(
+            service.snapshot(&config).unwrap(),
+            before,
+            "OBSERVED a changed snapshot; EXPECTED the same fallback after refusal"
+        );
+    }
+
     #[tokio::test]
     async fn cache_missing_corrupt_incompatible_and_wrong_scope_are_non_authority() {
         let directory = tempfile::tempdir().unwrap();
@@ -4526,7 +4681,14 @@ mod tests {
         let config = config(&[Provider::DeepSeek]);
         let service = CatalogService::default();
         let initial = service.snapshot(&config).unwrap();
+        #[cfg(unix)]
+        service
+            .restore(&config, &path)
+            .await
+            .expect("a missing cache uses static fallback");
+        #[cfg(not(unix))]
         assert!(service.restore(&config, &path).await.is_err());
+        assert_eq!(service.snapshot(&config).unwrap(), initial);
         std::fs::write(&path, b"malformed").unwrap();
         #[cfg(unix)]
         {

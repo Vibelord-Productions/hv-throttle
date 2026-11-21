@@ -47,3 +47,10 @@ zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 # The installation tests parse the TOML examples under docs/operations/examples.
 # The contracts themselves stay format-neutral (serde only).
 toml = "0.8.23"
+
+# The release set's check carries cases of its own for the part that reads a
+# folder (the crate does no I/O, so they cannot stand in tests/): `cargo test`
+# runs an example's tests only when it says so.
+[[example]]
+name = "release_set_check"
+test = true

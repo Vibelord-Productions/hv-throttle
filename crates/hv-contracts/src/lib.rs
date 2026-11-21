@@ -40,6 +40,9 @@
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets), and [`ident::SqlIdent`], the
 //!   one reviewed SQL identifier helper (decision L25.6 (b), BEY-7873);
+//! * [`registry`], the pure capability registry snapshot and projection
+//!   contract used by package, skill, tool and completion listings (A46,
+//!   PLG-FR-20 and PLG-FR-41);
 //! * [`identity`], the [`identity::PrincipalRef`] that names a person,
 //!   device, machine or lane agent acting inside one organization, as the
 //!   service's `identity` module records it, the [`identity::GrantSubject`]
@@ -82,7 +85,9 @@
 //!   values; the inference port carries message parts with inline attachments,
 //!   opaque reasoning by reference, request controls with their receipt and
 //!   typed inference refusals, and its one catalogue read port serves the
-//!   catalogue document;
+//!   catalogue document; beside the Work port, the body
+//!   `hv.work-unresolved/1` names the act a person owes for an outcome that
+//!   `hyper work reconcile` did not confirm ([`ports::work::unresolved`]);
 //! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
 //!   validated ids, the full BuildCTL job state union, the custody identity,
 //!   the store/epoch/sequence cursor with the event page, the cancel and
@@ -113,7 +118,9 @@
 //!   LNS-FR-15, LNS-FR-18, LNS-FR-58), the decisions-index row with its
 //!   publisher contract (LNS-FR-16), and the Rocket!-owned `rocket.app/1`
 //!   body protocol, compiled only with the cargo feature `conv-rocket-app`
-//!   (PRD section 5B.22 rule 1, O-HC5 option (c));
+//!   (PRD section 5B.22 rule 1, O-HC5 option (c)), and the feature-free
+//!   `hv.session-list/1` document that `hyper session list` answers
+//!   ([`conversation::session_list`]);
 //! * [`operations`]: Operations' readings on the wire,
 //!   `hypervibe.operations-readings/1`, as `command.operations.readings`
 //!   answers them: per item a value (figure, state or table) or one of nine
@@ -147,6 +154,7 @@ pub mod operations;
 pub mod package;
 pub mod ports;
 pub mod refusal;
+pub mod registry;
 pub mod run_receipt;
 pub mod schema;
 pub mod settings;

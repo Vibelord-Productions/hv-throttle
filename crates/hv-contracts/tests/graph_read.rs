@@ -21,6 +21,7 @@ use hv_contracts::ident::{BoundError, BoundedVec, Generation, Id, OperationId, R
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::identity::NativeSessionId;
+use hv_contracts::ports::inference::ReplayDispositionWord;
 use hv_contracts::ports::store::{OwnerEpoch, StoreId, StoreIdentity};
 use hv_contracts::ports::work::RunAttemptId;
 use hv_contracts::run_receipt::{
@@ -44,6 +45,7 @@ fn basis() -> ReadBasis {
         purge_generation: Generation(0),
         authorization_revision: Revision(5),
         projection_seal_ref: seal().digest,
+        sealed_at_unix_ms: None,
     }
 }
 
@@ -51,6 +53,7 @@ fn covered(authority: Authority) -> SourceCoverage {
     SourceCoverage {
         authority,
         store: Some(store()),
+        store_id: None,
         through: Some(cursor("000042")),
         state: CoverageState::Covered,
         gap: None,
@@ -61,6 +64,7 @@ fn not_covered(authority: Authority, gap: CoverageGap) -> SourceCoverage {
     SourceCoverage {
         authority,
         store: None,
+        store_id: None,
         through: None,
         state: CoverageState::NotCovered,
         gap: Some(gap),
@@ -668,6 +672,11 @@ fn every_non_serving_status_has_a_typed_reason() {
     let unavailable = [
         (ReadStatusReason::NoQualifyingSeal, "no_qualifying_seal"),
         (ReadStatusReason::EngineUnavailable, "engine_unavailable"),
+        (
+            ReadStatusReason::GrantUnavailable,
+            "graph_grant_unavailable",
+        ),
+        (ReadStatusReason::EngineRefused, "engine_refused"),
         (ReadStatusReason::DeadlineReached, "deadline_reached"),
         (ReadStatusReason::BytesReached, "bytes_reached"),
     ];
@@ -738,6 +747,7 @@ fn a_refused_result_discloses_no_source() {
         json!([{
             "authority": "service",
             "store": null,
+            "store_id": null,
             "through": null,
             "state": "not_covered",
             "gap": "source_unavailable"
@@ -920,6 +930,7 @@ fn the_byte_bound_covers_the_whole_result() {
     let coverage = SourceCoverage {
         authority: Authority::Throttle,
         store: Some(widest_store),
+        store_id: None,
         through: Some(cursor(&"c".repeat(1024))),
         state: CoverageState::NotCovered,
         gap: Some(CoverageGap::BelowRequiredCut),
@@ -948,6 +959,7 @@ fn the_byte_bound_covers_the_whole_result() {
             purge_generation: Generation(u64::MAX),
             authorization_revision: Revision(u64::MAX),
             projection_seal_ref: digest('0'),
+            sealed_at_unix_ms: None,
         }),
         source_coverage: BoundedVec::new(vec![coverage; READ_COVERAGE_MAX]).unwrap(),
         missing_obligations: BoundedVec::new(vec![obligation; READ_OBLIGATIONS_MAX]).unwrap(),
@@ -1165,6 +1177,12 @@ fn every_status_reason_maps_to_its_section_8_refusal_class() {
         ("bounds", "refused", "profile_unqualified"),
         ("no_qualifying_seal", "unavailable", "authority_unavailable"),
         ("engine_unavailable", "unavailable", "authority_unavailable"),
+        (
+            "graph_grant_unavailable",
+            "unavailable",
+            "authority_unavailable",
+        ),
+        ("engine_refused", "unavailable", "profile_unqualified"),
         ("deadline_reached", "unavailable", "capacity_wait"),
         ("bytes_reached", "unavailable", "profile_unqualified"),
     ];
@@ -1183,7 +1201,11 @@ fn every_status_reason_maps_to_its_section_8_refusal_class() {
     for reason in ReadStatusReason::ALL {
         assert_eq!(
             reason.class().retryable(),
-            reason.status() == ReadStatus::Unavailable && *reason != ReadStatusReason::BytesReached,
+            reason.status() == ReadStatus::Unavailable
+                && !matches!(
+                    reason,
+                    ReadStatusReason::BytesReached | ReadStatusReason::EngineRefused
+                ),
             "{reason}"
         );
     }
@@ -1198,6 +1220,7 @@ fn product_rows_carry_pointers_not_content() {
         reason: ContextReason::SameSession,
         manifest: Some(digest('e')),
         tokens: Some(900),
+        disposition: None,
     };
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(
@@ -1210,6 +1233,71 @@ fn product_rows_carry_pointers_not_content() {
     assert!(serde_json::from_value::<ContextRefRow>(with_content).is_err());
     assert_eq!(serde_json::from_value::<ContextRefRow>(value).unwrap(), row);
     assert_eq!(ContextRefKind::Artifact.wire(), "artifact");
+
+    // A reasoning reference carries its replay disposition as a word; the
+    // member is present, `null` for every other kind.
+    let reasoning = ContextRefRow {
+        pointer: pointer(FactKind::RocketReasoningReferenced),
+        kind: ContextRefKind::Reasoning,
+        rank: 2,
+        reason: ContextReason::SameTurn,
+        manifest: None,
+        tokens: None,
+        disposition: Some(ReplayDispositionWord::DroppedPrefixChanged),
+    };
+    let value = serde_json::to_value(&reasoning).unwrap();
+    let mut absent = value.clone();
+    absent.as_object_mut().unwrap().remove("disposition");
+    assert!(serde_json::from_value::<ContextRefRow>(absent).is_err());
+    // Disposition exactly on a reasoning row, both directions refused on
+    // decode and by the check.
+    let mut bare = value.clone();
+    bare["disposition"] = Value::Null;
+    assert!(serde_json::from_value::<ContextRefRow>(bare).is_err());
+    let missing = ContextRefRow {
+        disposition: None,
+        ..reasoning.clone()
+    };
+    assert_eq!(missing.check(), Err(ContextRefError::MissingDisposition));
+    let mut stray = serde_json::to_value(&row).unwrap();
+    stray["disposition"] = json!(ReplayDispositionWord::Sent.wire());
+    assert!(serde_json::from_value::<ContextRefRow>(stray).is_err());
+    let snapshot_with_word = ContextRefRow {
+        disposition: Some(ReplayDispositionWord::Sent),
+        ..row.clone()
+    };
+    assert_eq!(
+        snapshot_with_word.check(),
+        Err(ContextRefError::UnexpectedDisposition(
+            ContextRefKind::Snapshot
+        ))
+    );
+    assert_eq!(row.check(), Ok(()));
+    assert_eq!(reasoning.check(), Ok(()));
+
+    // Every word the contract defines, spelled by the contract: a new
+    // disposition is covered here without editing a list.
+    let mut carried: Vec<String> = Vec::new();
+    for word in ReplayDispositionWord::ALL {
+        let row = ContextRefRow {
+            disposition: Some(*word),
+            ..reasoning.clone()
+        };
+        let value = serde_json::to_value(&row).unwrap();
+        assert_eq!(value["disposition"], json!(word.wire()));
+        assert_eq!(
+            serde_json::from_value::<ContextRefRow>(value.clone()).unwrap(),
+            row
+        );
+        carried.push(value["disposition"].as_str().unwrap().to_owned());
+    }
+    carried.sort();
+    let mut defined: Vec<String> = ReplayDispositionWord::ALL
+        .iter()
+        .map(|word| word.wire().to_owned())
+        .collect();
+    defined.sort();
+    assert_eq!(carried, defined);
 
     let work = ExplainWorkRow::Commission {
         pointer: pointer(FactKind::WorkCommissionRevised),
@@ -1322,4 +1410,69 @@ fn the_acceptance_cohort_keeps_its_population_and_never_guesses_the_accepted_cou
         rows
     );
     assert!(serde_json::from_value::<CohortOutcome>(json!("success")).is_err());
+}
+
+/// A store the read needs by name and no source of the install carries is
+/// named by its id alone, so the entry is told from an uncovered store of
+/// the same authority. Such an entry is never covered and never beside an
+/// instance, and a document that leaves the member out is refused: every
+/// member of an entry is present.
+#[test]
+fn a_coverage_entry_names_an_absent_store_by_its_id() {
+    let context_store = || StoreId::new(CONTEXT_STORE_ID).expect("a store id");
+    let mut absent = not_covered(Authority::Service, CoverageGap::NotProjected);
+    absent.store_id = Some(context_store());
+    let wire = serde_json::to_value(&absent).unwrap();
+    assert_eq!(wire["store_id"], json!("ctx"));
+    assert_eq!(wire["store"], json!(null));
+    let back: SourceCoverage = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(back, absent);
+
+    // An older document, without the member, is refused: nothing is assumed.
+    let mut older = wire;
+    older.as_object_mut().expect("an object").remove("store_id");
+    assert!(serde_json::from_value::<SourceCoverage>(older).is_err());
+
+    // Named by its id beside an instance, or named and covered: refused.
+    let mut result = empty_result(ReadStatus::Unavailable, ReadStatusReason::NoQualifyingSeal);
+    let mut both = covered(Authority::Service);
+    both.store_id = Some(context_store());
+    result.source_coverage = BoundedVec::new(vec![both]).unwrap();
+    assert!(
+        result.check().is_err(),
+        "a store named by its id beside its instance"
+    );
+    result.source_coverage = BoundedVec::new(vec![absent]).unwrap();
+    assert_eq!(result.check(), Ok(()));
+}
+
+/// The read basis names its seal's time when the seal has one, and has no
+/// member at all when it has none: never `null` and never 0.
+#[test]
+fn a_read_basis_carries_its_seals_time_or_no_member() {
+    let without = basis();
+    let json = serde_json::to_string(&without).unwrap();
+    assert!(
+        !json.contains("sealed_at_unix_ms"),
+        "OBSERVED {json}; EXPECTED no member for a seal with no time"
+    );
+    let with = ReadBasis {
+        sealed_at_unix_ms: Some(1_800_000_000_000),
+        ..basis()
+    };
+    let json = serde_json::to_string(&with).unwrap();
+    assert!(
+        json.ends_with(r#","sealed_at_unix_ms":1800000000000}"#),
+        "OBSERVED {json}; EXPECTED the time last"
+    );
+    assert_eq!(serde_json::from_str::<ReadBasis>(&json).unwrap(), with);
+    let open = serde_json::to_string(&without).unwrap();
+    let open = open.strip_suffix('}').unwrap();
+    for word in ["null", "0"] {
+        let text = format!(r#"{open},"sealed_at_unix_ms":{word}}}"#);
+        assert!(
+            serde_json::from_str::<ReadBasis>(&text).is_err(),
+            "OBSERVED a time of {word} read; EXPECTED refused: absent, never null or 0"
+        );
+    }
 }

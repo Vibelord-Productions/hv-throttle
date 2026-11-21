@@ -36,6 +36,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the control command schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/registry/schema.rs",
+        "the capability registry command schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/schema.rs",
         "the shared schema helpers moved from rocket.app build JSON Schema documents",
     ),
@@ -46,6 +50,14 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         "crates/hv-contracts/src/conversation/session_read/schema.rs",
         "S15 r9, Rocket!'s: the hv.session/1 schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-contracts/src/conversation/session_list/schema.rs",
+        "Rocket!'s session list, cut by integration: the hv.session-list/1 schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-contracts/src/ports/work/unresolved/schema.rs",
+        "the unresolved work body: the hv.work-unresolved/1 schema export builds JSON Schema documents",
     ),
     (
         "crates/hv-contracts/src/conversation/schema.rs",
@@ -66,6 +78,10 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         "crates/hv-contracts/src/workspace/schema.rs",
         "HV-01 S14, the service's: the `hypervibe.workspace-enrollment/1` schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-contracts/src/operations/schema.rs",
+        "VIBE-3445, Operations': the `hypervibe.operations-readings/1` schema export builds JSON Schema documents",
     ),
     (
         "crates/hv-contracts/src/build/job.rs",

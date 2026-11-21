@@ -68,11 +68,11 @@
       "must_show": [
         "inconclusive",
         "cost unknown",
-        "receiver unknown"
+        "receiver usr-host"
       ],
       "risk_flags": [],
-      "status": "interrupted",
-      "status_role": "warning"
+      "status": "awaiting_approval",
+      "status_role": "status-approval"
     }
   ],
   "stream": "result_cards"

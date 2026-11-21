@@ -24,9 +24,10 @@ use hv_contracts::money::{checked_cost_micros, cost_usd, one_hour_rate_for};
 /// price column (BEY-7208); `2026-11.v2` prices every OpenAI row's `fast`
 /// (`service_tier: "priority"`) cells at exactly 2x Standard, which changes
 /// the flat GPT/o-series tier's `fast` cells from $5/$15 to $10/$30, and adds
-/// the `gpt-6-sol` and `gpt-6-luna` rows (BEY-7223). Prior receipts keep the
-/// identity they were computed under.
-pub const API_PRICING_VERSION: &str = "throttle.api-pricing.2026-11.v2";
+/// the `gpt-6-sol` and `gpt-6-luna` rows (BEY-7223), and the GPT-6.2 Astra
+/// and Sol rows from OpenAI's 2026-11 launch. Prior receipts keep the identity
+/// they were computed under.
+pub const API_PRICING_VERSION: &str = "throttle.api-pricing.2026-11.v3";
 
 /// Five-class integer rate for a `(model, speed)` pair, or `None` when the
 /// exact provider model identifier is not on our price list.
@@ -216,6 +217,15 @@ fn openai_standard_rates(model: &str) -> Option<ApiPriceRates> {
         // applies that tier from the token count at both the hold and the
         // settlement (DEF-685).
         "gpt-6-astra" => ApiPriceRates::from_base(10_000_000, 50_000_000),
+        // OpenAI's GPT-6.2 model cards, checked 2026-11-18, price cached
+        // input at 5% of input on both Astra and Sol.
+        "gpt-6.2-astra" => ApiPriceRates {
+            input: 8_000_000,
+            cache_read: 400_000,
+            cache_creation: 10_000_000,
+            cache_creation_1h: None,
+            output: 40_000_000,
+        },
         // GPT-6.1 Terra (BEY-7181): OpenAI's model page, fetched 2026-11-03,
         // publishes $1 input, $0.05 cached input (5% of input, not the 10%
         // `from_base` materializes), $1.25 cache write (30-minute retention)
@@ -237,6 +247,16 @@ fn openai_standard_rates(model: &str) -> Option<ApiPriceRates> {
         // `GPT6_LONG_CONTEXT_INPUT_TOKENS` the WHOLE request bills at 2x
         // input/cache and 1.5x output (`long_context_rates`).
         "gpt-6-sol" => ApiPriceRates::from_base(2_000_000, 10_000_000),
+        // GPT-6.2 Sol keeps GPT-6.1 Sol's $2/$0.10/$2.50/$10 Standard row.
+        // Keep the cache-read price explicit so the published 5% discount is
+        // preserved when the priority row doubles every class.
+        "gpt-6.2-sol" => ApiPriceRates {
+            input: 2_000_000,
+            cache_read: 100_000,
+            cache_creation: 2_500_000,
+            cache_creation_1h: None,
+            output: 10_000_000,
+        },
         "gpt-6-luna" => ApiPriceRates::from_base(100_000, 500_000),
         _ if OPENAI_FLAT_TIER_MODELS.contains(&model) => {
             ApiPriceRates::from_base(5_000_000, 15_000_000)
@@ -358,17 +378,21 @@ pub fn strict_api_cost_usd_at(model: &str, fast: bool, spend: TokenSpend) -> Opt
     Some(cost_usd(rates, one_hour_rate, spend))
 }
 
-/// GPT-6 Astra, GPT-6.1 Terra, GPT-6 Sol and GPT-6 Luna bill the WHOLE
-/// request at 2x input/cache and 1.5x output once the prompt exceeds this many
-/// input tokens (OpenAI model cards: Astra 2026-09-03; Terra, Sol and Luna
-/// fetched 2026-11-03).
+/// The listed OpenAI models charge 2x input and cache and 1.5x output for
+/// the whole request once total input exceeds this threshold.
 pub const GPT6_LONG_CONTEXT_INPUT_TOKENS: u64 = 272_000;
 
 /// The exact priced ids whose published card carries the
 /// [`GPT6_LONG_CONTEXT_INPUT_TOKENS`] whole-request tier. A priced id with a
 /// published tier that is missing here under-settles every long prompt.
-const GPT6_LONG_CONTEXT_MODELS: [&str; 4] =
-    ["gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"];
+const GPT6_LONG_CONTEXT_MODELS: [&str; 6] = [
+    "gpt-6-astra",
+    "gpt-6.2-astra",
+    "gpt-6.1-terra",
+    "gpt-6-sol",
+    "gpt-6.2-sol",
+    "gpt-6-luna",
+];
 
 /// Claude Haiku 5.5 bills the WHOLE request at its higher row once the prompt
 /// exceeds this many tokens. Anthropic counts every input token toward the
@@ -664,6 +688,8 @@ mod tests {
             "claude-opus-5",
             "claude-haiku-5-5",
             "gpt-6-astra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
         ] {
             for fast in [false, true] {
                 for prompt in [1, 4, 1_000, 400_000] {
@@ -718,6 +744,10 @@ mod tests {
         // flat GPT tier, so the OpenAI half of the registry is value-pinned.
         assert_eq!(base("gpt-6-astra"), (10.0, 50.0));
         assert_eq!(model_prices_at("gpt-6-astra", true), (20.0, 100.0));
+        assert_eq!(base("gpt-6.2-astra"), (8.0, 40.0));
+        assert_eq!(model_prices_at("gpt-6.2-astra", true), (16.0, 80.0));
+        assert_eq!(base("gpt-6.2-sol"), (2.0, 10.0));
+        assert_eq!(model_prices_at("gpt-6.2-sol", true), (4.0, 20.0));
         assert_eq!(base("gpt-5.6-sol"), (5.0, 15.0));
     }
 
@@ -967,7 +997,14 @@ mod tests {
     /// flat tier) turns every flat-tier id red.
     #[test]
     fn openai_priority_row_is_derived_as_exactly_twice_standard() {
-        let named = ["gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"];
+        let named = [
+            "gpt-6-astra",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6-sol",
+            "gpt-6.2-sol",
+            "gpt-6-luna",
+        ];
         for &model in OPENAI_FLAT_TIER_MODELS.iter().chain(named.iter()) {
             assert!(is_openai_price_row(model), "{model}: an OpenAI row");
             let standard = strict_api_price_rates_at(model, false).unwrap();
@@ -1002,6 +1039,38 @@ mod tests {
                 !is_openai_price_row(model),
                 "{model:?} is not an OpenAI row"
             );
+        }
+    }
+
+    #[test]
+    fn gpt_6_2_settlement_and_hold_cross_the_long_context_boundary() {
+        for (model, prompt, standard_micros, standard_hold) in [
+            ("gpt-6.2-astra", 272_000, 2_216_000, 2.76),
+            ("gpt-6.2-astra", 272_001, 4_412_016, 5.500_020),
+            ("gpt-6.2-sol", 272_000, 554_000, 0.69),
+            ("gpt-6.2-sol", 272_001, 1_103_004, 1.375_005),
+        ] {
+            for (priority, multiplier) in [(false, 1u64), (true, 2)] {
+                let spend = TokenSpend {
+                    input: prompt,
+                    output: 1_000,
+                    ..TokenSpend::default()
+                };
+                let settled = strict_api_cost_micros_at(model, priority, spend)
+                    .unwrap()
+                    .unwrap();
+                let hold =
+                    overflow_reservation_usd_at(model, priority, prompt, 1_000, 8_192).unwrap();
+                assert_eq!(
+                    settled.0,
+                    standard_micros * multiplier,
+                    "{model} {prompt} priority={priority}"
+                );
+                assert!(
+                    (hold - standard_hold * multiplier as f64).abs() < 1e-9,
+                    "{model} {prompt} priority={priority}: hold {hold}"
+                );
+            }
         }
     }
 
