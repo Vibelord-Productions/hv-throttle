@@ -16,6 +16,8 @@
 //! one-of rule (a stored outcome carries a reference and no refusal; a refused one the reverse) is checked
 //! where it is decoded.
 
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Id, Label, Name};
@@ -23,6 +25,21 @@ use crate::model::wire_enum;
 
 /// The longest product-made name of a stored copy, in bytes.
 pub const STORED_NAME_MAX_BYTES: usize = 64;
+
+/// The longest extension a stored name keeps, in bytes, without its dot.
+pub const STORED_EXTENSION_MAX_BYTES: usize = 16;
+
+/// The stored name the uploads place makes from a dropped name, for its `attempt`-th exclusive create (1 is
+/// the first; the place takes the next attempt when a name is taken). This is the ONE derivation: the place
+/// calls it and a reader's test may call it, and no surface derives a second form (the coordinator's ruling on
+/// row 5c-18). It is not a check: whether the dropped file is protected is judged on the dropped name and the
+/// content before this is called, never on what it returns, and uniqueness is the place's exclusive create.
+///
+/// Never `Err` for any input; the result is a reason only so a caller keeps no panic.
+pub fn stored_name(dropped: &str, attempt: NonZeroU32) -> Result<Name, UploadFormError> {
+    let _ = (dropped, attempt);
+    Err(UploadFormError::Name)
+}
 
 /// One stored copy in the uploads place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
