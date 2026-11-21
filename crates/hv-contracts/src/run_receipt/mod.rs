@@ -1311,11 +1311,6 @@ pub struct CostTotals {
     pub estimated_lines: u32,
     /// How many lines are unknown.
     pub unknown_lines: u32,
-    /// How many lines were not sent: a known zero each, so they add nothing
-    /// to a sum and keep a total complete. Written only when not zero, so a
-    /// receipt without such a line is written byte for byte as before.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub not_sent_lines: u32,
     /// Whether no line is unknown. Only a complete total is a full cost.
     pub complete: bool,
     /// The known token total: over every line that carries token counts,
@@ -1330,12 +1325,6 @@ pub struct CostTotals {
     /// lines without a model call total `0`.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub tokens: Option<u64>,
-}
-
-/// Whether a count is zero: an additive count member is written only when
-/// it is not.
-fn is_zero(count: &u32) -> bool {
-    *count == 0
 }
 
 impl CostTotals {
@@ -1364,7 +1353,6 @@ impl CostTotals {
             estimated_micros: None,
             estimated_lines: 0,
             unknown_lines: 0,
-            not_sent_lines: 0,
             complete: true,
             tokens: None,
         };
@@ -1392,9 +1380,11 @@ impl CostTotals {
                     totals.unknown_lines = count(totals.unknown_lines)?;
                     totals.complete = false;
                 }
-                LineCost::NotSent { .. } => {
-                    totals.not_sent_lines = count(totals.not_sent_lines)?;
-                }
+                // A known zero: it adds nothing to a sum and keeps the total
+                // complete. The totals carry no count of their own for it (the
+                // export's subset requires every member), and a reader counts
+                // such lines by their state.
+                LineCost::NotSent { .. } => {}
             }
         }
         totals.tokens = tokens_known.then_some(tokens);

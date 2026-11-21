@@ -283,7 +283,7 @@ fn cost_line() -> Value {
 }
 
 fn totals() -> Value {
-    let mut totals = object(vec![
+    object(vec![
         ("settled_micros", nullable(unsigned())),
         ("settled_lines", count()),
         ("estimated_micros", nullable(unsigned())),
@@ -291,10 +291,7 @@ fn totals() -> Value {
         ("unknown_lines", count()),
         ("complete", boolean()),
         ("tokens", nullable(unsigned())),
-    ]);
-    // Additive: written only when not zero, so it is not required.
-    totals["properties"]["not_sent_lines"] = count();
-    totals
+    ])
 }
 
 fn attempt() -> Value {
