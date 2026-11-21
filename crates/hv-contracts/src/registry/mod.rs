@@ -500,9 +500,39 @@ fn description(
     }
 }
 
-/// The package listing's contribution kinds for one revision.
-fn kind_standings(_package: &PackageRevision) -> BoundedVec<KindStanding, PACKAGE_KINDS_MAX> {
-    BoundedVec::new(Vec::new()).unwrap_or_else(|_| unreachable!("an empty list is in bounds"))
+/// The package listing's contribution kinds for one revision: each declared
+/// kind, skills and tools when the revision has any, in the order of the
+/// kind's word, each marked with whether a host of this build applies it.
+fn kind_standings(package: &PackageRevision) -> BoundedVec<KindStanding, PACKAGE_KINDS_MAX> {
+    let item_kinds = [
+        ("skills", package.skills.len()),
+        ("tools", package.tools.len()),
+    ];
+    let mut standings = package
+        .declared
+        .iter()
+        .map(|declared| (declared.kind.clone(), declared.count))
+        .chain(
+            item_kinds
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| {
+                    (
+                        Name::new(kind).unwrap_or_else(|_| unreachable!("a kind word is a name")),
+                        u32::try_from(count)
+                            .unwrap_or_else(|_| unreachable!("a contribution list is bounded")),
+                    )
+                }),
+        )
+        .map(|(kind, count)| KindStanding {
+            applied: applied_by_this_build(kind.as_str()),
+            kind,
+            count,
+        })
+        .collect::<Vec<_>>();
+    standings.sort_by(|left, right| left.kind.cmp(&right.kind));
+    BoundedVec::new(standings)
+        .unwrap_or_else(|_| unreachable!("declared kinds and the two item kinds are in bounds"))
 }
 
 /// Project one deterministic capability registry view.
