@@ -147,6 +147,42 @@ fn a_code_a_reference_and_a_proof_are_never_printed_whole() {
     }
 }
 
+// rocket-review's F1 on DS-1: the QR payload carries the code, so a document's Debug must print neither the
+// code nor the reference whole.
+#[test]
+fn no_document_prints_a_code_or_a_reference_whole() {
+    let offer: PairingOffer = serde_json::from_value(offer()).expect("an offer");
+    let claim: PairingClaim = serde_json::from_value(claim()).expect("a claim");
+    let opened: ConnectionOpened = serde_json::from_value(opened()).expect("an opening");
+    for printed in [
+        format!("{offer:?}"),
+        format!("{claim:?}"),
+        format!("{opened:?}"),
+    ] {
+        for secret in [CODE, "M9TX", REFERENCE] {
+            assert!(
+                !printed.contains(secret),
+                "{printed} must not print {secret}"
+            );
+        }
+    }
+}
+
+// The QR payload is `hypervibe-pair:` and the offer's own code, nothing else.
+#[test]
+fn an_offer_refuses_a_qr_that_is_not_its_own_code() {
+    for bad in [
+        json!("hello"),
+        json!("hypervibe-pair:"),
+        json!("hypervibe-pair:7kq4-m9tx"),
+        json!("hypervibe-pair:AAAA-BBBB"),
+        json!("HYPERVIBE-PAIR:7KQ4-M9TX"),
+    ] {
+        let refused = serde_json::from_value::<PairingOffer>(with(offer(), "qr", bad.clone()));
+        assert!(refused.is_err(), "{bad} must be refused");
+    }
+}
+
 #[test]
 fn the_refusals_are_closed_words_in_this_order_with_their_status() {
     let words: Vec<(&str, u16)> = DeviceSocketRefusal::ALL
