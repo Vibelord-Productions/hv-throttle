@@ -142,11 +142,17 @@ fn a_page_with_titles_units_and_state_words_encodes_back() {
 
 #[test]
 fn a_reading_without_titles_units_or_words_writes_none() {
+    // Read by wire names: an absent reading's own `word` is not a state's.
     for name in ["all-not-served.json", "mixed.json", "needs-and-age.json"] {
         let document = round_trip(name);
-        let text = String::from_utf8(encode(&document).expect("encodes")).expect("UTF-8");
-        for member in ["\"title\"", "\"unit\"", "\"word\""] {
-            assert!(!text.contains(member), "{name} wrote {member}: {text}");
+        let written: Json =
+            serde_json::from_slice(&encode(&document).expect("encodes")).expect("JSON");
+        for reading in written["readings"].as_array().expect("a list") {
+            assert!(reading.get("title").is_none(), "{name}: {reading}");
+            assert!(reading.get("unit").is_none(), "{name}: {reading}");
+            if let Some(value) = reading.get("value").filter(|v| v.get("key").is_some()) {
+                assert!(value.get("word").is_none(), "{name}: {reading}");
+            }
         }
     }
 }
@@ -496,9 +502,17 @@ fn the_schema_names_its_dialect_stays_in_the_subset_and_names_the_nine_codes() {
         .map(|code| serde_json::to_value(code).expect("a word"))
         .collect();
     assert_eq!(words.len(), 9);
-    let reading = &document["properties"]["readings"]["items"]["oneOf"][1];
+    // The absent branch is the one branch whose properties name `absent`.
+    let branches = document["properties"]["readings"]["items"]["oneOf"]
+        .as_array()
+        .expect("the reading's branches");
+    let absent: Vec<&Json> = branches
+        .iter()
+        .filter(|branch| branch["properties"].get("absent").is_some())
+        .collect();
+    assert_eq!(absent.len(), 1, "one absent branch");
     assert_eq!(
-        reading["properties"]["absent"]["properties"]["code"]["enum"],
+        absent[0]["properties"]["absent"]["properties"]["code"]["enum"],
         json!(words)
     );
     for word in &words {
