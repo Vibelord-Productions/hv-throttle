@@ -5,8 +5,8 @@
 use hv_contracts::device_socket::{
     AdmissionAnswer, AdmissionRequest, ClaimStatus, ClaimStatusRequest, ConfirmPairing,
     ConnectionOpened, DeviceBinding, DeviceSocketFormError, DeviceSocketRefusal, DpopProof,
-    DpopThumbprint, OneTimeReference, OpenConnection, PairingClaim, PairingClaimed, PairingCode,
-    PairingOffer, PairingQr,
+    DpopThumbprint, OneTimeReference, OpenConnection, PairingCheck, PairingClaim, PairingClaimed,
+    PairingCode, PairingOffer, PairingQr, RelayAuthority,
 };
 use hv_contracts::model::WireEnum;
 use serde_json::{Value, json};
@@ -21,14 +21,15 @@ fn with(mut v: Value, key: &str, value: Value) -> Value {
 }
 
 fn offer() -> Value {
-    json!({"code": CODE, "qr": "hypervibe-pair:7KQ4-M9TX", "expires_at_ms": 1_795_000_000_000u64})
+    json!({"code": CODE, "authority": "https://home.example.net:8443",
+           "qr": "https://home.example.net:8443/pair#7KQ4-M9TX", "expires_at_ms": 1_795_000_000_000u64})
 }
 fn claim() -> Value {
     json!({"code": CODE, "thumbprint": THUMB})
 }
 fn binding() -> Value {
     json!({"device": "dev-1", "acts_for": {"kind": "person", "id": "local:1000", "org": "local"},
-           "thumbprint": THUMB, "revision": 1})
+           "thumbprint": THUMB, "authority": "https://home.example.net:8443", "revision": 1})
 }
 fn opened() -> Value {
     json!({"reference": REFERENCE, "device": "dev-1", "session": "rk_01JC3X9V8Q7M5N4P2R1T0W6YZA",
@@ -171,27 +172,32 @@ fn no_document_prints_a_code_or_a_reference_whole() {
     }
 }
 
-// The QR payload is `hypervibe-pair:` and the offer's own code, nothing else.
+// The QR payload is the offer's own authority, `/pair#` and the offer's own
+// code, nothing else (amend 2: the URL the phone scans).
 #[test]
 fn an_offer_refuses_a_qr_that_is_not_its_own_code() {
     for bad in [
         json!("hello"),
-        json!("hypervibe-pair:"),
-        json!("hypervibe-pair:7kq4-m9tx"),
-        json!("hypervibe-pair:AAAA-BBBB"),
-        json!("HYPERVIBE-PAIR:7KQ4-M9TX"),
+        json!("hypervibe-pair:7KQ4-M9TX"),
+        json!("https://home.example.net:8443/pair#"),
+        json!("https://home.example.net:8443/pair#7kq4-m9tx"),
+        json!("https://home.example.net:8443/pair#AAAA-BBBB"),
+        json!("https://home.example.net:8443/join#7KQ4-M9TX"),
+        json!("https://other.example.net/pair#7KQ4-M9TX"),
     ] {
         let refused = serde_json::from_value::<PairingOffer>(with(offer(), "qr", bad.clone()));
         assert!(refused.is_err(), "{bad} must be refused");
     }
 }
 
-// The service mints an offer from its code; the QR payload is made from the code, never typed apart.
+// The service mints an offer from its code and the person's address; the QR
+// payload is made from them, never typed apart.
 #[test]
 fn an_offer_made_from_a_code_carries_that_code_as_its_qr() {
     let code = PairingCode::new(CODE).expect("a code");
-    let made = PairingOffer::new(code.clone(), 1_795_000_000_000);
-    assert_eq!(made.qr, PairingQr::for_code(&code));
+    let authority = RelayAuthority::new("https://home.example.net:8443").expect("an authority");
+    let made = PairingOffer::new(code.clone(), authority.clone(), 1_795_000_000_000);
+    assert_eq!(made.qr, PairingQr::for_offer(&authority, &code));
     assert_eq!(serde_json::to_value(&made).expect("encode"), offer());
     assert_eq!(
         PairingQr::new("hypervibe-pair:7KQ4"),
@@ -224,6 +230,8 @@ fn the_refusals_are_closed_words_in_this_order_with_their_status() {
             ("not_from_relay", 403),
             ("rate_limited", 429),
             ("reference_other_session", 403),
+            ("pairing_rejected", 403),
+            ("pairing_unconfirmed", 410),
         ]
     );
     assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
@@ -405,4 +413,40 @@ fn the_engine_admits_a_hellos_reference_and_readmits_it_by_its_admission() {
         .is_err(),
         "unavailable is no refusal word"
     );
+}
+
+// F7: the check value is the first 12 characters of the key's thumbprint, in
+// three groups of four; RFC 7638's example key gives "NzbL sXh8 uDCc" (the
+// vector hyper-swift copies). An offer made from a code and an authority
+// carries their URL.
+#[test]
+fn the_check_value_and_the_offers_url_have_one_rule_each() {
+    let thumb = DpopThumbprint::new(THUMB).expect("a thumbprint");
+    assert_eq!(PairingCheck::of(&thumb).as_str(), "NzbL sXh8 uDCc");
+    assert!(PairingCheck::new("NzbLsXh8uDCc").is_err());
+    let code = PairingCode::new(CODE).expect("a code");
+    let authority = RelayAuthority::new(AUTHORITY).expect("an authority");
+    let offer = PairingOffer::new(code.clone(), authority.clone(), 1_795_000_000_000);
+    assert_eq!(offer.qr, PairingQr::for_offer(&authority, &code));
+    assert_eq!(serde_json::to_value(&offer).expect("encode"), offer_v2());
+    for good in [
+        "https://home.example.net",
+        "https://10.0.0.7:8443",
+        "https://[fd00::7]:8443",
+        "https://xn--hme-1na.example",
+    ] {
+        assert!(RelayAuthority::new(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "https://home.example.net:0443",
+        "https://-home.example.net",
+        "https://home..net",
+        "https://[FD00::7]",
+    ] {
+        assert_eq!(
+            RelayAuthority::new(bad),
+            Err(DeviceSocketFormError::Authority),
+            "{bad}"
+        );
+    }
 }
