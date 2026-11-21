@@ -1693,3 +1693,50 @@ fn a_cutover_refusal_past_the_fence_is_read_by_its_opening_word() {
         );
     }
 }
+
+/// Row 5a-17 C2 (rocket-review's final word): ONE rule names an owner's backup
+/// copy, called by the owner that writes it and by the activation that checks
+/// it. Its form is fixed, and nothing in it can leave the backup folder.
+#[test]
+fn an_owners_backup_copy_has_one_form_and_never_leaves_its_folder() {
+    let home = std::path::Path::new("/h");
+    let op = OperationId::new("01927d1e-6f6a-7b3c-8d4e-5f6a7b8c9d0e").expect("an operation id");
+    let store = Id::new("inference-sqlite").expect("a store");
+    assert_eq!(
+        owner_backup_copy(home, "throttle", &op, &store),
+        Ok(std::path::PathBuf::from(
+            "/h/state/throttle/backup/01927d1e-6f6a-7b3c-8d4e-5f6a7b8c9d0e/inference-sqlite.sqlite"
+        ))
+    );
+    for bad in [
+        "",
+        "..",
+        "a/b",
+        "a\u{1}b",
+        "Throttle",
+        "a.b",
+        &"a".repeat(65),
+    ] {
+        assert_eq!(
+            owner_backup_copy(home, bad, &op, &store),
+            Err(BackupPathError::StateDir),
+            "state dir {bad:?}"
+        );
+    }
+    for bad in [
+        "..",
+        "a/b",
+        "a.b",
+        "store.sqlite",
+        "UPPER",
+        "a\\b",
+        &"s".repeat(65),
+    ] {
+        let store = Id::new(bad).expect("an id the token alphabet takes");
+        assert_eq!(
+            owner_backup_copy(home, "throttle", &op, &store),
+            Err(BackupPathError::Store),
+            "store {bad:?}"
+        );
+    }
+}

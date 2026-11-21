@@ -137,6 +137,27 @@ pub fn cutover_step_id(store: &Id) -> Result<Id, BoundError> {
     Id::new(&format!("{}@cutover", store.as_str()))
 }
 
+/// The path of an owner's backup copy of one store, under `home`:
+/// `state/<state_dir>/backup/<operation_id>/<store>.sqlite`. (Cases commit: a
+/// stub; the next commit gives its form.)
+pub fn owner_backup_copy(
+    home: &std::path::Path,
+    _state_dir: &str,
+    _operation_id: &OperationId,
+    _store: &Id,
+) -> Result<std::path::PathBuf, BackupPathError> {
+    Ok(home.to_path_buf())
+}
+
+/// Why [`owner_backup_copy`] refused to name a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupPathError {
+    /// The state directory is not 1 to 64 bytes of `a`-`z`, `0`-`9` and `-`.
+    StateDir,
+    /// The store is not 1 to 64 bytes of `a`-`z`, `0`-`9` and `-`.
+    Store,
+}
+
 /// A migration file's digest, as an owner's journal records it and a release
 /// manifest names it: the SHA-256 of the file's text with every `\r\n` read
 /// as `\n`, in bare lowercase hex (64 characters, no `sha256:` prefix). A
