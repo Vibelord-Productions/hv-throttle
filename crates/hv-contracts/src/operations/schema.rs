@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use super::{
     Absent, AbsentCode, CELL_TEXT_MAX, Cell, CellAbsent, ItemId, KEY_MAX, MAX_CELLS,
     MAX_DOCUMENT_BYTES, MAX_READINGS, MAX_ROWS, Reading, ReadingsDocument, SCHEMA, SCOPE_MAX,
-    Scope, StateValue, TEXT_MAX, TableValue, Value as ReadingValue,
+    Scope, StateValue, TEXT_MAX, TableValue, Unit,
 };
-use crate::ident::{BoundedVec, Text, Token};
+use crate::ident::{BoundedVec, Label, Text, Token};
 use crate::schema::{
     WireDocument, WireSchema, object, optional, optional_schema, required, required_schema,
 };
@@ -67,6 +67,7 @@ impl WireSchema for StateValue {
             required::<Token<KEY_MAX>>("key"),
             optional::<Text<TEXT_MAX>>("reason"),
             optional::<u64>("since_unix_ms"),
+            optional::<Label>("word"),
         ])
     }
 }
@@ -80,15 +81,10 @@ impl WireSchema for TableValue {
     }
 }
 
-impl WireSchema for ReadingValue {
+impl WireSchema for Unit {
     fn schema() -> Value {
-        json!({
-            "oneOf": [
-                <i64 as WireSchema>::schema(),
-                <StateValue as WireSchema>::schema(),
-                <TableValue as WireSchema>::schema(),
-            ]
-        })
+        let words: Vec<&str> = Unit::ALL.iter().map(|unit| unit.as_str()).collect();
+        json!({ "type": "string", "enum": words })
     }
 }
 
@@ -104,20 +100,38 @@ impl WireSchema for Scope {
 
 impl WireSchema for Reading {
     fn schema() -> Value {
-        let with = |member: &'static str, schema: Value| {
-            object(vec![
+        // A unit is written only beside a figure, so the figure is its own
+        // branch: a figure (with or without its unit), a state or a table
+        // (no unit), or absent (no unit).
+        let with = |member: &'static str, schema: Value, unit: bool| {
+            let mut members = vec![
                 required::<ItemId>("id"),
                 optional::<Scope>("scope"),
                 required_schema(member, schema),
                 optional::<u64>("stale_age_ms"),
                 optional_schema("needs_person", json!({ "type": "boolean", "const": true })),
                 optional::<u64>("observed_at_unix_ms"),
-            ])
+                optional::<Label>("title"),
+            ];
+            if unit {
+                members.push(optional::<Unit>("unit"));
+            }
+            object(members)
         };
         json!({
             "oneOf": [
-                with("value", <ReadingValue as WireSchema>::schema()),
-                with("absent", <Absent as WireSchema>::schema()),
+                with("value", <i64 as WireSchema>::schema(), true),
+                with(
+                    "value",
+                    json!({
+                        "oneOf": [
+                            <StateValue as WireSchema>::schema(),
+                            <TableValue as WireSchema>::schema(),
+                        ]
+                    }),
+                    false,
+                ),
+                with("absent", <Absent as WireSchema>::schema(), false),
             ]
         })
     }

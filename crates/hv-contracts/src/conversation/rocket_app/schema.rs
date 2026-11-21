@@ -25,7 +25,9 @@ use super::commission::{
     CommissionAnswer, CommissionCard, CommissionDecision, CommissionRecipe, CommissionSource,
     CommissionState, CommissionTerms,
 };
-use super::conformance::{ConformanceLeg, Expectation, ItemExpectation, Role};
+use super::conformance::{
+    ConformanceLeg, Expectation, ItemExpectation, Role, StatusRowExpectation,
+};
 use super::exec::{ExecLine, ExecResult, ExitReason, HeadlessHandling};
 use super::extensions::{DiscoveryEmptyReason, HookEntry, McpServerStatus, SkillEntry};
 use super::ids::{AgentId, ConnectionId, Cursor, ItemId, RequestId, RunId, ThreadId, TurnId};
@@ -235,6 +237,11 @@ wire_enum_schemas!(
     super::item::ApprovalDecision,
     super::request::WithdrawnCode,
     super::thread::TurnState,
+    super::item::ToolOperation,
+    super::turn_instructions::InstructionSource,
+    super::turn_instructions::NotAppliedReason,
+    crate::ports::work::DispositionRefusal,
+    crate::run_receipt::UnknownReason,
     super::outcome::Execution,
     super::outcome::Validation,
     super::outcome::Durability,
@@ -395,6 +402,23 @@ impl WireSchema for MessageBody {
             required_nullable::<super::item::ReplyControls>("controls"),
             required_nullable::<Content>("text"),
             required::<bool>("truncated"),
+            optional::<
+                BoundedVec<crate::upload::UploadRef, { super::item::MESSAGE_ATTACHMENTS_MAX }>,
+            >("attachments"),
+        ])
+    }
+}
+
+/// A stored copy in the uploads place (`crate::upload::UploadRef`), as a
+/// message attaches it (record word 4, R11).
+impl WireSchema for crate::upload::UploadRef {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("id"),
+            required::<Name>("name"),
+            required::<Name>("media_type"),
+            required_schema("bytes", json!({ "type": "integer", "minimum": 1 })),
+            required::<Name>("sha256"),
         ])
     }
 }
@@ -468,7 +492,87 @@ impl WireSchema for ToolBody {
             required_nullable::<McpCallOutcome>("mcp_outcome"),
             required_nullable::<TableBody>("structured"),
             required_nullable::<AttemptOwner>("attempt_owner"),
+            optional::<super::item::ToolOrigin>("origin"),
+            optional::<super::item::ToolOperation>("operation"),
         ])
+    }
+}
+
+impl WireSchema for super::item::ToolOrigin {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("built_in", empty()),
+                (
+                    "package",
+                    object(vec![
+                        // An id's schema, not `PackageId`'s pattern: the Swift
+                        // generator reads no `pattern` on a plain string. The Rust
+                        // decoder still refuses an id that is not reverse-domain.
+                        required_schema("package", crate::ident::Id::schema()),
+                        required::<Digest>("generation"),
+                    ]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for super::turn_instructions::InstructionsDigest {
+    fn schema() -> Value {
+        Digest::schema()
+    }
+}
+
+impl WireSchema for super::turn_instructions::TurnInstructions {
+    fn schema() -> Value {
+        object(vec![
+            required::<super::turn_instructions::InstructionsDigest>("composed"),
+            required::<
+                BoundedVec<
+                    super::turn_instructions::InstructionSourceRecord,
+                    { super::turn_instructions::INSTRUCTION_SOURCES_MAX },
+                >,
+            >("sources"),
+        ])
+    }
+}
+
+impl WireSchema for super::turn_instructions::InstructionSourceRecord {
+    fn schema() -> Value {
+        object(vec![
+            required::<super::turn_instructions::InstructionSource>("source"),
+            required::<Label>("name"),
+            required::<super::turn_instructions::InstructionState>("state"),
+        ])
+    }
+}
+
+impl WireSchema for super::turn_instructions::InstructionState {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                (
+                    "applied",
+                    object(vec![
+                        required::<Digest>("digest"),
+                        required_nullable::<Revision>("revision"),
+                    ]),
+                ),
+                ("off", empty()),
+                ("none", empty()),
+                (
+                    "not_applied",
+                    object(vec![
+                        required::<super::turn_instructions::NotAppliedReason>("reason"),
+                    ]),
+                ),
+            ],
+        )
     }
 }
 
@@ -561,7 +665,38 @@ impl WireSchema for ResultCard {
             required::<Generation>("generation"),
             required::<ResultRequest>("result"),
             required_nullable::<ResultAnswer>("decision"),
+            optional::<super::result::RecordedOutcome>("recorded"),
         ])
+    }
+}
+
+impl WireSchema for super::result::RecordedOutcome {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("accepted", empty()),
+                (
+                    "rejected",
+                    object(vec![required::<RejectCategory>("category")]),
+                ),
+                (
+                    "rejected_with_revision",
+                    object(vec![
+                        required::<RejectCategory>("category"),
+                        required::<crate::ports::work::CommissionId>("revision"),
+                    ]),
+                ),
+                (
+                    "refused",
+                    object(vec![required::<crate::ports::work::DispositionRefusal>(
+                        "code",
+                    )]),
+                ),
+                ("no_decision", empty()),
+            ],
+        )
     }
 }
 
@@ -1126,6 +1261,10 @@ impl WireSchema for ResultRequest {
             required_nullable::<ContentRef>("diff"),
             required::<PrincipalRef>("producer"),
             required_nullable::<PrincipalRef>("receiver"),
+            optional::<crate::ports::work::CommissionId>("commission"),
+            optional::<Id>("task"),
+            optional::<super::turn_instructions::TurnInstructions>("instructions"),
+            optional::<u64>("elapsed_ms"),
         ])
     }
 }
@@ -1237,7 +1376,12 @@ impl WireSchema for ResultCost {
             vec![
                 ("known", object(vec![required::<Label>("line")])),
                 ("pending", empty()),
-                ("unknown", empty()),
+                (
+                    "unknown",
+                    object(vec![optional::<crate::run_receipt::UnknownReason>(
+                        "reason",
+                    )]),
+                ),
             ],
         )
     }
@@ -2525,6 +2669,18 @@ impl WireSchema for Expectation {
             required::<BoundedVec<Label, LIST_MAX>>("hidden_text"),
             required::<BoundedVec<ItemId, LIST_MAX>>("gaps"),
             required::<super::thread::TurnState>("final_turn_state"),
+            required_nullable::<StatusRowExpectation>("status_row"),
+        ])
+    }
+}
+
+impl WireSchema for StatusRowExpectation {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<Label, LIST_MAX>>("must_show"),
+            required::<BoundedVec<Label, LIST_MAX>>("must_hide"),
+            required_nullable::<Role>("role"),
+            required_nullable::<Role>("role_absent"),
         ])
     }
 }
@@ -2536,6 +2692,7 @@ impl WireSchema for ItemExpectation {
             required::<ItemKind>("kind"),
             required::<super::item::ItemStatus>("status"),
             required_nullable::<Role>("status_role"),
+            required_nullable::<Role>("status_role_absent"),
             required::<BoundedVec<Label, LIST_MAX>>("must_show"),
             required::<BoundedVec<Label, LIST_MAX>>("must_hide"),
             required::<bool>("collapsed_by_default"),
