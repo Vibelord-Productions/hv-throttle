@@ -1207,8 +1207,100 @@
    ]
   },
   {
-   "name": "V3, V5, V6: Stop speaking asks; the playback stop says; listening while speaking",
-   "rule": "V3",
+   "name": "V5: Speaking comes from the playback start and Listening from its stop; Stop speaking only asks",
+   "rule": "V5",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted",
+    "playback": "device"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "playback": "Playback on this device",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "playback_started",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "speaking",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "stop_speaking"
+     },
+     "effects": [
+      {
+       "type": "stop_output",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "speaking",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "playback_stopped",
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "discard_queued",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V6: listening while speaking: a result heard while Hyper speaks fills the composer",
+   "rule": "V6",
    "start": {
     "sessionId": "voice-1",
     "target": {
@@ -1274,12 +1366,28 @@
     },
     {
      "event": {
-      "type": "stop_speaking"
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "and the slides",
+      "final": true,
+      "at": 1080
      },
      "effects": [
       {
-       "type": "stop_output",
-       "sessionId": "voice-1"
+       "type": "fill",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "revision": 4,
+       "text": "and the slides",
+       "capturedAt": 1050
       }
      ],
      "view": {
@@ -1289,6 +1397,7 @@
       "mic": "Microphone allowed",
       "playback": "Playback on this device",
       "target": "Plans",
+      "heard": "and the slides",
       "muted": false
      }
     },
@@ -1310,6 +1419,7 @@
       "mic": "Microphone allowed",
       "playback": "Playback on this device",
       "target": "Plans",
+      "heard": "and the slides",
       "muted": false
      }
     }
