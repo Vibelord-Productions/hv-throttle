@@ -6100,7 +6100,7 @@ fn resolved_account_provider(
     account: &RawAccount,
     schema_version: u32,
 ) -> Result<Provider> {
-    let provider = known_provider_word(account)?.unwrap_or_else(|| match kind {
+    let provider = known_provider_word(account)?.unwrap_or(match kind {
         PoolKind::Codex => Provider::OpenAI,
         PoolKind::Kimi => Provider::Kimi,
         PoolKind::DeepSeek => Provider::DeepSeek,
