@@ -1,0 +1,10 @@
+{
+  "schema": "hypervibe.upload-outcomes/1",
+  "contract": "crates/hv-contracts/src/upload.rs UploadOutcome",
+  "readers": [
+    "crates/hv-contracts/tests/upload.rs (the contract's own decoder)",
+    "apps/hyper-web/test/uploads.test.mjs (the Hyper page's list)"
+  ],
+  "about": "wire is the JSON text of one outcome as it came; ok is whether the contract takes it; page_ok, where present, is the Hyper page's reader where it differs, page_note says why. A taken case is the type's own encoding: decoding then encoding gives the same value.",
+  "cases": []
+}
