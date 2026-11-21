@@ -10239,8 +10239,16 @@ mod tests {
         load_config_text(&path, &config("routing_strategy = \"stagger\"\n", ""))
             .unwrap_or_else(|error| panic!("an accepted [server] routing word loads: {error:#}"));
         for (server, pool, key) in [
-            ("", "routing_strategy = \"maximun\"\n", "pools.claude.routing_strategy"),
-            ("routing_strategy = \"maximun\"\n", "", "server.routing_strategy"),
+            (
+                "",
+                "routing_strategy = \"maximun\"\n",
+                "pools.claude.routing_strategy",
+            ),
+            (
+                "routing_strategy = \"maximun\"\n",
+                "",
+                "server.routing_strategy",
+            ),
         ] {
             let error = load_config_text(&path, &config(server, pool))
                 .expect_err("an unknown routing word is refused, not defaulted");
