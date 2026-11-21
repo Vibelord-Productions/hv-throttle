@@ -58,7 +58,8 @@ pub struct WebModuleManifest {
         skip_serializing_if = "Option::is_none"
     )]
     pub wasm: Option<AssetPath>,
-    /// Studio prefix, named relay classes, or exact control ActionId routes.
+    /// The Studio prefix ([`STUDIO_PREFIX`]), a named relay class
+    /// ([`RELAY_CLASSES`]), or an exact control ActionId route.
     pub routes: BoundedVec<ModuleRoute, LIST_MAX>,
     /// Registry ActionIds called through the shell fetch bridge.
     pub action_ids: BoundedVec<Id, LIST_MAX>,
@@ -140,6 +141,17 @@ impl WebModuleFailure {
         }
     }
 }
+
+/// The Studio route prefix a module may declare.
+pub const STUDIO_PREFIX: &str = "/api/v1/studio/";
+
+/// The named relay classes a module may declare in `routes`. A class names a
+/// road the service serves and owns, so a manifest never names a service
+/// path; the service maps each class to its own route and reads this list,
+/// never a copy. `lane_directory` is the lane directory projection read by
+/// the Workspace module (lanes-web's row 16, 21 November 2026: Lanes' content,
+/// the service's route).
+pub const RELAY_CLASSES: &[&str] = &["docs", "device", "rocket", "lane_directory"];
 
 /// A path uses nonempty ASCII file-name segments, never `.` or `..`.
 pub fn is_asset_path(text: &str) -> bool {
@@ -272,10 +284,7 @@ impl WebModuleManifest {
                 if !self.action_ids.iter().any(|id| id.as_str() == action) {
                     return Err(WebModuleFailure::UndeclaredAction);
                 }
-            } else if !matches!(
-                route.as_str(),
-                "/api/v1/studio/" | "docs" | "device" | "rocket"
-            ) {
+            } else if route.as_str() != STUDIO_PREFIX && !RELAY_CLASSES.contains(&route.as_str()) {
                 return Err(WebModuleFailure::RouteFamily);
             }
         }
