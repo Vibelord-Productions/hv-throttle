@@ -7,9 +7,10 @@ use hv_contracts::effect::Exposure;
 use hv_contracts::ident::{BoundedVec, Digest, Id, Name, Revision, Text};
 use hv_contracts::package::PackageId;
 use hv_contracts::registry::{
-    CapabilitySnapshot, CompletionKind, GenerationState, LastCheck, ListingBudgets,
-    PackageRevision, Projection, ProjectionEntry, SkillContribution, SnapshotError,
-    ToolContribution, View, project,
+    CONTRIBUTIONS_MAX, CapabilitySnapshot, CompletionKind, GenerationState, LastCheck,
+    ListingBudgets, PACKAGE_REVISIONS_MAX, PROJECTION_ENTRIES_MAX, PackageRevision, Projection,
+    ProjectionEntry, ProjectionError, SkillContribution, SnapshotError, ToolContribution, View,
+    project as try_project,
 };
 
 const ROLE: &str = "developer";
@@ -66,6 +67,83 @@ fn package(
         }])
         .expect("tools"),
     }
+}
+
+/// The projection of a view the test keeps inside its bound.
+fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudgets) -> Projection {
+    try_project(snapshot, view, budgets).expect("projection within its entry bound")
+}
+
+/// One published, installed, enabled and authorized revision with
+/// `contributions` skills (for the test role) and as many tools, every name
+/// distinct across revisions.
+fn wide_package(index: usize, contributions: usize) -> PackageRevision {
+    PackageRevision {
+        package: PackageId::new(&format!("ai.wide{index}")).expect("package id"),
+        version: name("1.0.0"),
+        manifest_digest: digest('0'),
+        artifact_digest: digest('1'),
+        installed: true,
+        enabled: true,
+        authorized: true,
+        generation: GenerationState::PublishedDefault,
+        blocked: false,
+        last_check: LastCheck::NotChecked {},
+        skills: BoundedVec::new(
+            (0..contributions)
+                .map(|n| SkillContribution {
+                    id: name(&format!("skill-{index}-{n}")),
+                    roles: BoundedVec::new(vec![name(ROLE)]).expect("roles"),
+                    description: text("d"),
+                })
+                .collect(),
+        )
+        .expect("skills"),
+        tools: BoundedVec::new(
+            (0..contributions)
+                .map(|n| ToolContribution {
+                    action: name(&format!("action.wide{index}.t{n}")),
+                    description: text("d"),
+                    exposure: Exposure::Common,
+                })
+                .collect(),
+        )
+        .expect("tools"),
+    }
+}
+
+/// A snapshot whose active views each list `total` skills, tools, skill
+/// names and tool names, spread over revisions of at most
+/// [`CONTRIBUTIONS_MAX`] contributions.
+fn wide_snapshot(total: usize) -> CapabilitySnapshot {
+    let mut packages = Vec::new();
+    let mut left = total;
+    while left > 0 {
+        let count = left.min(CONTRIBUTIONS_MAX);
+        packages.push(wide_package(packages.len(), count));
+        left -= count;
+    }
+    snapshot(packages)
+}
+
+/// The views whose entries grow with contributions, with their wire words.
+fn contribution_views() -> Vec<(View, &'static str)> {
+    vec![
+        (View::SkillListing { role: name(ROLE) }, "skill_listing"),
+        (View::ToolListing, "tool_listing"),
+        (
+            View::CompletionNames {
+                kind: CompletionKind::Skill,
+            },
+            "completion_names",
+        ),
+        (
+            View::CompletionNames {
+                kind: CompletionKind::Tool,
+            },
+            "completion_names",
+        ),
+    ]
 }
 
 fn snapshot(packages: Vec<PackageRevision>) -> CapabilitySnapshot {
@@ -621,4 +699,109 @@ fn last_check_words_are_closed_and_a_failure_names_its_reason() {
         .expect_err("a failed check without its reason");
     assert!(reasonless.to_string().contains("reason"), "{reasonless}");
     println!("observation: unknown verdict words and a failure without a reason are refused");
+}
+
+#[test]
+fn a_view_at_the_entry_bound_is_listed_whole() {
+    let snapshot = wide_snapshot(PROJECTION_ENTRIES_MAX);
+    let budgets = ListingBudgets::default();
+    for (view, _) in contribution_views() {
+        let projection = try_project(&snapshot, &view, &budgets).expect("at the bound");
+        assert_eq!(projection.entries.len(), PROJECTION_ENTRIES_MAX, "{view:?}");
+    }
+    println!(
+        "observation: each contribution view lists exactly {PROJECTION_ENTRIES_MAX} entries whole"
+    );
+}
+
+#[test]
+fn a_view_over_the_entry_bound_is_refused_by_name_and_count() {
+    let budgets = ListingBudgets::default();
+    for total in [PROJECTION_ENTRIES_MAX + 1, 5 * CONTRIBUTIONS_MAX] {
+        let snapshot = wide_snapshot(total);
+        for (view, word) in contribution_views() {
+            assert_eq!(
+                try_project(&snapshot, &view, &budgets),
+                Err(ProjectionError::TooManyEntries {
+                    view: word,
+                    entries: total,
+                    max: PROJECTION_ENTRIES_MAX,
+                }),
+                "{view:?} at {total}"
+            );
+        }
+    }
+    println!("observation: 513 and 640 entries are refused by view and count, never cut");
+}
+
+#[test]
+fn the_largest_snapshot_the_wire_admits_is_refused_and_does_not_stop_the_process() {
+    let total = PACKAGE_REVISIONS_MAX * CONTRIBUTIONS_MAX;
+    let snapshot = wide_snapshot(total);
+    let budgets = ListingBudgets::default();
+    for (view, word) in contribution_views() {
+        let refusal = try_project(&snapshot, &view, &budgets).expect_err("over the bound");
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "capability registry view {word} would list {total} entries; one projection carries at most {PROJECTION_ENTRIES_MAX}"
+            )
+        );
+    }
+    assert_eq!(
+        project(&snapshot, &View::PackageListing, &budgets)
+            .entries
+            .len(),
+        PACKAGE_REVISIONS_MAX
+    );
+    println!(
+        "observation: a snapshot of 128 revisions of 128 contributions is refused by view, the package listing still answers"
+    );
+}
+
+#[test]
+fn a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed() {
+    let mut removed = package(
+        "ai.removed",
+        GenerationState::PublishedDefault,
+        true,
+        true,
+        "removed",
+        "removed",
+    );
+    removed.installed = false;
+    let snapshot = snapshot(vec![removed]);
+    let budgets = ListingBudgets::default();
+    for view in [
+        View::SkillListing { role: name(ROLE) },
+        View::ToolListing,
+        View::CompletionNames {
+            kind: CompletionKind::Skill,
+        },
+        View::CompletionNames {
+            kind: CompletionKind::Tool,
+        },
+        View::CompletionNames {
+            kind: CompletionKind::Package,
+        },
+    ] {
+        assert!(
+            project(&snapshot, &view, &budgets).entries.is_empty(),
+            "{view:?}"
+        );
+    }
+    let listed = project(&snapshot, &View::PackageListing, &budgets);
+    assert!(
+        matches!(
+            listed.entries.as_slice(),
+            [ProjectionEntry::Package {
+                installed: false,
+                ..
+            }]
+        ),
+        "{listed:?}"
+    );
+    println!(
+        "observation: a revision not installed leaves every active view and is listed as not installed"
+    );
 }
