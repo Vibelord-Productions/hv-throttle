@@ -228,6 +228,60 @@ pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 *
 /// [`InferenceEvent::Failed`] rather than write a longer line of any other
 /// event; a client refuses a longer line as a framing error.
 pub const INFERENCE_EVENT_LINE_MAX_BYTES: usize = 1024 * 1024;
+/// A liveness line of the `hv.inference/1` event stream (VIBE-3629): a line
+/// of exactly one LF byte. It is framing, not an [`InferenceEvent`]: it
+/// carries nothing, is never counted in usage or cost and is never shown,
+/// and a reader takes it only as a sign that the stream is alive (it resets
+/// the idle deadline, never the first-event, first-content or whole-call
+/// bound). The service writes one only for a provider's own ping on that
+/// call's upstream stream, and only to a reader whose accept value asks for
+/// it ([`accept_takes_liveness`]). Any other line that does not parse as an
+/// event stays a framing error. This holds for this stream alone: the
+/// one-bus NDJSON codec of A43 and its shared vectors are unchanged, and
+/// every other road refuses an empty line.
+pub const INFERENCE_LIVENESS_LINE: &[u8] = b"\n";
+
+/// The `hv.inference/1` media type.
+pub const INFERENCE_MEDIA_TYPE: &str = "application/vnd.hypervibe.inference.v1+json";
+
+/// The accept media-type parameter by which an `hv.inference/1` reader says
+/// it takes liveness lines (VIBE-3629, the coordinator's decision). It is a
+/// parameter, not a member of [`InferenceRequest`]: a service of an earlier
+/// build refuses an unknown request member, but its accepts check compares
+/// only the media type before `;`, so it still serves the call as v1 and
+/// writes no liveness line; an engine of an earlier build sends no
+/// parameter, so a newer service writes none to it. The member's relay
+/// forwards the accept value unchanged. It changes framing only: it never
+/// selects a route, account, budget, model or digest, and a response never
+/// echoes it.
+pub const INFERENCE_LIVENESS_PARAMETER: &str = "liveness=lf";
+
+/// The accept value a reader that takes liveness lines sends.
+pub const INFERENCE_ACCEPT_WITH_LIVENESS: &str =
+    "application/vnd.hypervibe.inference.v1+json; liveness=lf";
+
+/// Whether `line`, a line of the `hv.inference/1` event stream with its
+/// newline, is a liveness line: exactly [`INFERENCE_LIVENESS_LINE`], and
+/// nothing else (not CR LF, not blanks, not an empty slice). The reader and
+/// the writer both decide with this one function.
+pub fn is_liveness_line(line: &[u8]) -> bool {
+    line == INFERENCE_LIVENESS_LINE
+}
+
+/// Whether an accept value asks for liveness lines: one of its media ranges
+/// is [`INFERENCE_MEDIA_TYPE`] (ASCII case ignored, as the accepts check
+/// reads it) with a parameter exactly [`INFERENCE_LIVENESS_PARAMETER`] (blanks
+/// around it ignored). Another value, an empty one, or the parameter on any
+/// other media range asks for nothing. The service's stream writer decides
+/// with this one function, in one place.
+pub fn accept_takes_liveness(accept: &str) -> bool {
+    accept.split(',').any(|range| {
+        let mut parts = range.split(';');
+        let media = parts.next().unwrap_or_default().trim();
+        media.eq_ignore_ascii_case(INFERENCE_MEDIA_TYPE)
+            && parts.any(|parameter| parameter.trim() == INFERENCE_LIVENESS_PARAMETER)
+    })
+}
 /// Bytes of an [`InferenceEvent::ToolCall`] line kept for everything but
 /// its arguments: 1,024. They hold the tag, the member names, the call id
 /// (an [`Id`], at most [`crate::ident::ID_MAX_BYTES`]), the tool (a
@@ -1140,8 +1194,20 @@ pub enum Part {
     ToolResult {
         /// The call id the result answers.
         call_id: Id,
-        /// The result.
+        /// The result. For a call the engine did not run (the person's
+        /// denial, the engine's refusal), the product's fixed sentence for
+        /// that decision, never text a tool or the model gave.
         content: Content,
+        /// The result is an error (VIBE-3628): the call was denied by the
+        /// person or refused by the engine. The engine sets it ONLY from its
+        /// own decision record, never from a tool's output or anything the
+        /// model sent, so a tool cannot mark its own result an error and a
+        /// model cannot clear one. A renderer writes the provider's error
+        /// mark from it. Additive: written only when set; an absent member
+        /// and an explicit `false` both read as `false`, and `null` is
+        /// refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
     },
     /// An attachment, carried inline.
     Attachment(InlineBlob),
@@ -1422,10 +1488,24 @@ pub enum PromptRole {
     User,
     /// The model.
     Assistant,
-    /// The result of the tool call `call_id`.
+    /// The result of the tool call `call_id`: the shape of every result the
+    /// engine sends.
     Tool {
         /// The model's call id the result answers.
         call_id: Id,
+        /// The result is an error (VIBE-3628): the call was denied by the
+        /// person or refused by the engine, and the message's text is the
+        /// product's fixed sentence for that decision. The engine sets it ONLY
+        /// from its own decision record, never from a tool's output, its exit
+        /// code or anything the model sent, so a tool that ran and failed
+        /// stays an ordinary result. A renderer writes the provider's error
+        /// mark from it. A result has exactly one carrier: this flag for a
+        /// Tool-role message, [`Part::ToolResult`]'s for a result inside a
+        /// User-role message. Additive: written only when set; an absent
+        /// member and an explicit `false` both read as `false`, and `null` is
+        /// refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
     },
 }
 
@@ -2953,6 +3033,64 @@ pub trait InferenceStream {
 
     /// Close the call upstream. The engine never calls `next_event` after this.
     fn cancel(&mut self);
+
+    /// Why the transport cut the stream, when one of its time limits did
+    /// (VIBE-3629): read by the engine at the `Interrupted` it returned,
+    /// before the stream is dropped, to choose the cut's sentence. Off the
+    /// wire: nothing stored or sent names it, and the stored code stays
+    /// `stream_interrupted`. `None`, the default, is today's cut (the idle
+    /// bound, a disconnect, a stream with no such limit) and keeps today's
+    /// words. A stream that wraps another answers what the inner one does.
+    fn cut_cause(&self) -> Option<StreamCut> {
+        None
+    }
+}
+
+/// A cut by one of the transport's time limits (VIBE-3629): the cause, the
+/// limit that was reached, and so the setting that holds it. In-process
+/// only: never sent and never stored; the engine stores only the sentence it
+/// chooses by it, which names the limit in the family's duration form and
+/// the setting a person can raise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamCut {
+    /// Which limit.
+    pub cause: StreamCutCause,
+    /// The limit's value the stream was built with.
+    pub limit: std::time::Duration,
+}
+
+/// The time limit that cut a model call's stream (VIBE-3629), as
+/// [`InferenceStream::cut_cause`] answers it. Closed: a cause no build knows
+/// cannot be answered. The engine chooses the cut's sentence by it; the
+/// words are rocket-ux-mockup's, and a cut that names no cause keeps
+/// today's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StreamCutCause {
+    /// No content event came before the first-content bound.
+    FirstContentTimeLimit,
+    /// The call ran past its whole-call bound.
+    CallTimeLimit,
+}
+
+impl StreamCutCause {
+    /// The registered setting that holds this limit (apps/hv-agent's client
+    /// settings), named in the cut's sentence because a person's own layer
+    /// may raise it.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::FirstContentTimeLimit => "throttle.client.first_content_timeout_ms",
+            Self::CallTimeLimit => "throttle.client.call_timeout_ms",
+        }
+    }
+
+    /// The cause's one word, for a log line or a test; never stored and
+    /// never sent.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::FirstContentTimeLimit => "first_content_time_limit",
+            Self::CallTimeLimit => "call_time_limit",
+        }
+    }
 }
 
 /// The inference port (PRD RKT-TH-0): start one model call through
