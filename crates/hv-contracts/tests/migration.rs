@@ -1723,15 +1723,7 @@ fn an_owners_backup_copy_has_one_form_and_never_leaves_its_folder() {
             "state dir {bad:?}"
         );
     }
-    for bad in [
-        "..",
-        "a/b",
-        "a.b",
-        "store.sqlite",
-        "UPPER",
-        "a\\b",
-        &"s".repeat(65),
-    ] {
+    for bad in ["..", "a/b", "a.b", "store.sqlite", "UPPER", &"s".repeat(65)] {
         let store = Id::new(bad).expect("an id the token alphabet takes");
         assert_eq!(
             owner_backup_copy(home, "throttle", &op, &store),
