@@ -21600,6 +21600,15 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .extensions()
         .get::<crate::request_timing::RequestTiming>()
         .cloned();
+    // VIBE-3629 M2: a reader whose accept carries the liveness parameter
+    // takes liveness lines; any other reader (an engine of an earlier build)
+    // gets none.
+    let takes_liveness = req
+        .headers()
+        .get_all(axum::http::header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(hv_contracts::ports::inference::accept_takes_liveness);
     let body = match axum::body::to_bytes(req.into_body(), native::REQUEST_MAX_BYTES).await {
         Ok(body) => body,
         Err(_) => {
@@ -21960,6 +21969,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         native::StreamLimits {
             retained_bytes_max: s.config.inference().stream.retained_bytes_max,
             events_max: s.config.inference().stream.events_max,
+            liveness_every: takes_liveness.then(|| {
+                std::time::Duration::from_millis(s.config.inference().stream.liveness_ms)
+            }),
         },
     );
     let streamed = match team_hold {
