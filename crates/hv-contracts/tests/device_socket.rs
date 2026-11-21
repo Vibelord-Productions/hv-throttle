@@ -1,0 +1,176 @@
+//! The device road on `hv-device.sock` (HVS-FR-06, HVS-FR-07): the documents of a pairing and of an opened
+//! connection read their wire and refuse any other member; a secret is never printed whole; the refusals are
+//! one closed list with their HTTP statuses.
+
+use hv_contracts::device_socket::{
+    ConnectionOpened, DeviceBinding, DeviceSocketFormError, DeviceSocketRefusal, DpopProof,
+    DpopThumbprint, OneTimeReference, PairingClaim, PairingCode, PairingOffer,
+};
+use hv_contracts::model::WireEnum;
+use serde_json::{Value, json};
+
+const THUMB: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
+const CODE: &str = "7KQ4-M9TX";
+const REFERENCE: &str = "ref_9f3c2a1b7d4e6f8091a2b3c4d5e6f708";
+
+fn with(mut v: Value, key: &str, value: Value) -> Value {
+    v[key] = value;
+    v
+}
+
+fn offer() -> Value {
+    json!({"code": CODE, "qr": "hypervibe-pair:7KQ4-M9TX", "expires_at_ms": 1_795_000_000_000u64})
+}
+fn claim() -> Value {
+    json!({"code": CODE, "thumbprint": THUMB})
+}
+fn binding() -> Value {
+    json!({"device": "dev-1", "acts_for": {"kind": "person", "id": "local:1000", "org": "local"},
+           "thumbprint": THUMB, "revision": 1})
+}
+fn opened() -> Value {
+    json!({"reference": REFERENCE, "device": "dev-1", "expires_at_ms": 1_795_000_060_000u64})
+}
+
+fn round_trip<T: serde::de::DeserializeOwned + serde::Serialize>(v: Value, what: &str) {
+    let read: T = serde_json::from_value(v.clone()).unwrap_or_else(|e| panic!("{what} reads: {e}"));
+    assert_eq!(
+        serde_json::to_value(&read).unwrap(),
+        v,
+        "{what} writes back the same members"
+    );
+}
+
+#[test]
+fn each_document_reads_its_wire_and_refuses_any_other_member() {
+    round_trip::<PairingOffer>(offer(), "an offer");
+    round_trip::<PairingClaim>(claim(), "a claim");
+    round_trip::<DeviceBinding>(binding(), "a binding");
+    round_trip::<ConnectionOpened>(opened(), "an opened connection");
+    assert!(serde_json::from_value::<PairingOffer>(with(offer(), "device", json!("x"))).is_err());
+    assert!(
+        serde_json::from_value::<PairingClaim>(with(claim(), "proof", json!("a.b.c"))).is_err()
+    );
+    assert!(
+        serde_json::from_value::<ConnectionOpened>(with(opened(), "grant", json!("drive")))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_binding_carries_no_rights_and_a_revision_from_one() {
+    for (why, bad) in [
+        ("a rights list", with(binding(), "grants", json!(["read"]))),
+        ("a scope", with(binding(), "scope", json!("workspace"))),
+        ("revision 0", with(binding(), "revision", json!(0))),
+    ] {
+        assert!(
+            serde_json::from_value::<DeviceBinding>(bad).is_err(),
+            "{why} must be refused"
+        );
+    }
+}
+
+#[test]
+fn the_forms_refuse_what_they_must() {
+    assert!(PairingCode::new(CODE).is_ok());
+    for bad in [
+        "",
+        "7KQ4",
+        "7kq4-m9tx",
+        "7KQ4 M9TX",
+        "7KQ4-M9TX-7KQ4-M9TX-7KQ4-M9TX-7KQ4",
+        "7KQ4/M9TX",
+    ] {
+        assert_eq!(
+            PairingCode::new(bad),
+            Err(DeviceSocketFormError::Code),
+            "{bad:?}"
+        );
+    }
+    assert!(DpopThumbprint::new(THUMB).is_ok());
+    for bad in [
+        &THUMB[..42],
+        &format!("{THUMB}A"),
+        &THUMB.replace('-', "+"),
+        "",
+    ] {
+        assert_eq!(
+            DpopThumbprint::new(bad),
+            Err(DeviceSocketFormError::Thumbprint),
+            "{bad:?}"
+        );
+    }
+    assert!(OneTimeReference::new(REFERENCE).is_ok());
+    for bad in ["", "short", "ref with space", &"r".repeat(129)] {
+        assert_eq!(
+            OneTimeReference::new(bad),
+            Err(DeviceSocketFormError::Reference),
+            "{bad:?}"
+        );
+    }
+    assert!(DpopProof::new("eyJhbGciOiJFUzI1NiJ9.eyJodG0iOiJQT1NUIn0.c2lnbmF0dXJl").is_ok());
+    for bad in [
+        "",
+        "a.b",
+        "a.b.c.d",
+        "a..c",
+        "a b.c.d",
+        &format!("{}.b.c", "a".repeat(8192)),
+    ] {
+        assert_eq!(
+            DpopProof::new(bad),
+            Err(DeviceSocketFormError::Proof),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn a_code_a_reference_and_a_proof_are_never_printed_whole() {
+    let code = PairingCode::new(CODE).expect("a code");
+    let reference = OneTimeReference::new(REFERENCE).expect("a reference");
+    let proof =
+        DpopProof::new("eyJhbGciOiJFUzI1NiJ9.eyJodG0iOiJQT1NUIn0.c2lnbmF0dXJl").expect("a proof");
+    for (printed, secret) in [
+        (format!("{code:?}"), CODE),
+        (format!("{reference:?}"), REFERENCE),
+        (
+            format!("{proof:?}"),
+            "eyJhbGciOiJFUzI1NiJ9.eyJodG0iOiJQT1NUIn0.c2lnbmF0dXJl",
+        ),
+    ] {
+        assert!(
+            !printed.contains(secret),
+            "{printed} must not print the secret"
+        );
+    }
+}
+
+#[test]
+fn the_refusals_are_closed_words_in_this_order_with_their_status() {
+    let words: Vec<(&str, u16)> = DeviceSocketRefusal::ALL
+        .iter()
+        .map(|w| (w.wire(), w.http_status()))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            ("code_unknown", 401),
+            ("code_expired", 401),
+            ("code_used", 401),
+            ("code_attempts_exhausted", 410),
+            ("dpop_missing", 401),
+            ("dpop_invalid", 401),
+            ("dpop_replayed", 401),
+            ("token_invalid", 401),
+            ("token_expired", 401),
+            ("device_unknown", 401),
+            ("device_paused", 403),
+            ("device_revoked", 403),
+            ("not_from_relay", 403),
+            ("rate_limited", 429),
+        ]
+    );
+    assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
+}
