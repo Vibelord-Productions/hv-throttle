@@ -129,6 +129,7 @@ exports_files(
         "run_receipt.rs",
         "run_receipt_export.rs",
         "run_receipt_fixtures/mod.rs",
+        "run_subject.rs",
         "schema_drift.rs",
         "schema_subset.rs",
         "service_bootstrap.rs",
@@ -1910,6 +1911,25 @@ hv_integration_test(
         "run_receipt_export.rs",
         "run_receipt_fixtures/mod.rs",
     ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "run_subject",
+    package = "crates/hv-contracts",
+    crate_name = "run_subject",
+    crate_root = "run_subject.rs",
+    srcs = ["run_subject.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
