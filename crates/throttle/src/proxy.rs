@@ -21969,9 +21969,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         native::StreamLimits {
             retained_bytes_max: s.config.inference().stream.retained_bytes_max,
             events_max: s.config.inference().stream.events_max,
-            liveness_every: takes_liveness.then(|| {
-                std::time::Duration::from_millis(s.config.inference().stream.liveness_ms)
-            }),
+            liveness_every: takes_liveness
+                .then(|| std::time::Duration::from_millis(s.config.inference().stream.liveness_ms)),
         },
     );
     let streamed = match team_hold {

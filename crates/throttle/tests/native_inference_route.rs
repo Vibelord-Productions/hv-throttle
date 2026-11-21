@@ -246,23 +246,41 @@ fn fragmented_body(stream: String) -> axum::body::Body {
 /// chunk is sent after its own pause.
 fn quiet_body(tool: bool) -> axum::body::Body {
     let event = |name: &str, data: &str| format!("event: {name}\ndata: {data}\n\n");
-    let mut parts: Vec<(u64, String)> = vec![(0, event(
-        "message_start",
-        r#"{"type":"message_start","message":{"id":"msg_q1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}"#,
-    ))];
+    let mut parts: Vec<(u64, String)> = vec![(
+        0,
+        event(
+            "message_start",
+            r#"{"type":"message_start","message":{"id":"msg_q1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}"#,
+        ),
+    )];
     if tool {
         parts.push((0, event(
             "content_block_start",
             r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_q1","name":"write_file","input":{}}}"#,
         )));
-        let pieces = ["{\\\"path\\\":", "\\\"a.txt\\\",", "\\\"text\\\":", "\\\"one ", "two ", "three ", "four\\\"", "}"];
+        let pieces = [
+            "{\\\"path\\\":",
+            "\\\"a.txt\\\",",
+            "\\\"text\\\":",
+            "\\\"one ",
+            "two ",
+            "three ",
+            "four\\\"",
+            "}",
+        ];
         for piece in pieces {
             parts.push((40, event(
                 "content_block_delta",
                 &format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":"{piece}"}}}}"#),
             )));
         }
-        parts.push((0, event("content_block_stop", r#"{"type":"content_block_stop","index":0}"#)));
+        parts.push((
+            0,
+            event(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            ),
+        ));
         parts.push((0, event(
             "message_delta",
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":20}}"#,
@@ -276,7 +294,13 @@ fn quiet_body(tool: bool) -> axum::body::Body {
             "content_block_delta",
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCkYI"}}"#,
         )));
-        parts.push((0, event("content_block_stop", r#"{"type":"content_block_stop","index":0}"#)));
+        parts.push((
+            0,
+            event(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            ),
+        ));
         parts.push((0, event(
             "content_block_start",
             r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
@@ -285,17 +309,26 @@ fn quiet_body(tool: bool) -> axum::body::Body {
             "content_block_delta",
             r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done."}}"#,
         )));
-        parts.push((0, event("content_block_stop", r#"{"type":"content_block_stop","index":1}"#)));
+        parts.push((
+            0,
+            event(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":1}"#,
+            ),
+        ));
         parts.push((0, event(
             "message_delta",
             r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":20}}"#,
         )));
     }
     parts.push((0, event("message_stop", r#"{"type":"message_stop"}"#)));
-    let stream = futures_util::StreamExt::then(futures_util::stream::iter(parts), |(pause, chunk)| async move {
-        tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
-        Ok::<Bytes, std::convert::Infallible>(Bytes::from(chunk))
-    });
+    let stream = futures_util::StreamExt::then(
+        futures_util::stream::iter(parts),
+        |(pause, chunk)| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+            Ok::<Bytes, std::convert::Infallible>(Bytes::from(chunk))
+        },
+    );
     axum::body::Body::from_stream(stream)
 }
 
@@ -2449,7 +2482,12 @@ async fn quiet_call_sends_liveness_lines(marker: &str) {
         hv_contracts::ports::inference::INFERENCE_ACCEPT_WITH_LIVENESS,
     )
     .await;
-    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
     let heard = liveness_lines(&reply);
     assert!(
         heard >= 2,
@@ -2481,7 +2519,12 @@ async fn a_reader_that_did_not_ask_gets_no_liveness_line() {
             )),
         )
         .await;
-        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
         assert_eq!(
             liveness_lines(&reply),
             0,
