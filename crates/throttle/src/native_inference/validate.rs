@@ -29,6 +29,10 @@
 //!    block there refuses the whole request (`reasoning_block_unavailable`
 //!    with its `part_index`), because the provider would reject the turn;
 //!    in a closed turn the part is forwarded without, disposition `refused`.
+//! 5. **Tool results.** Every tool call has exactly one result in the user
+//!    turn right after it, and every result answers a call of the turn right
+//!    before it; otherwise `request_invalid` with the closed detail
+//!    [`TOOL_RESULT_UNPAIRED`] (VIBE-3628).
 
 use std::collections::BTreeMap;
 
@@ -311,8 +315,75 @@ pub fn plan(
             OUTPUT_LIMIT_REQUIRED,
         ));
     }
+    if !tool_results_pair(&request.messages) {
+        return Err(Refusal {
+            refusal: InferenceRefusal::RequestInvalid,
+            control: None,
+            part_index: None,
+            detail: TOOL_RESULT_UNPAIRED.to_owned(),
+        });
+    }
     resolve_reasoning(request, env, lookup, &mut plan)?;
     Ok(plan)
+}
+
+/// Whether every tool call of `messages` has exactly one result in the user
+/// turn right after it, and every result answers a call of the assistant
+/// turn right before it (VIBE-3628; the provider's rule on its page "Handle
+/// tool calls", read 21 Nov 2026: one `tool_result` for each `tool_use`, and
+/// the results "must immediately follow" the message that makes the calls).
+///
+/// Turns are grouped as the render groups them: adjacent messages of one
+/// wire role join, a Tool-role message is a user turn, and a system message
+/// is set apart without ending a turn. A result is either shape: a Tool-role
+/// message names its call, and a `Part::ToolResult` names its call inside any
+/// user-turn message.
+pub fn tool_results_pair(messages: &[PromptMessage]) -> bool {
+    // (is assistant, the calls an assistant turn makes or the results a
+    // user turn holds, in order).
+    let mut turns: Vec<(bool, Vec<&str>)> = Vec::new();
+    for message in messages {
+        let assistant = match &message.role {
+            PromptRole::System => continue,
+            PromptRole::Assistant => true,
+            _ => false,
+        };
+        let mut ids: Vec<&str> = Vec::new();
+        if let PromptRole::Tool { call_id } = &message.role {
+            ids.push(call_id.as_str());
+        }
+        for part in message.parts() {
+            match part {
+                Part::ToolUse { call_id, .. } if assistant => ids.push(call_id.as_str()),
+                Part::ToolResult { call_id, .. } if !assistant => ids.push(call_id.as_str()),
+                _ => {}
+            }
+        }
+        match turns.last_mut() {
+            Some((role, held)) if *role == assistant => held.extend(ids),
+            _ => turns.push((assistant, ids)),
+        }
+    }
+    let mut made: &[&str] = &[];
+    for (assistant, ids) in &turns {
+        if *assistant {
+            if !made.is_empty() {
+                // The calls before this turn had no user turn after them.
+                return false;
+            }
+            made = ids;
+            continue;
+        }
+        let mut answered = ids.clone();
+        answered.sort_unstable();
+        let mut calls = made.to_vec();
+        calls.sort_unstable();
+        if answered != calls {
+            return false;
+        }
+        made = &[];
+    }
+    made.is_empty()
 }
 
 /// The concrete level for a set effort: `hyperthink` is the entry's family
