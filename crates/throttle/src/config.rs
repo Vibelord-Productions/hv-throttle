@@ -3402,6 +3402,9 @@ impl Default for RawServer {
 /// lane used for warm-start (fast first prompts) and overflow (when the
 /// subscription pool is saturated), never as the steady-state default.
 #[derive(Debug, Clone, Deserialize, Default)]
+// VIBE-3641 R2: a key this table does not know is refused by name; it
+// decides money, so a misspelt limit never falls back to its default.
+#[serde(deny_unknown_fields)]
 struct RawApiOverflow {
     /// Master enable. Default false (opt-in).
     #[serde(default)]
@@ -3541,6 +3544,9 @@ struct RawTrafficControl {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+// VIBE-3641 R2: a key this table does not know is refused by name; it
+// decides money, so a misspelt limit never falls back to its default.
+#[serde(deny_unknown_fields)]
 struct RawClassifier {
     #[serde(default)]
     enabled: Option<bool>,
@@ -3927,6 +3933,9 @@ pub(crate) fn fable_credit_budget_micros(
 // / `fable_credit_budget_usd` are f64 config values; the duplicate-attachment
 // collapse only needs `PartialEq`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+// VIBE-3641 R2: a key an account does not know is refused by name; an
+// account's budget and provider decide money.
+#[serde(deny_unknown_fields)]
 struct RawAccount {
     name: String,
     /// The effective plan label plus whether this block declared it (DEF-625).
@@ -6023,11 +6032,11 @@ fn resolve_pool(raw: Option<RawPool>, kind: PoolKind, schema_version: u32) -> Re
     Ok(PoolConfig {
         port: raw.port.unwrap_or(defaults.port),
         stream_idle_timeout_secs: raw.stream_idle_timeout_secs,
-        routing_strategy: raw
-            .routing_strategy
-            .as_deref()
-            .and_then(RoutingStrategy::from_str)
-            .unwrap_or(defaults.routing_strategy),
+        routing_strategy: routing_strategy_word(
+            &format!("pools.{}.routing_strategy", kind.as_str()),
+            raw.routing_strategy.as_deref(),
+        )?
+        .unwrap_or(defaults.routing_strategy),
         traffic_control: resolve_traffic_control(raw.traffic_control, &defaults.traffic_control)?,
         overflow,
         daily_budget_usd,
@@ -6044,6 +6053,44 @@ fn scoped_account_name(kind: PoolKind, name: &str, schema_version: u32) -> Strin
     }
 }
 
+/// VIBE-3641 R3: an account's provider word, refused by name when this
+/// service does not know it. Case folding and aliases are accepted as
+/// [`Provider::from_known_name`] reads them; an unknown word never becomes
+/// the default provider, because the provider decides what a call costs.
+/// Absent is `None`: the pool's own default then applies.
+fn known_provider_word(account: &RawAccount) -> Result<Option<Provider>> {
+    let Some(word) = account.provider.as_deref() else {
+        return Ok(None);
+    };
+    match Provider::from_known_name(word) {
+        Some(provider) => Ok(Some(provider)),
+        None => {
+            let known: Vec<String> = Provider::all().map(|p| p.to_string()).collect();
+            bail!(
+                "Account '{}' names unknown provider '{}'; this service knows {}",
+                account.name,
+                word,
+                known.join(", ")
+            )
+        }
+    }
+}
+
+/// VIBE-3641 R4: a routing word, refused naming its key when this service
+/// does not know it, so a misspelt word never becomes the default strategy.
+/// Absent is `None`: the caller's default then applies.
+fn routing_strategy_word(key: &str, word: Option<&str>) -> Result<Option<RoutingStrategy>> {
+    let Some(word) = word else {
+        return Ok(None);
+    };
+    match RoutingStrategy::from_str(word) {
+        Some(strategy) => Ok(Some(strategy)),
+        None => bail!(
+            "{key} names unknown routing strategy '{word}'; this service knows reaper, carousel, cushion, optimal, maximus and stagger"
+        ),
+    }
+}
+
 /// Resolve one account's provider with the exact defaults, aliases, case
 /// folding, and pool-membership validation used by normal configuration
 /// loading.  Lock-owned automatic edits call this same function rather than
@@ -6053,18 +6100,14 @@ fn resolved_account_provider(
     account: &RawAccount,
     schema_version: u32,
 ) -> Result<Provider> {
-    let provider = account
-        .provider
-        .as_deref()
-        .map(Provider::from_str)
-        .unwrap_or_else(|| match kind {
-            PoolKind::Codex => Provider::OpenAI,
-            PoolKind::Kimi => Provider::Kimi,
-            PoolKind::DeepSeek => Provider::DeepSeek,
-            PoolKind::MuseCode => Provider::MuseCode,
-            PoolKind::Zai => Provider::Zai,
-            _ => Provider::Anthropic,
-        });
+    let provider = known_provider_word(account)?.unwrap_or_else(|| match kind {
+        PoolKind::Codex => Provider::OpenAI,
+        PoolKind::Kimi => Provider::Kimi,
+        PoolKind::DeepSeek => Provider::DeepSeek,
+        PoolKind::MuseCode => Provider::MuseCode,
+        PoolKind::Zai => Provider::Zai,
+        _ => Provider::Anthropic,
+    });
     match kind {
         PoolKind::Claude if !matches!(provider, Provider::Anthropic | Provider::AnthropicApi) => {
             bail!(
@@ -6728,6 +6771,12 @@ fn load_config_text_with_broker(
     let lanes_binding = raw.server.lanes_binding.clone().unwrap_or_default();
     lanes_binding.validate_for_listener(raw.server.remote_key.is_some())?;
 
+    // VIBE-3641 R4: the word is read at every schema version, so a word this
+    // service does not know is refused rather than becoming the default.
+    let server_routing_strategy = routing_strategy_word(
+        "server.routing_strategy",
+        raw.server.routing_strategy.as_deref(),
+    )?;
     let server = ServerConfig {
         host: raw.server.host,
         port: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
@@ -6748,11 +6797,7 @@ fn load_config_text_with_broker(
         routing_strategy: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
             pools.claude.routing_strategy
         } else {
-            raw.server
-                .routing_strategy
-                .as_deref()
-                .and_then(RoutingStrategy::from_str)
-                .unwrap_or_default()
+            server_routing_strategy.unwrap_or_default()
         },
         request_timeout_secs,
         connect_timeout_secs,
