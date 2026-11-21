@@ -16,6 +16,7 @@
 //! never a path or a uid.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 /// The fact's path relative to the installation home (`$HYPER_HOME`).
@@ -25,14 +26,16 @@ pub const PAIRED_WORD: &str = "paired";
 /// The longest fact a reader takes: the word, two `u64`s, two spaces and the newline.
 pub const PAIRED_MAX_BYTES: usize = PAIRED_WORD.len() + 1 + 20 + 1 + 20 + 1;
 
-/// The fact's path under `home`.
+/// The fact's path under `home`, for the WRITER. A reader never uses it: [`liveness`] hands
+/// its reader the home and [`PAIRED_PATH`] apart, so the reader walks the relative path from
+/// the home's handle with no link followed (hv-sys's `read_private_beneath`).
 pub fn paired_path(home: &Path) -> PathBuf {
     home.join(PAIRED_PATH)
 }
 
 /// The fact's line for `devices` live bindings at `revision`: `paired <n> <revision>\n`. The
-/// writer's one spelling; `devices` must be at least one (with none, the file is absent).
-pub fn paired_line(devices: u64, revision: u64) -> String {
+/// writer's one spelling; `devices` is never zero (with none, the file is absent).
+pub fn paired_line(devices: NonZeroU64, revision: u64) -> String {
     format!("{PAIRED_WORD} {devices} {revision}\n")
 }
 
@@ -132,14 +135,17 @@ pub fn parse_paired(bytes: &[u8]) -> Liveness {
     }
 }
 
-/// Whether `home` holds a live pairing, read by `read` at [`paired_path`]: `Ok(None)` means
-/// absent, a fault means the folder or the file was not safe, and the bytes (at most
-/// [`PAIRED_MAX_BYTES`] are looked at) are parsed by [`parse_paired`].
+/// Whether `home` holds a live pairing, read by `read(home, PAIRED_PATH)`: the reader is handed
+/// the home and the relative path apart, so it walks the path beneath the home's handle with no
+/// link followed (hv-sys's `read_private_beneath`), never a joined path whose last component
+/// alone is guarded. `Ok(None)` means absent, a fault means the folder or the file was not
+/// safe, and the bytes (at most [`PAIRED_MAX_BYTES`] are looked at) are parsed by
+/// [`parse_paired`].
 pub fn liveness(
     home: &Path,
-    read: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, PairingReadFault>,
+    read: impl FnOnce(&Path, &Path) -> Result<Option<Vec<u8>>, PairingReadFault>,
 ) -> Liveness {
-    match read(&paired_path(home)) {
+    match read(home, Path::new(PAIRED_PATH)) {
         Ok(None) => Liveness::NotLive(NotLiveWord::Absent),
         Ok(Some(bytes)) => parse_paired(&bytes),
         Err(PairingReadFault::Folder) => Liveness::NotLive(NotLiveWord::Folder),
