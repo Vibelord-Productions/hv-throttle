@@ -7,10 +7,11 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    MAX_RECORD_BYTES, ReadinessFacts, Reading, RecordRefusal, STARTED_WITHOUT_SUBJECT,
-    STARTED_WITHOUT_SUBJECT_SENTENCE, SUBJECT_MISMATCH, SUBJECT_MISMATCH_SENTENCE, Step, StepKind,
-    SubjectReadiness, SubjectWord, UntrustedCause, Walked, folder_custody, is_installation_id,
-    judge_step, parse, reading_of, record_custody, rule_phrase,
+    MAX_RECORD_BYTES, OWN_RECORD_LEAD, ReadinessFacts, Reading, RecordRefusal,
+    STARTED_WITHOUT_SUBJECT, STARTED_WITHOUT_SUBJECT_SENTENCE, SUBJECT_MISMATCH,
+    SUBJECT_MISMATCH_SENTENCE, Step, StepKind, SubjectReadiness, SubjectWord, UntrustedCause,
+    Walked, folder_custody, is_installation_id, judge_step, parse, reading_of, record_custody,
+    rule_phrase,
 };
 use crate::model::WireEnum as _;
 
@@ -437,5 +438,36 @@ fn a_conversation_that_began_without_a_subject_says_so_in_ruled_words() {
             "This conversation began without a trusted installation record, so it still uses the product's settings only."
         ),
         "the word and sentence are rocket-ux-mockup's (r4, bd60e9f4540ad8c3)"
+    );
+}
+
+#[test]
+fn a_start_refused_on_its_own_record_leads_then_says_the_readiness() {
+    let untrusted = SubjectReadiness {
+        facts: ReadinessFacts::NotTrusted {
+            path: PathBuf::from("/home/alice/.hyper/state"),
+            last: false,
+            cause: UntrustedCause::WritableByOthers,
+        },
+    };
+    let absent = SubjectReadiness::of(&Reading::NoInstallation, Path::new("/home/alice/.hyper"));
+    let lead = "This conversation was started with a trusted installation record, and none is trusted here now, so it does not open. Its turns were not read, and nothing was changed.";
+    let observed = (
+        OWN_RECORD_LEAD,
+        untrusted.own_record_sentence(),
+        absent.own_record_sentence(),
+    );
+    let expected = (
+        lead,
+        format!(
+            "{lead} The installation record is not trusted, so runs use the product's settings only: /home/alice/.hyper/state can be written by others. Make the record and each folder on its path yours alone, then run hyper setup status again."
+        ),
+        format!(
+            "{lead} No installation record in /home/alice/.hyper, so runs use the product's settings only."
+        ),
+    );
+    assert_eq!(
+        observed, expected,
+        "the own-record refusal is r6's lead then the readiness sentence verbatim, never the readiness sentence alone"
     );
 }

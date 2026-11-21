@@ -114,12 +114,14 @@ JUDGE=the_judge_looks_at_the_kind_before_the_custody
 PHRASE=each_cause_has_its_one_rule_phrase
 CAUSE=each_refusal_names_its_cause
 PLAIN=a_refused_record_is_said_in_plain_words_never_the_parsers
+LEAD=a_start_refused_on_its_own_record_leads_then_says_the_readiness
 
 all_pass() {
   passes "$1" rust "$JUDGE" judge
   passes "$1" rust "$PHRASE" phrase
   passes "$1" rust "$CAUSE" cause
   passes "$1" rust "$PLAIN" plain
+  passes "$1" rust "$LEAD" lead
 }
 
 if [ "$anchors_only" -eq 0 ]; then
@@ -144,11 +146,16 @@ plant plain-is-parser rust "$PLAIN" crates/hv-contracts/src/installation_record.
   '            Self::Unparsable { detail } => detail.clone(),' \
   'a refused record is said in plain words, never the parser'"'"'s'
 
+plant lead-dropped rust "$LEAD" crates/hv-contracts/src/installation_record.rs \
+  '        format!("{OWN_RECORD_LEAD} {}", self.sentence())' \
+  '        self.sentence()' \
+  'the own-record sentence is r6'"'"'s lead then the readiness sentence'
+
 if [ "$anchors_only" -eq 1 ]; then
-  [ "$plants" -eq 4 ]
+  [ "$plants" -eq 5 ]
   echo "ANCHORS $0 ok"
   exit 0
 fi
 
 all_pass restored
-[ "$plants" -eq 4 ] && [ "$red_by_name" -eq 4 ]
+[ "$plants" -eq 5 ] && [ "$red_by_name" -eq 5 ]

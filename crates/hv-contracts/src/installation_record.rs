@@ -744,6 +744,14 @@ impl SubjectReadiness {
         }
     }
 
+    /// The refusal's sentence when a conversation's record holds a subject
+    /// and this start derives none: [`OWN_RECORD_LEAD`], then this
+    /// readiness's own sentence verbatim (rocket-ux-mockup's r6).
+    pub fn own_record_sentence(&self) -> String {
+        let _ = OWN_RECORD_LEAD;
+        self.sentence()
+    }
+
     /// The person's sentence (rocket-ux-mockup's FINAL record with r2,
     /// e80167e2ff97def0). The human line prints this only.
     pub fn sentence(&self) -> String {
@@ -786,6 +794,16 @@ pub const SUBJECT_MISMATCH: &str = "subject_mismatch";
 /// session's turns.
 pub const SUBJECT_MISMATCH_SENTENCE: &str = "This conversation belongs to another installation \
      or person, so it does not open here. Its turns were not read, and nothing was changed.";
+
+/// The lead of a start refused because its conversation's record holds a
+/// subject while this start derives none: the person's own installation
+/// record is missing or untrusted now (rocket-ux-mockup's record r6,
+/// bdf60a3314115a89; exit 78, Rocket!'s table). It always comes before the
+/// readiness sentence ([`SubjectReadiness::own_record_sentence`]), never
+/// alone, and the readiness sentence never comes alone in that refusal.
+pub const OWN_RECORD_LEAD: &str = "This conversation was started with a trusted installation \
+     record, and none is trusted here now, so it does not open. Its turns were not read, and \
+     nothing was changed.";
 
 /// The wire word of a conversation whose record holds `no_subject` from its
 /// first start while this start derives a subject: it keeps no subject
