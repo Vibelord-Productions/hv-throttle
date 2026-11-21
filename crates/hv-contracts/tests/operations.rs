@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use hv_contracts::operations::{
     AbsentCode, CELL_TEXT_MAX, Cell, MAX_DOCUMENT_BYTES, MAX_READINGS, Outcome, ReadingsDocument,
-    ReadingsError, SCHEMA, Value, decode as decode_bytes, encode, schema,
+    ReadingsError, SCHEMA, Unit, Value, decode as decode_bytes, encode, schema,
 };
 use hv_contracts::schema::{DIALECT, render};
 use serde_json::{Value as Json, json};
@@ -125,6 +125,64 @@ fn a_reading_without_the_new_members_writes_neither() {
 }
 
 #[test]
+fn a_page_with_titles_units_and_state_words_encodes_back() {
+    // Through the bytes, so the check reads the members by their wire names.
+    let document = round_trip("titles-units-words.json");
+    let bytes = encode(&document).expect("encodes");
+    let written: Json = serde_json::from_slice(&bytes).expect("JSON");
+    let readings = written["readings"].as_array().expect("a list");
+    assert_eq!(readings[0]["title"], json!("paid today"));
+    assert_eq!(readings[0]["unit"], json!("micro_usd"));
+    assert_eq!(readings[1]["value"]["word"], json!("held"));
+    assert!(readings[1].get("unit").is_none(), "a state has no unit");
+    assert_eq!(readings[2]["unit"], json!("centi_percent"));
+    assert!(readings[2].get("title").is_none(), "no title is left out");
+    assert_eq!(readings[3]["title"], json!("hosts"));
+}
+
+#[test]
+fn a_reading_without_titles_units_or_words_writes_none() {
+    for name in ["all-not-served.json", "mixed.json", "needs-and-age.json"] {
+        let document = round_trip(name);
+        let text = String::from_utf8(encode(&document).expect("encodes")).expect("UTF-8");
+        for member in ["\"title\"", "\"unit\"", "\"word\""] {
+            assert!(!text.contains(member), "{name} wrote {member}: {text}");
+        }
+    }
+}
+
+#[test]
+fn the_six_units_are_written_by_their_own_words_in_order() {
+    let words: Vec<String> = Unit::ALL
+        .iter()
+        .map(|unit| {
+            serde_json::to_value(unit)
+                .expect("a word")
+                .as_str()
+                .expect("a string")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "count",
+            "ms",
+            "bytes",
+            "micro_usd",
+            "centi_percent",
+            "tokens"
+        ]
+    );
+    for unit in Unit::ALL {
+        assert_eq!(
+            serde_json::to_value(unit).expect("a word"),
+            json!(unit.as_str())
+        );
+    }
+}
+
+#[test]
 fn an_absent_code_outside_the_nine_is_refused() {
     assert!(decode(&page("refused-unknown-code.json")).is_err());
 }
@@ -204,7 +262,7 @@ fn what_the_form_keeps_closed_is_refused() {
         ),
         (
             "a member added to a reading",
-            base(json!({"id": "a/b", "value": 1, "unit": "count"})),
+            base(json!({"id": "a/b", "value": 1, "label": "x"})),
         ),
         (
             "a member added to a state",
@@ -262,6 +320,46 @@ fn what_the_form_keeps_closed_is_refused() {
         (
             "a member added to a scope",
             base(json!({"id": "a/b", "value": 1, "scope": {"session": "s1"}})),
+        ),
+        (
+            "a unit outside the six",
+            base(json!({"id": "a/b", "value": 1, "unit": "furlongs"})),
+        ),
+        (
+            "a unit as a number",
+            base(json!({"id": "a/b", "value": 1, "unit": 100})),
+        ),
+        (
+            "a unit beside a state",
+            base(json!({"id": "a/b", "value": {"key": "ok"}, "unit": "count"})),
+        ),
+        (
+            "a unit beside a table",
+            base(json!({"id": "a/b", "value": {"rows": []}, "unit": "count"})),
+        ),
+        (
+            "a unit beside absent",
+            base(json!({"id": "a/b", "absent": {"code": "no_reading"}, "unit": "count"})),
+        ),
+        (
+            "an empty title",
+            base(json!({"id": "a/b", "value": 1, "title": ""})),
+        ),
+        (
+            "a title over its bound",
+            base(json!({"id": "a/b", "value": 1, "title": "t".repeat(257)})),
+        ),
+        (
+            "a title with a control character",
+            base(json!({"id": "a/b", "value": 1, "title": "a\u{1b}b"})),
+        ),
+        (
+            "an empty state word",
+            base(json!({"id": "a/b", "value": {"key": "ok", "word": ""}})),
+        ),
+        (
+            "a state word over its bound",
+            base(json!({"id": "a/b", "value": {"key": "ok", "word": "w".repeat(257)}})),
         ),
     ];
     // The detector reads a sound document first.

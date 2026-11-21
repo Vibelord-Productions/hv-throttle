@@ -8,7 +8,11 @@
 //! closed codes and the owner's word. A reading may also carry the owner's
 //! need mark (`needs_person`, written only when true) and when the owner
 //! observed it (`observed_at_unix_ms`); a scope may name a conversation.
-//! Each was added in place under the pre-release rule (row 5a-11): every
+//! A reading may carry the owner's `title`, a figure its `unit` (a closed
+//! word, [`Unit`]), and a state the owner's `word` for its key, so a
+//! reader prints a figure in its unit and never bare.
+//! Each was added in place under the pre-release rule (rows 5a-11 and
+//! operations' wire labels of 21 November 2026): every
 //! reader ships in the writer's release set, and a reading without them is
 //! written byte for byte as before. The shape is the design system's
 //! `OperationsReading` (design release 9.0.0, `components/index.d.ts`), so a
@@ -34,7 +38,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 pub mod schema;
 
-use crate::ident::{BoundedVec, Text, Token};
+use crate::ident::{BoundedVec, Label, Text, Token};
 
 /// The schema id every document carries.
 pub const SCHEMA: &str = "hypervibe.operations-readings/1";
@@ -132,6 +136,10 @@ pub struct Reading {
     /// When the owner observed the value, in Unix milliseconds; `None` for
     /// a reading no owner observed.
     pub observed_at_unix_ms: Option<u64>,
+    /// The owner's title for the item, for a person.
+    pub title: Option<Label>,
+    /// The unit a figure is written in; written only beside a figure.
+    pub unit: Option<Unit>,
 }
 
 /// A value, or why there is none: exactly one of the two members.
@@ -159,6 +167,10 @@ struct ReadingWire {
     needs_person: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed_at_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<Label>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit: Option<Unit>,
 }
 
 impl TryFrom<ReadingWire> for Reading {
@@ -176,6 +188,9 @@ impl TryFrom<ReadingWire> for Reading {
             Some(true) => true,
             Some(false) => return Err("needs_person is written only when true"),
         };
+        if wire.unit.is_some() && !matches!(outcome, Outcome::Value(Value::Figure(_))) {
+            return Err("unit is written only beside a figure");
+        }
         Ok(Self {
             id: wire.id,
             scope: wire.scope,
@@ -183,6 +198,8 @@ impl TryFrom<ReadingWire> for Reading {
             stale_age_ms: wire.stale_age_ms,
             needs_person,
             observed_at_unix_ms: wire.observed_at_unix_ms,
+            title: wire.title,
+            unit: wire.unit,
         })
     }
 }
@@ -201,6 +218,8 @@ impl From<Reading> for ReadingWire {
             stale_age_ms: reading.stale_age_ms,
             needs_person: reading.needs_person.then_some(true),
             observed_at_unix_ms: reading.observed_at_unix_ms,
+            title: reading.title,
+            unit: reading.unit,
         }
     }
 }
@@ -262,6 +281,51 @@ impl AbsentCode {
 }
 
 /// A reading with no value.
+/// The unit a figure is written in, named in its small part so every value
+/// is a whole number. The one source of the unit words (integration, 21
+/// November 2026): `hv-operations`' `registry::DRAWN_UNITS` stays equal to
+/// [`Unit::ALL`] by a test in `hv-service`, which links both crates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    /// A count of things.
+    Count,
+    /// Milliseconds.
+    Ms,
+    /// Bytes.
+    Bytes,
+    /// Millionths of a US dollar.
+    MicroUsd,
+    /// Hundredths of a percent.
+    CentiPercent,
+    /// Model tokens.
+    Tokens,
+}
+
+impl Unit {
+    /// Every unit, in `DRAWN_UNITS`' order.
+    pub const ALL: [Self; 6] = [
+        Self::Count,
+        Self::Ms,
+        Self::Bytes,
+        Self::MicroUsd,
+        Self::CentiPercent,
+        Self::Tokens,
+    ];
+
+    /// The unit's wire word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Ms => "ms",
+            Self::Bytes => "bytes",
+            Self::MicroUsd => "micro_usd",
+            Self::CentiPercent => "centi_percent",
+            Self::Tokens => "tokens",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Absent {
@@ -298,6 +362,9 @@ pub struct StateValue {
     /// When the state began, in Unix milliseconds on the owner's clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_unix_ms: Option<u64>,
+    /// The owner's word for the key, for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<Label>,
 }
 
 /// A table reading.
