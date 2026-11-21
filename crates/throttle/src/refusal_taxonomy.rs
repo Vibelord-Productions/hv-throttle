@@ -831,6 +831,19 @@ mod tests {
             count: 1,
             status: SiteStatus::Typed,
         },
+        // The device road's contract (DS-1, hypervibe.service-device's):
+        // `DeviceSocketRefusal::http_status`, a total function from the
+        // closed, typed `DeviceSocketRefusal` enum ("a new word is a revision
+        // of this contract") to an HTTP status, the same shape as the
+        // refusal.rs row above. Its 429 answers a relay client's own pairing
+        // and DPoP rate; it is never a provider-attributed 429 and never
+        // reaches a supply client.
+        RegisteredSite {
+            file: "crates/hv-contracts/src/device_socket.rs",
+            line: "Self::RateLimited => 429,",
+            count: 1,
+            status: SiteStatus::Typed,
+        },
         // Refinery execution seam (card P2.0): `DispatchRefusal::status_code`,
         // the same contracts §8 code → status lookup in the root crate. A
         // total function from the closed, typed `DispatchRefusal` enum (ten
