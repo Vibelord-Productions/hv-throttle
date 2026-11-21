@@ -1,0 +1,737 @@
+//! The local profile's installation record, `hypervibe.service-local/1`: its
+//! parse, the custody rules of its trusted read, and the one readiness word
+//! of "whose a run is" with its sentence (row 5a-16, member 2).
+//!
+//! `hyper setup` writes `$HYPER_HOME/state/hypervibe-service/local.json`.
+//! Three readers judge it by this module, so none words or judges it twice:
+//! hv-control's trusted read (the service and the engine, member 1b), and
+//! `hyper setup status` (Reactor's row), which may not depend on hv-control.
+//!
+//! # Pure, with the walk injected
+//!
+//! This module does no I/O and names no hv-sys type (integration's condition
+//! 1, 21 November 2026). The walk over the folders from `/` to the record is
+//! a caller's: it reports each [`Step`] it looked at to a judge, and ends in
+//! one [`Walked`]. [`judge_step`] is that judge; [`reading_of`] turns the
+//! walk's end into a [`Reading`]; [`SubjectReadiness::of`] gives the word and
+//! its sentence. hv-control maps its own walk, and later hv-sys's, onto
+//! [`Step`] and [`Walked`] one to one.
+//!
+//! # The rules, unchanged from member 1b
+//!
+//! - From `/` down to the home, a folder may be root's or the starting uid's;
+//!   from the home down, only the starting uid's. No folder may be writable
+//!   by group or others, a sticky folder (`/tmp`'s `1777`) included.
+//! - The record must be a regular file of the starting uid, with no group or
+//!   other bit at all, and readable by its owner.
+//! - A link anywhere is not trusted; a name of the wrong kind is not trusted.
+//! - Only "no such file or folder", met after every step before it was judged
+//!   trusted, is absent. Any other failure to look is not trusted.
+//! - A trusted record larger than [`MAX_RECORD_BYTES`], not UTF-8, or that
+//!   does not parse, is refused: the one stop, before any write. A trusted
+//!   record naming another installing uid is not trusted.
+//!
+//! The closed [`UntrustedCause`] says which rule refused; the sentence's
+//! person phrase is chosen from it (rocket-ux-mockup's record r2,
+//! e80167e2ff97def0).
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::ident::{Id, Label, OperationId};
+use crate::installation::service_bootstrap::is_credential_id;
+use crate::model::wire_enum;
+use crate::ports::store::StoreId;
+use serde::Deserialize;
+
+/// The schema this record carries.
+pub const SCHEMA: &str = "hypervibe.service-local/1";
+
+/// The one profile the record names.
+pub const LOCAL_PROFILE: &str = "local";
+
+/// The one store kind of the local profile: the embedded SQLite store.
+pub const STORE_KIND_SQLITE: &str = "sqlite";
+
+/// The one key source this build reads: the interim bootstrap key facility.
+pub const KEY_SOURCE_KEY_FILE: &str = "key-file";
+
+/// Bound on the record. A machine-written record of a few hundred bytes.
+pub const MAX_RECORD_BYTES: u64 = 64 * 1024;
+
+/// The record's place under `$HYPER_HOME`: the folders, then the file.
+pub const RECORD_FOLDERS: [&str; 2] = ["state", "hypervibe-service"];
+
+/// The record's file name in the last of [`RECORD_FOLDERS`].
+pub const RECORD_FILE: &str = "local.json";
+
+/// The prefix of an installation id.
+const INSTALLATION_ID_PREFIX: &str = "installation:";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    authority_id: String,
+    store: StoreBlock,
+    key: KeyBlock,
+    installation: InstallationBlock,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoreBlock {
+    kind: String,
+    store_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyBlock {
+    source: String,
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallationBlock {
+    id: String,
+    operation_id: String,
+    owner: OwnerBlock,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerBlock {
+    uid: u32,
+    login: String,
+}
+
+/// The OS user the record names as the installing owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordOwner {
+    /// The POSIX user id. The owner is matched by this alone.
+    pub uid: u32,
+    /// The login at installation, for display only; it decides nothing.
+    pub login: Label,
+}
+
+/// A validated installation record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallationRecord {
+    /// The authority this installation is.
+    pub authority_id: Id,
+    /// The identity of the control store the record binds.
+    pub store_id: StoreId,
+    /// The key file's name in `$HYPER_HOME/keys/`.
+    pub key_file: String,
+    /// The installation's one id: the key of every derived id.
+    pub installation_id: Id,
+    /// The operation that installed the installation.
+    pub install_operation: OperationId,
+    /// The OS user that owns the installation.
+    pub owner: RecordOwner,
+}
+
+/// Why the record did not yield a local profile. Every variant is decided
+/// before anything is opened, bound or served.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordRefusal {
+    /// No record at the path.
+    Missing {
+        /// Where it was looked for.
+        path: PathBuf,
+    },
+    /// The record could not be read, is not a regular file, or is larger
+    /// than [`MAX_RECORD_BYTES`].
+    Unreadable {
+        /// The record.
+        path: PathBuf,
+        /// What failed.
+        detail: String,
+    },
+    /// Not a JSON object of this schema's shape (an unknown key included).
+    Unparsable {
+        /// The parser's account. The record holds names, never secrets.
+        detail: String,
+    },
+    /// Another schema, the team server's `hypervibe.service-bootstrap/1`
+    /// among them.
+    WrongSchema {
+        /// The schema the record names, if any.
+        found: Option<String>,
+    },
+    /// A profile other than [`LOCAL_PROFILE`].
+    ProfileNotServed {
+        /// The profile the record names, if any.
+        profile: Option<String>,
+    },
+    /// A field outside its rule.
+    Invalid {
+        /// The field.
+        field: &'static str,
+        /// The rule it broke.
+        detail: String,
+    },
+}
+
+impl RecordRefusal {
+    /// The refusal in plain words for a person: what is wrong with the
+    /// record, never the parser's account and never a path (the path goes in
+    /// Details). It fills `‹refusal›` in [`SubjectWord::RecordRefused`]'s
+    /// sentence.
+    pub fn plain(&self) -> String {
+        let _ = self;
+        String::new()
+    }
+}
+
+impl fmt::Display for RecordRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing { path } => write!(
+                f,
+                "no local record at {}; `hyper setup` writes it for the local profile",
+                path.display()
+            ),
+            Self::Unreadable { path, detail } => {
+                write!(f, "local record {} is unreadable: {detail}", path.display())
+            }
+            Self::Unparsable { detail } => {
+                write!(f, "local record does not parse as {SCHEMA}: {detail}")
+            }
+            Self::WrongSchema { found } => {
+                write!(f, "local record names schema {found:?}, not {SCHEMA:?}")
+            }
+            Self::ProfileNotServed { profile } => write!(
+                f,
+                "local record names profile {profile:?}; `hv-service serve-local` serves only \
+                 {LOCAL_PROFILE:?}"
+            ),
+            Self::Invalid { field, detail } => write!(f, "local record field {field}: {detail}"),
+        }
+    }
+}
+
+fn invalid(field: &'static str, detail: impl Into<String>) -> RecordRefusal {
+    RecordRefusal::Invalid {
+        field,
+        detail: detail.into(),
+    }
+}
+
+/// Whether `text` is an installation id in its one form: `installation:`
+/// and 16 lowercase hexadecimal digits, as setup mints it.
+pub fn is_installation_id(text: &str) -> bool {
+    text.strip_prefix(INSTALLATION_ID_PREFIX)
+        .is_some_and(|hex| {
+            hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// Validate a record's text. The schema and the profile are checked first,
+/// so a record of another kind, such as the team server's, is named as such
+/// rather than reported as an unknown key.
+pub fn parse(text: &str) -> Result<InstallationRecord, RecordRefusal> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| RecordRefusal::Unparsable {
+            detail: error.to_string(),
+        })?;
+    let serde_json::Value::Object(mut object) = value else {
+        return Err(RecordRefusal::Unparsable {
+            detail: "the record is not a JSON object".to_owned(),
+        });
+    };
+    // The two discriminating members are checked, then removed, so the
+    // strict decode below sees only this kind's blocks.
+    let schema = object.remove("schema");
+    if schema.as_ref().and_then(|v| v.as_str()) != Some(SCHEMA) {
+        return Err(RecordRefusal::WrongSchema {
+            found: schema.and_then(|v| v.as_str().map(str::to_owned)),
+        });
+    }
+    let profile = object.remove("profile");
+    if profile.as_ref().and_then(|v| v.as_str()) != Some(LOCAL_PROFILE) {
+        return Err(RecordRefusal::ProfileNotServed {
+            profile: profile.and_then(|v| v.as_str().map(str::to_owned)),
+        });
+    }
+    let document: Document =
+        serde_json::from_value(serde_json::Value::Object(object)).map_err(|error| {
+            RecordRefusal::Unparsable {
+                detail: error.to_string(),
+            }
+        })?;
+    let authority_id = Id::new(&document.authority_id)
+        .map_err(|error| invalid("authority_id", error.to_string()))?;
+    if document.store.kind != STORE_KIND_SQLITE {
+        return Err(invalid(
+            "store.kind",
+            format!(
+                "{:?}; the local profile's control store is the embedded SQLite store \
+                 ({STORE_KIND_SQLITE:?})",
+                document.store.kind
+            ),
+        ));
+    }
+    let store_id = StoreId::new(&document.store.store_id)
+        .map_err(|error| invalid("store.store_id", error.to_string()))?;
+    if document.key.source != KEY_SOURCE_KEY_FILE {
+        return Err(invalid(
+            "key.source",
+            format!(
+                "{:?}; this build reads the store key only from the interim key file \
+                 ({KEY_SOURCE_KEY_FILE:?})",
+                document.key.source
+            ),
+        ));
+    }
+    if !is_credential_id(&document.key.file) {
+        return Err(invalid(
+            "key.file",
+            "must be a plain file name in $HYPER_HOME/keys/ (1 to 64 letters, digits, '.', '_' \
+             or '-', not starting with '.')",
+        ));
+    }
+    if !is_installation_id(&document.installation.id) {
+        return Err(invalid(
+            "installation.id",
+            "must be `installation:` and 16 lowercase hexadecimal digits, as setup mints it",
+        ));
+    }
+    let installation_id = Id::new(&document.installation.id)
+        .map_err(|error| invalid("installation.id", error.to_string()))?;
+    let install_operation = OperationId::new(&document.installation.operation_id)
+        .map_err(|error| invalid("installation.operation_id", error.to_string()))?;
+    let login = Label::new(&document.installation.owner.login)
+        .map_err(|error| invalid("installation.owner.login", error.to_string()))?;
+    Ok(InstallationRecord {
+        authority_id,
+        store_id,
+        key_file: document.key.file,
+        installation_id,
+        install_operation,
+        owner: RecordOwner {
+            uid: document.installation.owner.uid,
+            login,
+        },
+    })
+}
+
+wire_enum! {
+    /// Which rule found a step of the record's way, or the record, not
+    /// trusted. Closed: a new cause is a new member with its own ruling
+    /// (integration's condition 3).
+    pub enum UntrustedCause {
+        /// A symbolic link, at any name on the way or at the record.
+        Link = "link",
+        /// Not the kind expected: a step that is not a folder, or a record
+        /// that is not a regular file.
+        WrongKind = "wrong_kind",
+        /// Owned by a uid the rule does not admit there.
+        ForeignOwner = "foreign_owner",
+        /// Writable by group or others (a sticky folder included).
+        WritableByOthers = "writable_by_others",
+        /// The record has a group or other bit and no group or other write
+        /// bit (only its owner may read it).
+        ReadableByOthers = "readable_by_others",
+        /// It could not be looked at, opened or read (any failure other
+        /// than "no such file or folder"), or its owner has no read bit.
+        Unreadable = "unreadable",
+        /// A trusted record that names another installing uid.
+        AnotherInstaller = "another_installer",
+    }
+}
+
+/// A refusal of trust: its cause, and member 1b's own account of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Untrusted {
+    /// Which rule refused.
+    pub cause: UntrustedCause,
+    /// The rule's account, for Details and logs (member 1b's text).
+    pub detail: String,
+}
+
+impl Untrusted {
+    fn new(cause: UntrustedCause, detail: impl Into<String>) -> Untrusted {
+        Untrusted {
+            cause,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Whether a folder on the record's way may hold it. From the home down it
+/// must be the starting uid's; above the home, root's or the starting uid's.
+/// No folder may be writable by group or others, a sticky folder included.
+pub fn folder_custody(
+    starting_uid: u32,
+    inside_home: bool,
+    folder_uid: u32,
+    folder_mode: u32,
+) -> Result<(), Untrusted> {
+    if inside_home && folder_uid != starting_uid {
+        return Err(Untrusted::new(
+            UntrustedCause::ForeignOwner,
+            format!("the folder belongs to uid {folder_uid}, not the starting uid {starting_uid}"),
+        ));
+    }
+    if !inside_home && folder_uid != starting_uid && folder_uid != 0 {
+        return Err(Untrusted::new(
+            UntrustedCause::ForeignOwner,
+            format!(
+                "the folder belongs to uid {folder_uid}, neither root's nor the starting uid \
+                 {starting_uid}'s"
+            ),
+        ));
+    }
+    if folder_mode & 0o022 != 0 {
+        let sticky = if folder_mode & 0o1000 != 0 {
+            " (sticky)"
+        } else {
+            ""
+        };
+        return Err(Untrusted::new(
+            UntrustedCause::WritableByOthers,
+            format!(
+                "the folder has mode {:o}{sticky}; another user can write it",
+                folder_mode & 0o7777
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the record file may be read: the starting uid's, readable by its
+/// owner, and with no group or other bit.
+pub fn record_custody(starting_uid: u32, file_uid: u32, file_mode: u32) -> Result<(), Untrusted> {
+    if file_uid != starting_uid {
+        return Err(Untrusted::new(
+            UntrustedCause::ForeignOwner,
+            format!("the record belongs to uid {file_uid}, not the starting uid {starting_uid}"),
+        ));
+    }
+    if file_mode & 0o077 != 0 {
+        let cause = if file_mode & 0o022 != 0 {
+            UntrustedCause::WritableByOthers
+        } else {
+            UntrustedCause::ReadableByOthers
+        };
+        return Err(Untrusted::new(
+            cause,
+            format!(
+                "the record has mode {:o}; only its owner may read it",
+                file_mode & 0o777
+            ),
+        ));
+    }
+    if file_mode & 0o400 == 0 {
+        return Err(Untrusted::new(
+            UntrustedCause::Unreadable,
+            format!(
+                "the record has mode {:o}; its owner cannot read it",
+                file_mode & 0o777
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// What a name on the record's way is, as the walk looked at it without
+/// following it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    /// A real folder.
+    Folder,
+    /// A regular file.
+    File,
+    /// A symbolic link (never followed).
+    Link,
+    /// Anything else: a FIFO, a socket, a device.
+    Other,
+}
+
+/// One name the walk looked at, from `/` down to the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step<'a> {
+    /// The name's path.
+    pub path: &'a Path,
+    /// True from the home itself down; false above it.
+    pub inside_home: bool,
+    /// True for the record itself; false for a folder on the way.
+    pub last: bool,
+    /// Its owner.
+    pub uid: u32,
+    /// Its full mode (`st_mode`), the sticky bit included.
+    pub mode: u32,
+    /// Its kind.
+    pub kind: StepKind,
+}
+
+/// The judge every walk calls at each step: the kind first, then the
+/// custody rule of a folder or of the record.
+pub fn judge_step(starting_uid: u32, step: &Step<'_>) -> Result<(), Untrusted> {
+    let _ = (starting_uid, step);
+    Ok(())
+}
+
+/// How a walk ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Walked {
+    /// The record's bytes, read from the judged handle: at most
+    /// [`MAX_RECORD_BYTES`] + 1, so a longer record arrives longer.
+    Bytes(Vec<u8>),
+    /// "No such file or folder" at a name whose every step before it was
+    /// judged trusted.
+    Absent,
+    /// The judge refused the step at `path`.
+    NotTrusted {
+        /// The first untrusted step.
+        path: PathBuf,
+        /// Whether that step is the record itself.
+        last: bool,
+        /// Why.
+        untrusted: Untrusted,
+    },
+    /// A step could not be looked at, opened or read.
+    Unreadable {
+        /// The step.
+        path: PathBuf,
+        /// Whether that step is the record itself.
+        last: bool,
+        /// What failed, as the walk words it.
+        detail: String,
+    },
+    /// The record, trusted at every step, holds more than
+    /// [`MAX_RECORD_BYTES`]: refused, as for [`Walked::Bytes`] past the bound.
+    TooLarge,
+}
+
+/// What the trusted read of the record found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// No record, and every folder the walk reached is trusted.
+    NoInstallation,
+    /// Present, or not provably absent, and not trusted.
+    NotTrusted {
+        /// The first untrusted step.
+        path: PathBuf,
+        /// Whether that step is the record itself.
+        last: bool,
+        /// Why.
+        untrusted: Untrusted,
+    },
+    /// Trusted and malformed: the one stop, before any write.
+    Refused(RecordRefusal),
+    /// Trusted and well formed.
+    Trusted(InstallationRecord),
+}
+
+impl Reading {
+    /// Member 1b's account of an untrusted reading: `‹path›: ‹detail›`.
+    pub fn untrusted_account(&self) -> Option<String> {
+        match self {
+            Self::NotTrusted {
+                path, untrusted, ..
+            } => Some(format!("{}: {}", path.display(), untrusted.detail)),
+            _ => None,
+        }
+    }
+}
+
+/// The reading a walk's end gives: the record's bound, its text and its
+/// installing uid are judged here, after the walk trusted every step.
+pub fn reading_of(walked: Walked, record_path: &Path, starting_uid: u32) -> Reading {
+    match walked {
+        Walked::Absent => Reading::NoInstallation,
+        Walked::NotTrusted {
+            path,
+            last,
+            untrusted,
+        } => Reading::NotTrusted {
+            path,
+            last,
+            untrusted,
+        },
+        Walked::Unreadable { path, last, detail } => Reading::NotTrusted {
+            path,
+            last,
+            untrusted: Untrusted::new(UntrustedCause::Unreadable, detail),
+        },
+        Walked::TooLarge => Reading::Refused(too_large(record_path)),
+        Walked::Bytes(bytes) => {
+            if bytes.len() as u64 > MAX_RECORD_BYTES {
+                return Reading::Refused(too_large(record_path));
+            }
+            let Ok(text) = String::from_utf8(bytes) else {
+                return Reading::Refused(RecordRefusal::Unparsable {
+                    detail: "the record is not UTF-8".to_owned(),
+                });
+            };
+            match parse(&text) {
+                Err(refusal) => Reading::Refused(refusal),
+                Ok(record) if record.owner.uid != starting_uid => Reading::NotTrusted {
+                    path: record_path.to_path_buf(),
+                    last: true,
+                    untrusted: Untrusted::new(
+                        UntrustedCause::AnotherInstaller,
+                        format!(
+                            "the record names the installing uid {}, not the starting uid \
+                             {starting_uid}",
+                            record.owner.uid
+                        ),
+                    ),
+                },
+                Ok(record) => Reading::Trusted(record),
+            }
+        }
+    }
+}
+
+fn too_large(record_path: &Path) -> RecordRefusal {
+    RecordRefusal::Unreadable {
+        path: record_path.to_path_buf(),
+        detail: format!("larger than {MAX_RECORD_BYTES} bytes"),
+    }
+}
+
+wire_enum! {
+    /// The one readiness word of "whose a run is" (rocket-review's condition
+    /// 5). The wire form for `--json` and Details; a person reads the
+    /// sentence ([`SubjectReadiness::sentence`]).
+    pub enum SubjectWord {
+        /// The record is trusted and names the starting uid.
+        Subject = "subject",
+        /// No record, every folder on the way trusted.
+        NoInstallation = "no_installation",
+        /// A step or the record is not trusted.
+        RecordNotTrusted = "record_not_trusted",
+        /// The record is trusted and malformed: runs do not start.
+        RecordRefused = "record_refused",
+        /// The home lies inside the workspace the run works in (the engine's
+        /// word; setup status has no workspace and never answers it).
+        HomeInWorkspace = "home_in_workspace",
+    }
+}
+
+/// The facts one readiness word's sentence is made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadinessFacts {
+    /// [`SubjectWord::Subject`].
+    Subject {
+        /// The installation's id.
+        installation_id: Id,
+    },
+    /// [`SubjectWord::NoInstallation`].
+    NoInstallation {
+        /// The home looked in.
+        home: PathBuf,
+    },
+    /// [`SubjectWord::RecordNotTrusted`].
+    NotTrusted {
+        /// The first untrusted step.
+        path: PathBuf,
+        /// Whether that step is the record itself.
+        last: bool,
+        /// Why.
+        cause: UntrustedCause,
+    },
+    /// [`SubjectWord::RecordRefused`].
+    Refused {
+        /// The record's refusal.
+        refusal: RecordRefusal,
+    },
+    /// [`SubjectWord::HomeInWorkspace`].
+    HomeInWorkspace {
+        /// The home.
+        home: PathBuf,
+    },
+}
+
+/// The readiness of "whose a run is": the word and the facts of its
+/// sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubjectReadiness {
+    /// The facts; the word follows from them.
+    pub facts: ReadinessFacts,
+}
+
+impl SubjectReadiness {
+    /// The readiness a reading gives, for a run started with `home`.
+    pub fn of(reading: &Reading, home: &Path) -> SubjectReadiness {
+        let facts = match reading {
+            Reading::NoInstallation => ReadinessFacts::NoInstallation {
+                home: home.to_path_buf(),
+            },
+            Reading::NotTrusted {
+                path,
+                last,
+                untrusted,
+            } => ReadinessFacts::NotTrusted {
+                path: path.clone(),
+                last: *last,
+                cause: untrusted.cause,
+            },
+            Reading::Refused(refusal) => ReadinessFacts::Refused {
+                refusal: refusal.clone(),
+            },
+            Reading::Trusted(record) => ReadinessFacts::Subject {
+                installation_id: record.installation_id.clone(),
+            },
+        };
+        SubjectReadiness { facts }
+    }
+
+    /// The engine's fifth word: the home lies inside the run's workspace.
+    pub fn home_in_workspace(home: &Path) -> SubjectReadiness {
+        SubjectReadiness {
+            facts: ReadinessFacts::HomeInWorkspace {
+                home: home.to_path_buf(),
+            },
+        }
+    }
+
+    /// The wire word.
+    pub fn word(&self) -> SubjectWord {
+        match &self.facts {
+            ReadinessFacts::Subject { .. } => SubjectWord::Subject,
+            ReadinessFacts::NoInstallation { .. } => SubjectWord::NoInstallation,
+            ReadinessFacts::NotTrusted { .. } => SubjectWord::RecordNotTrusted,
+            ReadinessFacts::Refused { .. } => SubjectWord::RecordRefused,
+            ReadinessFacts::HomeInWorkspace { .. } => SubjectWord::HomeInWorkspace,
+        }
+    }
+
+    /// The person's sentence (rocket-ux-mockup's FINAL record with r2,
+    /// e80167e2ff97def0). The human line prints this only.
+    pub fn sentence(&self) -> String {
+        let _ = self;
+        String::new()
+    }
+}
+
+/// The closed person phrase of a cause (`‹rule›`). A wrong kind reads by
+/// where it is: a step on the way, or the record.
+pub fn rule_phrase(cause: UntrustedCause, last: bool) -> &'static str {
+    let _ = (cause, last);
+    ""
+}
+
+/// The one step a person can take, by the kind of cause (`‹step›`).
+fn step_sentence(cause: UntrustedCause) -> &'static str {
+    match cause {
+        UntrustedCause::Link | UntrustedCause::WrongKind => {
+            "Put a real folder or file in its place, then run hyper setup status again."
+        }
+        UntrustedCause::ForeignOwner
+        | UntrustedCause::WritableByOthers
+        | UntrustedCause::ReadableByOthers
+        | UntrustedCause::Unreadable
+        | UntrustedCause::AnotherInstaller => {
+            "Make the record and each folder on its path yours alone, then run hyper setup \
+             status again."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

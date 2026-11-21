@@ -158,6 +158,7 @@ pub mod graph;
 pub mod ident;
 pub mod identity;
 pub mod installation;
+pub mod installation_record;
 pub mod mention;
 pub mod model;
 pub mod money;
