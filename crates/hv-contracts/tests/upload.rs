@@ -1,8 +1,13 @@
 //! The upload contract (row 5c-18; the coordinator's fold D1 to D6): a reference, never bytes; one outcome
 //! per dropped file with a closed refusal word; the attachment facts as one closed word.
 
+use hv_contracts::ident::{Id, Name};
 use hv_contracts::model::WireEnum;
-use hv_contracts::upload::{AttachmentFact, UploadOutcome, UploadRef, UploadRefusal};
+use std::num::NonZeroU32;
+
+use hv_contracts::upload::{
+    AttachmentFact, STORED_NAME_MAX_BYTES, UploadOutcome, UploadRef, UploadRefusal, stored_name,
+};
 use serde_json::{Value, json};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -57,6 +62,18 @@ fn a_reference_is_a_product_name_a_size_and_a_digest_and_refuses_any_other_membe
         (
             "the bytes themselves",
             with(reference(), "data", json!("aGVsbG8=")),
+        ),
+        (
+            "a path beside the reference",
+            with(reference(), "path", json!("/home/a/uploads/u-0001.png")),
+        ),
+        (
+            "an absolute path as its name",
+            with(reference(), "name", json!("/tmp/u-0001.png")),
+        ),
+        (
+            "a Windows path as its name",
+            with(reference(), "name", json!("C:\\u-0001.png")),
         ),
     ] {
         assert!(
@@ -148,4 +165,87 @@ fn the_refusal_and_the_fact_are_closed_words_in_this_order() {
         serde_json::from_value::<AttachmentFact>(json!("seen")).is_err(),
         "a fact word of its own is refused"
     );
+}
+
+fn attempt(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).expect("an attempt counts from 1")
+}
+
+#[test]
+fn a_stored_name_is_derived_once_from_the_dropped_name_and_its_attempt() {
+    for (dropped, n, want) in [
+        ("report-final.pdf", 1, "report-final.pdf"),
+        ("Report Final.PDF", 1, "Report-Final.pdf"),
+        ("holiday photo.png", 2, "holiday-photo-2.png"),
+        ("archive.tar.gz", 1, "archive-tar.gz"),
+        ("noext", 3, "noext-3"),
+        ("../../etc/passwd", 1, "passwd"),
+        ("C:\\Users\\a\\notes.txt", 1, "notes.txt"),
+        (".env", 1, "env"),
+        ("-rf", 1, "rf"),
+        ("\u{5199}\u{771f}.png", 1, "file.png"),
+        ("", 1, "file"),
+        ("CON.txt", 1, "file-CON.txt"),
+        ("nul", 2, "file-nul-2"),
+        ("a.verylongextension12345", 1, "a-verylongextension12345"),
+        ("notes.\u{65e5}\u{672c}", 1, "notes"),
+    ] {
+        let got = stored_name(dropped, attempt(n)).expect("a stored name");
+        assert_eq!(got.as_str(), want, "{dropped:?} at attempt {n}");
+    }
+}
+
+#[test]
+fn every_stored_name_is_a_name_a_reference_takes_and_attempts_never_meet() {
+    let long = format!("{}.pdf", "x".repeat(300));
+    let corpus = [
+        "report-final.pdf",
+        "../../../../root/.ssh/id_ed25519",
+        "....",
+        "---",
+        ". .",
+        "a\u{0}b.txt",
+        "line\nbreak.md",
+        "tab\there.csv",
+        "\u{1f600}\u{1f600}.jpg",
+        "x.",
+        ".x.",
+        "LPT9.log",
+        "com1",
+        long.as_str(),
+        "y.abcdefghijklmnopq",
+    ];
+    for dropped in corpus {
+        let mut seen = Vec::new();
+        for n in [1, 2, 3, 10, u32::MAX] {
+            let got = stored_name(dropped, attempt(n)).expect("a stored name");
+            assert!(
+                got.as_str().len() <= STORED_NAME_MAX_BYTES,
+                "{dropped:?}: {got}"
+            );
+            let read = UploadRef::new(
+                Id::new("up-1").expect("an id"),
+                got.clone(),
+                Name::new("application/octet-stream").expect("a kind"),
+                1,
+                Name::new(SHA).expect("a digest"),
+            );
+            assert!(
+                read.is_ok(),
+                "{dropped:?} at {n}: {got} is not a name a reference takes"
+            );
+            assert_eq!(
+                stored_name(dropped, attempt(n)).expect("again"),
+                got,
+                "one derivation"
+            );
+            assert!(
+                !seen.contains(&got),
+                "{dropped:?}: attempt {n} meets an earlier one"
+            );
+            seen.push(got);
+        }
+    }
+    let longest = stored_name(&long, attempt(u32::MAX)).expect("a stored name");
+    assert!(longest.as_str().ends_with("-4294967295.pdf"), "{longest}");
 }
