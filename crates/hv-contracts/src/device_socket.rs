@@ -7,8 +7,11 @@
 //! * The CLAIM ([`PairingClaim`]) arrives only on `hv-device.sock` through the relay: the code and the
 //!   [`DpopThumbprint`] of the key it binds, with a [`DpopProof`] made with that same key in the request's
 //!   `DPoP` header, so the claim proves the key it binds.
-//! * The answer is the [`DeviceBinding`]: the device, the person it acts for, the key it is bound to and the
-//!   binding's revision. A paired phone acts with its person's rights (HVS-FR-06 revision 30): there is no
+//! * The claim is answered PENDING ([`PairingClaimed`]): the person confirms on this computer that both
+//!   screens show the same [`PairingCheck`] ([`ConfirmPairing`], command socket only), and only then does the
+//!   [`DeviceBinding`] stand: the device, the person it acts for, the key it is bound to, the
+//!   [`RelayAuthority`] the phone pinned and the binding's revision. The phone learns the outcome by
+//!   [`ClaimStatusRequest`]. A paired phone acts with its person's rights (HVS-FR-06 revision 30): there is no
 //!   rights list and no scope member, and the device grant is retired from use.
 //! * An OPEN of a connection, relay-only, is answered with a [`ConnectionOpened`]: a single-use
 //!   [`OneTimeReference`] bound to the device and its key, with a short expiry the service's handler sets.
@@ -17,6 +20,13 @@
 //!
 //! A code, a reference and a proof are secrets: their `Debug` prints their length only, and no error text
 //! carries them.
+//!
+//! The device road issues no bearer. Every claim, claim_status and open request is authenticated by a DPoP
+//! proof of the claimed or bound key alone, verified (algorithm on the list, `htm`, `htu` = the pinned
+//! authority's route, the `iat` window, `jti` once) BEFORE any lookup of a code, device or reference. The only
+//! bearer is the opened connection's one-time reference, presented once at the hello, bound by the proof's
+//! `ath`, and then spent (rocket-review's read of 21 November 2026). The team server's device-pairing exchange
+//! is another road and does not reach this contract.
 
 use std::fmt;
 use std::num::NonZeroU64;
