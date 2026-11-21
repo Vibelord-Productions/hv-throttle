@@ -126,6 +126,9 @@
 //!   answers them: per item a value (figure, state or table) or one of nine
 //!   closed absent codes, bounded and closed (VIBE-3445; the design
 //!   system's `OperationsReading`).
+//! * [`upload`]: a file a person dropped (row 5c-18): a reference to the
+//!   stored copy, never its bytes; one outcome per file with a closed
+//!   refusal word; the attachment facts as one closed word.
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
@@ -159,6 +162,7 @@ pub mod run_receipt;
 pub mod schema;
 pub mod settings;
 pub mod tools;
+pub mod upload;
 pub mod usage;
 pub mod web_module;
 pub mod wire;
