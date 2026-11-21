@@ -131,6 +131,12 @@ const FAIL_MID_STREAM: &str = "fail the call mid-stream";
 /// A user text that makes the mock provider end its stream after content,
 /// without `message_stop`.
 const CUT_MID_STREAM: &str = "cut the call mid-stream";
+/// VIBE-3629 M2: the provider writes a tool call's input slowly; the route
+/// holds the input until the block stops, so it forwards nothing meanwhile.
+const QUIET_TOOL_INPUT: &str = "write a tool input slowly";
+/// VIBE-3629 M2: the provider thinks with no thinking delta, only a
+/// signature after a pause; the route forwards nothing meanwhile.
+const QUIET_THINKING: &str = "think without showing it";
 /// A user text that makes the mock provider refuse the call at the header
 /// stage (a `400` the serve loop does not heal).
 const REFUSE_AT_THE_HEAD: &str = "refuse the call at the head";
@@ -232,6 +238,65 @@ fn fragmented_body(stream: String) -> axum::body::Body {
         .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
         .collect();
     axum::body::Body::from_stream(futures_util::stream::iter(chunks))
+}
+
+/// A provider stream that is open and quiet to the route for about 320 ms
+/// (VIBE-3629 M2): a tool call's input written in eight pieces 40 ms apart,
+/// or a thinking block with no delta and its signature after 320 ms. Each
+/// chunk is sent after its own pause.
+fn quiet_body(tool: bool) -> axum::body::Body {
+    let event = |name: &str, data: &str| format!("event: {name}\ndata: {data}\n\n");
+    let mut parts: Vec<(u64, String)> = vec![(0, event(
+        "message_start",
+        r#"{"type":"message_start","message":{"id":"msg_q1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}"#,
+    ))];
+    if tool {
+        parts.push((0, event(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_q1","name":"write_file","input":{}}}"#,
+        )));
+        let pieces = ["{\\\"path\\\":", "\\\"a.txt\\\",", "\\\"text\\\":", "\\\"one ", "two ", "three ", "four\\\"", "}"];
+        for piece in pieces {
+            parts.push((40, event(
+                "content_block_delta",
+                &format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":"{piece}"}}}}"#),
+            )));
+        }
+        parts.push((0, event("content_block_stop", r#"{"type":"content_block_stop","index":0}"#)));
+        parts.push((0, event(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":20}}"#,
+        )));
+    } else {
+        parts.push((0, event(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+        )));
+        parts.push((320, event(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCkYI"}}"#,
+        )));
+        parts.push((0, event("content_block_stop", r#"{"type":"content_block_stop","index":0}"#)));
+        parts.push((0, event(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+        )));
+        parts.push((0, event(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done."}}"#,
+        )));
+        parts.push((0, event("content_block_stop", r#"{"type":"content_block_stop","index":1}"#)));
+        parts.push((0, event(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":20}}"#,
+        )));
+    }
+    parts.push((0, event("message_stop", r#"{"type":"message_stop"}"#)));
+    let stream = futures_util::StreamExt::then(futures_util::stream::iter(parts), |(pause, chunk)| async move {
+        tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+        Ok::<Bytes, std::convert::Infallible>(Bytes::from(chunk))
+    });
+    axum::body::Body::from_stream(stream)
 }
 
 #[derive(Clone)]
@@ -350,6 +415,14 @@ impl Upstream {
                 .status(200)
                 .header("content-type", "text/event-stream")
                 .body(fragmented_body(aggregate_flood(MIN_EVENTS - 1, 1)))
+                .unwrap();
+        }
+        if body_text.contains(QUIET_TOOL_INPUT) || body_text.contains(QUIET_THINKING) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(quiet_body(body_text.contains(QUIET_TOOL_INPUT)))
                 .unwrap();
         }
         if fail || cut {
@@ -574,6 +647,30 @@ async fn infer(socket: &Path, body: &[u8]) -> Reply {
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.unwrap();
     reply_of(&raw)
+}
+
+/// [`infer`] with the reader's own accept value (VIBE-3629 M2).
+async fn infer_accepting(socket: &Path, body: &[u8], accept: &str) -> Reply {
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {accept}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    reply_of(&raw)
+}
+
+/// The liveness lines of a reply's body: each line that is exactly one LF
+/// (`is_liveness_line`), before the body's last line.
+fn liveness_lines(reply: &Reply) -> usize {
+    let lines: Vec<&[u8]> = reply.body.split(|byte| *byte == b'\n').collect();
+    lines[..lines.len().saturating_sub(1)]
+        .iter()
+        .filter(|line| line.is_empty())
+        .count()
 }
 
 /// [`infer`] for a frame the daemon may answer before it has read all of
@@ -2314,6 +2411,84 @@ async fn a_failed_call_reports_its_attempt_and_cost_basis_before_the_failed_line
         .unwrap();
     assert!(text_at < attempt_at, "{events:#?}");
     assert_attempt_twins_go_red(&events, 1);
+}
+
+/// VIBE-3629 M2, red first: while the provider writes a tool call's input
+/// the route forwards nothing, since the input is sent whole at the block's
+/// stop. A reader that takes liveness lines (the accept parameter) hears one
+/// at least every `inference.stream.liveness_ms` meanwhile, and the call
+/// still completes with its tool call. Before, the route sent nothing for the
+/// whole quiet span, so a reader's 30 s idle bound cut such a call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_tool_input_sends_liveness_lines_to_a_reader_that_takes_them() {
+    quiet_call_sends_liveness_lines(QUIET_TOOL_INPUT).await;
+}
+
+/// VIBE-3629 M2, red first: a thinking block that sends no thinking delta
+/// (only its signature, after a pause) forwards nothing until it stops. A
+/// reader that takes liveness lines hears them meanwhile, and the call
+/// completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_thinking_block_sends_liveness_lines_to_a_reader_that_takes_them() {
+    quiet_call_sends_liveness_lines(QUIET_THINKING).await;
+}
+
+async fn quiet_call_sends_liveness_lines(marker: &str) {
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.liveness_ms = 40;
+    })
+    .await;
+    let reply = infer_accepting(
+        &daemon.socket,
+        &encode(&request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, marker)],
+            None,
+        )),
+        hv_contracts::ports::inference::INFERENCE_ACCEPT_WITH_LIVENESS,
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    let heard = liveness_lines(&reply);
+    assert!(
+        heard >= 2,
+        "OBSERVED {heard} liveness lines over a quiet span of about 320 ms at a 40 ms bound \
+         for {marker:?}; EXPECTED at least two: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let events = decode_events(&reply);
+    completed(&events);
+}
+
+/// VIBE-3629 M2: a reader that sent no liveness parameter (an engine of an
+/// earlier build) gets no liveness line over the same quiet span: its
+/// reader refuses an empty line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_did_not_ask_gets_no_liveness_line() {
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.liveness_ms = 40;
+    })
+    .await;
+    for marker in [QUIET_TOOL_INPUT, QUIET_THINKING] {
+        let reply = infer(
+            &daemon.socket,
+            &encode(&request(
+                daemon.revision,
+                sonnet(),
+                vec![text(PromptRole::User, marker)],
+                None,
+            )),
+        )
+        .await;
+        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        assert_eq!(
+            liveness_lines(&reply),
+            0,
+            "OBSERVED a liveness line to a reader that did not ask, for {marker:?}"
+        );
+        completed(&decode_events(&reply));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

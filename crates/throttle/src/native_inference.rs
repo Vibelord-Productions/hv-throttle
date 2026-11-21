@@ -3178,6 +3178,7 @@ mod tests {
             "inference.runtime.stream_tap",
             "inference.socket_path",
             "inference.stream.events_max",
+            "inference.stream.liveness_ms",
             "inference.stream.retained_bytes_max",
             "inference.team.daily_budget",
             "inference.team.default_model",
@@ -3294,6 +3295,14 @@ mod tests {
         assert_eq!(integer("inference.stream.events_max"), (256, 1_048_576));
         assert_eq!(events.unit, hv_contracts::settings::Unit::Events);
         assert_eq!(events.scopes, vec![hv_contracts::settings::Scope::Machine]);
+        let liveness = descriptor("inference.stream.liveness_ms");
+        assert_eq!(liveness.default, serde_json::json!(stream.liveness_ms));
+        assert_eq!(integer("inference.stream.liveness_ms"), (10, 25_000));
+        assert_eq!(liveness.unit, hv_contracts::settings::Unit::Milliseconds);
+        assert_eq!(
+            liveness.scopes,
+            vec![hv_contracts::settings::Scope::Machine]
+        );
         for (key, default, range) in [
             (
                 "inference.reasoning_block_retention",
