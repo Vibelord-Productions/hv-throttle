@@ -243,6 +243,12 @@ impl ResultRequest {
         Ok(())
     }
 
+    /// Check a card a writer is about to write (row 5a-7, R8). A STUB of the
+    /// readers member's cases commit: it refuses nothing yet.
+    pub fn check_written(&self) -> Result<(), ResultError> {
+        Ok(())
+    }
+
     /// Check the verdict's reason rule and that the diff is a `diff_ref`.
     pub fn check(&self) -> Result<(), ResultError> {
         self.verdict.check()?;
