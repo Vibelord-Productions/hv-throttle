@@ -332,6 +332,31 @@ fn the_error_flag_is_typed_and_written_when_set() {
     );
 }
 
+// VIBE-3628, the coordinator's last word (a): the engine's results are
+// Tool-role messages, so the Tool role carries the same additive error flag
+// as the ToolResult part; a result has exactly one carrier.
+#[test]
+fn a_tool_role_carries_the_engines_error_flag() {
+    let denied: PromptMessage = round_trip("message.denied_tool_text.json");
+    assert_eq!(denied.provenance, Provenance::Tool);
+    // An explicit `false` is the absent flag: it decodes and is not written
+    // again, so the earlier golden stays byte for byte.
+    let earlier = fixture("message.tool_text.json");
+    let spelled = mutate(
+        &earlier,
+        r#""call_id":"toolu_01""#,
+        r#""call_id":"toolu_01","is_error":false"#,
+    );
+    let decoded: PromptMessage = serde_json::from_str(&spelled).expect("an explicit false");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    let null = mutate(
+        &earlier,
+        r#""call_id":"toolu_01""#,
+        r#""call_id":"toolu_01","is_error":null"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&null).is_err());
+}
+
 // req: THR-FR-02
 #[test]
 fn a_reasoning_part_carries_no_payload() {
