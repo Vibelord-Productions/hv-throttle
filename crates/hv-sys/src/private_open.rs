@@ -315,7 +315,6 @@ fn is_link_in(folder: &File, name: &CStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
