@@ -17,7 +17,9 @@ use super::{
     Scope, StateValue, TEXT_MAX, TableValue, Value as ReadingValue,
 };
 use crate::ident::{BoundedVec, Text, Token};
-use crate::schema::{WireDocument, WireSchema, object, optional, required, required_schema};
+use crate::schema::{
+    WireDocument, WireSchema, object, optional, optional_schema, required, required_schema,
+};
 
 /// The exported file's name.
 pub const FILE_NAME: &str = "operations_readings.schema.json";
@@ -95,6 +97,7 @@ impl WireSchema for Scope {
         object(vec![
             optional::<Text<SCOPE_MAX>>("node"),
             optional::<Text<SCOPE_MAX>>("workspace"),
+            optional::<Token<SCOPE_MAX>>("conversation"),
         ])
     }
 }
@@ -107,6 +110,8 @@ impl WireSchema for Reading {
                 optional::<Scope>("scope"),
                 required_schema(member, schema),
                 optional::<u64>("stale_age_ms"),
+                optional_schema("needs_person", json!({ "type": "boolean", "const": true })),
+                optional::<u64>("observed_at_unix_ms"),
             ])
         };
         json!({

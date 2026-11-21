@@ -106,6 +106,9 @@
 //!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
 //!   BEY-7715), whose 15-case conformance suite the cargo feature
 //!   `conformance` compiles;
+//! * [`device_socket`], the device road on `hv-device.sock` (HVS-FR-06 and
+//!   FR-07): a pairing offer and claim, the binding a paired phone acts by,
+//!   a connection's one-time reference and the closed words it is refused with;
 //! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
 //!   the variable names (provider and Throttle credentials, socket paths,
 //!   device-pairing material, grant tokens and other secrets) no process an
@@ -126,6 +129,9 @@
 //!   answers them: per item a value (figure, state or table) or one of nine
 //!   closed absent codes, bounded and closed (VIBE-3445; the design
 //!   system's `OperationsReading`).
+//! * [`upload`]: a file a person dropped (row 5c-18): a reference to the
+//!   stored copy, never its bytes; one outcome per file with a closed
+//!   refusal word; the attachment facts as one closed word.
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
@@ -140,6 +146,7 @@ pub mod command;
 pub mod contribution;
 pub mod control;
 pub mod conversation;
+pub mod device_socket;
 pub mod effect;
 pub mod env_scrub;
 pub mod eval;
@@ -159,6 +166,7 @@ pub mod run_receipt;
 pub mod schema;
 pub mod settings;
 pub mod tools;
+pub mod upload;
 pub mod usage;
 pub mod web_module;
 pub mod wire;
