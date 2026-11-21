@@ -18,8 +18,8 @@ from pathlib import Path
 
 PLANTS = {
     "P1": (
-        "            liveness_every: takes_liveness.then(|| {\n",
-        "            liveness_every: false.then(|| {\n",
+        "            liveness_every: takes_liveness\n",
+        "            liveness_every: false\n",
     ),
     "P2": (
         "    let takes_liveness = req\n",
