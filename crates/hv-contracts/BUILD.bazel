@@ -97,6 +97,7 @@ exports_files(
         "src/conversation/rocket_app/telemetry.rs",
         "src/conversation/rocket_app/thread.rs",
         "src/conversation/rocket_app/turn_instructions.rs",
+        "src/conversation/rocket_app/word4.rs",
         "src/conversation/rocket_app/work.rs",
         "src/conversation/rocket_app/workflow.rs",
         "src/conversation/schema.rs",
