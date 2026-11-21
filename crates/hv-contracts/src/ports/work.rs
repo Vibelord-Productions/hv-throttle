@@ -1709,7 +1709,7 @@ pub trait WorkPort {
     ///
     /// The default answers [`WorkError::Unavailable`], so a port that does
     /// not serve the list fails closed; Work's owner implements it.
-    fn tasks(&mut self, scope: &WorkScope, after: Option<&str>) -> Result<TasksPage, WorkError> {
+    fn tasks(&mut self, scope: &WorkScope, after: Option<&Id>) -> Result<TasksPage, WorkError> {
         let _ = (scope, after);
         Err(WorkError::Unavailable)
     }
@@ -1718,26 +1718,42 @@ pub trait WorkPort {
 /// The most tasks in one [`TasksPage`].
 pub const TASKS_PAGE_MAX: usize = 100;
 
+wire_enum! {
+    /// A task's stage, the closed set of Work's one stage table (hv-control
+    /// `work::stage`): a reading of Work's records, never a stored word.
+    pub enum TaskStageKey {
+        /// Nothing admitted yet.
+        Backlog = "backlog",
+        /// Admitted, with no candidate waiting for its receiver.
+        InProgress = "in_progress",
+        /// A candidate waits for its receiver's disposition.
+        InReview = "in_review",
+        /// Its receiver accepted the exact candidate.
+        Done = "done",
+    }
+}
+
 /// One task of a [`TasksPage`]: what `hyper work list` prints. A member Work
 /// does not hold for the task is left out, never `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskSummary {
     /// The task id.
-    pub task: String,
-    /// Its record scope.
-    pub scope: String,
+    pub task: Id,
+    /// Its record scope, byte for byte the key Work compares.
+    pub scope: Id,
     /// Its TaskSpec revision.
     pub revision: u64,
-    /// Its stage key (`backlog`, `in_progress`, `in_review`, `done`); absent
-    /// when its open commission could not be read. No stage is guessed.
+    /// Its stage; absent when its open commission could not be read. No
+    /// stage is guessed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage: Option<String>,
-    /// Its outcome, as its TaskSpec states it.
-    pub outcome: String,
+    pub stage: Option<TaskStageKey>,
+    /// Its outcome, as its TaskSpec states it (Work's admission bounds it to
+    /// a short text).
+    pub outcome: ShortText,
     /// Its open commission, when one is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_commission: Option<String>,
+    pub open_commission: Option<CommissionId>,
 }
 
 /// One page of [`WorkPort::tasks`].
@@ -1748,7 +1764,7 @@ pub struct TasksPage {
     pub tasks: crate::ident::BoundedVec<TaskSummary, TASKS_PAGE_MAX>,
     /// The task id to ask after for the next page; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
+    pub next: Option<Id>,
     /// Whether the list is whole: true only when the owner's scope index
     /// records that it covers every task, and this is the last page. A
     /// short page never reads as whole on its own.
