@@ -69,6 +69,7 @@ mod strict;
 pub mod telemetry;
 pub mod thread;
 pub mod turn_instructions;
+pub mod word4;
 pub mod work;
 pub mod workflow;
 

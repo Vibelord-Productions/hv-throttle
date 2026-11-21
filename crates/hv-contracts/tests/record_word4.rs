@@ -272,3 +272,235 @@ fn w4_null_recorded_refused() {
     value["recorded"] = Value::Null;
     assert_refused::<ResultCard>("a recorded member written as null", value);
 }
+
+// ---------------------------------------------------------------------------
+// The shared fixture set of word 4's absent-only table (the coordinator's
+// decision of 21 November 2026, points (2) and (4); rocket-review's E3). For
+// each row of `word4::ABSENT_ONLY_MEMBERS`, the files under
+// `tests/fixtures/rocket.app/word4/` are whole instances of the row's type:
+// `<row>.absent.json` (the form written before word 4), `<row>.present.<n>.json`
+// (each a member value; together they take every new tagged alternative),
+// `<row>.null.json` (refused) and, where an empty value would mean "none",
+// `<row>.empty.json` (refused). The Rust reader, the page's codec and the
+// Swift codec read the same files. `HV_WORD4_FIXTURES_BLESS=1` writes them
+// from the values below through the standard refresh; they are never edited
+// by hand.
+
+use hv_contracts::conversation::rocket_app::word4::{ABSENT_ONLY_MEMBERS, AbsentOnlyMember};
+use hv_contracts::ports::inference::PromptRole;
+
+/// The fixture folder.
+fn word4_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rocket.app/word4")
+}
+
+/// A row's file stem: the type in snake case, then the member.
+fn row_id(row: &AbsentOnlyMember) -> String {
+    let mut stem = String::new();
+    for (index, c) in row.type_name.replace("::", "").chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if index > 0 {
+                stem.push('_');
+            }
+            stem.push(c.to_ascii_lowercase());
+        } else {
+            stem.push(c);
+        }
+    }
+    format!("{stem}.{}", row.member)
+}
+
+/// Decode `text` as the row's type and encode it again, compact: the bytes,
+/// or the decoder's refusal. A row of a new type needs its arm here; a new row
+/// of a listed type needs none.
+fn reencode(type_name: &str, text: &str) -> Result<String, String> {
+    fn again<T: Serialize + DeserializeOwned>(text: &str) -> Result<String, String> {
+        let decoded: T = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        serde_json::to_string(&decoded).map_err(|e| e.to_string())
+    }
+    match type_name {
+        "ResultRequest" => again::<ResultRequest>(text),
+        "ResultCost" => again::<ResultCost>(text),
+        "ResultCard" => again::<ResultCard>(text),
+        "ToolBody" => again::<ToolBody>(text),
+        "MessageBody" => again::<MessageBody>(text),
+        "PromptRole::Tool" => again::<PromptRole>(text),
+        other => panic!("no decoder arm for {other}"),
+    }
+}
+
+/// What [`row_instances`] gives for a row.
+type RowInstances = (Value, &'static str, Vec<Value>, Option<Value>);
+
+/// A row's instances: the form before word 4, the JSON pointer of the object
+/// that holds the member inside it, the member's present values, and the
+/// member's empty value where an empty value would mean "none".
+fn row_instances(row: &AbsentOnlyMember) -> RowInstances {
+    let digest = |nibble: char| format!("sha256:{}", nibble.to_string().repeat(64));
+    match (row.type_name, row.member) {
+        ("ResultRequest", member) => {
+            let present = match member {
+                "commission" => vec![json!("commission-7")],
+                "task" => vec![json!("task-3")],
+                "instructions" => vec![instructions()],
+                "elapsed_ms" => vec![json!(91_000), json!(0)],
+                other => panic!("no values for ResultRequest.{other}"),
+            };
+            (result_request_value(), "", present, None)
+        }
+        ("ResultCost", "reason") => (
+            json!({"kind": "unknown", "body": {}}),
+            "/body",
+            vec![
+                json!("call_not_completed"),
+                json!("usage_not_reported"),
+                json!("rate_not_listed"),
+                json!("amount_out_of_range"),
+            ],
+            None,
+        ),
+        ("ResultCard", "recorded") => (
+            result_card_value(),
+            "",
+            vec![
+                json!({"kind": "accepted", "body": {}}),
+                json!({"kind": "rejected", "body": {"category": "incorrect"}}),
+                json!({"kind": "rejected_with_revision",
+                       "body": {"category": "needs_revision", "revision": "commission-8"}}),
+                json!({"kind": "refused", "body": {"code": "already_decided"}}),
+                json!({"kind": "no_decision", "body": {}}),
+            ],
+            None,
+        ),
+        ("ToolBody", "origin") => (
+            tool_value(),
+            "",
+            vec![
+                json!({"kind": "built_in", "body": {}}),
+                json!({"kind": "package",
+                       "body": {"package": "dev.hypervibe.review", "generation": digest('e')}}),
+            ],
+            None,
+        ),
+        ("ToolBody", "operation") => (tool_value(), "", vec![json!("read"), json!("search")], None),
+        ("MessageBody", "attachments") => (
+            message_value(),
+            "",
+            vec![json!([upload(1)]), json!([upload(1), upload(2)])],
+            Some(json!([])),
+        ),
+        ("PromptRole::Tool", "is_error") => (
+            json!({"tool": {"call_id": "call-1"}}),
+            "/tool",
+            vec![json!(true)],
+            None,
+        ),
+        (type_name, member) => panic!("no instances for {type_name}.{member}: add them"),
+    }
+}
+
+/// `base` with `member` set to `value` in the object at `pointer`.
+fn with_member(base: &Value, pointer: &str, member: &str, value: Value) -> Value {
+    let mut out = base.clone();
+    out.pointer_mut(pointer)
+        .and_then(Value::as_object_mut)
+        .unwrap_or_else(|| panic!("no object at {pointer:?}"))
+        .insert(member.to_owned(), value);
+    out
+}
+
+/// Every file of the fixture set, by name, with its bytes: what the bless
+/// writes, and what the check reads.
+fn word4_fixture_files() -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for row in ABSENT_ONLY_MEMBERS {
+        let id = row_id(row);
+        let (absent, pointer, present, empty) = row_instances(row);
+        let absent_text = serde_json::to_string(&absent).expect("encode");
+        let absent_bytes =
+            reencode(row.type_name, &absent_text).unwrap_or_else(|e| panic!("{id} absent: {e}"));
+        files.push((format!("{id}.absent.json"), absent_bytes));
+        for (n, value) in present.iter().enumerate() {
+            let text =
+                serde_json::to_string(&with_member(&absent, pointer, row.member, value.clone()))
+                    .expect("encode");
+            let bytes = reencode(row.type_name, &text)
+                .unwrap_or_else(|e| panic!("{id} present {}: {e}", n + 1));
+            files.push((format!("{id}.present.{}.json", n + 1), bytes));
+        }
+        let null = with_member(&absent, pointer, row.member, Value::Null);
+        files.push((
+            format!("{id}.null.json"),
+            serde_json::to_string(&null).expect("encode"),
+        ));
+        if let Some(empty) = empty {
+            let empty = with_member(&absent, pointer, row.member, empty);
+            files.push((
+                format!("{id}.empty.json"),
+                serde_json::to_string(&empty).expect("encode"),
+            ));
+        }
+    }
+    files
+}
+
+/// The bless: `HV_WORD4_FIXTURES_BLESS=1` writes the fixture set.
+#[test]
+fn w4_fixtures_bless() {
+    if std::env::var_os("HV_WORD4_FIXTURES_BLESS").is_none() {
+        return;
+    }
+    let dir = word4_dir();
+    std::fs::create_dir_all(&dir).expect("the fixture folder");
+    for (name, bytes) in word4_fixture_files() {
+        std::fs::write(dir.join(&name), format!("{bytes}\n")).expect("write a fixture");
+    }
+}
+
+/// One test walks the table: for every row, the form before word 4 decodes
+/// and re-encodes to its own bytes; every present form decodes and re-encodes
+/// to its own bytes; `null` is refused; an empty value that would mean
+/// "none" is refused. The committed files are the ones the bless writes.
+#[test]
+fn w4_every_listed_member_reads_absent_and_present_and_refuses_null() {
+    let dir = word4_dir();
+    let mut failures = Vec::new();
+    for (name, expected) in word4_fixture_files() {
+        let path = dir.join(&name);
+        let Ok(committed) = std::fs::read_to_string(&path) else {
+            failures.push(format!(
+                "{name}: missing (bless with HV_WORD4_FIXTURES_BLESS=1)"
+            ));
+            continue;
+        };
+        let committed = committed
+            .strip_suffix('\n')
+            .unwrap_or(&committed)
+            .to_owned();
+        if committed != expected {
+            failures.push(format!("{name}: differs from what the bless writes"));
+        }
+        let row = ABSENT_ONLY_MEMBERS
+            .iter()
+            .find(|row| name.starts_with(&format!("{}.", row_id(row))))
+            .expect("the file's row");
+        let refused = name.ends_with(".null.json") || name.ends_with(".empty.json");
+        match (reencode(row.type_name, &committed), refused) {
+            (Ok(bytes), false) if bytes == committed => {}
+            (Ok(bytes), false) => failures.push(format!("{name}: re-encodes to {bytes}")),
+            (Err(e), false) => failures.push(format!("{name}: refused: {e}")),
+            (Ok(_), true) => failures.push(format!("{name}: must be refused")),
+            (Err(_), true) => {}
+        }
+    }
+    let rows_with_files = ABSENT_ONLY_MEMBERS
+        .iter()
+        .filter(|row| dir.join(format!("{}.absent.json", row_id(row))).exists())
+        .count();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        rows_with_files,
+        ABSENT_ONLY_MEMBERS.len(),
+        "every row has its files"
+    );
+}
