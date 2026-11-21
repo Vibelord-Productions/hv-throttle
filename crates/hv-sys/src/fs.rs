@@ -23,8 +23,20 @@ use std::path::Path;
 /// [`io::ErrorKind::InvalidInput`]; a link at the last component is refused
 /// by the open itself.
 pub fn open_regular_nofollow(path: &Path) -> io::Result<(File, u64, u64)> {
-    let _ = path;
-    Err(io::Error::other("open_regular_nofollow is not built yet"))
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if !opened.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    Ok((file, opened.dev(), opened.ino()))
 }
 
 #[cfg(test)]
