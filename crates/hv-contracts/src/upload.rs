@@ -36,9 +36,73 @@ pub const STORED_EXTENSION_MAX_BYTES: usize = 16;
 /// content before this is called, never on what it returns, and uniqueness is the place's exclusive create.
 ///
 /// Never `Err` for any input; the result is a reason only so a caller keeps no panic.
+///
+/// The steps, in order: keep the part after the last `/` or `\\`; split off an extension after the last dot
+/// that is not the first character, kept only when it is 1 to [`STORED_EXTENSION_MAX_BYTES`] ASCII letters and
+/// digits (written in lowercase); in the stem every character other than an ASCII letter, a digit or `_`
+/// becomes `-`, runs of `-` become one and `-` is trimmed from both ends; an empty stem is `file`, and a stem
+/// that names a Windows device (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`, in any case)
+/// gains the prefix `file-`; an attempt after the first adds `-‹attempt›`; the stem is cut so the whole name
+/// keeps within [`STORED_NAME_MAX_BYTES`].
 pub fn stored_name(dropped: &str, attempt: NonZeroU32) -> Result<Name, UploadFormError> {
-    let _ = (dropped, attempt);
-    Err(UploadFormError::Name)
+    let base = dropped.rsplit(['/', '\\']).next().unwrap_or(dropped);
+    let (stem, extension) = match base.rfind('.') {
+        Some(dot) if dot > 0 => {
+            let extension = &base[dot + 1..];
+            if (1..=STORED_EXTENSION_MAX_BYTES).contains(&extension.len())
+                && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                (&base[..dot], Some(extension.to_ascii_lowercase()))
+            } else if extension.is_ascii() {
+                (base, None)
+            } else {
+                (&base[..dot], None)
+            }
+        }
+        _ => (base, None),
+    };
+    let mut cleaned = String::with_capacity(stem.len());
+    for c in stem.chars() {
+        let keep = c.is_ascii_alphanumeric() || c == '_';
+        if keep {
+            cleaned.push(c);
+        } else if !cleaned.ends_with('-') {
+            cleaned.push('-');
+        }
+    }
+    let mut stem = cleaned.trim_matches('-').to_owned();
+    if stem.is_empty() {
+        stem.push_str("file");
+    } else if names_a_device(&stem) {
+        stem.insert_str(0, "file-");
+    }
+    let suffix = if attempt.get() == 1 {
+        String::new()
+    } else {
+        format!("-{attempt}")
+    };
+    let tail = extension.as_ref().map_or(0, |e| e.len() + 1) + suffix.len();
+    stem.truncate(STORED_NAME_MAX_BYTES - tail);
+    let stem = stem.trim_end_matches('-');
+    let mut name = String::with_capacity(STORED_NAME_MAX_BYTES);
+    name.push_str(stem);
+    name.push_str(&suffix);
+    if let Some(extension) = extension {
+        name.push('.');
+        name.push_str(&extension);
+    }
+    if !product_name(&name) {
+        return Err(UploadFormError::Name);
+    }
+    Name::new(&name).map_err(|_| UploadFormError::Name)
+}
+
+fn names_a_device(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
+        || ((lower.starts_with("com") || lower.starts_with("lpt"))
+            && lower.len() == 4
+            && matches!(lower.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// One stored copy in the uploads place.
