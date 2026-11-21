@@ -233,19 +233,23 @@ fn status_row(needs_approval: bool) -> StatusRowExpectation {
 /// waits for its answer. The session's status row reads "needs approval",
 /// painted in status-approval.
 fn approval_waiting() -> Built {
-    let requests = server_requests();
+    // Its own item id (i-90): every reader that folds the kit's streams
+    // together by item id (hv-client's all_kinds goldens) keeps
+    // approvals_race's i-8 as that stream leaves it.
     let waiting = item(
-        8,
+        90,
         ItemStatus::AwaitingApproval,
         common::approval_of(1, ApprovalKind::Command, None),
     );
+    let request = ServerRequest {
+        item: waiting.id.clone(),
+        ..server_requests()[0].clone()
+    };
     let mut stream = Stream::new();
     stream.durable(EventPayload::ItemStarted {
         item: waiting.clone(),
     });
-    stream.durable(EventPayload::RequestOpened {
-        request: requests[0].clone(),
-    });
+    stream.durable(EventPayload::RequestOpened { request });
     // The stream is read while the approval waits: it ends on a lagged
     // resync, as checkpoint_watermark does, which keeps what the client
     // holds (no reread), so the turn still runs and the request is open.
