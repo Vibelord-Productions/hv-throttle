@@ -70,7 +70,8 @@
       "must_show": [
         "inconclusive",
         "cost unknown",
-        "receiver usr-host"
+        "receiver usr-host",
+        "no decision yet"
       ],
       "risk_flags": [],
       "status": "awaiting_approval",
