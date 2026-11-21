@@ -16,19 +16,9 @@ use crate::model::WireEnum as _;
 
 /// Member 1b's fixture record (hv-control record/tests.rs), its values copied whole.
 fn record_text(id: &str, uid: u32) -> String {
-    serde_json::json!({
-        "schema": "hypervibe.service-local/1",
-        "profile": "local",
-        "authority_id": "example-authority-id",
-        "store": {"kind": "sqlite", "store_id": "example-control-store"},
-        "key": {"source": "key-file", "file": "control-store.key"},
-        "installation": {
-            "id": id,
-            "operation_id": "01890a5d-ac96-7000-8000-000000000001",
-            "owner": {"uid": uid, "login": "alice"}
-        }
-    })
-    .to_string()
+    format!(
+        r#"{{"schema":"hypervibe.service-local/1","profile":"local","authority_id":"example-authority-id","store":{{"kind":"sqlite","store_id":"example-control-store"}},"key":{{"source":"key-file","file":"control-store.key"}},"installation":{{"id":"{id}","operation_id":"01890a5d-ac96-7000-8000-000000000001","owner":{{"uid":{uid},"login":"alice"}}}}}}"#
+    )
 }
 
 fn record_path() -> PathBuf {

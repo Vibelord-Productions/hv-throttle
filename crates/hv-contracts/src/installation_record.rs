@@ -68,9 +68,43 @@ pub const RECORD_FILE: &str = "local.json";
 /// The prefix of an installation id.
 const INSTALLATION_ID_PREFIX: &str = "installation:";
 
+/// A member read only for its text: a string, or anything else (which no
+/// rule accepts). Lets the schema and the profile be judged before the strict
+/// decode without an untyped value (INT-FR-63).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Word {
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl Word {
+    fn text(word: Option<Word>) -> Option<String> {
+        match word {
+            Some(Word::Text(text)) => Some(text),
+            Some(Word::Other(_)) | None => None,
+        }
+    }
+}
+
+/// The two discriminating members, read first so a record of another kind,
+/// such as the team server's, is named as such rather than reported as an
+/// unknown key.
+#[derive(Deserialize)]
+struct Head {
+    #[serde(default)]
+    schema: Option<Word>,
+    #[serde(default)]
+    profile: Option<Word>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
+    #[serde(rename = "schema")]
+    _schema: serde::de::IgnoredAny,
+    #[serde(rename = "profile")]
+    _profile: serde::de::IgnoredAny,
     authority_id: String,
     store: StoreBlock,
     key: KeyBlock,
@@ -240,35 +274,26 @@ pub fn is_installation_id(text: &str) -> bool {
 /// so a record of another kind, such as the team server's, is named as such
 /// rather than reported as an unknown key.
 pub fn parse(text: &str) -> Result<InstallationRecord, RecordRefusal> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|error| RecordRefusal::Unparsable {
-            detail: error.to_string(),
-        })?;
-    let serde_json::Value::Object(mut object) = value else {
+    let unparsable = |error: serde_json::Error| RecordRefusal::Unparsable {
+        detail: error.to_string(),
+    };
+    if !text.trim_start().starts_with('{') {
+        // A JSON document that is not an object (or no JSON at all).
+        serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(unparsable)?;
         return Err(RecordRefusal::Unparsable {
             detail: "the record is not a JSON object".to_owned(),
         });
-    };
-    // The two discriminating members are checked, then removed, so the
-    // strict decode below sees only this kind's blocks.
-    let schema = object.remove("schema");
-    if schema.as_ref().and_then(|v| v.as_str()) != Some(SCHEMA) {
-        return Err(RecordRefusal::WrongSchema {
-            found: schema.and_then(|v| v.as_str().map(str::to_owned)),
-        });
     }
-    let profile = object.remove("profile");
-    if profile.as_ref().and_then(|v| v.as_str()) != Some(LOCAL_PROFILE) {
-        return Err(RecordRefusal::ProfileNotServed {
-            profile: profile.and_then(|v| v.as_str().map(str::to_owned)),
-        });
+    let head: Head = serde_json::from_str(text).map_err(unparsable)?;
+    let schema = Word::text(head.schema);
+    if schema.as_deref() != Some(SCHEMA) {
+        return Err(RecordRefusal::WrongSchema { found: schema });
     }
-    let document: Document =
-        serde_json::from_value(serde_json::Value::Object(object)).map_err(|error| {
-            RecordRefusal::Unparsable {
-                detail: error.to_string(),
-            }
-        })?;
+    let profile = Word::text(head.profile);
+    if profile.as_deref() != Some(LOCAL_PROFILE) {
+        return Err(RecordRefusal::ProfileNotServed { profile });
+    }
+    let document: Document = serde_json::from_str(text).map_err(unparsable)?;
     let authority_id = Id::new(&document.authority_id)
         .map_err(|error| invalid("authority_id", error.to_string()))?;
     if document.store.kind != STORE_KIND_SQLITE {
