@@ -1137,6 +1137,21 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         },
         None => None,
     };
+    // A boot that opens no TCP listener opens none for the tool gateway
+    // either (VIBE-3029 C6, VIBE-3465). The gateway's one transport is its
+    // loopback listener, so its runtime ends here, where the fence above
+    // ends it too: before the lease refresher below is decided and before
+    // the bind that follows the pidfile.
+    let tool_gateway_runtime = match tool_gateway_runtime {
+        Some(runtime) if tcp_listeners == TcpListeners::UnixSocketsOnly => {
+            tracing::warn!(
+                "tool gateway disabled (this boot opens no TCP listener; pools unaffected)"
+            );
+            runtime.shutdown().await;
+            None
+        }
+        runtime => runtime,
+    };
     // One refresher per composed source, and only when a gateway runtime
     // survived BOTH the load and the listener fence above. The refresher's
     // only consumers — the `google__*` builtin family and the `oauth:`

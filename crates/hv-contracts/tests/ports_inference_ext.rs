@@ -615,3 +615,117 @@ fn new_inference_errors_have_their_item_code_spellings() {
     assert!(refusals.contains(&"effort_unreachable".to_owned()));
     assert!(refusals.contains(&"client_not_admitted".to_owned()));
 }
+
+// VIBE-3629: a line of exactly one LF on the hv.inference/1 event stream is
+// liveness framing, one definition for the reader and the writer; nothing
+// else is (rocket-review's L1).
+#[test]
+fn a_liveness_line_is_exactly_one_lf() {
+    use hv_contracts::ports::inference::{INFERENCE_LIVENESS_LINE, is_liveness_line};
+    assert_eq!(INFERENCE_LIVENESS_LINE, b"\n");
+    assert!(is_liveness_line(INFERENCE_LIVENESS_LINE));
+}
+
+#[test]
+fn nothing_else_is_a_liveness_line() {
+    use hv_contracts::ports::inference::is_liveness_line;
+    for line in [&b"\r\n"[..], b" \n", b"", b"\n\n", b"\t\n", b"{}\n", b"\n "] {
+        assert!(!is_liveness_line(line), "{line:?} is not a liveness line");
+    }
+}
+
+// VIBE-3629 (the coordinator's decision): the reader's mark is a parameter on
+// the accept media type, which the earlier build's accepts check ignores (it
+// compares only the text before ';') and the member's relay forwards
+// unchanged; never a member of the request.
+#[test]
+fn the_liveness_mark_is_one_accept_parameter() {
+    use hv_contracts::ports::inference::{
+        INFERENCE_ACCEPT_WITH_LIVENESS, INFERENCE_LIVENESS_PARAMETER, INFERENCE_MEDIA_TYPE,
+        accept_takes_liveness,
+    };
+    assert_eq!(
+        INFERENCE_MEDIA_TYPE,
+        "application/vnd.hypervibe.inference.v1+json"
+    );
+    assert_eq!(INFERENCE_LIVENESS_PARAMETER, "liveness=lf");
+    assert_eq!(
+        INFERENCE_ACCEPT_WITH_LIVENESS,
+        "application/vnd.hypervibe.inference.v1+json; liveness=lf"
+    );
+    assert!(accept_takes_liveness(INFERENCE_ACCEPT_WITH_LIVENESS));
+    assert!(accept_takes_liveness(
+        "application/json, application/vnd.hypervibe.inference.v1+json;liveness=lf"
+    ));
+    // The earlier build's accepts check: the text before ';' still selects v1.
+    let media = INFERENCE_ACCEPT_WITH_LIVENESS
+        .split(';')
+        .next()
+        .expect("media");
+    assert!(media.trim().eq_ignore_ascii_case(INFERENCE_MEDIA_TYPE));
+}
+
+#[test]
+fn no_other_accept_value_asks_for_liveness() {
+    use hv_contracts::ports::inference::accept_takes_liveness;
+    for accept in [
+        "application/vnd.hypervibe.inference.v1+json",
+        "application/vnd.hypervibe.inference.v1+json; liveness=LF",
+        "application/vnd.hypervibe.inference.v1+json; liveness=",
+        "application/vnd.hypervibe.inference.v1+json; liveness=lf2",
+        "application/json; liveness=lf",
+        "*/*; liveness=lf",
+        "",
+    ] {
+        assert!(
+            !accept_takes_liveness(accept),
+            "{accept:?} does not ask for liveness"
+        );
+    }
+}
+
+// The mark is not a request member: an InferenceRequest carrying one is
+// refused, as the earlier build's decoder refuses it.
+#[test]
+fn the_request_carries_no_liveness_member() {
+    let mut value = serde_json::to_value(full_request()).expect("encode");
+    value
+        .as_object_mut()
+        .expect("object")
+        .insert("liveness".to_owned(), serde_json::json!(true));
+    assert!(serde_json::from_value::<InferenceRequest>(value).is_err());
+}
+
+// VIBE-3629: a cut by one of the transport's time limits names its cause off
+// the wire, in two closed words; any other cut answers none and keeps
+// today's words (Rocket!'s E3).
+#[test]
+fn a_cut_cause_is_one_of_two_closed_words() {
+    use hv_contracts::ports::inference::StreamCutCause;
+    assert_eq!(
+        StreamCutCause::FirstContentTimeLimit.word(),
+        "first_content_time_limit"
+    );
+    assert_eq!(StreamCutCause::CallTimeLimit.word(), "call_time_limit");
+    assert_eq!(
+        StreamCutCause::FirstContentTimeLimit.setting(),
+        "throttle.client.first_content_timeout_ms"
+    );
+    assert_eq!(
+        StreamCutCause::CallTimeLimit.setting(),
+        "throttle.client.call_timeout_ms"
+    );
+}
+
+#[test]
+fn a_stream_without_a_time_limit_answers_no_cut_cause() {
+    use hv_contracts::ports::inference::{InferenceStream, StreamStep};
+    struct Plain;
+    impl InferenceStream for Plain {
+        fn next_event(&mut self) -> StreamStep {
+            StreamStep::Ended
+        }
+        fn cancel(&mut self) {}
+    }
+    assert_eq!(Plain.cut_cause(), None);
+}
