@@ -59,23 +59,62 @@ pub enum JournalEncodingRefusal {
 /// The encoding the journal document `bytes` names, read from its one
 /// top-level `encoding` member.
 pub fn journal_encoding(bytes: &[u8]) -> Result<JournalEncoding, JournalEncodingRefusal> {
-    let document: serde_json::Map<String, serde_json::Value> =
+    let Head(member) =
         serde_json::from_slice(bytes).map_err(|_| JournalEncodingRefusal::NotAnObject)?;
-    let Some(member) = document.get("encoding") else {
-        return Ok(JournalEncoding::NoEncoding);
-    };
-    let serde_json::Value::String(named) = member else {
-        return Err(JournalEncodingRefusal::EncodingNotAString);
+    let named = match member {
+        None => return Ok(JournalEncoding::NoEncoding),
+        Some(Member::NotText(_)) => return Err(JournalEncodingRefusal::EncodingNotAString),
+        Some(Member::Text(named)) => named,
     };
     if let Some(read) = JOURNAL_ENCODINGS_READ
         .into_iter()
-        .find(|encoding| encoding == named)
+        .find(|encoding| *encoding == named)
     {
         return Ok(JournalEncoding::Readable(read));
     }
-    Label::new(named)
+    Label::new(&named)
         .map(JournalEncoding::Unreadable)
         .map_err(|_| JournalEncodingRefusal::EncodingNotALabel)
+}
+
+/// The document's one top-level `encoding` member, if it has one. Typed, with
+/// no untyped JSON value (decision D-T1): only an object is accepted, every
+/// other member is skipped unread, and a later `encoding` key replaces an
+/// earlier one.
+struct Head(Option<Member>);
+
+/// An `encoding` member: a string, or anything else, skipped unread.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Member {
+    Text(String),
+    NotText(serde::de::IgnoredAny),
+}
+
+impl<'de> serde::Deserialize<'de> for Head {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectOnly;
+        impl<'de> serde::de::Visitor<'de> for ObjectOnly {
+            type Value = Head;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Head, A::Error> {
+                let mut member = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "encoding" {
+                        member = Some(map.next_value::<Member>()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(Head(member))
+            }
+        }
+        deserializer.deserialize_map(ObjectOnly)
+    }
 }
 
 #[cfg(test)]
