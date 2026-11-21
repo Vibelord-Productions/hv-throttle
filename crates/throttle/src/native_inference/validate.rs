@@ -55,6 +55,15 @@ pub const NATIVE_POOL: &str = "claude";
 /// by the provider. A closed word; nothing follows it.
 pub const OUTPUT_LIMIT_REQUIRED: &str = "output_limit_required";
 
+/// The detail word of a request whose tool results do not pair with its
+/// tool calls (VIBE-3628): an assistant turn's tool call without exactly one
+/// result in the user turn right after it, or a result for a call that turn
+/// did not make. The provider refuses such a request ("tool_use ids were
+/// found without tool_result blocks immediately after"), after a paid
+/// dispatch; Throttle refuses it here, before any upstream byte. A closed
+/// word; nothing follows it.
+pub const TOOL_RESULT_UNPAIRED: &str = "tool_result_unpaired";
+
 /// What the validator needs from the daemon.
 #[derive(Clone, Copy, Debug)]
 pub struct Env<'a> {
@@ -1001,5 +1010,111 @@ mod tests {
         assert_eq!(asked[0].served_model, "claude-sonnet-4-6");
         assert_eq!(asked[0].engine, Engine::Native);
         assert_eq!(asked[0].scope, "");
+    }
+
+    fn tool_message(call: &str) -> PromptMessage {
+        message(
+            PromptRole::Tool {
+                call_id: Id::new(call).unwrap(),
+            },
+            vec![Part::Text {
+                text: Content::new("ok").unwrap(),
+            }],
+        )
+    }
+
+    fn unpaired(messages: Vec<PromptMessage>) -> bool {
+        let request = request(messages);
+        match run(&request, &[]).0 {
+            Err(refused) => {
+                refused.refusal == InferenceRefusal::RequestInvalid
+                    && refused.detail == TOOL_RESULT_UNPAIRED
+            }
+            Ok(_) => false,
+        }
+    }
+
+    /// VIBE-3628's paid shape (AT1: allow, allow, deny): the denied call's
+    /// result was stored before the message that makes the call. Joined,
+    /// the request answers `c3` before it is made and leaves `c3` without a
+    /// result after it. Refused before any byte.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_tool_result_stored_before_its_call() {
+        assert!(unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+            message(PromptRole::Assistant, vec![tool_use("c2")]),
+            tool_message("c2"),
+            tool_message("c3"),
+            message(PromptRole::Assistant, vec![tool_use("c3")]),
+        ]));
+    }
+
+    /// A call whose result is missing from the user turn right after it.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_tool_call_without_its_result() {
+        assert!(unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1"), tool_use("c2")]),
+            tool_message("c1"),
+            text(PromptRole::User, "and then?"),
+        ]));
+    }
+
+    /// One call answered twice, once in each shape.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_second_result_for_one_call() {
+        assert!(unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+            message(PromptRole::User, vec![tool_result("c1")]),
+        ]));
+    }
+
+    /// A result in the first user turn, before any call was made.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_result_for_a_call_never_made() {
+        assert!(unpaired(vec![
+            message(PromptRole::User, vec![tool_result("c9")]),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+        ]));
+    }
+
+    /// Parallel calls answered in BOTH shapes (a Tool-role message and a
+    /// ToolResult part in a User message, the shape a denial takes), with a
+    /// person's text after them: paired, admitted.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_admits_parallel_calls_answered_in_both_shapes() {
+        assert!(!unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1"), tool_use("c2")]),
+            tool_message("c1"),
+            message(PromptRole::User, vec![tool_result("c2")]),
+            text(PromptRole::User, "thanks"),
+        ]));
+    }
+
+    /// The engine's all-allow stored shape: one assistant message a call,
+    /// each followed by its result. Paired turn by turn, admitted.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_admits_calls_answered_one_by_one() {
+        assert!(!unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+            message(PromptRole::Assistant, vec![tool_use("c2")]),
+            tool_message("c2"),
+            message(PromptRole::Assistant, vec![tool_use("c3")]),
+            tool_message("c3"),
+        ]));
     }
 }
