@@ -224,3 +224,26 @@ fn the_refusals_are_closed_words_in_this_order_with_their_status() {
     );
     assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
 }
+
+// The coordinator's amendment of 21 November 2026: a connection's one-time
+// reference is bound to the ONE session it opens, as well as to the device and
+// its key; a reference presented for another session is refused by a closed
+// word.
+const SESSION: &str = "rk_01JC3X9V8Q7M5N4P2R1T0W6YZA";
+
+#[test]
+fn an_opened_connection_names_the_one_session_it_opens() {
+    let wire = with(opened(), "session", json!(SESSION));
+    let opened: ConnectionOpened =
+        serde_json::from_value(wire.clone()).expect("an opening names its session");
+    assert_eq!(serde_json::to_value(&opened).expect("encode"), wire);
+    assert!(!format!("{opened:?}").contains(REFERENCE));
+}
+
+#[test]
+fn a_reference_for_another_session_is_refused_by_a_closed_word() {
+    let word: DeviceSocketRefusal =
+        serde_json::from_value(json!("reference_other_session")).expect("a closed word");
+    assert_eq!(word.wire(), "reference_other_session");
+    assert_eq!(word.http_status(), 403);
+}
