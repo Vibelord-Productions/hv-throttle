@@ -106,6 +106,9 @@
 //!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
 //!   BEY-7715), whose 15-case conformance suite the cargo feature
 //!   `conformance` compiles;
+//! * [`device_pairing`], the pairing fact's one rule: whether a personal
+//!   install holds a live device pairing, judged by every wall of the phone's
+//!   relay road with the reader handed in (LNS-FR-46);
 //! * [`device_socket`], the device road on `hv-device.sock` (HVS-FR-06 and
 //!   FR-07): a pairing offer and claim, the binding a paired phone acts by,
 //!   a connection's one-time reference and the closed words it is refused with;

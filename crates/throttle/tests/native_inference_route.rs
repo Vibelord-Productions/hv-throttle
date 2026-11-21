@@ -715,6 +715,7 @@ fn tool_result() -> Part {
     Part::ToolResult {
         call_id: Id::new("toolu_01").unwrap(),
         content: Content::new("a b").unwrap(),
+        is_error: false,
     }
 }
 
