@@ -12,6 +12,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files(
     [
         "Cargo.toml",
+        "conformance/client-rules/protected.json",
         "conformance/lanes-workspace-id/cases.json",
         "conformance/rocket.app-rpc/cursor_of_another_thread/request.json",
         "conformance/rocket.app-rpc/cursor_of_another_thread/response.json",
@@ -144,6 +145,9 @@ exports_files(
         "src/installation/mod.rs",
         "src/installation/service_bootstrap.rs",
         "src/installation/version.rs",
+        "src/installation_record.rs",
+        "src/installation_record/sabotage-installation-record.sh",
+        "src/installation_record/tests.rs",
         "src/lib.rs",
         "src/mention.rs",
         "src/model.rs",
