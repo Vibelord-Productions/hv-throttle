@@ -2587,6 +2587,23 @@ pub fn stream_response(
         // The outcome is recorded before its line is sent: a caller that
         // hangs up now is answered with it on an identical repeat.
         record.extend_from_slice(&last);
+        // VIBE-3682: one line for every call that ends, with the provider's
+        // own stop reason and what its stream held by kind. No content: a
+        // turn that ended with no answer says from here whether text was
+        // sent and why the provider stopped.
+        let seen = decoder.seen();
+        tracing::info!(
+            request_id = %context.request_id(),
+            stop_reason = %decoder.stop_reason().unwrap_or("none"),
+            thinking = seen.thinking,
+            redacted = seen.redacted,
+            text = seen.text,
+            text_bytes = seen.text_bytes,
+            tool_use = seen.tool_use,
+            other = seen.other,
+            skipped = seen.skipped,
+            "native call ended"
+        );
         claim.settle(record);
         yield Ok(Bytes::from(last));
     };

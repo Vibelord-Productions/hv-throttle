@@ -389,6 +389,9 @@ impl SseDecoder {
             return;
         }
         let Ok(value) = serde_json::from_str::<Value>(data) else {
+            // Skipped, and counted for the route's terminal line (VIBE-3682),
+            // so a dropped event is never invisible.
+            self.seen.skipped = self.seen.skipped.saturating_add(1);
             return;
         };
         let index = value.get("index").and_then(Value::as_u64).unwrap_or(0);
@@ -409,9 +412,20 @@ impl SseDecoder {
             }
             "content_block_start" => {
                 let block = &value["content_block"];
-                let started = match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+                let counter = match kind {
+                    "thinking" => &mut self.seen.thinking,
+                    "redacted_thinking" => &mut self.seen.redacted,
+                    "text" => &mut self.seen.text,
+                    "tool_use" => &mut self.seen.tool_use,
+                    _ => &mut self.seen.other,
+                };
+                *counter = counter.saturating_add(1);
+                let started = match kind {
                     "text" => {
                         let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                        self.seen.text_bytes =
+                            self.seen.text_bytes.saturating_add(text.len() as u64);
                         if !text.is_empty() {
                             steps.extend(delta_steps(text, None));
                         }
@@ -455,7 +469,10 @@ impl SseDecoder {
                     self.blocks.get_mut(&index),
                 ) {
                     ("text_delta", _) => {
-                        steps.extend(delta_steps(text("text"), None));
+                        let chunk = text("text");
+                        self.seen.text_bytes =
+                            self.seen.text_bytes.saturating_add(chunk.len() as u64);
+                        steps.extend(delta_steps(chunk, None));
                     }
                     ("thinking_delta", Some(Block::Thinking { text: held, .. })) => {
                         let chunk = text("thinking");
