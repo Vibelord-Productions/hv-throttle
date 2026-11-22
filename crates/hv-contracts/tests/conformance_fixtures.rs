@@ -314,7 +314,7 @@ fn transcript() -> Built {
         vec![
             expect_item(&you, &["Make select faster"], &[], false),
             expect_item(&text, &["Select now reads"], &[], false),
-            expect_item(&tool, &["shell"], &[], false),
+            expect_item(&tool, &["cargo test"], &[], false),
             expect_item(&failed, &["linear.search"], &[], false),
             expect_item(&edit, &["select.rs", "+14"], &[], false),
             expect_item(&error, &["The stream was cut"], &[], false),
@@ -678,7 +678,7 @@ fn artifacts_usage() -> Built {
         "artifacts_usage",
         &[ConformanceLeg::C8],
         vec![
-            expect_item(&tool, &["shell"], &[], false),
+            expect_item(&tool, &["cargo test"], &[], false),
             expect_item(&artifact, &["unsaved", "-1"], &[], false),
         ],
         &[],
@@ -1361,7 +1361,7 @@ fn tool_cancelled() -> Built {
     let expected = expectation(
         "tool_cancelled",
         &[ConformanceLeg::C1],
-        vec![expect_item(&stopped, &["shell"], &[], false)],
+        vec![expect_item(&stopped, &["cargo bench"], &[], false)],
         &[],
         Vec::new(),
         TurnState::Completed,
@@ -1425,7 +1425,7 @@ fn tool_denied() -> Built {
         "tool_denied",
         &[ConformanceLeg::C3],
         vec![
-            expect_item(&call, &["shell"], &[], false),
+            expect_item(&call, &["cargo test"], &[], false),
             expect_item(&denied, &["cargo test"], &[], false),
         ],
         &[],
@@ -1458,7 +1458,7 @@ fn tool_refused() -> Built {
     let expected = expectation(
         "tool_refused",
         &[ConformanceLeg::C1],
-        vec![expect_item(&refused, &["shell"], &[], false)],
+        vec![expect_item(&refused, &["rm -rf"], &[], false)],
         &[],
         Vec::new(),
         TurnState::Completed,
@@ -1534,7 +1534,7 @@ fn tool_interrupted() -> Built {
     let expected = expectation(
         "tool_interrupted",
         &[ConformanceLeg::C1],
-        vec![expect_item(&cut, &["shell"], &[], false)],
+        vec![expect_item(&cut, &["cargo test"], &[], false)],
         &[],
         Vec::new(),
         TurnState::Interrupted,

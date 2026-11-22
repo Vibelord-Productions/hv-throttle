@@ -23,7 +23,7 @@
       "kind": "tool",
       "must_hide": [],
       "must_show": [
-        "shell"
+        "cargo bench"
       ],
       "risk_flags": [],
       "status": "cancelled",

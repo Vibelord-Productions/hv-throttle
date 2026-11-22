@@ -23,7 +23,7 @@
       "kind": "tool",
       "must_hide": [],
       "must_show": [
-        "shell"
+        "rm -rf"
       ],
       "risk_flags": [],
       "status": "refused",
