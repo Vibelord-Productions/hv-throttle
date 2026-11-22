@@ -1856,8 +1856,14 @@ pub fn attempt_facts(
 /// 2). A word this writer does not know claims nothing: the outcome's
 /// `stop` stays absent, never a guess.
 pub fn stop_reason_of(word: &str) -> Option<StopReason> {
-    let _ = word;
-    None
+    match word {
+        "end_turn" => Some(StopReason::EndTurn),
+        "max_tokens" => Some(StopReason::OutputLimit),
+        "tool_use" => Some(StopReason::ToolUse),
+        "stop_sequence" => Some(StopReason::StopSequence),
+        "refusal" => Some(StopReason::Refused),
+        _ => None,
+    }
 }
 
 pub fn outcome(
@@ -1924,7 +1930,7 @@ pub fn outcome(
         turn_key: request.attribution.turn_key.clone(),
         controls: receipt,
         replay: context.replay(),
-        stop: None,
+        stop: decoder.stop_reason().and_then(stop_reason_of),
     }
 }
 
