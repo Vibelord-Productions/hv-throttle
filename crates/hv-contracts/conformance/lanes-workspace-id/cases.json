@@ -1,0 +1,33 @@
+{
+  "rule": "lanes workspace id",
+  "grammar": "[A-Za-z0-9_][A-Za-z0-9_.-]*, 1 to 128 bytes",
+  "sources": [
+    "crates/lanes-core/src/ident/grammar.rs (is_ident_first, is_ident_byte, IDENT_MAX_BYTES)",
+    "crates/hv-contracts/src/ports/identity.rs (LanesWorkspaceId)"
+  ],
+  "note": "Read by hv-contracts' tests/ports_identity.rs and by lanes-core's src/ident/grammar/tests.rs, so the two grammars cannot drift (integration's ruling, 22 November 2026). This is the EXISTING-id reading (lanes-core WorkspaceId::parse); the 64-byte rule for a new workspace is not part of it.",
+  "accept": [
+    "hypervibe",
+    "workspace-1",
+    "_board",
+    "Board.2",
+    "a",
+    "9lives",
+    "ws_a.b-c",
+    "a.b",
+    "x--y",
+    "waaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "refuse": [
+    "",
+    "-board",
+    ".board",
+    "board/one",
+    "board one",
+    "board:one",
+    "board@x",
+    "boérd",
+    "waaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "format": "One case a line, as a plain JSON string with no backslash escape (raw UTF-8 for non-ASCII), so lanes-core reads it without a JSON library."
+}
