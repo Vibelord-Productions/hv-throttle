@@ -6523,6 +6523,25 @@ impl StateStore {
     // Request log
     // -----------------------------------------------------------------------
 
+    /// The request ids of `commission_id`'s served calls whose outcome is
+    /// not recorded, in counting `scope` (VIBE-3660a): this home's claim
+    /// rows, read under the disk lock as every committed-row read is.
+    pub fn unsettled_served(&self, scope: &str, commission_id: &str) -> Result<Vec<String>> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            let organization = (scope != "local").then_some(scope);
+            Ok(self
+                .native_records()?
+                .unsettled_served_request_ids(organization, commission_id)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (scope, commission_id);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
     /// Open the native request authority in the durable SQLite file.
     /// A null or non-SQLite store cannot acknowledge native custody.
     #[cfg(feature = "sqlite")]
@@ -16856,5 +16875,27 @@ mod tests {
             drop(store);
             assert_eq!(kv_row(&path, "paid_spend"), Some(row));
         }
+    }
+}
+
+/// This home's claim rows as the run budget gate reads them (VIBE-3660a).
+#[derive(Clone)]
+pub struct StateClaimRows(pub StateStore);
+
+impl std::fmt::Debug for StateClaimRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StateClaimRows")
+    }
+}
+
+impl crate::native_inference::run_budget::ClaimRows for StateClaimRows {
+    fn unsettled_served(
+        &self,
+        scope: &str,
+        commission_id: &str,
+    ) -> std::result::Result<Vec<String>, String> {
+        self.0
+            .unsettled_served(scope, commission_id)
+            .map_err(|error| error.to_string())
     }
 }
