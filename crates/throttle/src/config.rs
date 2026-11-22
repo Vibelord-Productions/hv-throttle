@@ -6450,6 +6450,32 @@ fn emit_test_egress_audit(
     let _ = err.flush();
 }
 
+/// The `inference.socket_path` the configuration file at `path` sets, read
+/// by the same bounded, no-follow private read as [`load_config`], and
+/// nothing else of the file (VIBE-3664): no secrets file, no credential
+/// store and no provider import is touched, so a caller that is not the
+/// daemon (hv-inferenced's migration owner) can ask where the daemon's
+/// socket, and so its lock, is. An absent file sets none (the built-in
+/// default sets none either); a file that is not TOML is an error.
+pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
+    #[derive(Deserialize)]
+    struct SocketOnly {
+        #[serde(default)]
+        inference: Option<InferenceSocketOnly>,
+    }
+    #[derive(Deserialize)]
+    struct InferenceSocketOnly {
+        #[serde(default)]
+        socket_path: Option<PathBuf>,
+    }
+    let Some(text) = read_private_config_text_bounded(path, "configuration")? else {
+        return Ok(None);
+    };
+    let only: SocketOnly = toml::from_str(&text)
+        .with_context(|| format!("Failed to parse config: {}", path.display()))?;
+    Ok(only.inference.and_then(|inference| inference.socket_path))
+}
+
 /// Load and resolve config, resolving `website-broker` credentials inline.
 ///
 /// This is the credential-complete loader every production entry point uses;
