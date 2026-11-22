@@ -5,7 +5,7 @@
     "crates/hv-contracts/tests/upload.rs (the contract's own decoder)",
     "apps/hyper-web/test/uploads.test.mjs (the Hyper page's list)"
   ],
-  "about": "wire is the JSON text of one outcome as it came; ok is whether the contract takes it; page_ok, where present, is the Hyper page's reader where it differs, page_note says why. A taken case is the type's own encoding: decoding then encoding gives the same value.",
+  "about": "wire is the JSON text of one outcome as it came; ok is whether the contract takes it; page_ok, where present, is the Hyper page's reader where it differs, page_note says why. A taken case is the type's own encoding: decoding then encoding gives the same value. A size past 2^53 - 1 decodes exactly in Rust and Swift, but JSON.parse rounds it: a JavaScript reader refuses any size above 2^53 - 1 (as the Hyper page does) or reads bytes as a string, never as a rounded number.",
   "cases": [
     {
       "why": "an unknown member",
