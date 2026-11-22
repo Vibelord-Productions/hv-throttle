@@ -30,6 +30,16 @@
 //! file. std and the existing libc only, no `unsafe` of its own. The service
 //! trusts none of what the client wrote: it re-opens the staged file and
 //! counts and digests it itself.
+//!
+//! # Room (row 5c-18 step 2; hypervibe-service and service-device, 22 Nov 2026)
+//!
+//! [`free_bytes`] is the one reading of the room an unprivileged writer has on
+//! the filesystem that holds a path: the safe writer's least-free-room check
+//! and the add-file keeper's room check both call it, so there is one answer.
+//! It opens the path with `O_NOFOLLOW` (a link there is refused, never
+//! followed) and `O_NONBLOCK`, and asks `fstatvfs` about that descriptor:
+//! `f_bavail` (the blocks free to a writer without privilege, not `f_bfree`)
+//! times `f_frsize`, saturating. Its one `unsafe` call is that `fstatvfs`.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -217,11 +227,40 @@ pub fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     Ok(bytes)
 }
 
+/// The bytes free to an unprivileged writer on the filesystem that holds
+/// `path`: `f_bavail` times `f_frsize`, saturating at `u64::MAX`, read from
+/// `fstatvfs` on a descriptor opened with `O_NOFOLLOW`, so a link at `path`
+/// is refused (the system's `ELOOP`), never followed. `path` may be a file or
+/// a folder. A path that cannot be opened is the system's error.
+pub fn free_bytes(path: &Path) -> io::Result<u64> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    // SAFETY: `stat` is plain data the call fills in full on success; the
+    // descriptor is owned by `file`, which outlives the call.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: as above; fstatvfs writes only into `stat`.
+    let rc = unsafe { libc::fstatvfs(file.as_raw_fd(), &mut stat) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(widened(stat.f_bavail).saturating_mul(widened(stat.f_frsize)))
+}
+
+/// A statvfs field as u64 on every platform (the field widths differ by
+/// platform), saturating where a wider field could not fit.
+fn widened<T: TryInto<u64>>(value: T) -> u64 {
+    value.try_into().unwrap_or(u64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_private_dir, open_regular_nofollow, private_folder_verdict, random_bytes,
-        write_bounded_new, BoundedWriteError,
+        ensure_private_dir, free_bytes, open_regular_nofollow, private_folder_verdict,
+        random_bytes, write_bounded_new, BoundedWriteError,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -529,5 +568,34 @@ mod tests {
             first, second,
             "two 16-byte reads that agree mean the source is not random"
         );
+    }
+
+    /// Row 5c-18's one room reading: a folder and a file in it answer the
+    /// room on their filesystem; a link at the path is refused (ELOOP), never
+    /// followed; a missing path is the system's error.
+    #[test]
+    fn free_bytes_reads_the_room_of_a_path_and_follows_no_link() {
+        let scratch = Scratch::new("room");
+        let file = scratch.0.join("a-file");
+        fs::write(&file, b"bytes").expect("a file");
+        let folder_room = free_bytes(&scratch.0).expect("the folder's room");
+        let file_room = free_bytes(&file).expect("the file's room");
+        assert!(
+            folder_room > 0,
+            "OBSERVED no room on a writable scratch folder"
+        );
+        assert!(file_room > 0, "OBSERVED no room read through a file");
+
+        let link = scratch.0.join("a-link");
+        std::os::unix::fs::symlink(&scratch.0, &link).expect("a link");
+        let refused = free_bytes(&link).expect_err("OBSERVED a link followed");
+        assert_eq!(
+            refused.raw_os_error(),
+            Some(libc::ELOOP),
+            "OBSERVED {refused:?}; EXPECTED the link refused by O_NOFOLLOW"
+        );
+
+        let missing = free_bytes(&scratch.0.join("missing")).expect_err("a missing path");
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
     }
 }
