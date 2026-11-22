@@ -182,19 +182,31 @@ pub const LANES_WORKSPACE_ID_MAX_BYTES: usize = 128;
 /// with `/`, holds no NUL, no empty segment (`//` or a trailing `/`, except
 /// the root `/` itself) and no `.` or `..` segment, and is at most
 /// [`WORKSPACE_ROOT_MAX_BYTES`] bytes.
-fn is_canonical_root(_text: &str) -> bool {
-    // RED-FIRST STUB (row 5c-1a, member 1): accepts every spelling, so the
-    // refusal tests read red by assertion. The green commit writes the rule.
-    true
+fn is_canonical_root(text: &str) -> bool {
+    if text.len() > WORKSPACE_ROOT_MAX_BYTES || text.contains('\0') {
+        return false;
+    }
+    let Some(rest) = text.strip_prefix('/') else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
 /// Whether `text` is a Lanes workspace id: lanes-core's identifier grammar,
 /// `[A-Za-z0-9_][A-Za-z0-9_.-]*`, 1 to [`LANES_WORKSPACE_ID_MAX_BYTES`]
 /// bytes. The shared cases in `conformance/lanes-workspace-id/cases.json`
 /// hold this grammar and lanes-core's together.
-fn is_lanes_workspace_id(_text: &str) -> bool {
-    // RED-FIRST STUB (row 5c-1a, member 1): see is_canonical_root.
-    true
+fn is_lanes_workspace_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let first = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    bytes.len() <= LANES_WORKSPACE_ID_MAX_BYTES
+        && bytes.first().is_some_and(first)
+        && bytes
+            .iter()
+            .all(|byte| first(byte) || *byte == b'.' || *byte == b'-')
 }
 
 grammar_string! {
