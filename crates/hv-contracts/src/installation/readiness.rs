@@ -200,6 +200,58 @@ pub struct ReadinessWhat {
     pub roles: u32,
 }
 
+impl ReadinessWhat {
+    /// The first line's subject, as the terminal composes it: the shared
+    /// person name with its first letter raised; else "One background
+    /// service" or "‹N› background services". The one source of these words
+    /// for every host (operations' ask, 22 November).
+    pub fn subject(&self) -> String {
+        if let Some(name) = &self.name {
+            let mut subject = name.clone();
+            if let Some(first) = subject.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            return subject;
+        }
+        if self.roles > 1 {
+            format!("{} background services", self.roles)
+        } else {
+            "One background service".to_owned()
+        }
+    }
+
+    /// Whether the subject is several roles without a shared name, so the
+    /// line says "are" and "themselves".
+    pub fn several(&self) -> bool {
+        self.name.is_none() && self.roles > 1
+    }
+
+    /// "is" or "are", for the subject.
+    pub fn is_word(&self) -> &'static str {
+        if self.several() { "are" } else { "is" }
+    }
+
+    /// "itself" or "themselves", for the subject.
+    pub fn itself_word(&self) -> &'static str {
+        if self.several() {
+            "themselves"
+        } else {
+            "itself"
+        }
+    }
+}
+
+/// Whether `c` may stand in a person name a host draws as text: no control
+/// character and no bidirectional formatting character (rocket-review's C
+/// note on the glance, closed at the source).
+fn drawable(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 /// The supervisor that wrote the document: its pid and its process start,
 /// in Unix milliseconds, as the kernel reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,7 +299,8 @@ pub enum ReadinessError {
     Form(String),
     /// Another schema id.
     OtherSchema(String),
-    /// The person name is empty or longer than [`READINESS_NAME_MAX_BYTES`].
+    /// The person name is empty, longer than [`READINESS_NAME_MAX_BYTES`],
+    /// or holds a control or bidirectional formatting character.
     Name,
     /// The supervisor's pid is 0.
     NoPid,
@@ -264,7 +317,9 @@ impl fmt::Display for ReadinessError {
             ),
             Self::Form(reason) => write!(f, "the readiness document is not in its form: {reason}"),
             Self::OtherSchema(schema) => write!(f, "the readiness document is {schema:?}"),
-            Self::Name => f.write_str("the readiness document's name is empty or too long"),
+            Self::Name => f.write_str(
+                "the readiness document's name is empty, too long, or not drawable text",
+            ),
             Self::NoPid => f.write_str("the readiness document names no supervisor pid"),
             Self::BothEndings => {
                 f.write_str("the readiness document says both stopped and handing over")
@@ -291,12 +346,9 @@ impl ReadinessDocument {
         if document.schema != READINESS_SCHEMA {
             return Err(ReadinessError::OtherSchema(document.schema));
         }
-        if document
-            .what
-            .name
-            .as_ref()
-            .is_some_and(|name| name.is_empty() || name.len() > READINESS_NAME_MAX_BYTES)
-        {
+        if document.what.name.as_ref().is_some_and(|name| {
+            name.is_empty() || name.len() > READINESS_NAME_MAX_BYTES || !name.chars().all(drawable)
+        }) {
             return Err(ReadinessError::Name);
         }
         if document.supervisor.pid == 0 {
@@ -591,5 +643,62 @@ mod tests {
             ReadinessDocument::parse(long.as_bytes()),
             Err(ReadinessError::OverBound { len: long.len() })
         );
+    }
+
+    /// The subject and its words are the terminal's: a shared name raised and
+    /// singular, several roles counted and plural, one role "One background
+    /// service".
+    #[test]
+    fn the_subject_is_the_terminals_words() {
+        let named = ReadinessWhat {
+            name: Some("the model service".to_owned()),
+            roles: 2,
+        };
+        assert_eq!(named.subject(), "The model service");
+        assert_eq!((named.is_word(), named.itself_word()), ("is", "itself"));
+        let several = ReadinessWhat {
+            name: None,
+            roles: 3,
+        };
+        assert_eq!(several.subject(), "3 background services");
+        assert_eq!(
+            (several.is_word(), several.itself_word()),
+            ("are", "themselves")
+        );
+        let one = ReadinessWhat {
+            name: None,
+            roles: 1,
+        };
+        assert_eq!(one.subject(), "One background service");
+        assert_eq!((one.is_word(), one.itself_word()), ("is", "itself"));
+    }
+
+    /// A name with a control or bidirectional formatting character is refused,
+    /// so no host ever draws one.
+    #[test]
+    fn a_name_that_is_not_drawable_text_is_refused() {
+        // Every code point the parse refuses, by name: the bidirectional
+        // embeddings and overrides U+202A-U+202E, the isolates U+2066-U+2069,
+        // the marks U+061C, U+200E and U+200F, and the controls U+0000-U+001F,
+        // U+007F and U+0080-U+009F.
+        let refused = ('\u{202A}'..='\u{202E}')
+            .chain('\u{2066}'..='\u{2069}')
+            .chain(['\u{061C}', '\u{200E}', '\u{200F}'])
+            .chain('\u{0000}'..='\u{001F}')
+            .chain(['\u{007F}'])
+            .chain('\u{0080}'..='\u{009F}');
+        for c in refused {
+            let mut doc = document(WrittenForm::Starting);
+            doc.what.name = Some(format!("the{c}service"));
+            assert_eq!(
+                ReadinessDocument::parse(doc.to_json().as_bytes()),
+                Err(ReadinessError::Name),
+                "OBSERVED U+{:04X} admitted",
+                u32::from(c)
+            );
+        }
+        let mut fine = document(WrittenForm::Starting);
+        fine.what.name = Some("the graph service".to_owned());
+        assert!(ReadinessDocument::parse(fine.to_json().as_bytes()).is_ok());
     }
 }
