@@ -512,6 +512,66 @@ fn outcomes_carry_the_controls_receipt() {
     assert!(outcome.replay.is_empty());
 }
 
+/// The provider's stop reason, normalized (VIBE-3682 item 2): the five
+/// words of `StopReason`, in the order they are declared.
+const STOP_WORDS: [&str; 5] = [
+    "end_turn",
+    "output_limit",
+    "tool_use",
+    "stop_sequence",
+    "refused",
+];
+
+/// VIBE-3682 item 2: an outcome names why the reply stopped, one golden for
+/// each word of the closed set, decoded and re-encoded byte for byte. A
+/// reply cut at its output limit says `output_limit`; no other word means
+/// "cut".
+#[test]
+fn an_outcome_names_why_the_reply_stopped() {
+    for word in STOP_WORDS {
+        let name = format!("outcome.stop.{word}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the stop reason `{word}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], word, "{name}");
+    }
+}
+
+/// VIBE-3682 item 2, the mixed-version case a new decoder meets: an outcome
+/// written before the member (every golden above it) decodes with no stop
+/// reason, reads as "not reported", and re-encodes byte for byte. The other
+/// direction (an older decoder meeting `stop`) refuses, because the outcome
+/// is `deny_unknown_fields`: the engine's reader lands with or before the
+/// writer (decisions.md, the amendment row).
+#[test]
+fn an_outcome_without_a_stop_reason_reads_as_not_reported() {
+    let outcome: InferenceOutcome = round_trip("outcome.receipt.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("stop").is_none(), "{value}");
+}
+
+/// VIBE-3682 item 2: the set is closed and the member has one spelling of
+/// "not reported", its absence. A provider word outside the set and a
+/// present `null` are refused.
+#[test]
+fn a_stop_reason_outside_the_set_or_null_is_refused() {
+    let unknown = refused::<InferenceOutcome>("outcome.stop_unknown.json");
+    assert!(
+        unknown.contains("unknown variant `max_tokens`"),
+        "OBSERVED {unknown}; EXPECTED the closed set to name the refused word"
+    );
+    let null = refused::<InferenceOutcome>("outcome.stop_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
+}
+
 #[test]
 fn the_wrapped_disposition_is_refused() {
     // L11 ruling Q1: nothing produced `wrapped`, so the row is removed
