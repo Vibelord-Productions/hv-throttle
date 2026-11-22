@@ -56,9 +56,19 @@ mkdir -p "$out"
 cp "$source_file" "$out/validate.rs.original"
 
 restore_and_rebuild() {
-    cp "$out/validate.rs.original" "$source_file"
-    timeout 3000 cargo test --locked -p throttle --lib --no-run \
-        > "$out/closing-build.log" 2>&1 || echo "CLOSING_BUILD FAILED"
+    # VIBE-3673: keep the status. The script's own status stands; a
+    # failed restore or closing build makes a passing run fail.
+    local primary=$?
+    if ! cp "$out/validate.rs.original" "$source_file"; then
+        echo "RESTORE FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    if ! timeout 3000 cargo test --locked -p throttle --lib --no-run \
+            > "$out/closing-build.log" 2>&1; then
+        echo "CLOSING_BUILD FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    exit "$primary"
 }
 trap restore_and_rebuild EXIT
 
