@@ -243,12 +243,13 @@ impl ReadinessWhat {
 
 /// Whether `c` may stand in a person name a host draws as text: no control
 /// character and no bidirectional formatting character (rocket-review's C
-/// note on the glance, closed at the source).
+/// note on the glance, closed at the source), and no line or paragraph
+/// separator, which would break a one-line row (integration's addition).
 fn drawable(c: char) -> bool {
     !c.is_control()
         && !matches!(
             c,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            '\u{061C}' | '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
         )
 }
 
@@ -679,11 +680,12 @@ mod tests {
     fn a_name_that_is_not_drawable_text_is_refused() {
         // Every code point the parse refuses, by name: the bidirectional
         // embeddings and overrides U+202A-U+202E, the isolates U+2066-U+2069,
-        // the marks U+061C, U+200E and U+200F, and the controls U+0000-U+001F,
+        // the marks U+061C, U+200E and U+200F, the line and paragraph
+        // separators U+2028 and U+2029, and the controls U+0000-U+001F,
         // U+007F and U+0080-U+009F.
         let refused = ('\u{202A}'..='\u{202E}')
             .chain('\u{2066}'..='\u{2069}')
-            .chain(['\u{061C}', '\u{200E}', '\u{200F}'])
+            .chain(['\u{061C}', '\u{200E}', '\u{200F}', '\u{2028}', '\u{2029}'])
             .chain('\u{0000}'..='\u{001F}')
             .chain(['\u{007F}'])
             .chain('\u{0080}'..='\u{009F}');
