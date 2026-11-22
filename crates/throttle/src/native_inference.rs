@@ -1429,6 +1429,48 @@ pub fn request_shape(plan: &Plan, rendered: &Rendered) -> RequestShape {
     shape
 }
 
+/// The provider's stop words the terminal line names as they are
+/// (VIBE-3682). Any other word is logged as `other`.
+const STOP_WORDS: &[&str] = &[
+    "end_turn",
+    "max_tokens",
+    "tool_use",
+    "stop_sequence",
+    "refusal",
+    "pause_turn",
+    "model_context_window_exceeded",
+];
+
+/// How many characters of an unknown stop word the line keeps.
+const STOP_RAW_CHARS: usize = 64;
+
+/// The stop word the terminal line logs, from a closed set (VIBE-3682
+/// review, class C). The provider's string is never written raw into a
+/// person-read log: a known word is logged as itself, an absent one as
+/// `none`, and any other as `other` with the word itself beside it, cut to
+/// [`STOP_RAW_CHARS`] characters (a cut word ends in `~`) and escaped so
+/// it holds printable ASCII and no space.
+fn stop_word(raw: Option<&str>) -> (&'static str, Option<String>) {
+    let Some(word) = raw else {
+        return ("none", None);
+    };
+    if let Some(known) = STOP_WORDS.iter().copied().find(|known| *known == word) {
+        return (known, None);
+    }
+    let mut shown = String::new();
+    for c in word.chars().take(STOP_RAW_CHARS) {
+        if c == ' ' {
+            shown.push_str("\\u{20}");
+        } else {
+            shown.extend(c.escape_default());
+        }
+    }
+    if word.chars().nth(STOP_RAW_CHARS).is_some() {
+        shown.push('~');
+    }
+    ("other", Some(shown))
+}
+
 /// One opaque block held for this request. The scope is the token carried by
 /// the block's own `OpaqueReasoning` event.
 #[derive(Clone, Debug)]
@@ -2656,14 +2698,16 @@ pub fn stream_response(
         // hangs up now is answered with it on an identical repeat.
         record.extend_from_slice(&last);
         // VIBE-3682: one line for every call that ends, with the provider's
-        // own stop reason and what its stream held by kind. No content: a
-        // turn that ended with no answer says from here whether text was
-        // sent and why the provider stopped.
+        // stop reason as a closed word (`stop_word`) and what its stream
+        // held by kind. No content: a turn that ended with no answer says
+        // from here whether text was sent and why the provider stopped.
         let seen = decoder.seen();
         let sent = context.request_shape();
+        let (stop, stop_raw) = stop_word(decoder.stop_reason());
         tracing::info!(
             request_id = %context.request_id(),
-            stop_reason = %decoder.stop_reason().unwrap_or("none"),
+            stop_reason = %stop,
+            stop_raw = stop_raw.as_deref().map(tracing::field::display),
             thinking = seen.thinking,
             redacted = seen.redacted,
             text = seen.text,
@@ -3880,6 +3924,28 @@ mod tests {
             "OBSERVED content in the terminal line {:?}; EXPECTED counts only",
             lines[0]
         );
+    }
+
+    #[test]
+    fn the_logged_stop_word_is_closed_and_an_unknown_word_is_escaped_and_cut() {
+        for known in STOP_WORDS.iter().copied() {
+            assert_eq!(
+                stop_word(Some(known)),
+                (known, None),
+                "OBSERVED a known word not logged as itself; EXPECTED {known}"
+            );
+        }
+        assert_eq!(stop_word(None), ("none", None));
+        let (word, shown) = stop_word(Some("a b\n\u{1b}[2J\u{85}é"));
+        assert_eq!(word, "other");
+        let shown = shown.expect("an unknown word is kept beside other");
+        assert_eq!(shown, "a\\u{20}b\\n\\u{1b}[2J\\u{85}\\u{e9}");
+        let long = "x".repeat(STOP_RAW_CHARS * 4);
+        let (_, cut) = stop_word(Some(&long));
+        let cut = cut.expect("an unknown word is kept beside other");
+        assert_eq!(cut, format!("{}~", "x".repeat(STOP_RAW_CHARS)));
+        let (_, exact) = stop_word(Some(&long[..STOP_RAW_CHARS]));
+        assert_eq!(exact.as_deref(), Some(&long[..STOP_RAW_CHARS]));
     }
 
     #[tokio::test]
