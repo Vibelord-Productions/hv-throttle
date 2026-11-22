@@ -63,7 +63,7 @@ fn every_refused_fixture_is_refused() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 13, "every refused fixture is read");
+    assert_eq!(seen, 14, "every refused fixture is read");
 }
 
 #[test]
@@ -174,6 +174,13 @@ fn the_served_actions_are_sorted_each_once_and_never_empty() {
     assert_eq!(
         observed, expected,
         "OBSERVED {observed:?}; EXPECTED each list refused by the served-actions rule"
+    );
+    // Absent is the one spelling of "not said": an explicit null is refused
+    // while decoding (integration's condition).
+    let null = refusal("served_actions_null.json").unwrap_or_default();
+    assert!(
+        null.starts_with("Decode("),
+        "OBSERVED {null}; EXPECTED a null served_actions refused while decoding"
     );
     let over = refusal("served_actions_over_bound.json").unwrap_or_default();
     assert!(
