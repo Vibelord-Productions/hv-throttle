@@ -178,7 +178,9 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
                     "name": tool.as_str(),
                     "input": tool_input(arguments.as_str())?,
                 }))),
-                Part::ToolResult { call_id, content } => {
+                Part::ToolResult {
+                    call_id, content, ..
+                } => {
                     result_parts.push(blocks.len());
                     blocks.push(encode(&json!({
                         "type": "tool_result",
@@ -191,7 +193,7 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         }
         match &message.role {
             PromptRole::System => system.extend(blocks),
-            PromptRole::Tool { call_id } => {
+            PromptRole::Tool { call_id, .. } => {
                 if blocks.is_empty() {
                     continue;
                 }
@@ -596,6 +598,7 @@ mod tests {
                 PromptMessage::from_text(
                     PromptRole::Tool {
                         call_id: Id::new(id).unwrap(),
+                        is_error: false,
                     },
                     Content::new(text).unwrap(),
                     Provenance::Tool,
@@ -662,6 +665,7 @@ mod tests {
             PromptMessage::from_text(
                 PromptRole::Tool {
                     call_id: Id::new(id).unwrap(),
+                    is_error: false,
                 },
                 Content::new(text).unwrap(),
                 Provenance::Tool,
@@ -763,6 +767,7 @@ mod tests {
                     Part::ToolResult {
                         call_id: Id::new("toolu_1").unwrap(),
                         content: Content::new("a b").unwrap(),
+                        is_error: false,
                     },
                     Part::Attachment(hv_contracts::ports::inference::InlineBlob::new(
                         Name::new("image/png").unwrap(),

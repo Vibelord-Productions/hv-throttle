@@ -150,7 +150,8 @@ fn the_one_text_shape_before_parts_is_byte_identical() {
     assert_eq!(
         tool.role,
         PromptRole::Tool {
-            call_id: Token::new("toolu_01").expect("id")
+            call_id: Token::new("toolu_01").expect("id"),
+            is_error: false,
         }
     );
     assert_eq!(
@@ -214,15 +215,16 @@ fn unknown_and_repeated_members_are_refused() {
         error.to_string().contains("missing field `role`"),
         "{error}"
     );
-    // A part refuses unknown members too.
+    // A part refuses unknown members too. (`is_error` is a member of a tool
+    // result since VIBE-3628, so the unknown member here is another.)
     let json = mutate(
         &fixture("message.user_results.json"),
         r#""content":"14 passed\nexit code 0""#,
-        r#""content":"14 passed\nexit code 0","is_error":false"#,
+        r#""content":"14 passed\nexit code 0","status":"ok""#,
     );
     let error = serde_json::from_str::<PromptMessage>(&json).expect_err("unknown member");
     assert!(
-        error.to_string().contains("unknown field `is_error`"),
+        error.to_string().contains("unknown field `status`"),
         "{error}"
     );
 }
@@ -284,6 +286,80 @@ fn multi_part_messages_round_trip() {
     let one: PromptMessage = round_trip("message.one_tool_result.json");
     assert_eq!(one.parts().len(), 1);
     assert_eq!(one.text(), None);
+}
+
+// VIBE-3628: a tool result carries the engine's error flag, so a denied or
+// refused call reaches the provider as an error, never as a success.
+#[test]
+fn a_tool_result_carries_the_engines_error_flag() {
+    let denied: PromptMessage = round_trip("message.denied_tool_result.json");
+    assert_eq!(denied.parts().len(), 1);
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
+    let earlier = fixture("message.one_tool_result.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    let spelled = mutate(
+        &earlier,
+        r#""content":"14 passed""#,
+        r#""content":"14 passed","is_error":false"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
+    // `null` is not a flag.
+    let null = mutate(
+        &earlier,
+        r#""content":"14 passed""#,
+        r#""content":"14 passed","is_error":null"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&null).is_err());
+}
+
+// VIBE-3628: the flag is a typed member of the part, and a result built
+// with it set writes it.
+#[test]
+fn the_error_flag_is_typed_and_written_when_set() {
+    let denied: PromptMessage = round_trip("message.denied_tool_result.json");
+    assert!(matches!(
+        &denied.parts()[0],
+        Part::ToolResult { is_error: true, content, .. } if content.as_str() == "not run"
+    ));
+    let built = Part::ToolResult {
+        call_id: Id::new("toolu_01").expect("id"),
+        content: content("not run"),
+        is_error: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&built).expect("encode"),
+        r#"{"tool_result":{"call_id":"toolu_01","content":"not run","is_error":true}}"#
+    );
+}
+
+// VIBE-3628, the coordinator's last word (a): the engine's results are
+// Tool-role messages, so the Tool role carries the same additive error flag
+// as the ToolResult part; a result has exactly one carrier.
+#[test]
+fn a_tool_role_carries_the_engines_error_flag() {
+    let denied: PromptMessage = round_trip("message.denied_tool_text.json");
+    assert_eq!(denied.provenance, Provenance::Tool);
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
+    let earlier = fixture("message.tool_text.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    let spelled = mutate(
+        &earlier,
+        r#""call_id":"toolu_01""#,
+        r#""call_id":"toolu_01","is_error":false"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
+    let null = mutate(
+        &earlier,
+        r#""call_id":"toolu_01""#,
+        r#""call_id":"toolu_01","is_error":null"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&null).is_err());
 }
 
 // req: THR-FR-02
@@ -1508,6 +1584,7 @@ fn largest_catalog_model() -> CatalogModel {
 fn tool_role() -> PromptRole {
     PromptRole::Tool {
         call_id: token::<ID_MAX_BYTES>(0),
+        is_error: false,
     }
 }
 
@@ -1539,6 +1616,7 @@ fn largest_parts() -> Vec<Part> {
         Part::ToolResult {
             call_id: token(0),
             content: text::<CONTENT_MAX_BYTES>(),
+            is_error: false,
         },
         largest_attachment(),
     ]
@@ -3042,5 +3120,32 @@ fn account_connect_started_auth_url_is_absent_never_null() {
         )
         .is_err(),
         "OBSERVED a null auth_url accepted; EXPECTED a decode refusal"
+    );
+}
+
+// VIBE-3628 (a): the Tool role's flag is typed; a role built with it set
+// writes it, and an ordinary result writes nothing new.
+#[test]
+fn the_tool_role_flag_is_typed_and_written_when_set() {
+    let denied: PromptMessage = round_trip("message.denied_tool_text.json");
+    assert!(matches!(
+        &denied.role,
+        PromptRole::Tool { call_id, is_error: true } if call_id.as_str() == "toolu_01"
+    ));
+    let role = PromptRole::Tool {
+        call_id: Id::new("toolu_01").expect("id"),
+        is_error: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&role).expect("encode"),
+        r#"{"tool":{"call_id":"toolu_01","is_error":true}}"#
+    );
+    let ordinary = PromptRole::Tool {
+        call_id: Id::new("toolu_01").expect("id"),
+        is_error: false,
+    };
+    assert_eq!(
+        serde_json::to_string(&ordinary).expect("encode"),
+        r#"{"tool":{"call_id":"toolu_01"}}"#
     );
 }

@@ -965,6 +965,26 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// Deserialize an additive flag whose one spelling of `false` is absence:
+/// with `#[serde(default, skip_serializing_if = "std::ops::Not::not")]` a
+/// missing member reads `false`, a present member must be `true`, and a
+/// present `false` or `null` is refused, so the flag has exactly one
+/// encoding (record word 4's absent-only rule: a present empty value is
+/// refused where empty means none). A document written before the member
+/// decodes unchanged and re-encodes byte for byte.
+pub fn only_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "a flag written only when set is never written `false`",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SQL_IDENT_MAX_BYTES, SqlIdent, SqlIdentError, is_sql_identifier};

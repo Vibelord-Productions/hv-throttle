@@ -4,14 +4,20 @@
 #     `a_view_over_the_entry_bound_is_refused_by_name_and_count` and
 #     `the_largest_snapshot_the_wire_admits_is_refused_and_does_not_stop_the_process`;
 # (b) active views that ignore the installed fact fail
-#     `a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed`.
+#     `a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed`;
+# (c) a snapshot that skips the declared-kind check fails
+#     `a_declared_kind_that_repeats_is_empty_or_names_skills_or_tools_is_refused_by_name`;
+# (d) a listing that marks every kind applied fails
+#     `the_package_listing_names_every_kind_a_package_contributes_as_declared_not_applied`;
+# (e) a listing that drops the declared kinds fails that test and
+#     `shared_goldens_match_byte_for_byte`.
 # plant-anchors: yes
 set -euo pipefail
 script="$0"
 cd "$(dirname "$0")/../../.."
 source_file=crates/hv-contracts/src/registry/mod.rs
 
-# One definition of the anchors: `plant <anchors|bound|installed>`.
+# One definition of the anchors: `plant <anchors|bound|installed|declared|applied|kinds>`.
 plant() {
     python3 -I - "$source_file" "$1" "$script" <<'PLANT'
 from pathlib import Path
@@ -35,6 +41,26 @@ anchors = {
         """        && package.installed
 """,
         "",
+    ),
+    "declared": (
+        """            check_declared(package)?;
+""",
+        "",
+    ),
+    "applied": (
+        """            applied: applied_by_this_build(kind.as_str()),
+""",
+        """            applied: true,
+""",
+    ),
+    "kinds": (
+        """        .declared
+        .iter()
+""",
+        """        .declared
+        .iter()
+        .take(0)
+""",
     ),
 }
 if mode == "anchors":
@@ -76,9 +102,12 @@ expect() { # expect <ok|FAILED> <detector> <log name>
 declare -A detectors=(
     [bound]="a_view_over_the_entry_bound_is_refused_by_name_and_count the_largest_snapshot_the_wire_admits_is_refused_and_does_not_stop_the_process"
     [installed]="a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed"
+    [declared]="a_declared_kind_that_repeats_is_empty_or_names_skills_or_tools_is_refused_by_name"
+    [applied]="the_package_listing_names_every_kind_a_package_contributes_as_declared_not_applied"
+    [kinds]="the_package_listing_names_every_kind_a_package_contributes_as_declared_not_applied shared_goldens_match_byte_for_byte"
 )
 
-for name in bound installed; do
+for name in bound installed declared applied kinds; do
     for detector in ${detectors[$name]}; do
         if ! run_detector "$detector" 2>&1 | tee "$out/baseline.$detector.log"; then
             echo "error: registry-projection-bound: baseline of $detector did not pass" >&2
@@ -102,7 +131,7 @@ for name in bound installed; do
     git diff --exit-code -- "$source_file"
 done
 
-for name in bound installed; do
+for name in bound installed declared applied kinds; do
     for detector in ${detectors[$name]}; do
         if ! run_detector "$detector" 2>&1 | tee "$out/restored.$detector.log"; then
             echo "error: registry-projection-bound: restored run of $detector did not pass" >&2
@@ -111,4 +140,4 @@ for name in bound installed; do
         expect ok "$detector" "restored.$detector.log"
     done
 done
-echo "registry-projection-bound self-test ok: plant bound failed 2 detectors by name, plant installed failed 1, restored source passes all 3"
+echo "registry-projection-bound self-test ok: plant bound failed 2 detectors by name, plant installed failed 1, plant declared failed 1, plant applied failed 1, plant kinds failed 2, restored source passes all 7 detector runs"

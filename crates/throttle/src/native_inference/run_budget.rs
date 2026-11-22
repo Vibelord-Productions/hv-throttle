@@ -193,6 +193,9 @@ pub struct RunBudgetGate {
 struct Held {
     /// Calls in flight.
     open: HashMap<BudgetKey, u64>,
+    /// How many calls are in flight (VIBE-3651): a call's fact can be
+    /// written while its hold is still open, and that call is held.
+    open_calls: HashMap<BudgetKey, u64>,
     /// Calls that ended with no amount where an API key can serve
     /// (VIBE-3167): counted against the ceiling while the daemon runs.
     kept: HashMap<BudgetKey, Kept>,
@@ -233,6 +236,26 @@ impl Held {
         } else {
             self.open.insert(key.clone(), current - reserved);
         }
+        let calls = self.open_calls.get(key).copied().unwrap_or_default();
+        if calls <= 1 {
+            self.open_calls.remove(key);
+        } else {
+            self.open_calls.insert(key.clone(), calls - 1);
+        }
+    }
+
+    /// The API-key calls of `key` that ended with no amount and that no
+    /// hold of this daemon counts (VIBE-3651): the ledger's count, less the
+    /// kept calls with a fact and the calls still in flight, any of which
+    /// may have written its fact already. After a restart nothing is held,
+    /// so every such call is unheld.
+    fn unheld_api_key_calls(&self, key: &BudgetKey, ledger: &RunLedger) -> u64 {
+        let kept = self.kept.get(key).map_or(0, |kept| kept.fact_calls);
+        let open = self.open_calls.get(key).copied().unwrap_or_default();
+        ledger
+            .api_key_unpriced_calls
+            .saturating_sub(kept)
+            .saturating_sub(open)
     }
 
     /// An admission of `key` is about to read the ledger: put the key under
@@ -348,7 +371,13 @@ impl RunBudgetGate {
         let reserved = held.reserved(key);
         let no_price_refused = reserve_micros == 0
             && (budget.unpriced == RunUnpriced::Refuse || pool == PoolBilling::ApiKeyCanServe);
-        if no_price_refused {
+        // An API-key call that ended with no amount is never read as zero
+        // (VIBE-3651). While this daemon holds its reservation it counts at
+        // that reservation; once no hold counts it (the daemon restarted),
+        // its amount is unknown and the commission's next call is refused by
+        // the same word as a model with no price.
+        let unheld = held.unheld_api_key_calls(key, &ledger) > 0;
+        if no_price_refused || unheld {
             return Err(InferenceError::Capacity {
                 cause: CapacityCause::CommissionBudget,
                 scope: CapacityScope::Person,
@@ -374,6 +403,8 @@ impl RunBudgetGate {
         if reserve_micros > 0 {
             let open = held.open.entry(key.clone()).or_default();
             *open = open.saturating_add(reserve_micros);
+            let calls = held.open_calls.entry(key.clone()).or_default();
+            *calls = calls.saturating_add(1);
         }
         Ok(RunHold {
             gate: self.clone(),
@@ -827,6 +858,45 @@ mod tests {
 
         fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
             Ok(self.row)
+        }
+    }
+
+    /// A ledger whose row a test changes between admissions: the fact of a
+    /// call written while its hold is still open (VIBE-3651).
+    #[derive(Debug, Default)]
+    struct SwitchLedger {
+        row: Mutex<RunLedger>,
+    }
+
+    impl SwitchLedger {
+        fn set(&self, row: RunLedger) {
+            *self.row.lock().unwrap() = row;
+        }
+    }
+
+    impl PersonalUsageSink for SwitchLedger {
+        fn record(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
+            Ok(*self.row.lock().unwrap())
         }
     }
 
@@ -1571,17 +1641,19 @@ mod tests {
     /// two.
     #[test]
     fn the_state_counts_calls_and_says_which_reservations_are_not_held() {
-        let ledger = Arc::new(Ledger {
-            row: RunLedger {
-                settled_micros: 40,
-                estimated_micros: 3,
-                unpriced_calls: 2,
-                unchecked_calls: 1,
-                counted_calls: 4,
-                api_key_unpriced_calls: 2,
-                facts: 7,
-            },
-        });
+        let row = RunLedger {
+            settled_micros: 40,
+            estimated_micros: 3,
+            unpriced_calls: 2,
+            unchecked_calls: 1,
+            counted_calls: 4,
+            api_key_unpriced_calls: 2,
+            facts: 7,
+        };
+        // VIBE-3651 changed this fixture by name: a call is no longer
+        // admitted beside an API-key call with no amount that no hold counts,
+        // so the kept call is admitted before the ledger shows the two facts.
+        let ledger = Arc::new(SwitchLedger::default());
         let figures = |gate: &Arc<RunBudgetGate>| -> RunBudgetState {
             let refusal = gate
                 .admit_for(
@@ -1606,9 +1678,10 @@ mod tests {
                 50,
                 PoolBilling::ApiKeyCanServe,
             )
-            .expect("50 fits beside 43");
+            .expect("50 fits on an empty ledger");
         kept.dispatching(PoolBilling::ApiKeyCanServe);
         kept.keep(KeptCall::FactWithoutAmount);
+        ledger.set(row);
         assert_eq!(
             figures(&gate),
             RunBudgetState {
@@ -1624,7 +1697,7 @@ mod tests {
              amount; EXPECTED the estimate apart from the settled amount, 50 reserved, one call \
              not held"
         );
-        let restarted = Arc::new(RunBudgetGate::new(ledger));
+        let restarted = open_gate(row);
         let after = figures(&restarted);
         assert_eq!(
             (after.reserved_micro_usd, after.unpriced_unheld_calls),
@@ -1632,6 +1705,83 @@ mod tests {
             "OBSERVED (reserved, not held) after a restart; EXPECTED nothing reserved and both \
              API-key calls with no amount said to be not held"
         );
+    }
+
+    /// VIBE-3651: an API-key call that ended with no amount, whose
+    /// reservation no hold of this daemon counts (the daemon restarted), is
+    /// never read as zero: the commission's next call is refused by the
+    /// unpriced word, on any pool, and the figures say the call is not held.
+    /// Before, the ledger summed it as nothing and the call was admitted.
+    #[test]
+    fn an_api_key_call_with_no_amount_that_no_hold_counts_refuses_the_next_call() {
+        let row = RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        };
+        for pool in [PoolBilling::ApiKeyCanServe, PoolBilling::SubscriptionOnly] {
+            let restarted = open_gate(row);
+            let refusal = restarted
+                .admit_for("local", "commission", &budget(100), 10, pool)
+                .expect_err(
+                    "a call with no amount that no hold counts is never read as zero: refused",
+                );
+            assert_eq!(refused_detail(&refusal), UNPRICED_DETAIL, "{pool:?}");
+            let InferenceError::Capacity { run_budget, .. } = refusal else {
+                unreachable!()
+            };
+            assert_eq!(
+                run_budget.expect("the figures").unpriced_unheld_calls,
+                1,
+                "OBSERVED the figures on {pool:?}; EXPECTED the one call said to be not held"
+            );
+        }
+    }
+
+    /// VIBE-3651's guard does not refuse a call whose own hold still counts:
+    /// a fact written with no amount while its call's reservation is open
+    /// (the body has not ended), or after the reservation was kept, is held.
+    #[test]
+    fn a_call_with_no_amount_whose_hold_still_counts_refuses_nothing() {
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = gate
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("the first call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        let second = gate
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("the first call's fact is written while its hold is open: held, not unheld");
+        first.keep(KeptCall::FactWithoutAmount);
+        let third = gate
+            .admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("the first call's reservation is kept: held, not unheld");
+        drop((second, third));
     }
 
     #[test]
@@ -2050,7 +2200,12 @@ mod tests {
             },
         ];
         for row in ledgers {
-            let gate = open_gate(row);
+            // VIBE-3651 changed this fixture by name: the kept calls are
+            // admitted before the ledger shows its row, since a call is no
+            // longer admitted beside an API-key call with no amount that no
+            // hold counts.
+            let ledger = Arc::new(SwitchLedger::default());
+            let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
             // More kept calls with a fact than the ledger shows: the count of
             // unheld calls stops at zero.
             for _ in 0..3 {
@@ -2066,6 +2221,7 @@ mod tests {
                 hold.dispatching(PoolBilling::ApiKeyCanServe);
                 hold.keep(KeptCall::FactWithoutAmount);
             }
+            ledger.set(row);
             let state = figures(&gate, "local", PoolBilling::ApiKeyCanServe);
             let wire = serde_json::to_string(&state).expect("the state encodes");
             let decoded: RunBudgetState = serde_json::from_str(&wire).unwrap_or_else(|error| {

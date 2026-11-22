@@ -85,6 +85,8 @@ pub mod fd_flags;
 pub mod fd_pass;
 #[cfg(unix)]
 pub mod fs;
+#[cfg(target_os = "linux")]
+pub mod judged_walk;
 #[cfg(unix)]
 pub mod local_socket;
 #[cfg(target_os = "linux")]
@@ -96,6 +98,8 @@ pub mod peer_process;
 pub mod platform;
 #[cfg(unix)]
 pub mod poll_wake;
+#[cfg(unix)]
+pub mod private_open;
 pub mod process;
 #[cfg(target_os = "linux")]
 pub mod process_handle;
