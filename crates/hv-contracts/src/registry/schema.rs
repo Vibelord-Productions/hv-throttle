@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    CompletionKind, GenerationState, LastCheck, PROJECTION_ENTRIES_MAX, Projection,
-    ProjectionEntry, ProjectionRequest, SKILL_ROLES_MAX, View,
+    CompletionKind, GenerationState, KindStanding, LastCheck, PACKAGE_KINDS_MAX,
+    PROJECTION_ENTRIES_MAX, Projection, ProjectionEntry, ProjectionRequest, SKILL_ROLES_MAX, View,
 };
 use crate::effect::Exposure;
 use crate::ident::{BoundedVec, Digest, Id, Name, ShortText};
@@ -48,6 +48,16 @@ impl WireSchema for LastCheck {
                 ]),
             ]
         })
+    }
+}
+
+impl WireSchema for KindStanding {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("kind"),
+            required::<u32>("count"),
+            required::<bool>("applied"),
+        ])
     }
 }
 
@@ -119,6 +129,7 @@ impl WireSchema for ProjectionEntry {
             required::<GenerationState>("generation"),
             required::<bool>("blocked"),
             required::<LastCheck>("last_check"),
+            required::<BoundedVec<KindStanding, PACKAGE_KINDS_MAX>>("contributions"),
         ]);
         let completion = object(vec![
             required_schema("kind", json!({"const": "completion"})),

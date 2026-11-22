@@ -13,6 +13,9 @@ use std::fs;
 use std::path::Path;
 
 use hv_contracts::conversation::rocket_app::schema::{self, WireSchema};
+use hv_contracts::conversation::rocket_app::word4::{
+    ABSENT_ONLY_MEMBERS, AbsentOnlyMember, ListedValue, WORD4_VALUES,
+};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -249,12 +252,123 @@ fn subset_violations_with_context(
     }
 }
 
+/// The exported schema of a type word 4's table names, by the table's name.
+fn listed_type_schema(type_name: &str) -> Option<Value> {
+    match type_name {
+        "ResultRequest" => Some(ResultRequest::schema()),
+        "ResultCost" => Some(ResultCost::schema()),
+        "ResultCard" => Some(ResultCard::schema()),
+        "ToolBody" => Some(ToolBody::schema()),
+        "MessageBody" => Some(MessageBody::schema()),
+        "TurnState" => Some(TurnState::schema()),
+        _ => None,
+    }
+}
+
+/// Every node of `schema` with its path, spelled as `subset_violations`
+/// spells it.
+fn nodes<'a>(schema: &'a Value, path: String, out: &mut Vec<(String, &'a Value)>) {
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for (name, sub) in properties {
+            nodes(sub, format!("{path}/properties/{name}"), out);
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        nodes(items, format!("{path}/items"), out);
+    }
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+        for (index, option) in options.iter().enumerate() {
+            nodes(option, format!("{path}/oneOf/{index}"), out);
+        }
+    }
+    out.push((path, schema));
+}
+
+/// Word 4's absent-only table read against the documents (the coordinator's
+/// decision of 21 November 2026, option B; rocket-review's E1 and E2). The
+/// table admits a member where a node of a document is the row type's own
+/// schema and the row's object inside it holds the member as optional.
+/// Returns the "member is not required" lines the table admits, and the
+/// table's own findings: a stale row (its member is optional nowhere), a
+/// listed member that admits null, a row on an older-readers kind (Thread),
+/// and a row of a type the gate cannot find a schema for.
+fn absent_only_exceptions(
+    documents: &[(String, Value)],
+    rows: &[AbsentOnlyMember],
+    schema_of: &dyn Fn(&str) -> Option<Value>,
+) -> (BTreeSet<String>, Vec<String>) {
+    let mut admitted = BTreeSet::new();
+    let mut findings = Vec::new();
+    let mut all = Vec::new();
+    for (name, document) in documents {
+        nodes(document, name.clone(), &mut all);
+    }
+    for row in rows {
+        let row_name = format!("word-4 row {}.{}", row.type_name, row.member);
+        if row.type_name == "Thread" {
+            findings.push(format!(
+                "{row_name}: Thread is a kind older readers read under the old word (E2)"
+            ));
+            continue;
+        }
+        if row.document != "rocket.app/1" {
+            continue;
+        }
+        let Some(type_schema) = schema_of(row.type_name) else {
+            findings.push(format!("{row_name}: the gate has no schema for the type"));
+            continue;
+        };
+        let mut found = 0usize;
+        for (path, node) in &all {
+            if *node != &type_schema {
+                continue;
+            }
+            let Some(object) = node.pointer(row.pointer) else {
+                continue;
+            };
+            let required = object
+                .get("required")
+                .and_then(Value::as_array)
+                .is_some_and(|names| names.iter().any(|name| name == row.member));
+            let Some(member) = object
+                .get("properties")
+                .and_then(|properties| properties.get(row.member))
+            else {
+                continue;
+            };
+            if required {
+                continue;
+            }
+            found += 1;
+            let at = format!("{path}{}", row.pointer);
+            if admits_null(member) {
+                findings.push(format!(
+                    "{at}: listed member {} admits null (absent, never null)",
+                    row.member
+                ));
+            }
+            admitted.insert(format!("{at}: member {} is not required", row.member));
+        }
+        if found == 0 {
+            findings.push(format!(
+                "{row_name}: no document holds it as an optional member (a stale row)"
+            ));
+        }
+    }
+    (admitted, findings)
+}
+
 #[test]
 fn every_document_stays_inside_the_subset() {
     let mut violations = Vec::new();
-    for (name, document) in schema::documents() {
-        subset_violations(&document, &name, &mut violations);
+    let documents = schema::documents();
+    for (name, document) in &documents {
+        subset_violations(document, name, &mut violations);
     }
+    let (admitted, findings) =
+        absent_only_exceptions(&documents, ABSENT_ONLY_MEMBERS, &listed_type_schema);
+    violations.retain(|line| !admitted.contains(line));
+    violations.extend(findings);
     subset_violations(
         &hv_contracts::identity::device_grant::schema::document(),
         "device_grants",
@@ -409,6 +523,178 @@ fn planted_item(kind: &str, members: Value, required: &[&str]) -> Value {
         "required": ["body"],
         "additionalProperties": false
     })
+}
+
+/// Word 4's table is checked both ways: an unlisted optional member stays
+/// red, a listed one is admitted, a stale row is red, a listed member that
+/// admits null is red, and a row on Thread is refused (E2).
+#[test]
+fn the_absent_only_table_is_checked_both_ways() {
+    let holder = |listed: Value| {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "a": { "const": "x" },
+                "listed": listed,
+                "unlisted": { "const": "z" }
+            },
+            "required": ["a"],
+            "additionalProperties": false
+        })
+    };
+    let check = |listed: Value, rows: &[AbsentOnlyMember]| {
+        let planted = holder(listed);
+        let document = serde_json::json!({
+            "type": "object",
+            "properties": { "holder": planted.clone() },
+            "required": ["holder"],
+            "additionalProperties": false
+        });
+        let documents = vec![("planted".to_owned(), document)];
+        let schema_of = |name: &str| (name == "Planted").then(|| planted.clone());
+        let mut violations = Vec::new();
+        subset_violations(&documents[0].1, "planted", &mut violations);
+        let (admitted, findings) = absent_only_exceptions(&documents, rows, &schema_of);
+        violations.retain(|line| !admitted.contains(line));
+        violations.extend(findings);
+        violations
+    };
+    let row = |type_name: &'static str, member: &'static str| AbsentOnlyMember {
+        document: "rocket.app/1",
+        type_name,
+        member,
+        pointer: "",
+        word: 4,
+    };
+
+    let violations = check(
+        serde_json::json!({ "const": "y" }),
+        &[row("Planted", "listed")],
+    );
+    assert_eq!(
+        violations,
+        ["planted/properties/holder: member unlisted is not required"],
+        "only the unlisted member stays red"
+    );
+
+    let violations = check(
+        serde_json::json!({ "const": "y" }),
+        &[row("Planted", "listed"), row("Planted", "gone")],
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|line| line.contains("Planted.gone") && line.contains("a stale row")),
+        "a stale row is red: {violations:?}"
+    );
+
+    let violations = check(
+        serde_json::json!({ "oneOf": [{ "const": "y" }, { "type": "null" }] }),
+        &[row("Planted", "listed")],
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|line| line.contains("listed member listed admits null")),
+        "a listed member that admits null is red: {violations:?}"
+    );
+
+    let violations = check(
+        serde_json::json!({ "const": "y" }),
+        &[row("Planted", "listed"), row("Thread", "listed")],
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|line| line.contains("word-4 row Thread.listed") && line.contains("(E2)")),
+        "a row on Thread is refused: {violations:?}"
+    );
+}
+
+/// The table is word 4's eleven rows, every one of word 4, and none on Thread.
+#[test]
+fn the_absent_only_table_is_word_fours_eleven_rows() {
+    assert_eq!(ABSENT_ONLY_MEMBERS.len(), 11, "the decision row's bound");
+    for row in ABSENT_ONLY_MEMBERS {
+        assert_eq!(row.word, 4, "{}.{}", row.type_name, row.member);
+        assert_ne!(row.type_name, "Thread", "E2: {}", row.member);
+    }
+    let mut seen = BTreeSet::new();
+    for row in ABSENT_ONLY_MEMBERS {
+        assert!(
+            seen.insert((row.type_name, row.member)),
+            "{}.{} is listed twice",
+            row.type_name,
+            row.member
+        );
+    }
+}
+
+/// Every closed value set of the rocket.app/1 export as it stood before word 4
+/// (the snapshot at the merge base 43e3cc2152, made by integration's
+/// enum-snapshot.py), held against the export now: a value the earlier
+/// readers do not know is red unless word 4's values list names it, on a
+/// value set that is that enum's whole set. A path the snapshot holds must
+/// still hold a value set.
+#[test]
+fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/rocket.app/word4/enum-snapshot-43e3cc2152.json"),
+    )
+    .expect("read the enum snapshot");
+    let snapshot: serde_json::Map<String, Value> =
+        serde_json::from_str(&text).expect("the snapshot is a JSON object");
+    assert!(snapshot.len() > 900, "{}", snapshot.len());
+    let documents: std::collections::BTreeMap<String, Value> =
+        schema::documents().into_iter().collect();
+    let listed_set = |value: &ListedValue| -> BTreeSet<String> {
+        listed_type_schema(value.type_name)
+            .and_then(|schema| schema.get("enum").cloned())
+            .and_then(|values| serde_json::from_value::<Vec<String>>(values).ok())
+            .unwrap_or_else(|| panic!("no value set for {}", value.type_name))
+            .into_iter()
+            .collect()
+    };
+    let mut failures = Vec::new();
+    for (key, earlier) in &snapshot {
+        let (file, pointer) = key.split_once('#').expect("file#pointer");
+        let Some(document) = documents.get(file) else {
+            failures.push(format!("{key}: no document {file}"));
+            continue;
+        };
+        let Some(now) = document
+            .pointer(pointer)
+            .and_then(|node| node.get("enum"))
+            .and_then(Value::as_array)
+        else {
+            failures.push(format!("{key}: the value set is gone"));
+            continue;
+        };
+        let earlier: BTreeSet<&str> = earlier
+            .as_array()
+            .expect("a value list")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let now_set: BTreeSet<String> = now
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        for value in &now_set {
+            if earlier.contains(value.as_str()) {
+                continue;
+            }
+            let listed = WORD4_VALUES
+                .iter()
+                .any(|listed| listed.value == value.as_str() && listed_set(listed) == now_set);
+            if !listed {
+                failures.push(format!("{key}: {value} is on no list"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -1149,6 +1435,103 @@ fn document(name: &str) -> Value {
     schema::schema_by_name(name).unwrap_or_else(|| panic!("no document {name}"))
 }
 
+/// Items that carry word 4's absent-only members, with every new tagged
+/// alternative among them (the result card's `recorded` kinds, the
+/// instruction states, the tool's origins), so the coverage and validation
+/// tests read them like every other item.
+fn word4_items() -> Vec<Item> {
+    let digest = |nibble: char| format!("sha256:{}", nibble.to_string().repeat(64));
+    let mut items = Vec::new();
+    let ItemBody::Tool(tool) = common::tool() else {
+        panic!("the tool fixture is a tool body")
+    };
+    for (n, origin, operation) in [
+        (
+            901,
+            serde_json::json!({"kind": "package",
+                               "body": {"package": "dev.hypervibe.review", "generation": digest('e')}}),
+            "read",
+        ),
+        (
+            902,
+            serde_json::json!({"kind": "built_in", "body": {}}),
+            "search",
+        ),
+    ] {
+        let mut value = serde_json::to_value(&tool).expect("encode the tool body");
+        value["origin"] = origin;
+        value["operation"] = serde_json::json!(operation);
+        let body: ToolBody = serde_json::from_value(value).expect("a word-4 tool body");
+        items.push(common::item(n, ItemStatus::Completed, ItemBody::Tool(body)));
+    }
+    let ItemBody::Message(message) = common::message(MessageRole::You, Some("see the file")) else {
+        panic!("the message fixture is a message body")
+    };
+    let mut value = serde_json::to_value(&message).expect("encode the message body");
+    value["attachments"] = serde_json::json!([{
+        "id": "up-1",
+        "name": "u-0001.png",
+        "media_type": "image/png",
+        "bytes": 43,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }]);
+    let body: MessageBody = serde_json::from_value(value).expect("a word-4 message body");
+    items.push(common::item(
+        903,
+        ItemStatus::Completed,
+        ItemBody::Message(body),
+    ));
+    let ItemBody::Result(card) = common::result_card(6, None) else {
+        panic!("the result fixture is a result card")
+    };
+    let instructions = serde_json::json!({
+        "composed": digest('a'),
+        "sources": [
+            {"source": "personal", "name": "personal",
+             "state": {"kind": "applied", "body": {"digest": digest('b'), "revision": 3}}},
+            {"source": "folder", "name": "AGENTS.md",
+             "state": {"kind": "not_applied", "body": {"reason": "no_yes"}}},
+            {"source": "package", "name": "pkg-review",
+             "state": {"kind": "off", "body": {}}},
+            {"source": "folder", "name": "docs/AGENTS.md",
+             "state": {"kind": "none", "body": {}}}
+        ]
+    });
+    for (n, recorded) in [
+        (904, serde_json::json!({"kind": "accepted", "body": {}})),
+        (
+            905,
+            serde_json::json!({"kind": "rejected", "body": {"category": "incorrect"}}),
+        ),
+        (
+            906,
+            serde_json::json!({"kind": "rejected_with_revision",
+                               "body": {"category": "needs_revision", "revision": "commission-8"}}),
+        ),
+        (
+            907,
+            serde_json::json!({"kind": "refused", "body": {"code": "already_decided"}}),
+        ),
+        (908, serde_json::json!({"kind": "no_decision", "body": {}})),
+    ] {
+        let mut value = serde_json::to_value(&card).expect("encode the result card");
+        value["recorded"] = recorded;
+        value["result"]["commission"] = serde_json::json!("commission-7");
+        value["result"]["task"] = serde_json::json!("task-3");
+        value["result"]["instructions"] = instructions.clone();
+        value["result"]["elapsed_ms"] = serde_json::json!(91_000);
+        value["result"]["cost"] =
+            serde_json::json!({"kind": "unknown", "body": {"reason": "usage_not_reported"}});
+        let body: ResultCard = serde_json::from_value(value).expect("a word-4 result card");
+        items.push(common::item(
+            n,
+            ItemStatus::Completed,
+            ItemBody::Result(body),
+        ));
+    }
+    items
+}
+
 /// Every fixture value with the document it must validate against.
 fn instances() -> Vec<(String, &'static str, Value)> {
     let mut out = Vec::new();
@@ -1172,6 +1555,13 @@ fn instances() -> Vec<(String, &'static str, Value)> {
     for item in common::items_every_kind() {
         out.push((
             format!("item {}", item.id),
+            "item",
+            serde_json::to_value(&item).expect("item"),
+        ));
+    }
+    for item in word4_items() {
+        out.push((
+            format!("item {} (word 4)", item.id),
             "item",
             serde_json::to_value(&item).expect("item"),
         ));
@@ -1209,7 +1599,7 @@ fn instances() -> Vec<(String, &'static str, Value)> {
     // measured (`unknown`): never zero.
     for (word, cost) in [
         ("pending", ResultCost::Pending {}),
-        ("unknown", ResultCost::Unknown {}),
+        ("unknown", ResultCost::Unknown { reason: None }),
     ] {
         let mut request = common::server_requests().remove(5);
         if let ServerRequestPayload::Result(card) = &mut request.payload {
@@ -1350,6 +1740,7 @@ fn expectation_sample() -> Expectation {
             kind: item.body.kind(),
             status: item.status,
             status_role: Some(Role::StatusApproval),
+            status_role_absent: None,
             must_show: common::labels(&["cargo test"]),
             must_hide: BoundedVec::empty(),
             collapsed_by_default: false,
@@ -1360,6 +1751,12 @@ fn expectation_sample() -> Expectation {
         hidden_text: BoundedVec::empty(),
         gaps: BoundedVec::empty(),
         final_turn_state: TurnState::AwaitingApproval,
+        status_row: Some(StatusRowExpectation {
+            must_show: common::labels(&["needs approval"]),
+            must_hide: BoundedVec::empty(),
+            role: Some(Role::StatusApproval),
+            role_absent: None,
+        }),
     }
 }
 

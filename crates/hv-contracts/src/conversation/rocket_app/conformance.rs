@@ -125,6 +125,33 @@ pub struct Expectation {
     pub gaps: BoundedVec<ItemId, LIST_MAX>,
     /// The state of the stream's last turn.
     pub final_turn_state: TurnState,
+    /// What the session's status row must say once the stream is read;
+    /// `None` when the stream states nothing about it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub status_row: Option<StatusRowExpectation>,
+}
+
+/// What the session's status row must say once a stream is read: its state
+/// words and the role its motion is painted in. A request that waits for a
+/// person reads as such only when it is an approval: a Result awaiting
+/// acceptance is not one, so a stream whose only open requests are Results
+/// names "needs approval" and `status-approval` as absent (integration's kit
+/// member of 21 November 2026, the coordinator's placement; Lanes' repair).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusRowExpectation {
+    /// Substrings the status row's state words must carry.
+    pub must_show: BoundedVec<Label, LIST_MAX>,
+    /// Substrings the status row's state words must not carry.
+    pub must_hide: BoundedVec<Label, LIST_MAX>,
+    /// The role the status row's motion is painted in when the colour tier
+    /// is not plain; `None` when any role will do.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub role: Option<Role>,
+    /// A role the status row's motion is never painted in when the colour
+    /// tier is not plain; `None` when no role is excluded.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub role_absent: Option<Role>,
 }
 
 /// What a renderer must show for one item.
@@ -142,6 +169,12 @@ pub struct ItemExpectation {
     /// `None` when any role will do.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub status_role: Option<Role>,
+    /// A role no span of the item's row carries when the colour tier is not
+    /// plain; `None` when no role is excluded. A Result awaiting acceptance
+    /// names `status-approval` here: it is not an approval, so neither its
+    /// words nor its style may say so (member 14, 21 November 2026).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub status_role_absent: Option<Role>,
     /// Substrings that must appear in the item's compact line or expanded
     /// body.
     pub must_show: BoundedVec<Label, LIST_MAX>,

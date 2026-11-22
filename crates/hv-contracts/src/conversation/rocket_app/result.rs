@@ -40,13 +40,16 @@ use serde::{Deserialize, Serialize};
 use super::ids::RequestId;
 use super::item::{BodyKind, ContentRef};
 use super::request::{DecisionError, DecisionOption, OptionRole};
-use crate::eval::{Outcome, RejectReason};
+use super::turn_instructions::TurnInstructions;
+use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
-    BoundedVec, Digest, Generation, LIST_MAX, Label, Name, OperationId, Revision, ShortText,
+    BoundedVec, Digest, Generation, Id, LIST_MAX, Label, Name, OperationId, Revision, ShortText,
 };
 use crate::identity::PrincipalRef;
 use crate::model::{WireEnum, wire_enum};
 use crate::ports::checkout::GitObjectId;
+use crate::ports::work::{CommissionId, DispositionRefusal};
+use crate::run_receipt::UnknownReason;
 
 /// The verdict on a candidate: Reactor's [`Outcome`], or none. With none,
 /// the unverified reason says why no verdict exists; with an outcome there
@@ -167,10 +170,22 @@ pub enum ResultCost {
         /// The line, as Work states it.
         line: Label,
     },
-    /// Measured, but the usage is not settled yet.
+    /// Measured, but the usage is not settled yet. It carries no reason:
+    /// "usage not settled" is what pending means.
     Pending {},
     /// Not measured.
-    Unknown {},
+    Unknown {
+        /// Why it is not known, in the run receipt's words (row 5b-4; record
+        /// word 4, R5), so the card and the receipt never name two
+        /// vocabularies. Absent in a record written before word 4, and then
+        /// a client says "unknown" with no reason; never written as `null`.
+        #[serde(
+            default,
+            deserialize_with = "crate::ident::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        reason: Option<UnknownReason>,
+    },
 }
 
 /// The server request `work/result`: accept or reject the result of a Work
@@ -198,7 +213,28 @@ pub struct ResultRequest {
     /// Who decides: the receiver the commission names. `None` is unknown,
     /// and a client reads "receiver unknown"; nothing invents one. Only the
     /// receiver acts on the card ([`ResultRequest::answerable_by`]).
+    /// The engine always writes it (Rocket!), and
+    /// [`ResultRequest::check_written`] refuses a card without it; the wire
+    /// keeps `null` so a record written before word 4 still reads.
     pub receiver: Option<PrincipalRef>,
+    /// The commission the result is of (record word 4, R4; work-ctx's first
+    /// Work fact). A writer from word 4 on always writes it; absent in a
+    /// record written before word 4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commission: Option<CommissionId>,
+    /// The Task the commission serves, once Work serves a Task identity.
+    /// Absent until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<Id>,
+    /// The instructions the run attempt ran under: its seal (row 5b-7, W4;
+    /// record word 4, R2). Absent when none was sealed or before word 4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<TurnInstructions>,
+    /// Milliseconds from Work's record of the commission's first claim to
+    /// the candidate's verdict (record word 4, R5). Absent when Work did not
+    /// record it: never drawn as zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
 }
 
 impl ResultRequest {
@@ -243,6 +279,18 @@ impl ResultRequest {
         Ok(())
     }
 
+    /// Check a card a writer is about to write (record word 4, R8): what
+    /// [`ResultRequest::check`] checks, and a named receiver. The engine
+    /// always writes the receiver (Rocket!); a reader still reads `null` in
+    /// a record written before word 4, as "receiver unknown".
+    pub fn check_written(&self) -> Result<(), ResultError> {
+        self.check()?;
+        if self.receiver.is_none() {
+            return Err(ResultError::ReceiverUnknown);
+        }
+        Ok(())
+    }
+
     /// Check the verdict's reason rule and that the diff is a `diff_ref`.
     pub fn check(&self) -> Result<(), ResultError> {
         self.verdict.check()?;
@@ -273,6 +321,14 @@ struct ResultRequestWire {
     producer: PrincipalRef,
     #[serde(deserialize_with = "crate::ident::nullable")]
     receiver: Option<PrincipalRef>,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    commission: Option<CommissionId>,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    task: Option<Id>,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    instructions: Option<TurnInstructions>,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    elapsed_ms: Option<u64>,
 }
 
 impl TryFrom<ResultRequestWire> for ResultRequest {
@@ -289,6 +345,10 @@ impl TryFrom<ResultRequestWire> for ResultRequest {
             diff: wire.diff,
             producer: wire.producer,
             receiver: wire.receiver,
+            commission: wire.commission,
+            task: wire.task,
+            instructions: wire.instructions,
+            elapsed_ms: wire.elapsed_ms,
         };
         request.check()?;
         Ok(request)
@@ -384,6 +444,53 @@ pub struct ResultCard {
     /// The committed answer, once there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub decision: Option<ResultAnswer>,
+    /// What Work recorded for the answer, once Work has answered (record
+    /// word 4, R4): the card says what Work holds, not only what the person
+    /// sent. Absent until then, and in a record written before word 4; never
+    /// written as `null`. A card with no `recorded` is never drawn as
+    /// decided by Work.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recorded: Option<RecordedOutcome>,
+}
+
+/// What Work recorded for a Result card's answer, adjacently tagged (`kind`,
+/// `body`; work-ctx's first Work fact).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum RecordedOutcome {
+    /// Work recorded the acceptance.
+    Accepted {},
+    /// Work recorded the rejection, with its category.
+    Rejected {
+        /// The category.
+        category: RejectCategory,
+    },
+    /// Work recorded a rejection that asks for a revision, and the new
+    /// commission revision it admitted.
+    RejectedWithRevision {
+        /// The category (`needs_revision`).
+        category: RejectCategory,
+        /// The new commission.
+        revision: CommissionId,
+    },
+    /// Work refused to record the answer, with its code.
+    Refused {
+        /// Why.
+        code: DispositionRefusal,
+    },
+    /// The decision timeout passed with no disposition (Work's
+    /// `Acceptance::NoDecision`): nothing was recorded, and a later answer
+    /// is refused.
+    NoDecision {},
 }
 
 /// Why a result's card is refused. Decoding reports it as
@@ -399,4 +506,7 @@ pub enum ResultError {
     /// The diff is not a `diff_ref` reference.
     #[error("the diff of a result is a `diff_ref` reference, not `{0}`")]
     DiffKind(BodyKind),
+    /// A writer's card with no receiver (record word 4, R8).
+    #[error("a Result card a writer writes names its receiver")]
+    ReceiverUnknown,
 }

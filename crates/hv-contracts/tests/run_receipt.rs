@@ -2859,3 +2859,65 @@ fn a_fact_counts_once_whatever_its_settlement() {
         Err(ReceiptError::DuplicateFact { fact_seq: 1 })
     ));
 }
+
+// ------------------------------------------------------------ row 5b-4 and "not sent"
+
+/// Row 5b-4: four more reasons say why an inference cost is unknown, as
+/// closed words beside `not_priced`, which stays for older facts.
+#[test]
+fn the_four_unpriced_reasons_are_closed_words_of_an_unknown_cost() {
+    for word in [
+        "call_not_completed",
+        "usage_not_reported",
+        "rate_not_listed",
+        "amount_out_of_range",
+    ] {
+        let wire = json!({"state": "unknown", "reason": word});
+        let cost: LineCost = serde_json::from_value(wire.clone())
+            .unwrap_or_else(|e| panic!("{word} must be a reason: {e}"));
+        assert!(cost.is_unknown(), "{word}");
+        assert_eq!(cost.amount(), None, "{word}: an unknown cost has no amount");
+        assert_eq!(to_value(&cost), wire, "{word}");
+    }
+}
+
+/// Row 5b-9's follow-up: a call the engine refused before anything was sent
+/// reads `not_sent`, a known cost of zero with the refusal's cause word,
+/// never an unknown cost and never a bare zero. Its cause is a closed word,
+/// and it carries no amount on the wire.
+#[test]
+fn a_call_refused_before_sending_reads_not_sent_with_its_cause() {
+    let wire = json!({"state": "not_sent", "cause": "commission_budget"});
+    let cost: LineCost = serde_json::from_value(wire.clone()).expect("not_sent decodes");
+    assert!(!cost.is_unknown());
+    assert_eq!(cost.amount(), Some(MicroDollars(0)));
+    assert_eq!(to_value(&cost), wire);
+    for refused in [
+        json!({"state": "not_sent"}),
+        json!({"state": "not_sent", "cause": "budget"}),
+        json!({"state": "not_sent", "cause": "commission_budget", "micros": 0}),
+        json!({"state": "not_sent", "cause": "commission_budget", "reason": "not_priced"}),
+    ] {
+        assert!(
+            serde_json::from_value::<LineCost>(refused.clone()).is_err(),
+            "{refused} must be refused"
+        );
+    }
+}
+
+/// A line not sent is a known zero: it adds nothing to a sum and keeps the
+/// total complete; the totals carry no count of their own for it.
+#[test]
+fn a_line_not_sent_keeps_the_total_complete_and_is_counted_apart() {
+    let not_sent = LineCost::NotSent {
+        cause: NotSentCause::CommissionBudget,
+    };
+    let lines = [(settled(30), None), (not_sent, None)];
+    let totals =
+        CostTotals::of_costs(lines.iter().map(|(cost, usage)| (cost, *usage))).expect("totals");
+    assert!(totals.complete);
+    assert_eq!(totals.settled_micros, Some(MicroDollars(30)));
+    assert_eq!(totals.unknown_lines, 0);
+    assert!(to_value(&totals).get("not_sent_lines").is_none());
+    assert_eq!(NotSentCause::ALL, [NotSentCause::CommissionBudget]);
+}
