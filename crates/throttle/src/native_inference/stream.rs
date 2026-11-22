@@ -64,6 +64,10 @@ pub struct StreamLimits {
     pub retained_bytes_max: usize,
     /// The maximum decoded steps accepted for this stream.
     pub events_max: usize,
+    /// VIBE-3629 M2: for a reader that takes liveness lines, the longest the
+    /// route stays silent while the provider's stream is open; `None` for a
+    /// reader that did not ask, which gets none.
+    pub liveness_every: Option<std::time::Duration>,
 }
 
 #[cfg(feature = "test-support")]

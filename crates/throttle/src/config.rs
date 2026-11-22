@@ -2097,6 +2097,7 @@ struct RawInferenceOperations {
 struct RawInferenceStream {
     retained_bytes_max: Option<usize>,
     events_max: Option<usize>,
+    liveness_ms: Option<u64>,
 }
 
 /// Raw team usage read bounds; unknown settings are refused.
@@ -2378,9 +2379,17 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             if !(min..=max).contains(&events_max) {
                 bail!("inference.stream.events_max = {events_max} is outside [{min}, {max}]");
             }
+            let liveness_ms = stream
+                .and_then(|stream| stream.liveness_ms)
+                .unwrap_or(defaults.stream.liveness_ms);
+            let (min, max) = InferenceStreamConfig::LIVENESS_MS_RANGE;
+            if !(min..=max).contains(&liveness_ms) {
+                bail!("inference.stream.liveness_ms = {liveness_ms} is outside [{min}, {max}]");
+            }
             InferenceStreamConfig {
                 retained_bytes_max,
                 events_max,
+                liveness_ms,
             }
         },
         remote_server,
@@ -5215,6 +5224,11 @@ pub struct InferenceStreamConfig {
     pub retained_bytes_max: usize,
     /// `inference.stream.events_max = 65536` events.
     pub events_max: usize,
+    /// `inference.stream.liveness_ms = 10000` milliseconds (VIBE-3629 M2):
+    /// the longest the native route stays silent to a reader that takes
+    /// liveness lines, while the provider's stream is open and nothing else
+    /// is sent. It stays below the shipped reader's idle bound of 30 s.
+    pub liveness_ms: u64,
 }
 
 impl InferenceStreamConfig {
@@ -5222,6 +5236,9 @@ impl InferenceStreamConfig {
     pub const RETAINED_BYTES_MAX_RANGE: (usize, usize) = (1_048_576, 1_073_741_824);
     /// The descriptor's qualified range, in events.
     pub const EVENTS_MAX_RANGE: (usize, usize) = (256, 1_048_576);
+    /// The descriptor's qualified range, in milliseconds: at most 25 s, so a
+    /// reader whose idle bound is 30 s always hears a liveness line first.
+    pub const LIVENESS_MS_RANGE: (u64, u64) = (10, 25_000);
 }
 
 impl Default for InferenceStreamConfig {
@@ -5229,6 +5246,7 @@ impl Default for InferenceStreamConfig {
         Self {
             retained_bytes_max: 64 * 1024 * 1024,
             events_max: 65_536,
+            liveness_ms: 10_000,
         }
     }
 }
@@ -6430,6 +6448,32 @@ fn emit_test_egress_audit(
     let mut err = std::io::stderr().lock();
     let _ = err.write_all(line.as_bytes());
     let _ = err.flush();
+}
+
+/// The `inference.socket_path` the configuration file at `path` sets, read
+/// by the same bounded, no-follow private read as [`load_config`], and
+/// nothing else of the file (VIBE-3664): no secrets file, no credential
+/// store and no provider import is touched, so a caller that is not the
+/// daemon (hv-inferenced's migration owner) can ask where the daemon's
+/// socket, and so its lock, is. An absent file sets none (the built-in
+/// default sets none either); a file that is not TOML is an error.
+pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
+    #[derive(Deserialize)]
+    struct SocketOnly {
+        #[serde(default)]
+        inference: Option<InferenceSocketOnly>,
+    }
+    #[derive(Deserialize)]
+    struct InferenceSocketOnly {
+        #[serde(default)]
+        socket_path: Option<PathBuf>,
+    }
+    let Some(text) = read_private_config_text_bounded(path, "configuration")? else {
+        return Ok(None);
+    };
+    let only: SocketOnly = toml::from_str(&text)
+        .with_context(|| format!("Failed to parse config: {}", path.display()))?;
+    Ok(only.inference.and_then(|inference| inference.socket_path))
 }
 
 /// Load and resolve config, resolving `website-broker` credentials inline.
