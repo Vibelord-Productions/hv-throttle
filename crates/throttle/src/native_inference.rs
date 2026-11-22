@@ -3756,20 +3756,22 @@ mod tests {
     /// disposition and takes the rendered body's messages by role.
     #[test]
     fn the_request_shape_counts_replayed_reasoning_and_messages_by_role() {
-        let mut plan = Plan::default();
-        plan.reasoning = vec![
-            ReasoningDisposition::ForwardedVerbatim {
-                block_ref: hv_contracts::ident::Id::new("blk_forwarded").unwrap(),
-            },
-            ReasoningDisposition::Refused {
-                block_ref: hv_contracts::ident::Id::new("blk_refused").unwrap(),
-                reason: InferenceRefusal::ReasoningBlockUnavailable,
-            },
-            ReasoningDisposition::Refused {
-                block_ref: hv_contracts::ident::Id::new("blk_refused_2").unwrap(),
-                reason: InferenceRefusal::ReasoningBlockUnavailable,
-            },
-        ];
+        let plan = Plan {
+            reasoning: vec![
+                ReasoningDisposition::ForwardedVerbatim {
+                    block_ref: hv_contracts::ident::Id::new("blk_forwarded").unwrap(),
+                },
+                ReasoningDisposition::Refused {
+                    block_ref: hv_contracts::ident::Id::new("blk_refused").unwrap(),
+                    reason: InferenceRefusal::ReasoningBlockUnavailable,
+                },
+                ReasoningDisposition::Refused {
+                    block_ref: hv_contracts::ident::Id::new("blk_refused_2").unwrap(),
+                    reason: InferenceRefusal::ReasoningBlockUnavailable,
+                },
+            ],
+            ..Plan::default()
+        };
         let rendered = Rendered {
             body: Vec::new(),
             betas: Vec::new(),
