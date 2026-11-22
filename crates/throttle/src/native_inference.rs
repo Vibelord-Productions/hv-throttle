@@ -132,7 +132,7 @@ use hv_contracts::ports::inference::{
     Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
     InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
     QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
-    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
+    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, StopReason, Usage, CONTROLS_MAX,
     INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
@@ -1852,6 +1852,14 @@ pub fn attempt_facts(
 /// The outcome of a completed call: the served model and usage the stream
 /// reported, the serve loop's request id, the receipt and every recorded
 /// attempt with its cost basis.
+/// The closed [`StopReason`] for a provider's own stop word (VIBE-3682 item
+/// 2). A word this writer does not know claims nothing: the outcome's
+/// `stop` stays absent, never a guess.
+pub fn stop_reason_of(word: &str) -> Option<StopReason> {
+    let _ = word;
+    None
+}
+
 pub fn outcome(
     request: &InferenceRequest,
     decoder: &SseDecoder,
@@ -3801,6 +3809,71 @@ mod tests {
     /// leaves: the served model and the usage the stream carried, the
     /// capacity that served the call, written once and noted on the call's
     /// context, and no completed fact.
+    /// VIBE-3682 item 2: the provider's own stop word maps onto the closed
+    /// set, and any other word, ours included, claims nothing.
+    #[test]
+    fn the_providers_stop_word_maps_onto_the_closed_set_and_an_unknown_word_claims_nothing() {
+        for (word, expected) in [
+            ("end_turn", Some(StopReason::EndTurn)),
+            ("max_tokens", Some(StopReason::OutputLimit)),
+            ("tool_use", Some(StopReason::ToolUse)),
+            ("stop_sequence", Some(StopReason::StopSequence)),
+            ("refusal", Some(StopReason::Refused)),
+            ("pause_turn", None),
+            ("model_context_window_exceeded", None),
+            ("output_limit", None),
+            ("END_TURN", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                stop_reason_of(word),
+                expected,
+                "OBSERVED the stop for the provider word {word:?}; EXPECTED {expected:?}"
+            );
+        }
+    }
+
+    /// VIBE-3682 item 2, through the route: a reply the provider stopped at
+    /// its output limit ends with a Completed outcome whose `stop` says so.
+    #[tokio::test]
+    async fn a_reply_stopped_at_its_output_limit_completes_with_stop_output_limit() {
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The first of\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":4}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let terminal = text
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str::<InferenceEvent>(line).ok());
+        let Some(InferenceEvent::Completed(outcome)) = terminal else {
+            panic!("OBSERVED the stream's last line in {text:?}; EXPECTED a Completed outcome");
+        };
+        assert_eq!(
+            outcome.stop,
+            Some(StopReason::OutputLimit),
+            "OBSERVED the outcome's stop {:?}; EXPECTED output_limit for a reply the provider \
+             stopped at max_tokens",
+            outcome.stop
+        );
+    }
+
     #[tokio::test]
     async fn a_stream_that_ends_with_its_own_failed_line_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());
