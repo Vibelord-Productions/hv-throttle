@@ -216,9 +216,12 @@ pub struct DecisionFields {
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub undoable: Option<bool>,
     /// When the host applies `fallback` and closes the decision as expired,
-    /// milliseconds since the Unix epoch. Rocket! has no timer of its own:
-    /// it sets this only from the setting `approval.expiry_s`, whose
-    /// default `none` keeps the request pending.
+    /// milliseconds since the Unix epoch, for a host that sets a deadline.
+    /// Rocket! has no timer of its own and sets none: an unanswered request
+    /// stays pending and can be answered at any time, its binding deciding
+    /// whether the answer is still current. The setting `approval.expiry_s`
+    /// is not this deadline: it bounds how soon an allowed call must start
+    /// after the allow (the coordinator's ruling of 22 November 2026).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub expires_at_unix_ms: Option<u64>,
     /// The option the host applies at expiry, by id. It never approves.
