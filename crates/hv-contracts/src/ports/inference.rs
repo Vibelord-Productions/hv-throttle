@@ -2143,6 +2143,40 @@ pub struct InferenceOutcome {
     /// unknown, never as sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replay: Vec<ReplayDisposition>,
+    /// Why the provider stopped the reply, normalized from the provider's
+    /// own word (VIBE-3682 item 2). Additive: absent means "not reported"
+    /// (an older writer, or a word outside the set, never guessed), and a
+    /// present `null` is refused. A reply cut at its output limit is
+    /// [`StopReason::OutputLimit`]; no other value means "cut". An older
+    /// decoder refuses an outcome that carries it (`deny_unknown_fields`),
+    /// so the reader lands with or before the writer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub stop: Option<StopReason>,
+}
+
+wire_enum! {
+    /// Why the provider stopped a reply: one closed set over every
+    /// provider's own words (VIBE-3682 item 2). The writer maps a provider
+    /// word it knows and leaves [`InferenceOutcome::stop`] absent for any
+    /// other.
+    pub enum StopReason {
+        /// The model finished its reply.
+        EndTurn = "end_turn",
+        /// The reply's output token limit cut it. The turn reason of the
+        /// same word ([`crate::conversation::rocket_app::outcome::OUTPUT_LIMIT`])
+        /// names it to a person.
+        OutputLimit = "output_limit",
+        /// The model stopped to call a tool.
+        ToolUse = "tool_use",
+        /// A requested stop sequence ended the reply.
+        StopSequence = "stop_sequence",
+        /// The provider declined to continue the reply.
+        Refused = "refused",
+    }
 }
 
 /// What Throttle did with one provider artefact a request presented (L11

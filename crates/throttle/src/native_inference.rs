@@ -1916,6 +1916,7 @@ pub fn outcome(
         turn_key: request.attribution.turn_key.clone(),
         controls: receipt,
         replay: context.replay(),
+        stop: None,
     }
 }
 

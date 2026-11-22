@@ -542,6 +542,19 @@ fn an_outcome_names_why_the_reply_stopped() {
     }
 }
 
+/// VIBE-3682 item 2: the test's word list is the closed set itself, and
+/// the turn reason a person reads is the stop word of the same name, so
+/// the engine and the view key on one constant.
+#[test]
+fn the_stop_words_are_the_closed_set_and_output_limit_is_one_word() {
+    let words: Vec<&str> = StopReason::ALL.iter().map(|w| w.wire()).collect();
+    assert_eq!(words, STOP_WORDS);
+    assert_eq!(
+        hv_contracts::conversation::rocket_app::outcome::OUTPUT_LIMIT,
+        StopReason::OutputLimit.wire()
+    );
+}
+
 /// VIBE-3682 item 2, the mixed-version case a new decoder meets: an outcome
 /// written before the member (every golden above it) decodes with no stop
 /// reason, reads as "not reported", and re-encodes byte for byte. The other
@@ -1864,6 +1877,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         turn_key: None,
         controls: largest_receipt(),
         replay: Vec::new(),
+        stop: None,
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);
