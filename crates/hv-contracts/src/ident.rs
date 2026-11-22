@@ -301,7 +301,14 @@ fn check_text(value: &str, max: usize) -> Result<(), BoundError> {
 }
 
 fn check_person_label(value: &str) -> Result<(), BoundError> {
-    check_text(value, LABEL_MAX_BYTES)
+    check_text(value, LABEL_MAX_BYTES)?;
+    match value.chars().find(|c| is_direction_control(*c)) {
+        Some(c) => Err(BoundError::Alphabet {
+            alphabet: ALPHABET_PERSON_LABEL,
+            byte_or_char: describe(c),
+        }),
+        None => Ok(()),
+    }
 }
 
 fn check_digest(value: &str) -> Result<(), BoundError> {
