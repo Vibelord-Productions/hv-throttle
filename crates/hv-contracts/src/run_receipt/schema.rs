@@ -14,8 +14,8 @@ use serde_json::{Map, Value, json};
 use super::record::RUN_RECORD_SCHEMA;
 use super::{
     AttemptState, CapacityBasis, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
-    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome, Settlement,
-    UnknownReason, UnverifiedReason, Valuation,
+    NotSentCause, RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome,
+    Settlement, UnknownReason, UnverifiedReason, Valuation,
 };
 use crate::conversation::index::AnsweredVia;
 use crate::eval::{Outcome, RejectCategory};
@@ -212,6 +212,7 @@ fn line_cost() -> Value {
             ("basis", wire::<EstimateBasis>()),
         ]),
         object(vec![("state", constant("unknown")), ("reason", wire::<UnknownReason>())]),
+        object(vec![("state", constant("not_sent")), ("cause", wire::<NotSentCause>())]),
     ]})
 }
 

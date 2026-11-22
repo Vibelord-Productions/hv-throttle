@@ -210,8 +210,18 @@ pub fn encode_document<T: serde::Serialize>(
     Ok(bytes)
 }
 
-/// Decode one body of at most `max_body_bytes` bytes.
-pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeError> {
+/// A frame's kind, read from which of its members are present, before any
+/// body is decoded. The checks every decode runs first: the prechecks, a
+/// frame that is a JSON object, and no mixed frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    Request,
+    Notification,
+    Response,
+    Error,
+}
+
+fn frame_kind(bytes: &[u8], max_body_bytes: usize) -> Result<FrameKind, DecodeError> {
     precheck(bytes, max_body_bytes)?;
     let shape: Shape = typed(bytes).map_err(|error| match error {
         DecodeError::Invalid { message, .. } if message.starts_with("invalid type") => {
@@ -224,24 +234,41 @@ pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeErro
         return Err(DecodeError::MixedFrame);
     }
     if method && id {
-        let request: Request = typed(bytes)?;
-        check_request(&request)?;
-        Ok(Message::Request(request))
+        Ok(FrameKind::Request)
     } else if method {
-        let notification: Notification = typed(bytes)?;
-        if notification.method != MethodName::Event {
-            return Err(DecodeError::MethodMismatch {
-                method: notification.method.to_string(),
-                params: MethodName::Event.to_string(),
-            });
-        }
-        Ok(Message::notification(notification))
+        Ok(FrameKind::Notification)
     } else if result {
-        Ok(Message::Response(typed(bytes)?))
+        Ok(FrameKind::Response)
     } else if error {
-        Ok(Message::Error(typed::<ErrorResponse>(bytes)?))
+        Ok(FrameKind::Error)
     } else {
         Err(DecodeError::UnknownFrame)
+    }
+}
+
+/// A notification's body, decoded strictly; its method must be `event`.
+fn notification_body(bytes: &[u8]) -> Result<Notification, DecodeError> {
+    let notification: Notification = typed(bytes)?;
+    if notification.method != MethodName::Event {
+        return Err(DecodeError::MethodMismatch {
+            method: notification.method.to_string(),
+            params: MethodName::Event.to_string(),
+        });
+    }
+    Ok(notification)
+}
+
+/// Decode one body of at most `max_body_bytes` bytes.
+pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeError> {
+    match frame_kind(bytes, max_body_bytes)? {
+        FrameKind::Request => {
+            let request: Request = typed(bytes)?;
+            check_request(&request)?;
+            Ok(Message::Request(request))
+        }
+        FrameKind::Notification => Ok(Message::notification(notification_body(bytes)?)),
+        FrameKind::Response => Ok(Message::Response(typed(bytes)?)),
+        FrameKind::Error => Ok(Message::Error(typed::<ErrorResponse>(bytes)?)),
     }
 }
 
@@ -273,18 +300,25 @@ pub fn decode_response(bytes: &[u8], max_body_bytes: usize) -> Result<Response, 
     }
 }
 
-/// Decode a body that must be a notification.
+/// Decode a body that must be a notification. This is the notification-only
+/// road: a frame of another kind is refused by its kind from its shape, before
+/// its body is read, so a caller that decodes events only (the browser's
+/// conversation module) links no request, response or error decoder. A
+/// notification gives exactly the value [`decode`] gives.
 pub fn decode_notification(
     bytes: &[u8],
     max_body_bytes: usize,
 ) -> Result<Notification, DecodeError> {
-    match decode(bytes, max_body_bytes)? {
-        Message::Notification(notification) => Ok(*notification),
-        other => Err(DecodeError::WrongKind {
-            expected: "notification",
-            found: other.kind(),
-        }),
-    }
+    let found = match frame_kind(bytes, max_body_bytes)? {
+        FrameKind::Notification => return notification_body(bytes),
+        FrameKind::Request => "request",
+        FrameKind::Response => "response",
+        FrameKind::Error => "error",
+    };
+    Err(DecodeError::WrongKind {
+        expected: "notification",
+        found,
+    })
 }
 
 /// A request's method must be its parameters' method, and a server request's

@@ -114,7 +114,8 @@
         "paused",
         "completed",
         "interrupted",
-        "failed"
+        "failed",
+        "cancelled"
       ],
       "type": "string"
     },
