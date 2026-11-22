@@ -509,3 +509,17 @@ fn the_admitted_answers_level_is_absent_only_and_present_only_as_converse() {
         "OBSERVED the levels read {read:?}, bytes kept: {bytes_kept}, null / read_only / drive refused: {refused:?}; EXPECTED read_only then converse, both kept, all three refused"
     );
 }
+
+/// The device road's names, which the service and the relay both read (integration's ruling of 22 November 2026,
+/// LNS-FR-46 member R-e): pinned letter for letter, so neither side drifts from the other.
+#[test]
+fn the_device_roads_names_are_pinned_letter_for_letter() {
+    use hv_contracts::device_socket::{
+        CLAIM_PATH, CLAIM_STATUS_PATH, DEVICE_BODY_MAX_BYTES, DEVICE_SOCKET_PATH, OPEN_PATH,
+    };
+    assert_eq!(DEVICE_SOCKET_PATH, "run/hypervibe-service/hv-device.sock");
+    assert_eq!(CLAIM_PATH, "/api/device/v1/claim");
+    assert_eq!(CLAIM_STATUS_PATH, "/api/device/v1/claim-status");
+    assert_eq!(OPEN_PATH, "/api/device/v1/open");
+    assert_eq!(DEVICE_BODY_MAX_BYTES, 65_536);
+}

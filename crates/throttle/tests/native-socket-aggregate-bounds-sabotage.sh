@@ -38,16 +38,16 @@ PLANTS = {
          "let _ = permit;\n        sink.read(&scope, &operations)"),
     ]),
     "token_permit_after_spawn": (token, [
-        ("let Ok(permit) = capacity.clone().try_acquire_owned() else {",
+        ("let Ok(permit) = capacity.try_acquire_owned() else {",
          "let Ok(permit) = Arc::new(Semaphore::new(limits.token)).try_acquire_owned() else {"),
     ]),
     "token_refused_peer_keeps_its_place": (token, [
-        ("drop(token_place);\n                        let Ok(refused_place)",
-         "let _kept = &token_place;\n                        let Ok(refused_place)"),
+        ("// it never took one.\n                        let Ok(refused_place)",
+         "// it never took one.\n                        let _kept = capacity.clone().try_acquire_owned();\n                        let Ok(refused_place)"),
     ]),
     "token_refused_bound_removed": (token, [
-        ("let Ok(refused_place) = refused.try_acquire_owned() else {",
-         "let Ok(refused_place) = Arc::new(Semaphore::new(limits.refused)).try_acquire_owned() else {"),
+        ("let Ok(refused_place) = refused.try_acquire_owned() else {\n                            // Over the refused peers' own bound",
+         "let Ok(refused_place) = Arc::new(Semaphore::new(limits.refused)).try_acquire_owned() else {\n                            // Over the refused peers' own bound"),
     ]),
 }
 

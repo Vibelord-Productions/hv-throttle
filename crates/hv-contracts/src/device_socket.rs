@@ -134,6 +134,19 @@ fn is_code(text: &str) -> bool {
 /// fragment that holds the code (the phone reads the origin and the fragment; hyper-swift, 21 Nov 2026).
 pub const PAIRING_QR_PATH: &str = "/pair#";
 
+/// The device road's socket, relative to `$HYPER_HOME` (as `REACTOR_FACTS_SOCKET` is): the service binds it and
+/// the relay connects to it (LNS-FR-46 member R-e; integration's ruling of 22 November 2026: the names both sides
+/// read live here once).
+pub const DEVICE_SOCKET_PATH: &str = "run/hypervibe-service/hv-device.sock";
+/// The claim route on [`DEVICE_SOCKET_PATH`]: `POST`, a [`PairingClaim`] body and the phone's `DPoP` proof.
+pub const CLAIM_PATH: &str = "/api/device/v1/claim";
+/// The claim-status route: `POST`, a [`ClaimStatusRequest`] body and the phone's `DPoP` proof.
+pub const CLAIM_STATUS_PATH: &str = "/api/device/v1/claim-status";
+/// The open route: `POST`, an [`OpenConnection`] body and the bound key's `DPoP` proof.
+pub const OPEN_PATH: &str = "/api/device/v1/open";
+/// The largest body a device route reads, and the largest the relay forwards.
+pub const DEVICE_BODY_MAX_BYTES: usize = 64 * 1024;
+
 secret_text!(
     /// The QR payload of an offer: the URL the phone scans, `<authority>/pair#<code>`. It carries the code,
     /// so it is a secret like the code (rocket-review's F1 on DS-1): its `Debug` prints only its length.

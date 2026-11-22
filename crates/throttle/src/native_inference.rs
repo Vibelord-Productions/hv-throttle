@@ -796,6 +796,25 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         Err("commission ledger reader is unavailable".to_owned())
     }
 
+    /// The ledger of one commission and scope AND which of `request_ids`
+    /// have a usage fact of that commission, read in ONE snapshot
+    /// (VIBE-3660a). The default refuses, so a gate that asks it fails
+    /// closed on a reader that cannot answer.
+    fn commission_ledger_with_facts(
+        &self,
+        _scope: &str,
+        _commission_id: &str,
+        _request_ids: &[String],
+    ) -> Result<
+        (
+            hv_inference::store::fact::RunLedger,
+            std::collections::BTreeSet<String>,
+        ),
+        String,
+    > {
+        Err("commission ledger with facts reader is unavailable".to_owned())
+    }
+
     /// Read the facts of one session and scope, where a budgeted request
     /// names no commission (VIBE-3289). `session_id` is the native session
     /// id's 128 bits in canonical UUID text, the form the writer stores.
@@ -2435,8 +2454,30 @@ pub fn stream_response(
         // The metadata lines the operation settles with.
         let mut record: Vec<u8> = Vec::new();
         let mut open = true;
+        // VIBE-3629 M2: when the route last sent a byte. While the provider's
+        // stream is open and nothing else is sent (a tool call's input is
+        // held whole until its block stops; a thinking block may send no
+        // delta), a reader that takes liveness lines hears one at least every
+        // `liveness_every`, so its idle bound does not end the call.
+        let mut last_sent = tokio::time::Instant::now();
         while open && !emitter.cut {
-            let decoded = match data.next().await {
+            let next = match limits.liveness_every {
+                Some(every) => {
+                    let quiet = every.saturating_sub(last_sent.elapsed());
+                    match tokio::time::timeout(quiet, data.next()).await {
+                        Ok(next) => next,
+                        Err(_) => {
+                            yield Ok::<Bytes, std::convert::Infallible>(Bytes::from_static(
+                                hv_contracts::ports::inference::INFERENCE_LIVENESS_LINE,
+                            ));
+                            last_sent = tokio::time::Instant::now();
+                            continue;
+                        }
+                    }
+                }
+                None => data.next().await,
+            };
+            let decoded = match next {
                 Some(Ok(chunk)) => decoder.push_limited(&chunk, limits),
                 // The provider's stream ended (or failed): what remains.
                 _ => {
@@ -2455,7 +2496,8 @@ pub fn stream_response(
                     if head {
                         record.extend_from_slice(&bytes);
                     }
-                    yield Ok::<Bytes, std::convert::Infallible>(Bytes::from(bytes));
+                    last_sent = tokio::time::Instant::now();
+                    yield Ok(Bytes::from(bytes));
                 }
                 if head && !emitter.cut {
                     // The attempts that ended before this response's head
@@ -3178,6 +3220,7 @@ mod tests {
             "inference.runtime.stream_tap",
             "inference.socket_path",
             "inference.stream.events_max",
+            "inference.stream.liveness_ms",
             "inference.stream.retained_bytes_max",
             "inference.team.daily_budget",
             "inference.team.default_model",
@@ -3294,6 +3337,14 @@ mod tests {
         assert_eq!(integer("inference.stream.events_max"), (256, 1_048_576));
         assert_eq!(events.unit, hv_contracts::settings::Unit::Events);
         assert_eq!(events.scopes, vec![hv_contracts::settings::Scope::Machine]);
+        let liveness = descriptor("inference.stream.liveness_ms");
+        assert_eq!(liveness.default, serde_json::json!(stream.liveness_ms));
+        assert_eq!(integer("inference.stream.liveness_ms"), (10, 25_000));
+        assert_eq!(liveness.unit, hv_contracts::settings::Unit::Milliseconds);
+        assert_eq!(
+            liveness.scopes,
+            vec![hv_contracts::settings::Scope::Machine]
+        );
         for (key, default, range) in [
             (
                 "inference.reasoning_block_retention",
@@ -3605,6 +3656,7 @@ mod tests {
             StreamLimits {
                 retained_bytes_max: 1 << 20,
                 events_max: 10_000,
+                liveness_every: None,
             },
         );
         (response, context, feed)
