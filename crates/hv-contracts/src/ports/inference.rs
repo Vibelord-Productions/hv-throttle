@@ -2167,8 +2167,8 @@ wire_enum! {
         /// The model finished its reply.
         EndTurn = "end_turn",
         /// The reply's output token limit cut it. The turn reason of the
-        /// same word ([`crate::conversation::rocket_app::outcome::OUTPUT_LIMIT`])
-        /// names it to a person.
+        /// same word (`rocket_app::outcome::OUTPUT_LIMIT`, behind the
+        /// `conv-rocket-app` feature) names it to a person.
         OutputLimit = "output_limit",
         /// The model stopped to call a tool.
         ToolUse = "tool_use",

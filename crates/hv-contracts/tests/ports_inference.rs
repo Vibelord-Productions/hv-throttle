@@ -549,6 +549,8 @@ fn an_outcome_names_why_the_reply_stopped() {
 fn the_stop_words_are_the_closed_set_and_output_limit_is_one_word() {
     let words: Vec<&str> = StopReason::ALL.iter().map(|w| w.wire()).collect();
     assert_eq!(words, STOP_WORDS);
+    // The turn reason lives in the engine's body protocol, behind its feature.
+    #[cfg(feature = "conv-rocket-app")]
     assert_eq!(
         hv_contracts::conversation::rocket_app::outcome::OUTPUT_LIMIT,
         StopReason::OutputLimit.wire()
