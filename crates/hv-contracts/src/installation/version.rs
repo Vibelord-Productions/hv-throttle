@@ -72,8 +72,12 @@ pub struct VersionReport {
     pub supervisor: Option<SupervisorObservation>,
     /// The ActionIds the binary's command socket serves, sorted, each once
     /// and never empty; only hv-service carries it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub served_actions: Option<BoundedVec<Name, MAX_SERVED_ACTIONS>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub served_actions: Option<BoundedVec<crate::registry::ActionId, MAX_SERVED_ACTIONS>>,
 }
 
 /// The incarnation read by a version command. A stale observation retains
