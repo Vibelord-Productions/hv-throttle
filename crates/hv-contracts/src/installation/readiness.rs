@@ -33,7 +33,11 @@
 //! * A document this version refuses: `supervisor_unreadable`.
 //! * `stopped_at` present: `supervisor_stopped`.
 //! * `handing_over_at` present: `supervisor_not_reported`, until the newer
-//!   supervisor's first write replaces the document.
+//!   supervisor's first write replaces the document, for at most
+//!   [`READINESS_HANDOVER_MAX_MS`] at the caller's clock. Past it, the probe
+//!   judges as below: a re-exec keeps the pid and its start, so a newer image
+//!   that runs reads as the last written form, and one that never came reads
+//!   ended.
 //! * The caller's probe answers that the recorded supervisor no longer runs:
 //!   `supervisor_ended`. A probe that cannot answer is `supervisor_unreadable`
 //!   with its reason, never ended and never the written form.
@@ -56,6 +60,10 @@ pub const INSTALLATION_READINESS_PATH: &str = "state/reactor/readiness.json";
 pub const READINESS_MAX_BYTES: usize = 4096;
 /// The most bytes the shared person name may hold.
 pub const READINESS_NAME_MAX_BYTES: usize = 64;
+/// How long a hand-over reads as "a newer one is taking over", in
+/// milliseconds from `handing_over_at`. Past it, a newer supervisor that
+/// never wrote is judged as if none came (integration's stuck-takeover rule).
+pub const READINESS_HANDOVER_MAX_MS: u64 = 60_000;
 
 /// The first line of `hyper setup status`: one form per reading of the
 /// installation, with its wire word.
@@ -180,8 +188,13 @@ impl From<WrittenForm> for StatusForm {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadinessWhat {
-    /// The shared person name, absent when the roles share none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The shared person name, absent when the roles share none (never
+    /// `null`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub name: Option<String>,
     /// How many roles the line is about; 0 for `ready`.
     pub roles: u32,
@@ -206,12 +219,21 @@ pub struct ReadinessDocument {
     pub supervisor: ReadinessSupervisor,
     /// When it was written, in Unix milliseconds.
     pub written_at: u64,
-    /// Present once the supervisor stopped cleanly, in Unix milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Present once the supervisor stopped cleanly, in Unix milliseconds
+    /// (absent, never `null`, while it runs).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub stopped_at: Option<u64>,
     /// Present once the supervisor yielded to a newer one, in Unix
-    /// milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// milliseconds (absent, never `null`, otherwise).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub handing_over_at: Option<u64>,
 }
 
@@ -309,10 +331,12 @@ impl ReadinessReading {
 }
 
 /// The installation's readiness from the document's bytes (`None` when no
-/// document stands) and `runs`, the caller's probe: whether the process with
-/// this pid and start still runs. See the module's rules.
+/// document stands) at `now` (Unix milliseconds, the caller's clock), and
+/// `runs`, the caller's probe: whether the process with this pid and start
+/// still runs. See the module's rules.
 pub fn installation_readiness(
     document: Option<&[u8]>,
+    now: u64,
     runs: impl FnOnce(u32, u64) -> Result<bool, String>,
 ) -> ReadinessReading {
     let Some(bytes) = document else {
@@ -331,7 +355,10 @@ pub fn installation_readiness(
     if document.stopped_at.is_some() {
         return ReadinessReading::judged(StatusForm::SupervisorStopped);
     }
-    if document.handing_over_at.is_some() {
+    if document
+        .handing_over_at
+        .is_some_and(|at| now < at.saturating_add(READINESS_HANDOVER_MAX_MS))
+    {
         return ReadinessReading::judged(StatusForm::SupervisorNotReported);
     }
     match runs(document.supervisor.pid, document.supervisor.started_at) {
@@ -371,8 +398,10 @@ mod tests {
         }
     }
 
+    const NOW: u64 = 1_795_320_010_000;
+
     fn read(bytes: &[u8], runs: Result<bool, String>) -> ReadinessReading {
-        installation_readiness(Some(bytes), |pid, started_at| {
+        installation_readiness(Some(bytes), NOW, |pid, started_at| {
             assert_eq!((pid, started_at), (4242, 1_795_320_000_000));
             runs
         })
@@ -430,27 +459,44 @@ mod tests {
     #[test]
     fn the_reader_judges_the_four_supervisor_forms_each_by_its_road() {
         assert_eq!(
-            installation_readiness(None, |_, _| panic!("OBSERVED a probe with no document")),
+            installation_readiness(None, NOW, |_, _| panic!(
+                "OBSERVED a probe with no document"
+            )),
             ReadinessReading::judged(StatusForm::SupervisorStopped)
         );
         let mut stopped = document(WrittenForm::Ready);
         stopped.stopped_at = Some(1_795_320_002_000);
         assert_eq!(
-            installation_readiness(Some(stopped.to_json().as_bytes()), |_, _| panic!(
+            installation_readiness(Some(stopped.to_json().as_bytes()), NOW, |_, _| panic!(
                 "OBSERVED a probe after a clean stop"
             ))
             .form,
             StatusForm::SupervisorStopped
         );
         let mut handing = document(WrittenForm::Ready);
-        handing.handing_over_at = Some(1_795_320_002_000);
+        let at = NOW - READINESS_HANDOVER_MAX_MS + 1;
+        handing.handing_over_at = Some(at);
         for runs in [true, false] {
             assert_eq!(
-                installation_readiness(Some(handing.to_json().as_bytes()), |_, _| Ok(runs)).form,
+                installation_readiness(Some(handing.to_json().as_bytes()), NOW, |_, _| Ok(runs))
+                    .form,
                 StatusForm::SupervisorNotReported,
-                "a takeover reads not reported, never ended (runs={runs})"
+                "a takeover within its bound reads not reported, never ended (runs={runs})"
             );
         }
+        // Past the bound a newer supervisor that never wrote is judged by the
+        // probe: gone reads ended; the re-exec's image (same pid and start)
+        // reads the last written form.
+        let past = at + READINESS_HANDOVER_MAX_MS;
+        assert_eq!(
+            installation_readiness(Some(handing.to_json().as_bytes()), past, |_, _| Ok(false)).form,
+            StatusForm::SupervisorEnded,
+            "OBSERVED a stuck takeover read as not reported past its bound"
+        );
+        assert_eq!(
+            installation_readiness(Some(handing.to_json().as_bytes()), past, |_, _| Ok(true)).form,
+            StatusForm::Ready
+        );
         let ready = document(WrittenForm::Ready).to_json();
         assert_eq!(
             read(ready.as_bytes(), Ok(false)),
@@ -459,7 +505,7 @@ mod tests {
         let unknown = read(ready.as_bytes(), Err("pid 4242 can't be read".to_owned()));
         assert_eq!(unknown.form, StatusForm::SupervisorUnreadable);
         assert_eq!(unknown.reason.as_deref(), Some("pid 4242 can't be read"));
-        let refused = installation_readiness(Some(b"not json"), |_, _| {
+        let refused = installation_readiness(Some(b"not json"), NOW, |_, _| {
             panic!("OBSERVED a probe on a refused document")
         });
         assert_eq!(refused.form, StatusForm::SupervisorUnreadable);
@@ -487,6 +533,24 @@ mod tests {
                 "OBSERVED a written {judged}"
             );
         }
+        for member in ["\"stopped_at\":null", "\"handing_over_at\":null"] {
+            let planted = ready.replacen('{', &format!("{{{member},"), 1);
+            assert!(
+                matches!(
+                    ReadinessDocument::parse(planted.as_bytes()),
+                    Err(ReadinessError::Form(_))
+                ),
+                "OBSERVED {member} read as absent"
+            );
+        }
+        let null_name = ready.replace("\"name\":\"the model service\"", "\"name\":null");
+        assert!(
+            matches!(
+                ReadinessDocument::parse(null_name.as_bytes()),
+                Err(ReadinessError::Form(_))
+            ),
+            "OBSERVED a null name read as absent"
+        );
         let unknown = ready.replacen('{', "{\"extra\":1,", 1);
         assert!(matches!(
             ReadinessDocument::parse(unknown.as_bytes()),
