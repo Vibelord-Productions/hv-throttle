@@ -129,6 +129,26 @@ enum Block {
     Other,
 }
 
+/// What a provider's stream held, counted by kind, for the native route's
+/// terminal log line (VIBE-3682). No content: counts and bytes only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeenBlocks {
+    /// Thinking blocks.
+    pub thinking: u64,
+    /// Redacted thinking blocks.
+    pub redacted: u64,
+    /// Text blocks.
+    pub text: u64,
+    /// Tool-use blocks.
+    pub tool_use: u64,
+    /// Blocks of any other kind.
+    pub other: u64,
+    /// Bytes of answer text, the opening text and every text delta.
+    pub text_bytes: u64,
+    /// Event payloads that were not JSON and so were skipped.
+    pub skipped: u64,
+}
+
 /// The decoder of one stream.
 #[derive(Debug)]
 pub struct SseDecoder {
@@ -144,6 +164,7 @@ pub struct SseDecoder {
     failed: bool,
     retained_bytes: usize,
     events: usize,
+    seen: SeenBlocks,
 }
 
 /// The longest one-line summary of a tool call.
@@ -165,6 +186,7 @@ impl SseDecoder {
             failed: false,
             retained_bytes: 0,
             events: 0,
+            seen: SeenBlocks::default(),
         }
     }
 
@@ -319,6 +341,11 @@ impl SseDecoder {
     /// Why the provider stopped.
     pub fn stop_reason(&self) -> Option<&str> {
         self.stop_reason.as_deref()
+    }
+
+    /// What the stream held, by kind (VIBE-3682).
+    pub fn seen(&self) -> SeenBlocks {
+        self.seen
     }
 
     /// The tokens the provider reported, unknown where it reported none.
@@ -781,6 +808,44 @@ mod tests {
         }
         steps.extend(decoder.finish());
         (steps, decoder)
+    }
+
+    /// VIBE-3682: the decoder counts what the stream held by kind, and the
+    /// answer text's bytes, for the route's terminal log line: here one
+    /// thinking block, one text block of 8 bytes and one tool-use block.
+    #[test]
+    fn the_decoder_counts_each_block_kind_and_the_text_bytes() {
+        let (_, decoder) = decode_in(&[EXCHANGE.as_bytes()]);
+        assert_eq!(
+            decoder.seen(),
+            SeenBlocks {
+                thinking: 1,
+                text: 1,
+                tool_use: 1,
+                text_bytes: "Listing.".len() as u64,
+                ..SeenBlocks::default()
+            },
+            "OBSERVED the counts {:?}; EXPECTED one thinking, one text of 8 bytes and one tool use",
+            decoder.seen()
+        );
+    }
+
+    /// VIBE-3682 (rocket-review's ask): an event payload that is not JSON is
+    /// skipped, and counted, so a dropped event is never invisible. The
+    /// stream's own end marker is not counted.
+    #[test]
+    fn a_payload_that_is_not_json_is_counted_as_skipped() {
+        let (_, decoder) = decode_in(&[
+            b"data: {not json\n\n",
+            b"data: [DONE]\n\n",
+            EXCHANGE.as_bytes(),
+        ]);
+        assert_eq!(
+            decoder.seen().skipped,
+            1,
+            "OBSERVED {} skipped payloads; EXPECTED the one that is not JSON",
+            decoder.seen().skipped
+        );
     }
 
     #[test]

@@ -3662,6 +3662,87 @@ mod tests {
     /// that served the call, written once and noted on the call's context.
     /// The provider bills what it wrote before the cut, so the call must not
     /// be invisible to the receipt.
+    /// A writer the test reads: what a scoped subscriber writes.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// VIBE-3682: a call that ends writes ONE log line with the provider's
+    /// stop reason and what its stream held by kind (thinking, text and its
+    /// bytes, tool use, skipped payloads), no content. With it a turn that
+    /// ended with no answer says whether text was sent and why it stopped.
+    #[tokio::test]
+    async fn a_completed_call_logs_its_stop_reason_and_block_counts_once() {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Plan.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one line saying how the call ended",
+            lines.len()
+        );
+        for field in [
+            "stop_reason=end_turn",
+            "thinking=1",
+            "text=1",
+            "text_bytes=5",
+            "tool_use=0",
+            "skipped=0",
+        ] {
+            assert!(
+                lines[0].contains(field),
+                "OBSERVED the terminal line {:?}; EXPECTED it to carry {field}",
+                lines[0]
+            );
+        }
+        assert!(
+            !lines[0].contains("Done.") && !lines[0].contains("Plan."),
+            "OBSERVED content in the terminal line {:?}; EXPECTED counts only",
+            lines[0]
+        );
+    }
+
     #[tokio::test]
     async fn a_stream_its_caller_drops_after_the_first_event_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());
