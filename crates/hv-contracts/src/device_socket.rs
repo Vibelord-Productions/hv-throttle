@@ -676,6 +676,9 @@ wire_enum! {
         /// one whose person is not the binding's `acts_for`, so the answer never tells which (rocket-review's
         /// D1). The open handler answers it, and so does the engine at the hello.
         SessionUnknown = "session_unknown",
+        /// The store refused, so nothing was recorded (DS-1 amend 3: an unpair that could not be recorded claims
+        /// nothing removed). The board's existing word for it (hv-service's refusal.rs).
+        StoreUnavailable = "store_unavailable",
     }
 }
 
@@ -691,6 +694,7 @@ impl DeviceSocketRefusal {
             | Self::PairingRejected => 403,
             Self::RateLimited => 429,
             Self::SessionUnknown => 404,
+            Self::StoreUnavailable => 401,
             Self::CodeUnknown
             | Self::CodeExpired
             | Self::CodeUsed
@@ -702,4 +706,37 @@ impl DeviceSocketRefusal {
             | Self::DeviceUnknown => 401,
         }
     }
+}
+
+/// DS-1 amend 3 (22 November 2026, row sd-self-revoke-route): a paired phone ends its OWN pairing. `POST` this path
+/// on `hv-device.sock`, through the relay, with an EMPTY [`UnpairRequest`] and a DPoP proof by the phone's bound key
+/// (verified before any lookup, as for open): the key alone finds the binding, so no request names a device. The
+/// answer is [`UnpairAnswer`]; a second unpair, or a retry after a lost answer, reads `device_unknown`, which the
+/// phone draws as already removed. An older service answers `route_unknown`.
+pub const UNPAIR_PATH: &str = "";
+
+/// The most an unpair's answer says the phone's live stream may run on, in milliseconds.
+pub const UNPAIR_CLOSES_WITHIN_MAX_MS: u32 = 0;
+
+/// An unpair's request: no member at all, so no device can be named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnpairRequest {}
+
+wire_enum! {
+    /// What an unpair did.
+    pub enum UnpairOutcome {
+        /// The binding of the proof's key is removed.
+        Removed = "removed",
+    }
+}
+
+/// An unpair's answer: removed, and within how long the phone's live stream closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnpairAnswer {
+    /// Always `removed`.
+    pub outcome: UnpairOutcome,
+    /// At most [`UNPAIR_CLOSES_WITHIN_MAX_MS`].
+    pub closes_within_ms: u32,
 }
