@@ -1198,10 +1198,19 @@ mod tests {
             #[serde(default, deserialize_with = "stored_person_label")]
             custom_name: Option<PersonLabel>,
         }
+        // The documents are decoded from text, as a store's reader does (no
+        // dynamic value in this module: schema_subset's scan).
+        let record = |id: u32, name: Option<&str>| match name {
+            Some(name) => format!(
+                "{{\"id\":{id},\"custom_name\":{}}}",
+                serde_json::to_string(name).expect("a JSON string")
+            ),
+            None => format!("{{\"id\":{id}}}"),
+        };
         for ch in NINE {
             let written = format!("pay{ch}lexe.fdp");
-            let document = serde_json::json!({ "id": 7, "custom_name": written });
-            let stored: Stored = serde_json::from_value(document).expect("the record decodes");
+            let stored: Stored =
+                serde_json::from_str(&record(7, Some(&written))).expect("the record decodes");
             assert_eq!(stored.id, 7);
             assert!(
                 stored.custom_name.is_none(),
@@ -1210,24 +1219,18 @@ mod tests {
             );
             assert_eq!(PersonLabel::from_stored(&written), Ok(None));
         }
-        let kept: Stored =
-            serde_json::from_value(serde_json::json!({ "id": 1, "custom_name": "Inbox" }))
-                .expect("decodes");
+        let kept: Stored = serde_json::from_str(&record(1, Some("Inbox"))).expect("decodes");
         assert_eq!(
             kept.custom_name.as_ref().map(PersonLabel::as_str),
             Some("Inbox")
         );
-        let missing: Stored =
-            serde_json::from_value(serde_json::json!({ "id": 2 })).expect("absent");
+        let missing: Stored = serde_json::from_str(&record(2, None)).expect("absent");
         assert!(missing.custom_name.is_none());
-        let null: Stored =
-            serde_json::from_value(serde_json::json!({ "id": 3, "custom_name": null }))
-                .expect("null");
+        let null: Stored = serde_json::from_str("{\"id\":3,\"custom_name\":null}").expect("null");
         assert!(null.custom_name.is_none());
         for never in ["", "a\u{1b}b"] {
-            let document = serde_json::json!({ "id": 4, "custom_name": never });
             assert!(
-                serde_json::from_value::<Stored>(document).is_err(),
+                serde_json::from_str::<Stored>(&record(4, Some(never))).is_err(),
                 "{never:?}"
             );
             assert!(PersonLabel::from_stored(never).is_err(), "{never:?}");
