@@ -248,6 +248,12 @@ fn a_registration_decodes_only_good_roots_and_workspace_ids() {
             .map(CanonicalWorkspaceRoot::as_str),
         Some("/home/person/work")
     );
+    let mut null_root = base.clone();
+    null_root["workspace_root"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<SessionRegistration>(null_root).is_err(),
+        "OBSERVED a registration with workspace_root null decoded; EXPECTED a refusal (a new member is absent, never null)"
+    );
     for (member, value) in [
         ("workspace_root", "work"),
         ("workspace_root", "/home/../etc"),
