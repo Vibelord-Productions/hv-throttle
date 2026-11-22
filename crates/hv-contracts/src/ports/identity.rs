@@ -269,8 +269,13 @@ pub struct SessionRegistration {
     pub custom_name: Option<CustomName>,
     /// The canonical workspace root, when the engine knows it. Absent on the
     /// wire when `None`, so an older registration still decodes. It is for
-    /// the local service only (see [`CanonicalWorkspaceRoot`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// the local service only (see [`CanonicalWorkspaceRoot`]). A new
+    /// member: absent, never null (a present null is refused).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub workspace_root: Option<CanonicalWorkspaceRoot>,
 }
 
