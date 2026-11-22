@@ -27,6 +27,11 @@
 //! bearer is the opened connection's one-time reference, presented once at the hello, bound by the proof's
 //! `ath`, and then spent (rocket-review's read of 21 November 2026). The team server's device-pairing exchange
 //! is another road and does not reach this contract.
+//!
+//! DS-1 amend 3 (22 November 2026, row sd-self-revoke-route): a paired phone ends its OWN pairing,
+//! `POST` [`UNPAIR_PATH`] with an empty [`UnpairRequest`], answered [`UnpairAnswer`]; the closed refusal list
+//! gains `store_unavailable` (503, nothing claimed removed). The device road's names (the four route paths, the
+//! body bound and the socket's place) are read from this module by the service and the relay alike.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -71,6 +76,9 @@ pub enum DeviceSocketFormError {
     /// Not three groups of four base64url characters joined by a space.
     #[error("device.check: not a pairing check value")]
     Check,
+    /// An unpair's answer says its stream runs past [`UNPAIR_CLOSES_WITHIN_MAX_MS`].
+    #[error("device.unpair: closes_within_ms past its bound")]
+    ClosesWithin,
 }
 
 macro_rules! secret_text {
@@ -694,7 +702,7 @@ impl DeviceSocketRefusal {
             | Self::PairingRejected => 403,
             Self::RateLimited => 429,
             Self::SessionUnknown => 404,
-            Self::StoreUnavailable => 401,
+            Self::StoreUnavailable => 503,
             Self::CodeUnknown
             | Self::CodeExpired
             | Self::CodeUsed
@@ -713,10 +721,10 @@ impl DeviceSocketRefusal {
 /// (verified before any lookup, as for open): the key alone finds the binding, so no request names a device. The
 /// answer is [`UnpairAnswer`]; a second unpair, or a retry after a lost answer, reads `device_unknown`, which the
 /// phone draws as already removed. An older service answers `route_unknown`.
-pub const UNPAIR_PATH: &str = "";
+pub const UNPAIR_PATH: &str = "/api/device/v1/unpair";
 
 /// The most an unpair's answer says the phone's live stream may run on, in milliseconds.
-pub const UNPAIR_CLOSES_WITHIN_MAX_MS: u32 = 0;
+pub const UNPAIR_CLOSES_WITHIN_MAX_MS: u32 = 60_000;
 
 /// An unpair's request: no member at all, so no device can be named.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -731,12 +739,42 @@ wire_enum! {
     }
 }
 
-/// An unpair's answer: removed, and within how long the phone's live stream closes.
+/// An unpair's answer: removed, and within how long the phone's live stream closes. Read through its wire form, so a
+/// `closes_within_ms` past [`UNPAIR_CLOSES_WITHIN_MAX_MS`] is refused at decode; the service never writes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "UnpairAnswerWire", into = "UnpairAnswerWire")]
 pub struct UnpairAnswer {
     /// Always `removed`.
     pub outcome: UnpairOutcome,
     /// At most [`UNPAIR_CLOSES_WITHIN_MAX_MS`].
     pub closes_within_ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnpairAnswerWire {
+    outcome: UnpairOutcome,
+    closes_within_ms: u32,
+}
+
+impl TryFrom<UnpairAnswerWire> for UnpairAnswer {
+    type Error = DeviceSocketFormError;
+    fn try_from(wire: UnpairAnswerWire) -> Result<Self, Self::Error> {
+        if wire.closes_within_ms > UNPAIR_CLOSES_WITHIN_MAX_MS {
+            return Err(DeviceSocketFormError::ClosesWithin);
+        }
+        Ok(Self {
+            outcome: wire.outcome,
+            closes_within_ms: wire.closes_within_ms,
+        })
+    }
+}
+
+impl From<UnpairAnswer> for UnpairAnswerWire {
+    fn from(answer: UnpairAnswer) -> Self {
+        Self {
+            outcome: answer.outcome,
+            closes_within_ms: answer.closes_within_ms,
+        }
+    }
 }
