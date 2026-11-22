@@ -56,6 +56,7 @@ pub mod engine_fact;
 pub mod enrollment;
 pub mod home;
 pub mod migration;
+pub mod readiness;
 pub mod service_bootstrap;
 pub mod version;
 
