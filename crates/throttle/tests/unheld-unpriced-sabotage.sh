@@ -73,10 +73,23 @@ cp "$gate_file" "$out/run_budget.rs.original"
 cp "$fact_file" "$out/lib.rs.original"
 
 restore_and_rebuild() {
-    cp "$out/run_budget.rs.original" "$gate_file"
-    cp "$out/lib.rs.original" "$fact_file"
-    timeout 3000 cargo test --locked -p hv-inferenced --lib --no-run \
-        > "$out/closing-build.log" 2>&1 || echo "CLOSING_BUILD FAILED"
+    # VIBE-3673: keep the status. The script's own status stands; a
+    # failed restore of either file or a failed closing build makes a
+    # passing run fail. Both files are restored whatever the first does.
+    local primary=$?
+    local restored=0
+    cp "$out/run_budget.rs.original" "$gate_file" || restored=1
+    cp "$out/lib.rs.original" "$fact_file" || restored=1
+    if [ "$restored" -ne 0 ]; then
+        echo "RESTORE FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    if ! timeout 3000 cargo test --locked -p hv-inferenced --lib --no-run \
+            > "$out/closing-build.log" 2>&1; then
+        echo "CLOSING_BUILD FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    exit "$primary"
 }
 trap restore_and_rebuild EXIT
 

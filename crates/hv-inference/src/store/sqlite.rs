@@ -478,39 +478,97 @@ impl SqliteStore {
         scope: &str,
         commission_id: &str,
     ) -> Result<RunLedger, StoreError> {
-        let scope = valid_scope(scope)?;
-        self.conn
-            .query_row(
-                "SELECT coalesce(sum(settled_cost_micros), 0),
-                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
-                                           AND coalesce(basis, '') <> 'subscription'
-                                          THEN list_cost_micros END), 0),
-                        sum(CASE WHEN settled_cost_micros IS NULL
-                                  AND coalesce(basis, '') <> 'subscription'
-                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
-                        sum(CASE WHEN settled_cost_micros IS NULL
-                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
-                        sum(CASE WHEN settled_cost_micros IS NOT NULL
-                                   OR (coalesce(basis, '') <> 'subscription'
-                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
-                        sum(CASE WHEN settled_cost_micros IS NULL
-                                  AND coalesce(basis, '') <> 'subscription'
-                                  AND list_cost_micros IS NULL
-                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
-                        count(*)
-                   FROM hv_inference_usage_facts
-                  WHERE scope_key = ?1 AND commission_id = ?2",
-                params![scope, commission_id],
-                |row| {
-                    let mut sums = [0i64; 7];
-                    for (index, sum) in sums.iter_mut().enumerate() {
-                        *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
-                    }
-                    Ok(sums)
-                },
-            )
-            .map_err(map_err)
-            .and_then(RunLedger::from_sums)
+        commission_ledger_on(&self.conn, scope, commission_id)
+    }
+
+    /// The request ids of `commission_id`'s served calls whose outcome is not
+    /// recorded (VIBE-3660a): claim rows of `organization` (none: this
+    /// computer's own) with route `served`, outcome NULL and a payload digest,
+    /// the live set the partial indexes of migration 0011 hold, filtered by
+    /// the commission the row's `attribution` names. A call cut by a stop
+    /// stays in this set; so does a call still in flight, which the caller
+    /// tells apart. No migration: the commission is read from the stored
+    /// attribution document.
+    pub fn unsettled_served_request_ids(
+        &self,
+        organization: Option<&str>,
+        commission_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let (sql, rows) = match organization {
+            None => (
+                "SELECT request_id FROM hv_inference_requests \
+                 WHERE organization_id IS NULL AND route = 'served' AND outcome IS NULL \
+                 AND payload_digest IS NOT NULL \
+                 AND json_extract(attribution, '$.commission') = ?1 \
+                 ORDER BY request_id",
+                vec![commission_id.to_owned()],
+            ),
+            Some(organization) => {
+                require_uuid("organization", organization)?;
+                (
+                    "SELECT request_id FROM hv_inference_requests \
+                     WHERE organization_id = ?2 AND route = 'served' AND outcome IS NULL \
+                     AND payload_digest IS NOT NULL \
+                     AND json_extract(attribution, '$.commission') = ?1 \
+                     ORDER BY request_id",
+                    vec![commission_id.to_owned(), organization.to_owned()],
+                )
+            }
+        };
+        let mut statement = self.conn.prepare(sql).map_err(map_err)?;
+        let ids = statement
+            .query_map(rusqlite::params_from_iter(rows.iter()), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(ids)
+    }
+
+    /// The ledger of `commission_id` in `scope` AND which of `request_ids`
+    /// have a usage fact of that commission, both read in ONE read
+    /// transaction, so one snapshot (VIBE-3660a, rocket-review's condition):
+    /// a fact committed while the gate reads is either in both answers or in
+    /// neither, never only in the one the gate does not count. At most
+    /// [`UNSETTLED_REQUEST_IDS_MAX`] ids, each the facts' canonical lowercase
+    /// uuid; anything else is refused before any statement.
+    pub fn commission_ledger_with_facts(
+        &mut self,
+        scope: &str,
+        commission_id: &str,
+        request_ids: &[String],
+    ) -> Result<(RunLedger, std::collections::BTreeSet<String>), StoreError> {
+        if request_ids.len() > UNSETTLED_REQUEST_IDS_MAX {
+            return Err(StoreError::InvalidInput(format!(
+                "{} request ids; at most {UNSETTLED_REQUEST_IDS_MAX} are read at once",
+                request_ids.len()
+            )));
+        }
+        for id in request_ids {
+            require_uuid("request", id)?;
+        }
+        let tx = self.conn.transaction().map_err(map_err)?;
+        let ledger = commission_ledger_on(&tx, scope, commission_id)?;
+        let mut with_fact = std::collections::BTreeSet::new();
+        {
+            let mut statement = tx
+                .prepare(
+                    "SELECT 1 FROM hv_inference_usage_facts \
+                     WHERE scope_key = ?1 AND commission_id = ?2 AND request_id = ?3 LIMIT 1",
+                )
+                .map_err(map_err)?;
+            for id in request_ids {
+                if statement
+                    .exists(params![scope, commission_id, id])
+                    .map_err(map_err)?
+                {
+                    with_fact.insert(id.clone());
+                }
+            }
+        }
+        tx.commit().map_err(map_err)?;
+        Ok((ledger, with_fact))
     }
 
     /// Fold the facts of one session in one scope: the seven sums of
@@ -1225,6 +1283,51 @@ fn insert_facts_in(tx: &rusqlite::Transaction<'_>, facts: &[FactRow]) -> Result<
     Ok(())
 }
 
+/// The seven ledger sums of one commission in one scope, on `conn` (the
+/// store's connection or a transaction of it).
+fn commission_ledger_on(
+    conn: &Connection,
+    scope: &str,
+    commission_id: &str,
+) -> Result<RunLedger, StoreError> {
+    let scope = valid_scope(scope)?;
+    conn.query_row(
+        "SELECT coalesce(sum(settled_cost_micros), 0),
+                    coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                       AND coalesce(basis, '') <> 'subscription'
+                                      THEN list_cost_micros END), 0),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND coalesce(basis, '') <> 'subscription'
+                              AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND basis = 'subscription' THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NOT NULL
+                               OR (coalesce(basis, '') <> 'subscription'
+                                   AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND coalesce(basis, '') <> 'subscription'
+                              AND list_cost_micros IS NULL
+                              AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                    count(*)
+               FROM hv_inference_usage_facts
+              WHERE scope_key = ?1 AND commission_id = ?2",
+        params![scope, commission_id],
+        |row| {
+            let mut sums = [0i64; 7];
+            for (index, sum) in sums.iter_mut().enumerate() {
+                *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+            }
+            Ok(sums)
+        },
+    )
+    .map_err(map_err)
+    .and_then(RunLedger::from_sums)
+}
+
+/// The most request ids [`SqliteStore::commission_ledger_with_facts`] reads
+/// at once (VIBE-3660a); past it the gate refuses, which fails closed.
+pub const UNSETTLED_REQUEST_IDS_MAX: usize = 1000;
+
 fn valid_scope(scope: &str) -> Result<&str, StoreError> {
     if scope == LOCAL_SCOPE {
         return Ok(scope);
@@ -1540,6 +1643,148 @@ mod tests {
         let mut store = SqliteStore::open_in_memory().expect("open");
         store.migrate().expect("migrate");
         store
+    }
+
+    /// A native claim row of `commission` (VIBE-3660a): route `served`, the
+    /// payload digest of a live claim, and `outcome` as given.
+    fn claim_row(
+        request_id: &str,
+        organization: Option<&str>,
+        commission: &str,
+        outcome: Option<&str>,
+    ) -> RequestRow {
+        RequestRow {
+            request_id: request_id.to_owned(),
+            operation_id: Some(request_id.replace("-4000-", "-4111-")),
+            received_at_us: 1,
+            ingress: "uds".to_owned(),
+            route: "served".to_owned(),
+            organization_id: organization.map(str::to_owned),
+            payload_digest: Some(format!("sha256:{}", "a".repeat(64))),
+            outcome: outcome.map(str::to_owned),
+            attribution: Some(format!(
+                r#"{{"session":null,"agent":null,"commission":"{commission}"}}"#
+            )),
+            ..RequestRow::default()
+        }
+    }
+
+    /// VIBE-3660a: the unsettled read answers exactly this computer's served
+    /// claims of the commission whose outcome is not recorded; a finished
+    /// call, a refused one, another commission's and another organization's
+    /// are not in it, and an organization's own read answers its own.
+    #[test]
+    fn unsettled_served_request_ids_answers_the_commissions_open_claims_only() {
+        let mut store = migrated();
+        let open = "00000000-0000-4000-8000-000000000031";
+        let finished = "00000000-0000-4000-8000-000000000032";
+        let other_commission = "00000000-0000-4000-8000-000000000033";
+        let organizations = "00000000-0000-4000-8000-000000000034";
+        let refused = "00000000-0000-4000-8000-000000000035";
+        store
+            .insert_request(&claim_row(open, None, "commission-a", None), None, None)
+            .expect("open claim");
+        store
+            .insert_request(
+                &claim_row(finished, None, "commission-a", Some("terminal")),
+                None,
+                None,
+            )
+            .expect("finished claim");
+        store
+            .insert_request(
+                &claim_row(other_commission, None, "commission-b", None),
+                None,
+                None,
+            )
+            .expect("another commission's claim");
+        store
+            .insert_request(
+                &claim_row(organizations, Some(ORG), "commission-a", None),
+                None,
+                None,
+            )
+            .expect("an organization's claim");
+        let mut refusal = claim_row(refused, None, "commission-a", None);
+        refusal.route = "refused".to_owned();
+        refusal.refusal = Some("request_invalid".to_owned());
+        refusal.payload_digest = None;
+        store
+            .insert_request(&refusal, None, None)
+            .expect("a refused request");
+        assert_eq!(
+            store
+                .unsettled_served_request_ids(None, "commission-a")
+                .expect("local read"),
+            vec![open.to_owned()],
+            "OBSERVED another row in this computer's unsettled claims; EXPECTED the open one alone"
+        );
+        assert_eq!(
+            store
+                .unsettled_served_request_ids(Some(ORG), "commission-a")
+                .expect("organization read"),
+            vec![organizations.to_owned()]
+        );
+        assert!(store
+            .unsettled_served_request_ids(None, "commission-none")
+            .expect("empty read")
+            .is_empty());
+    }
+
+    /// VIBE-3660a: the ledger read with the fact check answers the same
+    /// ledger as `commission_ledger`, and of the ids asked, exactly those
+    /// with a fact of this commission in this scope. Too many ids, or one
+    /// that is not a canonical uuid, are refused before any statement.
+    #[test]
+    fn commission_ledger_with_facts_answers_the_ledger_and_which_ids_have_a_fact() {
+        let mut store = migrated();
+        let deployment = "11111111-1111-4111-8111-111111111111";
+        let commission = "commission-run-2";
+        let with_fact = "00000000-0000-4000-8000-000000000041";
+        let without_fact = "00000000-0000-4000-8000-000000000042";
+        let mut fact = FactRow::new_local(
+            "00000000-0000-4000-8000-000000000043",
+            1,
+            deployment,
+            "request",
+            "test",
+            "event-43",
+        );
+        fact.commission_id = Some(commission.to_owned());
+        fact.catalog_revision = Some("0123456789abc".to_owned());
+        fact.settled_cost_micros = Some(25);
+        fact.request_id = Some(with_fact.to_owned());
+        store.insert_fact(&fact).expect("fact");
+        let (ledger, found) = store
+            .commission_ledger_with_facts(
+                "local",
+                commission,
+                &[with_fact.to_owned(), without_fact.to_owned()],
+            )
+            .expect("read");
+        assert_eq!(
+            ledger,
+            store
+                .commission_ledger("local", commission)
+                .expect("ledger")
+        );
+        assert_eq!(
+            found,
+            std::collections::BTreeSet::from([with_fact.to_owned()])
+        );
+        let (_, none) = store
+            .commission_ledger_with_facts(ORG, commission, &[with_fact.to_owned()])
+            .expect("another scope");
+        assert!(none.is_empty(), "OBSERVED {none:?} in another scope");
+        assert!(matches!(
+            store.commission_ledger_with_facts("local", commission, &["NOT-A-UUID".to_owned()]),
+            Err(StoreError::InvalidInput(_))
+        ));
+        let too_many = vec![with_fact.to_owned(); UNSETTLED_REQUEST_IDS_MAX + 1];
+        assert!(matches!(
+            store.commission_ledger_with_facts("local", commission, &too_many),
+            Err(StoreError::InvalidInput(_))
+        ));
     }
 
     #[test]

@@ -208,6 +208,11 @@
       "why": "refused: interrupted",
       "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"interrupted\"}",
       "ok": true
+    },
+    {
+      "why": "refused: empty",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"empty\"}",
+      "ok": true
     }
   ]
 }
