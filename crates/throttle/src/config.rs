@@ -6432,12 +6432,6 @@ fn emit_test_egress_audit(
     let _ = err.flush();
 }
 
-/// Load and resolve config, resolving `website-broker` credentials inline.
-///
-/// This is the credential-complete loader every production entry point uses;
-/// `config`'s own tests and non-serving call paths use [`load_config`], which
-/// defers broker resolution (leaving `website-broker` accounts with no
-/// credential) so plain config loading performs no Website3 I/O.
 /// The `inference.socket_path` the configuration file at `path` sets, read
 /// by the same bounded, no-follow private read as [`load_config`], and
 /// nothing else of the file (VIBE-3664): no secrets file, no credential
@@ -6464,6 +6458,12 @@ pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
     Ok(only.inference.and_then(|inference| inference.socket_path))
 }
 
+/// Load and resolve config, resolving `website-broker` credentials inline.
+///
+/// This is the credential-complete loader every production entry point uses;
+/// `config`'s own tests and non-serving call paths use [`load_config`], which
+/// defers broker resolution (leaving `website-broker` accounts with no
+/// credential) so plain config loading performs no Website3 I/O.
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
     load_config_with_broker(path, None)
 }
