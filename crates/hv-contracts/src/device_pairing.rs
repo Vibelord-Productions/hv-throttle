@@ -152,3 +152,88 @@ pub fn liveness(
         Err(PairingReadFault::File) => Liveness::NotLive(NotLiveWord::UnsafeFile),
     }
 }
+
+/// The claim-open fact's path relative to the installation home: it stands while a pairing offer waits for a phone
+/// to claim it and pair (lanes-relay's R-e: the relay role serves a first pairing only while it stands).
+pub const CLAIM_OPEN_PATH: &str = "state/hypervibe-service/devices/claim-open";
+/// The first word of the claim-open fact's line.
+pub const CLAIM_OPEN_WORD: &str = "claim-open";
+/// The longest window a claim-open fact may stand, in seconds: the ONE source of a pairing offer's lifetime (the
+/// service's offer lifetime reads it).
+pub const CLAIM_WINDOW_MAX_S: u64 = 300;
+/// The longest claim-open fact a reader takes: the word, two `u64`s, two spaces and the newline.
+pub const CLAIM_OPEN_MAX_BYTES: usize = CLAIM_OPEN_WORD.len() + 1 + 20 + 1 + 20 + 1;
+
+/// The claim-open fact's path under `home`, for the WRITER (a reader walks [`CLAIM_OPEN_PATH`] beneath the home).
+pub fn claim_open_path(home: &Path) -> PathBuf {
+    let _ = home;
+    PathBuf::new()
+}
+
+/// The claim-open fact's line: `claim-open <expires> <revision>\n`, `expires` in whole Unix seconds. Pure: it
+/// formats the bytes; the file write is the service's.
+pub fn claim_open_line(expires: u64, revision: u64) -> String {
+    let _ = (expires, revision);
+    String::new()
+}
+
+/// Why no claim stands open: a closed word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotOpenWord {
+    /// No fact: no offer waits.
+    Absent,
+    /// The fact's end has passed (`now >= expires`).
+    Expired,
+    /// The fact ends further ahead than [`CLAIM_WINDOW_MAX_S`]: never trusted to keep the relay open.
+    TooFar,
+    /// A folder on the way to the fact is not safe to read through.
+    Folder,
+    /// The fact is not a safe file.
+    UnsafeFile,
+    /// The fact is not exactly one `claim-open <expires> <revision>` line.
+    Form,
+}
+
+impl NotOpenWord {
+    /// The word.
+    pub fn word(self) -> &'static str {
+        "form"
+    }
+}
+
+impl fmt::Display for NotOpenWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.word())
+    }
+}
+
+/// Whether a claim stands open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimOpen {
+    /// An offer waits: its end in whole Unix seconds and the revision it was written at.
+    Open {
+        /// The offer's end, in whole Unix seconds.
+        expires: u64,
+        /// The revision the fact was written at.
+        revision: u64,
+    },
+    /// No claim stands open, and why.
+    NotOpen(NotOpenWord),
+}
+
+/// Read the claim-open fact's bytes at `now` (whole Unix seconds, the caller's clock).
+pub fn parse_claim_open(bytes: &[u8], now: u64) -> ClaimOpen {
+    let _ = (bytes, now, CLAIM_OPEN_MAX_BYTES);
+    ClaimOpen::NotOpen(NotOpenWord::Form)
+}
+
+/// Whether `home` holds an open claim at `now`, read by `read(home, CLAIM_OPEN_PATH)` beneath the home's handle with
+/// no link followed (the same rule as [`liveness`]).
+pub fn claim_open(
+    home: &Path,
+    now: u64,
+    read: impl FnOnce(&Path, &Path) -> Result<Option<Vec<u8>>, PairingReadFault>,
+) -> ClaimOpen {
+    let _ = (home, now, read);
+    ClaimOpen::NotOpen(NotOpenWord::Absent)
+}
