@@ -294,11 +294,13 @@ pub fn write_into_place(
     if session_used.saturating_add(len) > limits.max_session_bytes {
         return Err(PlaceWriteError::PlaceFull);
     }
-    check_folder(place, crate::local_socket::effective_uid(), true).map_err(|error| match error {
-        BoundedWriteError::NotPrivate(reason) => PlaceWriteError::NotPrivate(reason),
-        BoundedWriteError::Io(kind) => PlaceWriteError::Io(kind),
-        BoundedWriteError::OverBound { .. } => PlaceWriteError::Io(io::ErrorKind::Other),
-    })?;
+    check_folder(place, crate::local_socket::effective_uid(), true).map_err(
+        |error| match error {
+            BoundedWriteError::NotPrivate(reason) => PlaceWriteError::NotPrivate(reason),
+            BoundedWriteError::Io(kind) => PlaceWriteError::Io(kind),
+            BoundedWriteError::OverBound { .. } => PlaceWriteError::Io(io::ErrorKind::Other),
+        },
+    )?;
     let room = free_bytes(place).map_err(|error| PlaceWriteError::Io(error.kind()))?;
     if room < len.saturating_add(limits.min_free_bytes) {
         return Err(PlaceWriteError::PlaceFull);
@@ -306,7 +308,10 @@ pub fn write_into_place(
     let token = random_bytes::<8>().map_err(|error| PlaceWriteError::Io(error.kind()))?;
     let temp = place.join(format!(
         ".writing-{}",
-        token.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+        token
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
     ));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -377,7 +382,8 @@ fn widened<T: TryInto<u64>>(value: T) -> u64 {
 mod tests {
     use super::{
         ensure_private_dir, free_bytes, open_regular_nofollow, private_folder_verdict,
-        random_bytes, write_bounded_new, BoundedWriteError,
+        random_bytes, write_bounded_new, write_into_place, BoundedWriteError, PlaceLimits,
+        PlaceWriteError,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -714,5 +720,164 @@ mod tests {
 
         let missing = free_bytes(&scratch.0.join("missing")).expect_err("a missing path");
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// A private place for the writer's tests: the scratch folder made 0700.
+    fn place(name: &str) -> Scratch {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = Scratch::new(name);
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("0700");
+        scratch
+    }
+
+    const ROOMY: PlaceLimits = PlaceLimits {
+        max_file_bytes: 1024,
+        max_session_bytes: 4096,
+        min_free_bytes: 0,
+    };
+
+    /// Every name in `dir`, sorted: the place holds nothing but what the
+    /// writer kept, and no temp is left behind.
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("the place")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The writer keeps exactly the bytes named, as a new 0600 file with no
+    /// exec bit, and leaves no temp.
+    #[test]
+    fn the_place_writer_keeps_a_new_private_file_and_leaves_no_temp() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let place = place("keep");
+        let kept = write_into_place(&place.0, "a1-photo.png", &mut &b"bytes"[..], 5, 0, &ROOMY)
+            .expect("kept");
+        assert_eq!(kept, 5);
+        assert_eq!(
+            fs::read(place.0.join("a1-photo.png")).expect("the copy"),
+            b"bytes"
+        );
+        let mode = fs::metadata(place.0.join("a1-photo.png"))
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "OBSERVED mode {:o}", mode & 0o777);
+        assert_eq!(
+            names(&place.0),
+            ["a1-photo.png"],
+            "OBSERVED a temp left behind"
+        );
+    }
+
+    /// Every limit refuses BEFORE any byte: nothing stands in the place.
+    #[test]
+    fn the_place_writer_refuses_every_limit_before_any_byte() {
+        let place = place("limits");
+        let over = write_into_place(&place.0, "big", &mut &b"x"[..], 2048, 0, &ROOMY);
+        assert!(matches!(over, Err(PlaceWriteError::TooLarge)), "{over:?}");
+        let full = write_into_place(&place.0, "more", &mut &b"x"[..], 10, 4090, &ROOMY);
+        assert!(matches!(full, Err(PlaceWriteError::PlaceFull)), "{full:?}");
+        let no_room = PlaceLimits {
+            min_free_bytes: u64::MAX,
+            ..ROOMY
+        };
+        let room = write_into_place(&place.0, "room", &mut &b"x"[..], 1, 0, &no_room);
+        assert!(matches!(room, Err(PlaceWriteError::PlaceFull)), "{room:?}");
+        assert!(
+            names(&place.0).is_empty(),
+            "OBSERVED bytes written before a refusal"
+        );
+    }
+
+    /// A link never overwrites: a name that stands, as a file or a link, is
+    /// refused and left as it was.
+    #[test]
+    fn the_place_writer_never_overwrites_a_name_that_stands() {
+        let place = place("overwrite");
+        fs::write(place.0.join("taken"), b"first").expect("a file");
+        let again = write_into_place(&place.0, "taken", &mut &b"second"[..], 6, 0, &ROOMY);
+        assert!(
+            matches!(
+                again,
+                Err(PlaceWriteError::Io(std::io::ErrorKind::AlreadyExists))
+            ),
+            "{again:?}"
+        );
+        assert_eq!(fs::read(place.0.join("taken")).expect("the file"), b"first");
+
+        let target = place.0.join("target");
+        fs::write(&target, b"untouched").expect("a target");
+        std::os::unix::fs::symlink(&target, place.0.join("linked")).expect("a link");
+        let through = write_into_place(&place.0, "linked", &mut &b"zz"[..], 2, 0, &ROOMY);
+        assert!(
+            through.is_err(),
+            "OBSERVED a write through a link: {through:?}"
+        );
+        assert_eq!(fs::read(&target).expect("the target"), b"untouched");
+        assert_eq!(
+            names(&place.0),
+            ["linked", "taken", "target"],
+            "OBSERVED a temp left"
+        );
+    }
+
+    /// A reader shorter or longer than the length named keeps nothing.
+    #[test]
+    fn the_place_writer_keeps_nothing_when_the_length_differs() {
+        let place = place("length");
+        let short = write_into_place(&place.0, "short", &mut &b"abc"[..], 5, 0, &ROOMY);
+        assert!(
+            matches!(
+                short,
+                Err(PlaceWriteError::LengthMismatch {
+                    expected: 5,
+                    written: 3
+                })
+            ),
+            "{short:?}"
+        );
+        let long = write_into_place(&place.0, "long", &mut &b"abcdefg"[..], 5, 0, &ROOMY);
+        assert!(
+            matches!(
+                long,
+                Err(PlaceWriteError::LengthMismatch {
+                    expected: 5,
+                    written: 6
+                })
+            ),
+            "{long:?}"
+        );
+        assert!(names(&place.0).is_empty(), "OBSERVED a file or temp kept");
+    }
+
+    /// A name that is not one plain product name, and a place that is not
+    /// this user's exactly-0700 folder, are refused before any byte.
+    #[test]
+    fn the_place_writer_refuses_a_bad_name_and_a_place_that_is_not_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let place = place("names");
+        for bad in ["", ".staging", ".hidden", "a/b", "nul\0x"] {
+            let refused = write_into_place(&place.0, bad, &mut &b"x"[..], 1, 0, &ROOMY);
+            assert!(
+                matches!(refused, Err(PlaceWriteError::NotPrivate(_))),
+                "{bad:?}: {refused:?}"
+            );
+        }
+        fs::set_permissions(&place.0, fs::Permissions::from_mode(0o755)).expect("0755");
+        let open = write_into_place(&place.0, "fine", &mut &b"x"[..], 1, 0, &ROOMY);
+        assert!(
+            matches!(open, Err(PlaceWriteError::NotPrivate(_))),
+            "{open:?}"
+        );
+        assert!(names(&place.0).is_empty());
     }
 }
