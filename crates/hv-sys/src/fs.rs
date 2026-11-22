@@ -52,10 +52,31 @@
 //! (W1's rule). It then writes a new hidden temp file at 0600 (no exec bit),
 //! following no link, of exactly the length named, syncs it, and links it to
 //! the final name: a link never overwrites, so a name that stands (a file or
-//! a link) is refused and left as it was. The temp is removed, and the
-//! folder synced, on success and on every failure. The two limit refusals
-//! are the contract's two words (`too_large`, `place_full`); the caller,
-//! which holds the contract, maps them.
+//! a link) is refused and left as it was. The temp is removed on success
+//! and on every failure, and the folder is synced after the link. When that
+//! sync fails, the name just linked is removed again and the answer is the
+//! sync's error, so an error always means nothing was kept and the caller's
+//! session total stays right (hypervibe-service's read of 22 November). The
+//! one exception is a removal that fails as well: the name then stands and
+//! is not counted, and the error is still the sync's.
+//!
+//! The limits are the contract's boundaries, inclusive at the limit: a file
+//! of exactly the per-file limit, a session total of exactly its limit, and
+//! a room of exactly the minimum free plus the length are kept. The two limit
+//! refusals are the contract's two words (`too_large`, `place_full`); the
+//! caller, which holds the contract, maps them. The caller's own check on the
+//! declared size runs before the first byte; this writer is the second check,
+//! on the bytes.
+//!
+//! Two things are the caller's:
+//!
+//! * **One write at a time per session.** `session_used` comes from the
+//!   caller, so two writes at once could both pass the session limit. The
+//!   caller holds the session's keeper lock across the call.
+//! * **Temp files left by a crash.** A crash mid-write leaves a
+//!   `.writing-<hex>` file in the place. A given name never begins with a
+//!   dot, so the two never collide; a listing of the place skips dot names,
+//!   and the keeper removes stale `.writing-*` files when it opens a place.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -281,6 +302,42 @@ pub fn write_into_place(
     session_used: u64,
     limits: &PlaceLimits,
 ) -> Result<u64, PlaceWriteError> {
+    write_into_place_by(
+        place,
+        name,
+        reader,
+        len,
+        session_used,
+        limits,
+        PlaceSystem {
+            room_of: free_bytes,
+            sync_folder: |folder: &Path| File::open(folder).and_then(|folder| folder.sync_all()),
+        },
+    )
+}
+
+/// The two system readings [`write_into_place`] makes: the room on the
+/// place's filesystem and the folder's sync. A test passes its own, to give
+/// an exact room or a sync that fails after the link.
+struct PlaceSystem<R, S> {
+    room_of: R,
+    sync_folder: S,
+}
+
+/// [`write_into_place`] with its system readings passed in.
+fn write_into_place_by<R, S>(
+    place: &Path,
+    name: &str,
+    reader: &mut impl Read,
+    len: u64,
+    session_used: u64,
+    limits: &PlaceLimits,
+    system: PlaceSystem<R, S>,
+) -> Result<u64, PlaceWriteError>
+where
+    R: FnOnce(&Path) -> io::Result<u64>,
+    S: FnOnce(&Path) -> io::Result<()>,
+{
     use std::os::unix::fs::OpenOptionsExt as _;
 
     if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains('\0') {
@@ -301,7 +358,7 @@ pub fn write_into_place(
             BoundedWriteError::OverBound { .. } => PlaceWriteError::Io(io::ErrorKind::Other),
         },
     )?;
-    let room = free_bytes(place).map_err(|error| PlaceWriteError::Io(error.kind()))?;
+    let room = (system.room_of)(place).map_err(|error| PlaceWriteError::Io(error.kind()))?;
     if room < len.saturating_add(limits.min_free_bytes) {
         return Err(PlaceWriteError::PlaceFull);
     }
@@ -334,12 +391,14 @@ pub fn write_into_place(
         Err(error) => Err(PlaceWriteError::Io(error.kind())),
     };
     let _ = std::fs::remove_file(&temp);
-    if kept.is_ok() {
-        File::open(place)
-            .and_then(|folder| folder.sync_all())
-            .map_err(|error| PlaceWriteError::Io(error.kind()))?;
+    let written = kept?;
+    if let Err(error) = (system.sync_folder)(place) {
+        // The link stands but is not known to be durable: take it back, so
+        // an error always means nothing was kept.
+        let _ = std::fs::remove_file(place.join(name));
+        return Err(PlaceWriteError::Io(error.kind()));
     }
-    kept
+    Ok(written)
 }
 
 /// `N` bytes from the system's random source (`/dev/urandom`).
@@ -382,8 +441,8 @@ fn widened<T: TryInto<u64>>(value: T) -> u64 {
 mod tests {
     use super::{
         ensure_private_dir, free_bytes, open_regular_nofollow, private_folder_verdict,
-        random_bytes, write_bounded_new, write_into_place, BoundedWriteError, PlaceLimits,
-        PlaceWriteError,
+        random_bytes, write_bounded_new, write_into_place, write_into_place_by, BoundedWriteError,
+        PlaceLimits, PlaceSystem, PlaceWriteError,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -879,5 +938,95 @@ mod tests {
             "{open:?}"
         );
         assert!(names(&place.0).is_empty());
+    }
+
+    /// Each limit keeps its boundary (hypervibe-service's place::rules::admit
+    /// words): a file of exactly the per-file limit, a session total of
+    /// exactly its limit, and a room of exactly the minimum free plus the
+    /// length are kept; one byte past each refuses.
+    #[test]
+    fn the_place_writer_keeps_each_limit_exactly_at_its_boundary() {
+        let place = place("bounds");
+        let whole = vec![b'f'; 1024];
+        let at_file = write_into_place(&place.0, "at-file", &mut &whole[..], 1024, 0, &ROOMY);
+        assert!(matches!(at_file, Ok(1024)), "OBSERVED {at_file:?}");
+        let at_session = write_into_place(&place.0, "at-session", &mut &b"xy"[..], 2, 4094, &ROOMY);
+        assert!(matches!(at_session, Ok(2)), "OBSERVED {at_session:?}");
+        let past_session = write_into_place(&place.0, "past", &mut &b"xyz"[..], 3, 4094, &ROOMY);
+        assert!(
+            matches!(past_session, Err(PlaceWriteError::PlaceFull)),
+            "{past_session:?}"
+        );
+
+        let limits = PlaceLimits {
+            min_free_bytes: 100,
+            ..ROOMY
+        };
+        let exact_room = |_: &std::path::Path| Ok(103);
+        let sync = |_: &std::path::Path| Ok(());
+        let at_room = write_into_place_by(
+            &place.0,
+            "at-room",
+            &mut &b"abc"[..],
+            3,
+            0,
+            &limits,
+            PlaceSystem {
+                room_of: exact_room,
+                sync_folder: sync,
+            },
+        );
+        assert!(matches!(at_room, Ok(3)), "OBSERVED {at_room:?}");
+        let short_room = write_into_place_by(
+            &place.0,
+            "short-room",
+            &mut &b"abcd"[..],
+            4,
+            0,
+            &limits,
+            PlaceSystem {
+                room_of: exact_room,
+                sync_folder: sync,
+            },
+        );
+        assert!(
+            matches!(short_room, Err(PlaceWriteError::PlaceFull)),
+            "{short_room:?}"
+        );
+        assert_eq!(names(&place.0), ["at-file", "at-room", "at-session"]);
+    }
+
+    /// hypervibe-service's defect: a folder sync that fails after the link
+    /// answers an error AND keeps nothing, so the caller's session total
+    /// stays right and a retry under the same name is not refused.
+    #[test]
+    fn a_folder_sync_that_fails_after_the_link_keeps_nothing() {
+        let place = place("sync");
+        let failed = write_into_place_by(
+            &place.0,
+            "doc.txt",
+            &mut &b"words"[..],
+            5,
+            0,
+            &ROOMY,
+            PlaceSystem {
+                room_of: |_: &std::path::Path| Ok(u64::MAX),
+                sync_folder: |_: &std::path::Path| Err(std::io::Error::other("sync refused")),
+            },
+        );
+        assert!(
+            matches!(failed, Err(PlaceWriteError::Io(std::io::ErrorKind::Other))),
+            "{failed:?}"
+        );
+        assert!(
+            names(&place.0).is_empty(),
+            "OBSERVED a name kept after an error: {:?}",
+            names(&place.0)
+        );
+        let retry = write_into_place(&place.0, "doc.txt", &mut &b"words"[..], 5, 0, &ROOMY);
+        assert!(
+            matches!(retry, Ok(5)),
+            "OBSERVED the retry refused: {retry:?}"
+        );
     }
 }
