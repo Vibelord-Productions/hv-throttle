@@ -1348,6 +1348,9 @@ pub fn reconciled_response(
 /// serve loop as a request extension.
 #[derive(Debug)]
 pub struct NativeRouteContext {
+    /// What the body sent to the provider held (VIBE-3682), for the terminal
+    /// log line; zeros until the route sets it.
+    request_shape: Mutex<RequestShape>,
     ledger: StripLedger,
     base: ControlsReceipt,
     capability_epoch: Option<u64>,
@@ -1370,6 +1373,27 @@ pub struct NativeRouteContext {
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
     identity: NativeIdentity,
+}
+
+/// What the body sent to the provider held, counted (VIBE-3682): the
+/// request's replayed reasoning blocks, forwarded and refused, and its
+/// messages by role as sent. No content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RequestShape {
+    /// Reasoning blocks replayed byte for byte.
+    pub reasoning_forwarded: u64,
+    /// Reasoning parts not replayed (custody did not hold them).
+    pub reasoning_refused: u64,
+    /// `user` messages in the body.
+    pub user_messages: u64,
+    /// `assistant` messages in the body.
+    pub assistant_messages: u64,
+}
+
+/// The [`RequestShape`] of a planned and rendered request (VIBE-3682).
+pub fn request_shape(plan: &Plan, rendered: &Rendered) -> RequestShape {
+    let _ = (plan, rendered);
+    RequestShape::default()
 }
 
 /// One opaque block held for this request. The scope is the token carried by
@@ -1419,6 +1443,7 @@ impl NativeRouteContext {
         identity: NativeIdentity,
     ) -> Self {
         Self {
+            request_shape: Mutex::new(RequestShape::default()),
             ledger: StripLedger::new(),
             base,
             capability_epoch,
@@ -1499,6 +1524,16 @@ impl NativeRouteContext {
     pub fn with_api_key_accounts(mut self, names: HashSet<String>) -> Self {
         self.api_key_accounts = names;
         self
+    }
+
+    /// Record what the body sent to the provider held (VIBE-3682).
+    pub fn set_request_shape(&self, shape: RequestShape) {
+        *self.request_shape.lock() = shape;
+    }
+
+    /// What the body sent to the provider held; zeros until set.
+    pub fn request_shape(&self) -> RequestShape {
+        *self.request_shape.lock()
     }
 
     /// Attach the request's held opaque blocks before the serve loop starts.
@@ -3679,6 +3714,43 @@ mod tests {
     /// that served the call, written once and noted on the call's context.
     /// The provider bills what it wrote before the cut, so the call must not
     /// be invisible to the receipt.
+    /// VIBE-3682: the request's shape counts the replayed reasoning by its
+    /// disposition and takes the rendered body's messages by role.
+    #[test]
+    fn the_request_shape_counts_replayed_reasoning_and_messages_by_role() {
+        let mut plan = Plan::default();
+        plan.reasoning = vec![
+            ReasoningDisposition::ForwardedVerbatim {
+                block_ref: hv_contracts::ident::Id::new("blk_forwarded").unwrap(),
+            },
+            ReasoningDisposition::Refused {
+                block_ref: hv_contracts::ident::Id::new("blk_refused").unwrap(),
+                reason: InferenceRefusal::ReasoningBlockUnavailable,
+            },
+            ReasoningDisposition::Refused {
+                block_ref: hv_contracts::ident::Id::new("blk_refused_2").unwrap(),
+                reason: InferenceRefusal::ReasoningBlockUnavailable,
+            },
+        ];
+        let rendered = Rendered {
+            body: Vec::new(),
+            betas: Vec::new(),
+            user_messages: 2,
+            assistant_messages: 1,
+        };
+        assert_eq!(
+            request_shape(&plan, &rendered),
+            RequestShape {
+                reasoning_forwarded: 1,
+                reasoning_refused: 2,
+                user_messages: 2,
+                assistant_messages: 1,
+            },
+            "OBSERVED the request shape {:?}",
+            request_shape(&plan, &rendered)
+        );
+    }
+
     /// A writer the test reads: what a scoped subscriber writes.
     #[derive(Clone, Default)]
     struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -3709,7 +3781,13 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
         let sink = Arc::new(CutSink::default());
-        let (response, _context, feed) = cut_call(sink);
+        let (response, context, feed) = cut_call(sink);
+        context.set_request_shape(RequestShape {
+            reasoning_forwarded: 1,
+            reasoning_refused: 0,
+            user_messages: 2,
+            assistant_messages: 1,
+        });
         feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
             .unwrap();
         feed.send(Bytes::from_static(concat!(
@@ -3746,6 +3824,10 @@ mod tests {
             "text_bytes=5",
             "tool_use=0",
             "skipped=0",
+            "req_reasoning_forwarded=1",
+            "req_reasoning_refused=0",
+            "req_user_messages=2",
+            "req_assistant_messages=1",
         ] {
             assert!(
                 lines[0].contains(field),

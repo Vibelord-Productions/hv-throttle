@@ -39,6 +39,11 @@ pub struct Rendered {
     pub body: Vec<u8>,
     /// The betas the request asked for, in order.
     pub betas: Vec<String>,
+    /// The body's `user` messages, as sent (after joining), for the route's
+    /// terminal log line (VIBE-3682). A count, no content.
+    pub user_messages: u64,
+    /// The body's `assistant` messages, as sent.
+    pub assistant_messages: u64,
 }
 
 /// Why a request cannot be written as an Anthropic body.
@@ -346,6 +351,8 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
     Ok(Rendered {
         body: object(&members),
         betas,
+        user_messages: 0,
+        assistant_messages: 0,
     })
 }
 
@@ -452,6 +459,37 @@ mod tests {
         let mut messages = std::mem::take(&mut request.messages).into_inner();
         messages.push(message);
         request.messages = messages.try_into().unwrap();
+    }
+
+    /// VIBE-3682: the rendered body counts its messages by role as sent,
+    /// after joining: here the person's prompt, an assistant answer, and the
+    /// person's next message are two user messages and one assistant.
+    #[test]
+    fn the_rendered_body_counts_its_messages_by_role() {
+        let mut request = request();
+        append_message(
+            &mut request,
+            PromptMessage::from_text(
+                PromptRole::Assistant,
+                Content::new("an answer").unwrap(),
+                Provenance::Model,
+            ),
+        );
+        append_message(
+            &mut request,
+            PromptMessage::from_text(
+                PromptRole::User,
+                Content::new("and now?").unwrap(),
+                Provenance::Human,
+            ),
+        );
+        let rendered = render(&request, &Plan::default()).unwrap();
+        assert_eq!(
+            (rendered.user_messages, rendered.assistant_messages),
+            (2, 1),
+            "OBSERVED (user, assistant) messages {:?}; EXPECTED (2, 1)",
+            (rendered.user_messages, rendered.assistant_messages)
+        );
     }
 
     #[test]
