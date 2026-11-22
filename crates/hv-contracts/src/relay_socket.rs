@@ -85,8 +85,9 @@ pub fn socket_name(lane_id: &str) -> String {
 /// Whether `root` is absolute with no `.`, `..` or empty segment (one trailing `/` is
 /// allowed). The raw bytes are read: `Path::components` drops a `.` segment and folds `//`.
 fn canonical_root(root: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let raw = root.as_os_str().as_bytes();
+    // `as_encoded_bytes` is the path's bytes on every target (on unix exactly `as_bytes`), so
+    // hv-contracts builds for wasm32 too (lanes-web's browser layout links it).
+    let raw = root.as_os_str().as_encoded_bytes();
     let inner = raw.strip_suffix(b"/").unwrap_or(raw);
     root.is_absolute()
         && inner
