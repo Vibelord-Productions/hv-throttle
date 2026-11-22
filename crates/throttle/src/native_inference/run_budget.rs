@@ -2,14 +2,17 @@
 //!
 //! The authority reads settled facts from the mounted usage store and keeps
 //! only open reservations in memory. A daemon restart therefore retains all
-//! settled spend and drops only reservations that never produced a fact.
+//! settled spend and drops the reservations. A call cut by the stop leaves
+//! no fact; with claim rows mounted ([`ClaimRows`], VIBE-3660a) its claim
+//! row, served with no outcome, refuses the commission's next call instead
+//! of being read as zero.
 //!
 //! The ledger is read with no lock held and the reservations are looked at
 //! afterwards. An admission takes the two as one observation only when no
 //! reservation of its key was settled in between; otherwise it reads again
 //! ([`LEDGER_READS_MAX`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::Body;
@@ -567,33 +570,12 @@ impl RunBudgetGate {
         scope: &str,
         key: &BudgetKey,
     ) -> Result<(RunLedger, MutexGuard<'_, Held>), InferenceError> {
-        for _ in 0..LEDGER_READS_MAX {
-            let before = self.lock().watch(key);
-            let read = match key {
-                BudgetKey::Commission(commission_id) => {
-                    self.usage.commission_ledger(scope, commission_id)
-                }
-                BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
-            };
-            let mut held = self.lock();
-            let after = held.unwatch(key);
-            let ledger = read.map_err(|_store_text| {
-                // The store's own text stays here: a refusal and a log line
-                // hold closed words, never another layer's sentence
-                // (VIBE-3368). The call is still refused: fail closed.
-                tracing::warn!(
-                    "the commission ledger could not be read; the budgeted call is refused"
-                );
-                unread()
-            })?;
-            if after == Some(before) {
-                return Ok((ledger, held));
+        self.read_watched(key, "the commission ledger", || match key {
+            BudgetKey::Commission(commission_id) => {
+                self.usage.commission_ledger(scope, commission_id)
             }
-        }
-        tracing::warn!(
-            "the commission's reservations kept settling while its ledger was read; the budgeted call is refused"
-        );
-        Err(unread())
+            BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
+        })
     }
 
     /// [`Self::read_as_of_one_moment`] with the commission's unsettled claim
@@ -610,30 +592,48 @@ impl RunBudgetGate {
         claims: &dyn ClaimRows,
         commission_id: &str,
     ) -> Result<(RunLedger, Vec<String>, MutexGuard<'_, Held>), InferenceError> {
+        let ((ledger, ids, with_fact), held) =
+            self.read_watched(key, "the commission's claims or ledger", || {
+                claims
+                    .unsettled_served(scope, commission_id)
+                    .and_then(|ids| {
+                        self.usage
+                            .commission_ledger_with_facts(scope, commission_id, &ids)
+                            .map(|(ledger, with_fact)| (ledger, ids, with_fact))
+                    })
+            })?;
+        let unsettled = ids
+            .into_iter()
+            .filter(|id| !with_fact.contains(id))
+            .collect();
+        Ok((ledger, unsettled, held))
+    }
+
+    /// The one watched read both readings above share: `read` runs with no
+    /// lock held while `key` is watched, and its answer is taken with the
+    /// lock only when no reservation of `key` was released or kept
+    /// meanwhile; otherwise it runs again, at most [`LEDGER_READS_MAX`]
+    /// times in all. A read that fails, or a key that keeps settling,
+    /// refuses as unread with no figures: fail closed. The store's own text
+    /// stays here: a refusal and a log line hold closed words, never
+    /// another layer's sentence (VIBE-3368).
+    fn read_watched<T>(
+        &self,
+        key: &BudgetKey,
+        what: &'static str,
+        mut read: impl FnMut() -> Result<T, String>,
+    ) -> Result<(T, MutexGuard<'_, Held>), InferenceError> {
         for _ in 0..LEDGER_READS_MAX {
             let before = self.lock().watch(key);
-            let read = claims
-                .unsettled_served(scope, commission_id)
-                .and_then(|ids| {
-                    self.usage
-                        .commission_ledger_with_facts(scope, commission_id, &ids)
-                        .map(|(ledger, with_fact)| (ledger, ids, with_fact))
-                });
+            let answer = read();
             let mut held = self.lock();
             let after = held.unwatch(key);
-            let (ledger, ids, with_fact): (RunLedger, Vec<String>, BTreeSet<String>) =
-                read.map_err(|_store_text| {
-                    tracing::warn!(
-                        "the commission's claims or ledger could not be read; the budgeted call is refused"
-                    );
-                    unread()
-                })?;
+            let answer = answer.map_err(|_store_text| {
+                tracing::warn!("{what} could not be read; the budgeted call is refused");
+                unread()
+            })?;
             if after == Some(before) {
-                let unsettled = ids
-                    .into_iter()
-                    .filter(|id| !with_fact.contains(id))
-                    .collect();
-                return Ok((ledger, unsettled, held));
+                return Ok((answer, held));
             }
         }
         tracing::warn!(
