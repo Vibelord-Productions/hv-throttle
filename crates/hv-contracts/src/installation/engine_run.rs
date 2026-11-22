@@ -26,6 +26,7 @@
 //! (a missing file is `None`) and asks the operating system through the
 //! probe; on Linux that probe is `hv_sys::process_handle::recorded_process_runs`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -44,7 +45,7 @@ pub enum EngineRunError {
         /// The record's length in bytes.
         len: usize,
     },
-    /// The record is not a JSON document: the parser's reason.
+    /// The record is not a JSON object: the parser's reason.
     NotJson(String),
     /// The record has no positive pid that fits a `u32`.
     NoPid,
@@ -90,22 +91,34 @@ pub fn run_record_file(home: &Path, session: &str) -> PathBuf {
         .join(format!("{session}.json"))
 }
 
+/// One member of a run record as this module reads it: a number, or
+/// anything else, which is skipped unread. The record's other members are
+/// hv-agent's, so the record is read as a map of these, never as an untyped
+/// JSON value (the crate's no-`Value` rule, D-T1).
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RecordMember {
+    Number(serde_json::Number),
+    Other(serde::de::IgnoredAny),
+}
+
 /// The pid and start (Unix ms) that a run record's `bytes` hold. Only those
-/// two fields are read.
+/// two members are read; a record that is not one JSON object is refused.
 pub fn engine_run_record(bytes: &[u8]) -> Result<(u32, u64), EngineRunError> {
     if bytes.len() > RUN_RECORD_MAX_BYTES {
         return Err(EngineRunError::OverBound { len: bytes.len() });
     }
-    let record: serde_json::Value = serde_json::from_slice(bytes)
+    let record: BTreeMap<String, RecordMember> = serde_json::from_slice(bytes)
         .map_err(|error| EngineRunError::NotJson(error.to_string()))?;
-    let pid = record["pid"]
-        .as_u64()
+    let number = |name: &str| match record.get(name) {
+        Some(RecordMember::Number(number)) => number.as_u64(),
+        Some(RecordMember::Other(serde::de::IgnoredAny)) | None => None,
+    };
+    let pid = number("pid")
         .and_then(|pid| u32::try_from(pid).ok())
         .filter(|pid| *pid > 0)
         .ok_or(EngineRunError::NoPid)?;
-    let started_at = record["started_at"]
-        .as_u64()
-        .ok_or(EngineRunError::NoStart)?;
+    let started_at = number("started_at").ok_or(EngineRunError::NoStart)?;
     Ok((pid, started_at))
 }
 
@@ -207,7 +220,7 @@ mod tests {
         ));
         assert!(matches!(
             engine_run_record(b"[1,2]"),
-            Err(EngineRunError::NoPid)
+            Err(EngineRunError::NotJson(_))
         ));
         for no_pid in [
             &br#"{"started_at":1}"#[..],
