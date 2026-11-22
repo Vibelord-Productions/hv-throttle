@@ -196,6 +196,12 @@ impl VersionReport {
         if names.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(VersionError::Features);
         }
+        if let Some(served) = &self.served_actions {
+            let ids: Vec<&str> = served.as_slice().iter().map(Name::as_str).collect();
+            if ids.is_empty() || ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(VersionError::ServedActions);
+            }
+        }
         Ok(())
     }
 
