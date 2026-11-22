@@ -2923,7 +2923,7 @@ fn a_not_sent_line_has_no_usage_fact_and_one_with_a_fact_is_refused() {
             Vec::new(),
             Vec::new(),
         ),
-        not_sent.clone(),
+        not_sent,
     );
     without
         .check()
