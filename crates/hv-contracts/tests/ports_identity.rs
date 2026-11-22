@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 use contract_values::keys_of;
 use hv_contracts::ident::Generation;
 use hv_contracts::ports::identity::{
-    CustomName, IdentityError, NativeSessionId, ObservationKind, SessionAlias, SessionObservation,
-    SessionRef, SessionUlid,
+    CanonicalWorkspaceRoot, CustomName, IdentityError, LANES_WORKSPACE_ID_MAX_BYTES,
+    LanesWorkspaceId, NativeSessionId, ObservationKind, SessionAlias, SessionObservation,
+    SessionRef, SessionRegistration, SessionUlid, WORKSPACE_ROOT_MAX_BYTES,
 };
 use hv_contracts::ports::messaging::LaneAddress;
 
@@ -128,4 +129,136 @@ fn refusals_have_the_exec_reason_spellings() {
     );
     let exit_reasons = contract_values::list("exec.exit_reasons", "values");
     assert!(exit_reasons.contains(&"session_name_taken".to_owned()));
+}
+
+/// Row 5c-1a, rocket-review's point 2: a workspace root that is not an
+/// absolute canonical path within the bound never parses, so it can never be
+/// stored.
+#[test]
+fn a_workspace_root_parses_only_absolute_canonical_and_bounded() {
+    let longest = format!("/{}", "r".repeat(WORKSPACE_ROOT_MAX_BYTES - 1));
+    for good in [
+        "/",
+        "/home/person/work",
+        "/home/person/my work",
+        "/a/.b/c..d/e.",
+        &longest,
+    ] {
+        assert!(
+            CanonicalWorkspaceRoot::parse(good).is_ok(),
+            "OBSERVED {good:?} refused; EXPECTED an absolute canonical root to parse"
+        );
+    }
+    let over = format!("/{}", "r".repeat(WORKSPACE_ROOT_MAX_BYTES));
+    for bad in [
+        "",
+        "work",
+        "./work",
+        "~/work",
+        "/home/./work",
+        "/home/../etc",
+        "/home/person/..",
+        "/home/person/.",
+        "//home",
+        "/home//person",
+        "/home/person/",
+        "/home/per\u{0}son",
+        &over,
+    ] {
+        assert!(
+            CanonicalWorkspaceRoot::parse(bad).is_err(),
+            "OBSERVED {bad:?} parsed as a canonical workspace root; EXPECTED a refusal"
+        );
+    }
+}
+
+/// The shared case file holds this grammar and lanes-core's together
+/// (integration's ruling, 22 November 2026).
+#[test]
+fn a_lanes_workspace_id_follows_the_shared_cases() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("conformance/lanes-workspace-id/cases.json");
+    let text = std::fs::read_to_string(&path).expect("the shared case file");
+    assert!(
+        !text.contains('\\'),
+        "the shared case file holds a backslash escape; lanes-core reads one plain string a line"
+    );
+    let cases: serde_json::Value = serde_json::from_str(&text).expect("the case file is JSON");
+    let list = |key: &str| -> Vec<String> {
+        cases[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("the case file has no {key} list"))
+            .iter()
+            .map(|value| value.as_str().expect("a case is a string").to_owned())
+            .collect()
+    };
+    let accept = list("accept");
+    let refuse = list("refuse");
+    assert!(
+        accept
+            .iter()
+            .any(|case| case.len() == LANES_WORKSPACE_ID_MAX_BYTES)
+            && refuse
+                .iter()
+                .any(|case| case.len() == LANES_WORKSPACE_ID_MAX_BYTES + 1),
+        "the case file holds the bound and one byte over it"
+    );
+    for case in &accept {
+        assert!(
+            LanesWorkspaceId::parse(case).is_ok(),
+            "OBSERVED {case:?} refused; EXPECTED a Lanes workspace id"
+        );
+    }
+    for case in &refuse {
+        assert!(
+            LanesWorkspaceId::parse(case).is_err(),
+            "OBSERVED {case:?} parsed as a Lanes workspace id; EXPECTED a refusal"
+        );
+    }
+}
+
+/// A registration with a bad root or workspace id is refused when it is
+/// decoded, so the service never stores it; one without a root carries no
+/// member for it, and the older form without the member still decodes.
+#[test]
+fn a_registration_decodes_only_good_roots_and_workspace_ids() {
+    let base = serde_json::json!({
+        "native_session_id": NATIVE,
+        "harness": "rocket",
+        "workspace": "hypervibe",
+        "lane": null,
+        "parent": null,
+        "custom_name": null
+    });
+    let older: SessionRegistration =
+        serde_json::from_value(base.clone()).expect("the older form decodes");
+    assert_eq!(older.workspace_root, None);
+    let encoded = serde_json::to_value(&older).expect("encodes");
+    assert!(
+        encoded.get("workspace_root").is_none(),
+        "OBSERVED {encoded}; EXPECTED no workspace_root member when there is none"
+    );
+    let mut good = base.clone();
+    good["workspace_root"] = serde_json::json!("/home/person/work");
+    let decoded: SessionRegistration = serde_json::from_value(good).expect("a good root decodes");
+    assert_eq!(
+        decoded
+            .workspace_root
+            .as_ref()
+            .map(CanonicalWorkspaceRoot::as_str),
+        Some("/home/person/work")
+    );
+    for (member, value) in [
+        ("workspace_root", "work"),
+        ("workspace_root", "/home/../etc"),
+        ("workspace", "-board"),
+        ("workspace", "board/one"),
+    ] {
+        let mut bad = base.clone();
+        bad[member] = serde_json::json!(value);
+        assert!(
+            serde_json::from_value::<SessionRegistration>(bad).is_err(),
+            "OBSERVED a registration with {member} {value:?} decoded; EXPECTED a refusal"
+        );
+    }
 }

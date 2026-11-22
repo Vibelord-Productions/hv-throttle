@@ -170,6 +170,72 @@ grammar_string! {
     }
 }
 
+/// The longest canonical workspace root, in bytes (integration's ruling of
+/// 22 November 2026 for row 5c-1a).
+pub const WORKSPACE_ROOT_MAX_BYTES: usize = 4096;
+
+/// The longest Lanes workspace id, in bytes: lanes-core's identifier bound
+/// (`IDENT_MAX_BYTES`, `crates/lanes-core/src/ident/grammar.rs`).
+pub const LANES_WORKSPACE_ID_MAX_BYTES: usize = 128;
+
+/// Whether `text` is an absolute, canonical path within the bound: it begins
+/// with `/`, holds no NUL, no empty segment (`//` or a trailing `/`, except
+/// the root `/` itself) and no `.` or `..` segment, and is at most
+/// [`WORKSPACE_ROOT_MAX_BYTES`] bytes.
+fn is_canonical_root(_text: &str) -> bool {
+    // RED-FIRST STUB (row 5c-1a, member 1): accepts every spelling, so the
+    // refusal tests read red by assertion. The green commit writes the rule.
+    true
+}
+
+/// Whether `text` is a Lanes workspace id: lanes-core's identifier grammar,
+/// `[A-Za-z0-9_][A-Za-z0-9_.-]*`, 1 to [`LANES_WORKSPACE_ID_MAX_BYTES`]
+/// bytes. The shared cases in `conformance/lanes-workspace-id/cases.json`
+/// hold this grammar and lanes-core's together.
+fn is_lanes_workspace_id(_text: &str) -> bool {
+    // RED-FIRST STUB (row 5c-1a, member 1): see is_canonical_root.
+    true
+}
+
+grammar_string! {
+    /// The canonical root of a session's workspace: an absolute path on the
+    /// person's own machine, canonicalised by the engine before it
+    /// registers. A relative path, a `.` or `..` segment, an empty segment,
+    /// NUL, or more than [`WORKSPACE_ROOT_MAX_BYTES`] bytes never parses
+    /// (rocket-review's point 2 for row 5c-1a). It travels only over the
+    /// local socket to the local service: no relay, phone or team-server
+    /// encoder carries it (point 5).
+    ///
+    /// ```
+    /// use hv_contracts::ports::identity::CanonicalWorkspaceRoot;
+    ///
+    /// assert!(CanonicalWorkspaceRoot::parse("/home/person/work").is_ok());
+    /// assert!(CanonicalWorkspaceRoot::parse("work").is_err());
+    /// ```
+    CanonicalWorkspaceRoot,
+    "canonical workspace root",
+    is_canonical_root
+}
+
+grammar_string! {
+    /// A Lanes workspace (board) id, as the registration names it. It
+    /// mirrors lanes-core's `WorkspaceId::parse`, the reading of an EXISTING
+    /// id: the first byte `[A-Za-z0-9_]`, then `[A-Za-z0-9_.-]`, at most
+    /// [`LANES_WORKSPACE_ID_MAX_BYTES`] bytes. The 64-byte rule for a NEW
+    /// workspace (`WorkspaceId::new_for_registration`) is not part of this
+    /// form. The wire form is the plain string.
+    ///
+    /// ```
+    /// use hv_contracts::ports::identity::LanesWorkspaceId;
+    ///
+    /// assert!(LanesWorkspaceId::parse("hypervibe").is_ok());
+    /// assert!(LanesWorkspaceId::parse("-board").is_err());
+    /// ```
+    LanesWorkspaceId,
+    "lanes workspace id",
+    is_lanes_workspace_id
+}
+
 /// What the engine registers when a session starts (launcher-first
 /// registration, T10).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +246,7 @@ pub struct SessionRegistration {
     /// The harness, from the closed harness enum (PRD RKT-LN-10).
     pub harness: String,
     /// The Lanes workspace, when the session is embedded.
-    pub workspace: Option<String>,
+    pub workspace: Option<LanesWorkspaceId>,
     /// The registered lane address, when embedded (PRD RKT-LN-2). Metadata
     /// only.
     pub lane: Option<LaneAddress>,
@@ -189,6 +255,11 @@ pub struct SessionRegistration {
     pub parent: Option<NativeSessionId>,
     /// The name a person asked for.
     pub custom_name: Option<CustomName>,
+    /// The canonical workspace root, when the engine knows it. Absent on the
+    /// wire when `None`, so an older registration still decodes. It is for
+    /// the local service only (see [`CanonicalWorkspaceRoot`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<CanonicalWorkspaceRoot>,
 }
 
 /// What the registry answered.
