@@ -11,7 +11,8 @@ use std::num::NonZeroU32;
 
 use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::ident::{
-    BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, Name, OperationId, ShortText, TEXT_MAX_BYTES,
+    BoundError, BoundedVec, ID_MAX_BYTES, NAME_MAX_BYTES, Name, OperationId, ShortText,
+    TEXT_MAX_BYTES,
 };
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
@@ -2879,6 +2880,69 @@ fn the_four_unpriced_reasons_are_closed_words_of_an_unknown_cost() {
         assert_eq!(cost.amount(), None, "{word}: an unknown cost has no amount");
         assert_eq!(to_value(&cost), wire, "{word}");
     }
+}
+
+/// `receipt` with its first attempt's first line costed `cost`, and the
+/// totals recomputed as [`RunReceipt::check`] computes them, so a refusal
+/// can only come from the line itself (R14-03's whole-receipt fixtures).
+fn recosted(mut receipt: RunReceipt, cost: LineCost) -> RunReceipt {
+    let mut attempts: Vec<AttemptCost> = receipt.attempts.as_slice().to_vec();
+    let mut lines: Vec<CostLine> = attempts[0].lines.as_slice().to_vec();
+    match &mut lines[0] {
+        CostLine::Inference {
+            cost: line_cost, ..
+        } => *line_cost = cost,
+        CostLine::Job { .. } => panic!("an inference line first"),
+    }
+    attempts[0].lines = BoundedVec::new(lines).expect("the lines stay bounded");
+    attempts[0].totals = CostTotals::of(attempts[0].lines.iter()).expect("attempt totals");
+    receipt.attempts = BoundedVec::new(attempts).expect("the attempts stay bounded");
+    let mut totals = CostTotals::of(receipt.lines()).expect("receipt totals");
+    if !matches!(receipt.coverage.attribution, AttributionCoverage::Complete)
+        || matches!(receipt.coverage.journal, JournalState::Unavailable)
+    {
+        totals.complete = false;
+    }
+    receipt.totals = totals;
+    receipt
+}
+
+/// R14-03, the two directions in whole receipts. A call the head refused
+/// before any byte reached the provider has no usage fact, so a `not_sent`
+/// line WITHOUT a usage fact is a valid receipt; a `not_sent` line that
+/// carries a usage fact contradicts itself and is refused.
+// req: INT-FR-21
+#[test]
+fn a_not_sent_line_has_no_usage_fact_and_one_with_a_fact_is_refused() {
+    let not_sent = LineCost::NotSent {
+        cause: NotSentCause::CommissionBudget,
+    };
+    let without = recosted(
+        assembled(
+            run(vec![calls(attempt(1, &[]), [1])]),
+            Vec::new(),
+            Vec::new(),
+        ),
+        not_sent,
+    );
+    without
+        .check()
+        .expect("a not_sent line with no usage fact is a valid receipt");
+    let with = recosted(
+        assembled(
+            run(vec![calls(attempt(1, &[]), [1])]),
+            vec![fact(1, 1, Some(30), None)],
+            Vec::new(),
+        ),
+        not_sent,
+    );
+    let refused = with
+        .check()
+        .expect_err("a not_sent line carrying a usage fact is refused");
+    assert!(
+        refused.to_string().contains("not sent"),
+        "OBSERVED {refused}; EXPECTED the refusal to name the call as not sent"
+    );
 }
 
 /// Row 5b-9's follow-up: a call the engine refused before anything was sent
