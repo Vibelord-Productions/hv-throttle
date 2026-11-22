@@ -21769,6 +21769,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         )
         .with_api_key_accounts(native::api_key_account_names(&s.config)),
     );
+    // VIBE-3682: what the body sent to the provider held, for the call's
+    // terminal log line.
+    context.set_request_shape(native::request_shape(&plan, &rendered));
     context.set_reasoning_replay(
         request.reasoning_scope.clone(),
         native::held_reasoning(&request, &plan),
