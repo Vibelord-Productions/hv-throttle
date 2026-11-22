@@ -2431,13 +2431,44 @@ fn the_disposition_display_follows_the_glyph_tokens() {
         );
         assert_eq!(none.word, "no decision yet", "{verdict:?}");
     }
-    // Every disposition token is one this display can show, and no other
-    // token is in the set: a fifth one fails here until it has a reading.
-    assert_eq!(
-        token_keys(&tokens, "disposition"),
-        ["accepted", "awaiting", "none", "rejected"]
-    );
+    // Every disposition token is one this display can show, or is named in
+    // DISPOSITION_DESIGN_ONLY with the reason no 0.7 surface produces it; no
+    // other token is in the set: a new one fails here until it has a reading
+    // or its own named reason.
+    let mut shown: Vec<String> = token_keys(&tokens, "disposition")
+        .into_iter()
+        .filter(|key| {
+            !DISPOSITION_DESIGN_ONLY
+                .iter()
+                .any(|(token, _)| token == key)
+        })
+        .collect();
+    shown.sort();
+    assert_eq!(shown, ["accepted", "awaiting", "none", "rejected"]);
+    for (token, reason) in DISPOSITION_DESIGN_ONLY {
+        assert!(
+            tokens["disposition"].get(token).is_some(),
+            "OBSERVED no disposition.{token} in the tokens; EXPECTED a design-only name to stand in the design ({reason})"
+        );
+        assert!(!reason.is_empty(), "{token} names no reason");
+    }
 }
+
+/// The disposition tokens the design defines that no 0.7 surface produces,
+/// each with its reason, so the display never draws a word it cannot be
+/// true about (the coordinator's ruling on the 9.0.2 reading, 22 November
+/// 2026). An entry leaves this list, and gains a reading in
+/// `disposition_shown`, in the member that makes its fact true.
+const DISPOSITION_DESIGN_ONLY: [(&str, &str); 2] = [
+    (
+        "timedOut",
+        "it reads a recorded timeout of the decision (HVS-AC-06); Work records no decision timeout in 0.7",
+    ),
+    (
+        "unconfirmed",
+        "it reads the view's own fact, an accept or reject sent and its reply not read; no surface sends that act until the service's one disposition admission lands",
+    ),
+];
 
 // ------------------------------------------------------------ run attempt ids
 
