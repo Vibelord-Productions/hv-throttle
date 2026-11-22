@@ -348,11 +348,12 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
     } else {
         Vec::new()
     };
+    let count = |role: &str| turns.iter().filter(|turn| turn.role == role).count() as u64;
     Ok(Rendered {
         body: object(&members),
         betas,
-        user_messages: 0,
-        assistant_messages: 0,
+        user_messages: count("user"),
+        assistant_messages: count("assistant"),
     })
 }
 

@@ -1392,8 +1392,22 @@ pub struct RequestShape {
 
 /// The [`RequestShape`] of a planned and rendered request (VIBE-3682).
 pub fn request_shape(plan: &Plan, rendered: &Rendered) -> RequestShape {
-    let _ = (plan, rendered);
-    RequestShape::default()
+    let mut shape = RequestShape {
+        user_messages: rendered.user_messages,
+        assistant_messages: rendered.assistant_messages,
+        ..RequestShape::default()
+    };
+    for disposition in &plan.reasoning {
+        match disposition {
+            ReasoningDisposition::ForwardedVerbatim { .. } => {
+                shape.reasoning_forwarded = shape.reasoning_forwarded.saturating_add(1);
+            }
+            ReasoningDisposition::Refused { .. } => {
+                shape.reasoning_refused = shape.reasoning_refused.saturating_add(1);
+            }
+        }
+    }
+    shape
 }
 
 /// One opaque block held for this request. The scope is the token carried by
@@ -2627,6 +2641,7 @@ pub fn stream_response(
         // turn that ended with no answer says from here whether text was
         // sent and why the provider stopped.
         let seen = decoder.seen();
+        let sent = context.request_shape();
         tracing::info!(
             request_id = %context.request_id(),
             stop_reason = %decoder.stop_reason().unwrap_or("none"),
@@ -2637,6 +2652,10 @@ pub fn stream_response(
             tool_use = seen.tool_use,
             other = seen.other,
             skipped = seen.skipped,
+            req_reasoning_forwarded = sent.reasoning_forwarded,
+            req_reasoning_refused = sent.reasoning_refused,
+            req_user_messages = sent.user_messages,
+            req_assistant_messages = sent.assistant_messages,
             "native call ended"
         );
         claim.settle(record);
