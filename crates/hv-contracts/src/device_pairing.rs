@@ -14,6 +14,12 @@
 //! [`PAIRED_PATH`] beneath the home with no link followed and judges the folder and the file each
 //! on its own held handle), never by a path after the fact. Its answers name a closed word,
 //! never a path or a uid.
+//!
+//! Beside it, the claim-open fact ([`CLAIM_OPEN_PATH`], [`claim_open_line`], [`claim_open`]): one line,
+//! `claim-open <expires> <revision>\n`, written by the same service only while a pairing offer waits for a phone,
+//! so lanes-host's relay role can serve a FIRST pairing (lanes-relay's R-e, ClaimOnly). It is open only while
+//! `now < expires` and `expires - now <= CLAIM_WINDOW_MAX_S`, so a file a crashed writer left, or one stamped too
+//! far ahead, never keeps the relay open. It names no code, device, key or address.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -166,15 +172,13 @@ pub const CLAIM_OPEN_MAX_BYTES: usize = CLAIM_OPEN_WORD.len() + 1 + 20 + 1 + 20 
 
 /// The claim-open fact's path under `home`, for the WRITER (a reader walks [`CLAIM_OPEN_PATH`] beneath the home).
 pub fn claim_open_path(home: &Path) -> PathBuf {
-    let _ = home;
-    PathBuf::new()
+    home.join(CLAIM_OPEN_PATH)
 }
 
 /// The claim-open fact's line: `claim-open <expires> <revision>\n`, `expires` in whole Unix seconds. Pure: it
 /// formats the bytes; the file write is the service's.
 pub fn claim_open_line(expires: u64, revision: u64) -> String {
-    let _ = (expires, revision);
-    String::new()
+    format!("{CLAIM_OPEN_WORD} {expires} {revision}\n")
 }
 
 /// Why no claim stands open: a closed word.
@@ -197,7 +201,14 @@ pub enum NotOpenWord {
 impl NotOpenWord {
     /// The word.
     pub fn word(self) -> &'static str {
-        "form"
+        match self {
+            Self::Absent => "absent",
+            Self::Expired => "expired",
+            Self::TooFar => "too_far",
+            Self::Folder => "folder",
+            Self::UnsafeFile => "unsafe_file",
+            Self::Form => "form",
+        }
     }
 }
 
@@ -223,8 +234,34 @@ pub enum ClaimOpen {
 
 /// Read the claim-open fact's bytes at `now` (whole Unix seconds, the caller's clock).
 pub fn parse_claim_open(bytes: &[u8], now: u64) -> ClaimOpen {
-    let _ = (bytes, now, CLAIM_OPEN_MAX_BYTES);
-    ClaimOpen::NotOpen(NotOpenWord::Form)
+    let form = ClaimOpen::NotOpen(NotOpenWord::Form);
+    if bytes.len() > CLAIM_OPEN_MAX_BYTES {
+        return form;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return form;
+    };
+    let Some(line) = text.strip_suffix('\n') else {
+        return form;
+    };
+    let mut words = line.split(' ');
+    let (Some(word), Some(expires), Some(revision), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return form;
+    };
+    let (true, Some(expires), Some(revision)) =
+        (word == CLAIM_OPEN_WORD, decimal(expires), decimal(revision))
+    else {
+        return form;
+    };
+    if now >= expires {
+        ClaimOpen::NotOpen(NotOpenWord::Expired)
+    } else if expires - now > CLAIM_WINDOW_MAX_S {
+        ClaimOpen::NotOpen(NotOpenWord::TooFar)
+    } else {
+        ClaimOpen::Open { expires, revision }
+    }
 }
 
 /// Whether `home` holds an open claim at `now`, read by `read(home, CLAIM_OPEN_PATH)` beneath the home's handle with
@@ -234,6 +271,10 @@ pub fn claim_open(
     now: u64,
     read: impl FnOnce(&Path, &Path) -> Result<Option<Vec<u8>>, PairingReadFault>,
 ) -> ClaimOpen {
-    let _ = (home, now, read);
-    ClaimOpen::NotOpen(NotOpenWord::Absent)
+    match read(home, Path::new(CLAIM_OPEN_PATH)) {
+        Ok(None) => ClaimOpen::NotOpen(NotOpenWord::Absent),
+        Ok(Some(bytes)) => parse_claim_open(&bytes, now),
+        Err(PairingReadFault::Folder) => ClaimOpen::NotOpen(NotOpenWord::Folder),
+        Err(PairingReadFault::File) => ClaimOpen::NotOpen(NotOpenWord::UnsafeFile),
+    }
 }
