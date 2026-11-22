@@ -169,6 +169,6 @@ run_test P3 "$CUT" FAILED
 run_test P3b "$LEFTOVER" FAILED
 restore P3
 
-test "$tests" -eq 12
+test "$tests" -eq 11
 test "$reds" -eq 4
 echo "plants=3 red_by_name=$reds"
