@@ -493,6 +493,12 @@ fn an_unpair_names_its_path_and_its_request_has_no_member() {
         serde_json::from_value::<UnpairRequest>(json!({})).ok(),
         Some(UnpairRequest {})
     );
+    for not_an_object in [json!([]), json!(null), json!("x"), json!(1)] {
+        assert!(
+            serde_json::from_value::<UnpairRequest>(not_an_object.clone()).is_err(),
+            "an unpair request is an empty object, not {not_an_object}"
+        );
+    }
     for member in ["device", "session", "key", "thumbprint"] {
         assert!(
             serde_json::from_value::<UnpairRequest>(json!({ member: "x" })).is_err(),
@@ -504,10 +510,14 @@ fn an_unpair_names_its_path_and_its_request_has_no_member() {
 #[test]
 fn an_unpair_answer_says_removed_within_its_bound_and_refuses_past_it() {
     assert_eq!(UNPAIR_CLOSES_WITHIN_MAX_MS, 60_000);
-    let answer = UnpairAnswer {
-        outcome: UnpairOutcome::Removed,
-        closes_within_ms: 30_000,
-    };
+    let answer = UnpairAnswer::removed(30_000).expect("within the bound");
+    assert_eq!(answer.outcome(), UnpairOutcome::Removed);
+    assert_eq!(answer.closes_within_ms(), 30_000);
+    assert!(
+        UnpairAnswer::removed(60_001).is_err(),
+        "the constructor refuses past the bound"
+    );
+    assert!(UnpairAnswer::removed(60_000).is_ok());
     assert_eq!(
         serde_json::to_value(answer).ok(),
         Some(json!({"outcome": "removed", "closes_within_ms": 30_000}))

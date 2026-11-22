@@ -726,10 +726,32 @@ pub const UNPAIR_PATH: &str = "/api/device/v1/unpair";
 /// The most an unpair's answer says the phone's live stream may run on, in milliseconds.
 pub const UNPAIR_CLOSES_WITHIN_MAX_MS: u32 = 60_000;
 
-/// An unpair's request: no member at all, so no device can be named.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// An unpair's request: an empty JSON object, no member at all, so no device can be named. Only an object is read:
+/// `[]` and `null` are refused too (integration's nit).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct UnpairRequest {}
+
+impl<'de> Deserialize<'de> for UnpairRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Empty;
+        impl<'de> serde::de::Visitor<'de> for Empty {
+            type Value = UnpairRequest;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an empty object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<UnpairRequest, A::Error> {
+                match map.next_key::<String>()? {
+                    Some(member) => Err(serde::de::Error::unknown_field(&member, &[])),
+                    None => Ok(UnpairRequest {}),
+                }
+            }
+        }
+        deserializer.deserialize_map(Empty)
+    }
+}
 
 wire_enum! {
     /// What an unpair did.
@@ -744,10 +766,30 @@ wire_enum! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "UnpairAnswerWire", into = "UnpairAnswerWire")]
 pub struct UnpairAnswer {
-    /// Always `removed`.
-    pub outcome: UnpairOutcome,
-    /// At most [`UNPAIR_CLOSES_WITHIN_MAX_MS`].
-    pub closes_within_ms: u32,
+    outcome: UnpairOutcome,
+    closes_within_ms: u32,
+}
+
+impl UnpairAnswer {
+    /// The answer of a removal whose live stream closes within `closes_within_ms`: the only road to a value, so
+    /// no answer past [`UNPAIR_CLOSES_WITHIN_MAX_MS`] can be written (integration's point).
+    pub fn removed(closes_within_ms: u32) -> Result<Self, DeviceSocketFormError> {
+        UnpairAnswerWire {
+            outcome: UnpairOutcome::Removed,
+            closes_within_ms,
+        }
+        .try_into()
+    }
+
+    /// What the unpair did: always `removed`.
+    pub fn outcome(&self) -> UnpairOutcome {
+        self.outcome
+    }
+
+    /// Within how long the phone's live stream closes, in milliseconds.
+    pub fn closes_within_ms(&self) -> u32 {
+        self.closes_within_ms
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
