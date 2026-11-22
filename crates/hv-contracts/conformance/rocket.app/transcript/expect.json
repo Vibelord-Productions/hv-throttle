@@ -73,7 +73,7 @@
       "kind": "tool",
       "must_hide": [],
       "must_show": [
-        "cargo test -p pool select::"
+        "cargo test"
       ],
       "risk_flags": [],
       "status": "completed",

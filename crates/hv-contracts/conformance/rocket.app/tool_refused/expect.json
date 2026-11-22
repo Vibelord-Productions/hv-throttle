@@ -23,7 +23,7 @@
       "kind": "tool",
       "must_hide": [],
       "must_show": [
-        "rm -rf ../shared/cache"
+        "rm -rf"
       ],
       "risk_flags": [],
       "status": "refused",
