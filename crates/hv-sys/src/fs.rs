@@ -40,6 +40,22 @@
 //! followed) and `O_NONBLOCK`, and asks `fstatvfs` about that descriptor:
 //! `f_bavail` (the blocks free to a writer without privilege, not `f_bfree`)
 //! times `f_frsize`, saturating. Its one `unsafe` call is that `fstatvfs`.
+//!
+//! # The place's one writer (row 5c-18 step 2; rocket-review's A1 condition)
+//!
+//! [`write_into_place`] keeps one file in the session's uploads place
+//! (`hv_contracts::upload::place_dir`). Before any byte it refuses: a name
+//! that is not one plain component or begins with a dot; a file over the
+//! per-file limit ([`PlaceWriteError::TooLarge`]); a session total or a
+//! filesystem room past its limit ([`PlaceWriteError::PlaceFull`], room read
+//! by [`free_bytes`]); a place that is not this user's exactly-0700 folder
+//! (W1's rule). It then writes a new hidden temp file at 0600 (no exec bit),
+//! following no link, of exactly the length named, syncs it, and links it to
+//! the final name: a link never overwrites, so a name that stands (a file or
+//! a link) is refused and left as it was. The temp is removed, and the
+//! folder synced, on success and on every failure. The two limit refusals
+//! are the contract's two words (`too_large`, `place_full`); the caller,
+//! which holds the contract, maps them.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -218,6 +234,107 @@ pub fn write_bounded_new(
             Err(BoundedWriteError::Io(error.kind()))
         }
     }
+}
+
+/// The three limits of the uploads place, read by the caller from its
+/// settings keys and passed in, so this crate holds no setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceLimits {
+    /// The most bytes one file may hold.
+    pub max_file_bytes: u64,
+    /// The most bytes one session's place may hold, this file included.
+    pub max_session_bytes: u64,
+    /// The bytes that must stay free on the place's filesystem after it.
+    pub min_free_bytes: u64,
+}
+
+/// Why [`write_into_place`] kept nothing.
+#[derive(Debug)]
+pub enum PlaceWriteError {
+    /// Larger than one file may be (the contract's `too_large`).
+    TooLarge,
+    /// The session total or the filesystem's room would pass its limit (the
+    /// contract's `place_full`).
+    PlaceFull,
+    /// The reader gave a different length than the one named; nothing kept.
+    LengthMismatch {
+        /// The length named.
+        expected: u64,
+        /// The bytes the reader gave, counting at most one past `expected`.
+        written: u64,
+    },
+    /// The name or the place is not one this act takes: the reason.
+    NotPrivate(String),
+    /// The operating system refused, by kind (`AlreadyExists` for a name that
+    /// stands); nothing kept.
+    Io(io::ErrorKind),
+}
+
+/// Keep `len` bytes of `reader` as the new file `place/name`, by the rules in
+/// this module's "place's one writer" section; answer the bytes kept.
+/// `session_used` is the bytes the session's place holds already.
+pub fn write_into_place(
+    place: &Path,
+    name: &str,
+    reader: &mut impl Read,
+    len: u64,
+    session_used: u64,
+    limits: &PlaceLimits,
+) -> Result<u64, PlaceWriteError> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains('\0') {
+        return Err(PlaceWriteError::NotPrivate(format!(
+            "{name:?} is not one plain file name"
+        )));
+    }
+    if len > limits.max_file_bytes {
+        return Err(PlaceWriteError::TooLarge);
+    }
+    if session_used.saturating_add(len) > limits.max_session_bytes {
+        return Err(PlaceWriteError::PlaceFull);
+    }
+    check_folder(place, crate::local_socket::effective_uid(), true).map_err(|error| match error {
+        BoundedWriteError::NotPrivate(reason) => PlaceWriteError::NotPrivate(reason),
+        BoundedWriteError::Io(kind) => PlaceWriteError::Io(kind),
+        BoundedWriteError::OverBound { .. } => PlaceWriteError::Io(io::ErrorKind::Other),
+    })?;
+    let room = free_bytes(place).map_err(|error| PlaceWriteError::Io(error.kind()))?;
+    if room < len.saturating_add(limits.min_free_bytes) {
+        return Err(PlaceWriteError::PlaceFull);
+    }
+    let token = random_bytes::<8>().map_err(|error| PlaceWriteError::Io(error.kind()))?;
+    let temp = place.join(format!(
+        ".writing-{}",
+        token.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&temp)
+        .map_err(|error| PlaceWriteError::Io(error.kind()))?;
+    let copied = io::copy(&mut reader.by_ref().take(len.saturating_add(1)), &mut file)
+        .and_then(|written| file.sync_all().map(|()| written));
+    drop(file);
+    let kept = match copied {
+        Ok(written) if written == len => std::fs::hard_link(&temp, place.join(name))
+            .map(|()| written)
+            .map_err(|error| PlaceWriteError::Io(error.kind())),
+        Ok(written) => Err(PlaceWriteError::LengthMismatch {
+            expected: len,
+            written,
+        }),
+        Err(error) => Err(PlaceWriteError::Io(error.kind())),
+    };
+    let _ = std::fs::remove_file(&temp);
+    if kept.is_ok() {
+        File::open(place)
+            .and_then(|folder| folder.sync_all())
+            .map_err(|error| PlaceWriteError::Io(error.kind()))?;
+    }
+    kept
 }
 
 /// `N` bytes from the system's random source (`/dev/urandom`).
