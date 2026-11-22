@@ -53,9 +53,11 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 pub mod engine_fact;
+pub mod engine_run;
 pub mod enrollment;
 pub mod home;
 pub mod migration;
+pub mod readiness;
 pub mod service_bootstrap;
 pub mod version;
 
