@@ -670,8 +670,8 @@ const REFUSAL_LINE_WORDS: &[RefusalLineWord] = &[RefusalLineWord {
 /// The exec value list a set at `pointer` of an exec document holds, if the
 /// contract values name one: the exit reason, wherever it sits.
 fn exec_value_list(file: &str, pointer: &str) -> Option<&'static str> {
-    let _ = (file, pointer);
-    None
+    (EXEC_DOCUMENTS.contains(&file) && pointer.ends_with("/properties/reason/oneOf/0"))
+        .then_some("exec.exit_reasons")
 }
 
 /// Whether `value` is admitted on the exec set at `file#pointer`: a refusal
@@ -679,8 +679,15 @@ fn exec_value_list(file: &str, pointer: &str) -> Option<&'static str> {
 /// that value on that list. Never for a document that is not an exec
 /// document.
 fn exec_value_amended(file: &str, pointer: &str, value: &str) -> bool {
-    let _ = (file, pointer, value, REFUSAL_LINE_WORDS);
-    false
+    let Some(list) = exec_value_list(file, pointer) else {
+        return false;
+    };
+    REFUSAL_LINE_WORDS
+        .iter()
+        .any(|word| word.list == list && word.value == value)
+        && contract_values::amendments().iter().any(|amendment| {
+            amendment.add == value && amendment.value == list && amendment.member == "values"
+        })
 }
 
 #[test]
