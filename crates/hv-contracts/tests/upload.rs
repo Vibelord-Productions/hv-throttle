@@ -144,7 +144,8 @@ fn the_refusal_and_the_fact_are_closed_words_in_this_order() {
             "kind_refused",
             "not_the_input_holder",
             "other_machine",
-            "interrupted"
+            "interrupted",
+            "empty"
         ]
     );
     let facts: Vec<&str> = AttachmentFact::ALL.iter().map(|w| w.wire()).collect();
