@@ -368,6 +368,64 @@ fn kind_wrappers_refuse_other_kinds() {
     }
 }
 
+/// A notification frame whose method is not `event` is refused as a method mismatch on both roads, with
+/// the same error: the notification-only road keeps the full decode's method check.
+#[test]
+fn a_notification_whose_method_is_not_event_is_refused_alike_on_both_roads() {
+    let mut checked = 0;
+    for (name, message) in fixtures() {
+        if !matches!(message, Message::Notification(_)) {
+            continue;
+        }
+        let mut value = serde_json::to_value(&message).expect("value");
+        value["method"] = serde_json::json!("thread/start");
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        let full = decode(&bytes, BODY_MAX).map(|_| ());
+        let only = decode_notification(&bytes, BODY_MAX).map(|_| ());
+        assert!(
+            matches!(full, Err(DecodeError::MethodMismatch { .. })),
+            "{name}: the full decode gives {full:?}"
+        );
+        assert_eq!(only, full, "{name}: the notification-only road");
+        checked += 1;
+    }
+    assert!(checked > 0, "the fixtures hold notifications");
+}
+
+/// The notification-only road (the browser's conversation module decodes events only, so it links no
+/// request, response or error decoder; the coordinator's decision of 20 Nov, hyper's job b6dafb450299):
+/// a frame of another kind is refused BY ITS KIND from its shape alone, before its body is read, so even a
+/// request, response or error whose body is malformed is refused as that kind, never decoded.
+#[test]
+fn decode_notification_refuses_another_kind_from_its_shape_before_its_body() {
+    for (name, message) in fixtures() {
+        let (member, found) = match &message {
+            Message::Request(_) => ("params", "request"),
+            Message::Response(_) => ("result", "response"),
+            Message::Error(_) => ("error", "error"),
+            Message::Notification(_) => continue,
+        };
+        let mut value = serde_json::to_value(&message).expect("value");
+        value[member] = serde_json::json!({"not_a_member_of_any_body": true});
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        assert!(
+            !matches!(
+                decode(&bytes, BODY_MAX),
+                Ok(_) | Err(DecodeError::WrongKind { .. })
+            ),
+            "{name}: the planted {member} is malformed for the full decode"
+        );
+        assert_eq!(
+            decode_notification(&bytes, BODY_MAX),
+            Err(DecodeError::WrongKind {
+                expected: "notification",
+                found
+            }),
+            "{name}: a {found} with a malformed {member} on the notification-only road"
+        );
+    }
+}
+
 #[test]
 fn whitespace_and_member_order_do_not_matter() {
     let bytes = br#" {

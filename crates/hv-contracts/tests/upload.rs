@@ -322,3 +322,49 @@ fn the_place_folder_holds_the_staging_folder() {
         place_dir(home, &session).join(".staging")
     );
 }
+
+/// The shared upload outcomes table (row 5c-18-corpus): every case decodes as its `ok` says, and a taken case
+/// is the type's own encoding. The Hyper page's list reads the same table (apps/hyper-web/test/uploads.test.mjs),
+/// so the page and the contract cannot drift apart unseen. A case that disagrees is named, never skipped.
+#[test]
+fn every_case_of_the_shared_upload_outcomes_table_decodes_as_its_ok_says() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance/upload/outcomes.json");
+    let text =
+        std::fs::read_to_string(&path).expect("the shared upload outcomes table is readable");
+    let table: Value = serde_json::from_str(&text).expect("the table is JSON");
+    assert_eq!(table["schema"], "hypervibe.upload-outcomes/1");
+    let cases = table["cases"]
+        .as_array()
+        .expect("the table holds its cases");
+    assert!(
+        cases.len() >= 40,
+        "the table holds every case ({} found)",
+        cases.len()
+    );
+    let mut wrong = Vec::new();
+    for case in cases {
+        let why = case["why"].as_str().expect("each case says why");
+        let ok = case["ok"].as_bool().expect("each case says ok");
+        let wire = case["wire"]
+            .as_str()
+            .expect("each case's wire is JSON text");
+        match (ok, serde_json::from_str::<UploadOutcome>(wire)) {
+            (true, Ok(read)) => {
+                let again = serde_json::to_value(&read).expect("an outcome encodes");
+                let given: Value = serde_json::from_str(wire).expect("a taken case is JSON");
+                if again != given {
+                    wrong.push(format!("{why}: taken, but its own encoding is {again}"));
+                }
+            }
+            (true, Err(error)) => wrong.push(format!("{why}: refused ({error})")),
+            (false, Ok(_)) => wrong.push(format!("{why}: taken")),
+            (false, Err(_)) => {}
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "cases that disagree with their ok:\n{}",
+        wrong.join("\n")
+    );
+}
