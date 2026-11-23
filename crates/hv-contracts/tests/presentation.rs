@@ -147,7 +147,7 @@ fn every_fixture_item_stays_inside_its_kind_declaration() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 27);
+    assert_eq!(checked, 28);
 }
 
 #[test]
