@@ -56,6 +56,13 @@ wire_enum! {
         Runs = "runs",
         /// The session.
         Session = "session",
+        /// Runs of `hyper exec` alone: read when an exec run starts, by no
+        /// serve or Hyper session (the service's by-name list, each key with
+        /// its read site cited).
+        ExecRuns = "exec_runs",
+        /// The terminal's attach view alone: a client setting no run reads
+        /// (the service's by-name list, each key with its read site cited).
+        TerminalView = "terminal_view",
         /// Not applied to runs yet: a registered key that no run reads today
         /// (the service's census, held by name); `at` still says when it
         /// would take effect once read.

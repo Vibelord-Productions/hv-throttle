@@ -61,6 +61,22 @@ fn rs_a_value_of_one_of_the_four_kinds_crosses_and_null_is_a_value() {
 }
 
 #[test]
+fn rs_an_exec_only_and_a_terminal_view_key_say_so() {
+    round_trips_settings(
+        "read by hyper exec alone",
+        settings(vec![settings_row(
+            json!({"value": "default", "applies": {"to": "exec_runs", "at": "start"}}),
+        )]),
+    );
+    round_trips_settings(
+        "read by the terminal's view alone",
+        settings(vec![settings_row(
+            json!({"value": 50, "applies": {"to": "terminal_view", "at": "hot"}}),
+        )]),
+    );
+}
+
+#[test]
 fn rs_a_key_no_run_reads_yet_says_so() {
     round_trips_settings(
         "not applied to runs yet",
