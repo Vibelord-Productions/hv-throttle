@@ -141,6 +141,122 @@ fn a_page_with_titles_units_and_state_words_encodes_back() {
 }
 
 #[test]
+fn a_figure_with_its_standing_encodes_back_by_the_four_words() {
+    // OPS-FR-05: a figure that can be mistaken for a limit carries its
+    // standing. Read by wire names, so the check holds whatever the type.
+    let document = round_trip("standing.json");
+    let written: Json = serde_json::from_slice(&encode(&document).expect("encodes")).expect("JSON");
+    let words: Vec<&str> = written["readings"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|reading| reading["standing"].as_str().expect("a standing"))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "measurement",
+            "existing_target",
+            "proposed_target",
+            "adopted_limit"
+        ]
+    );
+}
+
+#[test]
+fn a_standing_is_refused_beside_anything_but_a_figure_and_outside_its_four_words() {
+    let base =
+        |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
+    for (case, document) in [
+        (
+            "beside a state",
+            base(json!({"id": "a/b", "value": {"key": "ok"}, "standing": "measurement"})),
+        ),
+        (
+            "beside absent",
+            base(json!({"id": "a/b", "absent": {"code": "not_served"}, "standing": "measurement"})),
+        ),
+        (
+            "a word outside the four",
+            base(json!({"id": "a/b", "value": 1, "unit": "count", "standing": "estimate"})),
+        ),
+    ] {
+        assert!(decode(&document.to_string()).is_err(), "{case} decoded");
+    }
+    // The same figure with a standing decodes: the refusals above are the
+    // standing's own, not the figure's.
+    let figure = base(json!({"id": "a/b", "value": 1, "unit": "count", "standing": "measurement"}));
+    assert!(
+        decode(&figure.to_string()).is_ok(),
+        "a figure with its standing"
+    );
+}
+
+#[test]
+fn a_partial_beside_not_measured_encodes_back_with_its_unit() {
+    // A sum that cannot be stated whole: absent not_measured, with the
+    // counted part and the count left out, typed, never a figure (OPS-FR-03).
+    let document = round_trip("partial.json");
+    let written: Json = serde_json::from_slice(&encode(&document).expect("encodes")).expect("JSON");
+    let reading = &written["readings"][0];
+    assert_eq!(reading["absent"]["code"], json!("not_measured"));
+    assert!(reading.get("value").is_none(), "a partial is never a value");
+    assert_eq!(
+        reading["partial"],
+        json!({"counted": 4_129_999, "uncounted": 3})
+    );
+    assert_eq!(reading["unit"], json!("micro_usd"));
+}
+
+#[test]
+fn a_partial_is_refused_beside_a_value_another_code_with_nothing_uncounted_or_no_unit() {
+    let base =
+        |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
+    let partial = json!({"counted": 5, "uncounted": 1});
+    for (case, document) in [
+        (
+            "beside a value",
+            base(json!({"id": "a/b", "value": 5, "unit": "micro_usd", "partial": partial})),
+        ),
+        (
+            "beside another absent code",
+            base(
+                json!({"id": "a/b", "absent": {"code": "no_reading"}, "unit": "micro_usd", "partial": partial}),
+            ),
+        ),
+        (
+            "with nothing uncounted",
+            base(
+                json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "partial": {"counted": 5, "uncounted": 0}}),
+            ),
+        ),
+        (
+            "with no unit",
+            base(json!({"id": "a/b", "absent": {"code": "not_measured"}, "partial": partial})),
+        ),
+        (
+            "a member added to a partial",
+            base(
+                json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "partial": {"counted": 5, "uncounted": 1, "sum": 6}}),
+            ),
+        ),
+        (
+            "a unit beside absent with no partial",
+            base(json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd"})),
+        ),
+    ] {
+        assert!(decode(&document.to_string()).is_err(), "{case} decoded");
+    }
+    let whole = base(
+        json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "partial": partial}),
+    );
+    assert!(
+        decode(&whole.to_string()).is_ok(),
+        "a partial beside not_measured with its unit"
+    );
+}
+
+#[test]
 fn a_reading_without_titles_units_or_words_writes_none() {
     // Read by wire names: an absent reading's own `word` is not a state's.
     for name in ["all-not-served.json", "mixed.json", "needs-and-age.json"] {
@@ -150,6 +266,8 @@ fn a_reading_without_titles_units_or_words_writes_none() {
         for reading in written["readings"].as_array().expect("a list") {
             assert!(reading.get("title").is_none(), "{name}: {reading}");
             assert!(reading.get("unit").is_none(), "{name}: {reading}");
+            assert!(reading.get("standing").is_none(), "{name}: {reading}");
+            assert!(reading.get("partial").is_none(), "{name}: {reading}");
             if let Some(value) = reading.get("value").filter(|v| v.get("key").is_some()) {
                 assert!(value.get("word").is_none(), "{name}: {reading}");
             }
