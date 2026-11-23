@@ -1557,12 +1557,12 @@ fn word6_items() -> Vec<Item> {
     for (n, refused_by) in [
         (
             921,
-            json!({"kind": "protected_floor", "body": {"pattern": "~/.ssh/**", "layer": "shipped"}}),
+            json!({"kind": "protected_floor", "body": {"pattern": "~/.ssh/**"}}),
         ),
         (
             922,
             json!({"kind": "rule",
-                   "body": {"id": "no-network", "layer": "workspace", "effect": "deny"}}),
+                   "body": {"id": "no-network", "effect": "deny"}}),
         ),
         (923, json!({"kind": "grant", "body": {"request": "req-1"}})),
         (

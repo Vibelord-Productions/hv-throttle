@@ -221,9 +221,9 @@ fn row_instances(row: &AbsentOnlyMember) -> RowInstances {
             absent: tool_value(),
             present: vec![
                 json!({"kind": "rule",
-                       "body": {"id": "no-network", "layer": "workspace", "effect": "deny"}}),
+                       "body": {"id": "no-network", "effect": "deny"}}),
                 json!({"kind": "protected_floor",
-                       "body": {"pattern": "~/.ssh/**", "layer": "shipped"}}),
+                       "body": {"pattern": "~/.ssh/**"}}),
             ],
             refused: vec![with_member(
                 &tool_value(),
@@ -494,10 +494,31 @@ fn w6_every_decision_source_maps_to_the_same_wire_word() {
         let value = serde_json::to_value(&twin).expect("encode the twin");
         assert_eq!(value["kind"], json!(kind), "{kind}: the same wire word");
         assert!(value.get("body").is_some(), "{kind}: every kind has a body");
+        assert!(
+            value["body"].get("layer").is_none(),
+            "{kind}: the policy layer stays policy's own fact"
+        );
         let back: ToolDecisionSource =
             serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"));
         assert_eq!(back, twin, "{kind}: reads back as itself");
     }
+}
+
+/// A rule of the board layer maps like any other: the twin carries its id
+/// and effect and no layer word, since `board` is a Lanes surface that no
+/// rocket.app/1 document names.
+#[test]
+fn w6_a_board_layer_rule_maps_without_its_layer() {
+    let source = DecisionSource::Rule {
+        id: "no-network".to_owned(),
+        layer: Layer::Board,
+        effect: RuleEffect::Deny,
+    };
+    let twin = ToolDecisionSource::try_from(&source).expect("within its bounds");
+    assert_eq!(
+        serde_json::to_value(&twin).expect("encode"),
+        json!({"kind": "rule", "body": {"id": "no-network", "effect": "deny"}})
+    );
 }
 
 /// Condition (2): a pattern or an id past its bound is refused, never cut;

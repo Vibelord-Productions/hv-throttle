@@ -226,7 +226,6 @@ macro_rules! wire_enum_schemas {
 }
 
 wire_enum_schemas!(
-    crate::ports::policy::Layer,
     crate::ports::policy::RuleEffect,
     crate::ports::policy::PermissionMode,
     crate::ports::policy::WorkspaceTrust,
@@ -1058,25 +1057,18 @@ fn error_detail_schema() -> Value {
 
 impl WireSchema for super::item::ToolDecisionSource {
     fn schema() -> Value {
-        use crate::ports::policy::{Layer, PermissionMode, RuleEffect, WorkspaceTrust};
+        use crate::ports::policy::{PermissionMode, RuleEffect, WorkspaceTrust};
         tagged(
             "kind",
             "body",
             vec![
                 (
                     "protected_floor",
-                    object(vec![
-                        required::<Label>("pattern"),
-                        required::<Layer>("layer"),
-                    ]),
+                    object(vec![required::<Label>("pattern")]),
                 ),
                 (
                     "rule",
-                    object(vec![
-                        required::<Id>("id"),
-                        required::<Layer>("layer"),
-                        required::<RuleEffect>("effect"),
-                    ]),
+                    object(vec![required::<Id>("id"), required::<RuleEffect>("effect")]),
                 ),
                 ("grant", object(vec![required::<Id>("request")])),
                 (

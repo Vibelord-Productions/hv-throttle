@@ -691,8 +691,11 @@ wire_enum! {
 /// the same kind words ([`crate::ports::policy::DECISION_SOURCES`]). It exists
 /// because `DecisionSource`'s own strings are unbounded: here each one has its
 /// bound, and a writer refuses an over-bound value rather than cutting it
-/// (its `TryFrom<&DecisionSource>`). Adjacently tagged (`kind`, `body`); a
-/// kind with no facts has the body `{}`.
+/// (its `TryFrom<&DecisionSource>`). It carries no policy layer: the layer
+/// words include `board`, a Lanes surface that no rocket.app/1 document names
+/// (the product boundary, `tests/boundary.rs`), so the layer stays policy's own
+/// fact. Adjacently tagged (`kind`, `body`); a kind with no facts has the
+/// body `{}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -705,15 +708,11 @@ pub enum ToolDecisionSource {
     ProtectedFloor {
         /// The entry's pattern.
         pattern: Label,
-        /// The layer that added it.
-        layer: crate::ports::policy::Layer,
     },
     /// A rule.
     Rule {
         /// The rule's id.
         id: Id,
-        /// Its layer.
-        layer: crate::ports::policy::Layer,
         /// What it does.
         effect: crate::ports::policy::RuleEffect,
     },
@@ -774,13 +773,15 @@ impl TryFrom<&crate::ports::policy::DecisionSource> for ToolDecisionSource {
     fn try_from(source: &crate::ports::policy::DecisionSource) -> Result<Self, Self::Error> {
         use crate::ports::policy::DecisionSource as S;
         Ok(match source {
-            S::ProtectedFloor { pattern, layer } => Self::ProtectedFloor {
+            S::ProtectedFloor { pattern, layer: _ } => Self::ProtectedFloor {
                 pattern: Label::new(pattern)?,
-                layer: *layer,
             },
-            S::Rule { id, layer, effect } => Self::Rule {
+            S::Rule {
+                id,
+                layer: _,
+                effect,
+            } => Self::Rule {
                 id: Id::new(id)?,
-                layer: *layer,
                 effect: *effect,
             },
             S::Grant { request } => Self::Grant {
