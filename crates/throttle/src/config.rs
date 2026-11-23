@@ -10517,6 +10517,322 @@ mod tests {
         assert_eq!(short.reason, "unknown field `x`");
     }
 
+    /// The configuration refusal's values (coordinator's row, 23 Nov; the
+    /// residual class C of VIBE-3641 follow-on (1)): a full configuration the
+    /// loader takes, the leaves of its file walked in order.
+    const REFUSAL_FIXTURE: &str = "schema_version = 4\n\
+        \n\
+        [server]\n\
+        host = \"127.0.0.1\"\n\
+        control_port = 19581\n\
+        telemetry = false\n\
+        health_check_enabled = false\n\
+        \n\
+        [classifier]\n\
+        enabled = false\n\
+        \n\
+        [pools.claude]\n\
+        port = 18582\n\
+        routing_strategy = \"reaper\"\n\
+        \n\
+        [[pools.claude.accounts]]\n\
+        name = \"main\"\n\
+        provider = \"anthropic\"\n\
+        credential_source = \"throttle_store\"\n\
+        credential_id = \"main\"\n\
+        upstream_url = \"https://api.anthropic.com\"\n\
+        model = \"claude-sonnet-4-6\"\n";
+
+    /// A value a person might paste into the wrong field: it must never come
+    /// back in the refusal record.
+    const PLANTED_VALUE: &str = "sk-ant-api03-PLANTEDvalue0123456789abcdefABCDEF";
+
+    /// One step of a path to a leaf of a TOML document.
+    #[derive(Clone, Debug)]
+    enum LeafStep {
+        Key(String),
+        Index(usize),
+    }
+
+    fn refusal_leaves(
+        item: &toml_edit::Item,
+        at: &mut Vec<LeafStep>,
+        out: &mut Vec<Vec<LeafStep>>,
+    ) {
+        match item {
+            toml_edit::Item::Table(table) => {
+                for (key, item) in table.iter() {
+                    at.push(LeafStep::Key(key.to_owned()));
+                    refusal_leaves(item, at, out);
+                    at.pop();
+                }
+            }
+            toml_edit::Item::ArrayOfTables(array) => {
+                for (index, table) in array.iter().enumerate() {
+                    at.push(LeafStep::Index(index));
+                    for (key, item) in table.iter() {
+                        at.push(LeafStep::Key(key.to_owned()));
+                        refusal_leaves(item, at, out);
+                        at.pop();
+                    }
+                    at.pop();
+                }
+            }
+            toml_edit::Item::Value(_) => out.push(at.clone()),
+            toml_edit::Item::None => {}
+        }
+    }
+
+    fn plant_refusal_leaf(item: &mut toml_edit::Item, at: &[LeafStep], planted: &str) {
+        match at {
+            [] => *item = toml_edit::value(planted),
+            [LeafStep::Key(key), rest @ ..] => {
+                plant_refusal_leaf(&mut item[key.as_str()], rest, planted)
+            }
+            [LeafStep::Index(index), LeafStep::Key(key), rest @ ..] => {
+                let table = item
+                    .as_array_of_tables_mut()
+                    .and_then(|array| array.get_mut(*index))
+                    .expect("the leaf's table is in the fixture");
+                plant_refusal_leaf(&mut table[key.as_str()], rest, planted)
+            }
+            [LeafStep::Index(_), ..] => panic!("an index is followed by a key"),
+        }
+    }
+
+    fn leaf_name(at: &[LeafStep]) -> String {
+        at.iter()
+            .map(|step| match step {
+                LeafStep::Key(key) => key.clone(),
+                LeafStep::Index(index) => format!("[{index}]"),
+            })
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    /// The refusal of `text` as the loader and the record say it.
+    fn refusal_of(path: &Path, text: &str) -> Option<ConfigRefusal> {
+        load_config_text(path, text)
+            .err()
+            .map(|error| ConfigRefusal::of_text(path, Some(text), &error))
+    }
+
+    /// The line of `text` that holds `needle` first.
+    fn line_holding(text: &str, needle: &str) -> usize {
+        text.lines()
+            .position(|line| line.contains(needle))
+            .map(|index| index + 1)
+            .unwrap_or_else(|| panic!("the fixture holds {needle:?}"))
+    }
+
+    /// The census (coordinator's row, rocket-review's residual class C): the
+    /// refusal record leaves the process (the model service's last log line
+    /// and status Details), so it repeats no value of the file. Every leaf of
+    /// a full configuration is planted in turn with a pasted secret, as a
+    /// string and inside a URL's user part; whenever the loader refuses, the
+    /// record holds neither. Leaves the loader takes as they are count as
+    /// loads; the census fails if nothing refused, so it never passes empty.
+    /// Every leaf whose reason is the fallback sentence is printed, so the
+    /// table of reworded sentences can grow by name.
+    #[test]
+    fn a_refused_configurations_record_repeats_no_value_of_the_file() {
+        let dir = temp_dir("config-refusal-census");
+        let path = dir.join("config.toml");
+        load_config_text(&path, REFUSAL_FIXTURE)
+            .unwrap_or_else(|error| panic!("the census fixture loads: {error:#}"));
+        let document: toml_edit::DocumentMut = REFUSAL_FIXTURE.parse().unwrap();
+        let mut leaves = Vec::new();
+        refusal_leaves(document.as_item(), &mut Vec::new(), &mut leaves);
+        let in_url = format!("https://user:{PLANTED_VALUE}@example.com/v1");
+        let (mut refused, mut loaded) = (0, 0);
+        let mut leaked = Vec::new();
+        let mut fallback = Vec::new();
+        for leaf in &leaves {
+            for planted in [PLANTED_VALUE, in_url.as_str()] {
+                let mut document = document.clone();
+                plant_refusal_leaf(document.as_item_mut(), leaf, planted);
+                let text = document.to_string();
+                let Some(refusal) = refusal_of(&path, &text) else {
+                    loaded += 1;
+                    continue;
+                };
+                refused += 1;
+                let record = refusal.record().to_string();
+                if record.contains(PLANTED_VALUE) || record.contains("PLANTED") {
+                    leaked.push(format!("{} = {planted:?}: {record}", leaf_name(leaf)));
+                }
+                if refusal
+                    .reason
+                    .ends_with("holds a value the model service can't use.")
+                    || refusal.reason == "A value in this file can't be used by the model service."
+                {
+                    fallback.push(format!("{}: {}", leaf_name(leaf), refusal.reason));
+                }
+            }
+        }
+        println!(
+            "observed census: {} leaves, {refused} refusals, {loaded} loads, {} on the fallback sentence",
+            leaves.len(),
+            fallback.len()
+        );
+        for line in &fallback {
+            println!("observed fallback: {line}");
+        }
+        assert!(
+            refused > 0,
+            "OBSERVED no refusal in the census; EXPECTED some leaf refused"
+        );
+        assert!(
+            leaked.is_empty(),
+            "OBSERVED {} refusal records repeating the planted value:\n{}",
+            leaked.len(),
+            leaked.join("\n")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The ruled words (rocket-ux-mockup, vibe3641 record r5 and r6): a parse
+    /// refusal names the key and the kinds in TOML's words; a word outside a
+    /// closed list says the list; each sentence that repeated a value is
+    /// reworded whole without it; the record's line is where the value sits.
+    #[test]
+    fn a_refusal_names_the_key_and_the_kind_in_the_ruled_words_and_never_the_value() {
+        let dir = temp_dir("config-refusal-words");
+        let path = dir.join("config.toml");
+        let known: Vec<String> = Provider::all().map(|p| p.to_string()).collect();
+        let routing = "reaper, carousel, cushion, optimal, maximus, stagger";
+        let cases: Vec<(&str, String, String, String)> = vec![
+            (
+                "a string in a port",
+                REFUSAL_FIXTURE.replace("port = 18582", &format!("port = \"{PLANTED_VALUE}\"")),
+                "`port`: expected an integer from 0 to 65535, found a string".to_owned(),
+                "port = \"sk-".to_owned(),
+            ),
+            (
+                "a boolean in a port",
+                REFUSAL_FIXTURE.replace("control_port = 19581", "control_port = true"),
+                "`control_port`: expected an integer from 0 to 65535, found a boolean".to_owned(),
+                "control_port = ".to_owned(),
+            ),
+            (
+                "an unknown provider",
+                REFUSAL_FIXTURE.replace("provider = \"anthropic\"", &format!("provider = \"{PLANTED_VALUE}\"")),
+                format!("`provider`: expected one of {}", known.join(", ")),
+                "provider = ".to_owned(),
+            ),
+            (
+                "an unknown pool routing word",
+                REFUSAL_FIXTURE.replace("routing_strategy = \"reaper\"", &format!("routing_strategy = \"{PLANTED_VALUE}\"")),
+                format!("`routing_strategy`: expected one of {routing}"),
+                "routing_strategy = ".to_owned(),
+            ),
+            (
+                "an unknown credential source",
+                REFUSAL_FIXTURE.replace("credential_source = \"throttle_store\"", &format!("credential_source = \"{PLANTED_VALUE}\"")),
+                "`credential_source`: expected one of local-store, provider-cli, env-file, website-broker, none, recorded".to_owned(),
+                "credential_source = ".to_owned(),
+            ),
+            (
+                "a URL that is not http or https",
+                REFUSAL_FIXTURE.replace("https://api.anthropic.com", &format!("ftp://user:{PLANTED_VALUE}@example.com")),
+                "`upstream_url`: expected an http or https URL".to_owned(),
+                "upstream_url = ".to_owned(),
+            ),
+            (
+                "a URL at the loopback",
+                REFUSAL_FIXTURE.replace("https://api.anthropic.com", &format!("https://127.0.0.1/{PLANTED_VALUE}")),
+                "`upstream_url`: must not point to a loopback or link-local address".to_owned(),
+                "upstream_url = ".to_owned(),
+            ),
+            (
+                "an account in a Claude pool naming another provider",
+                REFUSAL_FIXTURE.replace("provider = \"anthropic\"", "provider = \"openai\""),
+                "`provider`: expected anthropic or anthropic-api for an account in a Claude pool".to_owned(),
+                "provider = ".to_owned(),
+            ),
+            (
+                "a server routing word at schema 4",
+                REFUSAL_FIXTURE.replace("health_check_enabled = false\n", &format!("health_check_enabled = false\nrouting_strategy = \"{PLANTED_VALUE}\"\n")),
+                "`server.routing_strategy` names an unknown routing strategy. The model service's configuration is at schema version 4, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger.".to_owned(),
+                "routing_strategy = \"sk-".to_owned(),
+            ),
+        ];
+        for (case, text, reason, at) in cases {
+            let refusal = refusal_of(&path, &text)
+                .unwrap_or_else(|| panic!("OBSERVED the {case} loaded; EXPECTED a refusal"));
+            assert_eq!(refusal.reason, reason, "OBSERVED the reason for {case}");
+            assert_eq!(
+                refusal.line,
+                Some(line_holding(&text, &at)),
+                "OBSERVED line {:?} for {case}; EXPECTED the line where the value sits",
+                refusal.line
+            );
+            let record = refusal.record().to_string();
+            assert!(
+                !record.contains("PLANTED") && !record.contains("'main'"),
+                "OBSERVED a value of the file in the record for {case}: {record}"
+            );
+        }
+        // The fallback: a value no reworded sentence covers. In one place it
+        // names its key and its line; in several, neither.
+        let relative = "relative/PLANTED.env";
+        let once = format!("{REFUSAL_FIXTURE}\n[secrets]\nenv_file = \"{relative}\"\n");
+        let refusal = refusal_of(&path, &once).expect("a relative secrets file is refused");
+        assert_eq!(
+            refusal.reason,
+            "`env_file` holds a value the model service can't use."
+        );
+        assert_eq!(refusal.line, Some(line_holding(&once, "env_file = ")));
+        let twice = once.replace(
+            "model = \"claude-sonnet-4-6\"",
+            &format!("model = \"{relative}\""),
+        );
+        let refusal = refusal_of(&path, &twice).expect("a relative secrets file is refused");
+        assert_eq!(
+            refusal.reason,
+            "A value in this file can't be used by the model service."
+        );
+        assert_eq!(refusal.line, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// rocket-review's nit on VIBE-3641 follow-on (1) and rocket-ux-mockup's:
+    /// the reason is drawn on one line, so a control character and a
+    /// bidirectional formatting character are dropped by the shared rule
+    /// (`hv_contracts::ident::is_drawable_char`), and a cut reason never ends
+    /// with a space before its mark.
+    #[test]
+    fn a_refusal_reason_drops_undrawable_characters_and_cuts_without_a_space_before_the_mark() {
+        let dir = temp_dir("config-refusal-drawable");
+        let path = dir.join("config.toml");
+        let text = REFUSAL_FIXTURE.replace(
+            "routing_strategy = \"reaper\"\n",
+            "routing_strategy = \"reaper\"\n\n[pools.claude.overflow]\nenabled = false\n\"a\\u001b\\u202eb\" = false\n",
+        );
+        let refusal = refusal_of(&path, &text).expect("an unknown key is refused");
+        assert!(
+            refusal
+                .reason
+                .chars()
+                .all(hv_contracts::ident::is_drawable_char)
+                && refusal.reason.contains("`ab`"),
+            "OBSERVED {:?}; EXPECTED the key without its ESC and U+202E",
+            refusal.reason
+        );
+        let words = "word ".repeat(2000);
+        let cut = ConfigRefusal::of_text(
+            Path::new("/c/config.toml"),
+            None,
+            &anyhow::anyhow!("{words}"),
+        );
+        assert!(
+            cut.reason.ends_with('\u{2026}') && !cut.reason.ends_with(" \u{2026}"),
+            "OBSERVED a cut ending {:?}; EXPECTED the mark straight after a word",
+            cut.reason.chars().rev().take(3).collect::<String>()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// VIBE-3641 follow-on (2): at schema 2 and later `server.routing_strategy`
     /// decides nothing (each pool's own word does), so a misspelt word there
     /// is refused saying the key has no effect and can be removed, in
