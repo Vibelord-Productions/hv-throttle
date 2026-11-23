@@ -226,6 +226,13 @@ macro_rules! wire_enum_schemas {
 }
 
 wire_enum_schemas!(
+    crate::ports::policy::Layer,
+    crate::ports::policy::RuleEffect,
+    crate::ports::policy::PermissionMode,
+    crate::ports::policy::WorkspaceTrust,
+    crate::ports::hooks::HookClass,
+    crate::conversation::index::AnsweredVia,
+    crate::mention::MentionKind,
     crate::model::Engine,
     crate::model::RequestClass,
     crate::model::ReasoningForm,
@@ -494,6 +501,8 @@ impl WireSchema for ToolBody {
             required_nullable::<AttemptOwner>("attempt_owner"),
             optional::<super::item::ToolOrigin>("origin"),
             optional::<super::item::ToolOperation>("operation"),
+            optional::<super::item::ToolDecisionSource>("refused_by"),
+            optional::<crate::mention::MentionRef>("mention"),
         ])
     }
 }
@@ -652,6 +661,8 @@ impl WireSchema for ApprovalBody {
             required_nullable::<super::item::GrantCeiling>("always"),
             required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
             required_nullable::<super::item::ApprovalDecision>("decision"),
+            optional::<bool>("summary_cut"),
+            optional::<crate::conversation::index::AnsweredVia>("answered_via"),
         ])
     }
 }
@@ -846,6 +857,7 @@ impl WireSchema for ErrorBody {
             required_nullable::<UnresolvedState>("unresolved"),
             required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
             required_nullable::<super::item::EffectChange>("effect_change"),
+            optional_schema("detail", error_detail_schema()),
         ])
     }
 }
@@ -1027,6 +1039,85 @@ impl WireSchema for ArtifactBody {
             required_nullable::<ItemId>("source"),
             required_nullable::<i64>("exit_code"),
             required_nullable::<ContentRef>("content"),
+            optional::<Label>("title"),
+            optional::<crate::mention::MentionRef>("mention"),
+        ])
+    }
+}
+
+/// `ErrorBody.detail`: every word of [`super::item::ERROR_DETAILS`]. The
+/// decoder also checks a word against its own code's row, which a schema
+/// cannot say.
+fn error_detail_schema() -> Value {
+    let words: Vec<Value> = super::item::ERROR_DETAILS
+        .iter()
+        .flat_map(|row| row.details.iter().map(|word| Value::from(*word)))
+        .collect();
+    json!({ "type": "string", "enum": words })
+}
+
+impl WireSchema for super::item::ToolDecisionSource {
+    fn schema() -> Value {
+        use crate::ports::policy::{Layer, PermissionMode, RuleEffect, WorkspaceTrust};
+        tagged(
+            "kind",
+            "body",
+            vec![
+                (
+                    "protected_floor",
+                    object(vec![
+                        required::<Label>("pattern"),
+                        required::<Layer>("layer"),
+                    ]),
+                ),
+                (
+                    "rule",
+                    object(vec![
+                        required::<Id>("id"),
+                        required::<Layer>("layer"),
+                        required::<RuleEffect>("effect"),
+                    ]),
+                ),
+                ("grant", object(vec![required::<Id>("request")])),
+                (
+                    "grant_expired",
+                    object(vec![
+                        required::<Id>("request"),
+                        required::<u64>("expires_at_unix_ms"),
+                    ]),
+                ),
+                ("mode", object(vec![required::<PermissionMode>("mode")])),
+                ("trust", object(vec![required::<WorkspaceTrust>("trust")])),
+                (
+                    "hook",
+                    object(vec![
+                        required::<Id>("id"),
+                        required::<crate::ports::hooks::HookClass>("class"),
+                    ]),
+                ),
+                ("sandbox", empty()),
+                ("opaque", empty()),
+                (
+                    "approval",
+                    object(vec![
+                        required::<Id>("request"),
+                        required_nullable::<Name>("answered_via"),
+                    ]),
+                ),
+                ("expiry", object(vec![required::<Id>("request")])),
+            ],
+        )
+    }
+}
+
+impl WireSchema for crate::mention::MentionRef {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("provider"),
+            required::<crate::mention::MentionKind>("kind"),
+            required::<Opaque>("id"),
+            required::<Opaque>("revision"),
+            required::<Label>("label"),
         ])
     }
 }

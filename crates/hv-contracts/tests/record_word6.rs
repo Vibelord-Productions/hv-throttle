@@ -418,3 +418,114 @@ fn w6_every_listed_member_reads_absent_and_present_and_refuses_null() {
         "every row has its files"
     );
 }
+
+// ---------------------------------------------------------------------------
+// ToolBody.refused_by's twin of the policy's decision source (integration's
+// two conditions, 23 November 2026).
+
+use hv_contracts::ident::{ID_MAX_BYTES, LABEL_MAX_BYTES};
+use hv_contracts::ports::hooks::HookClass;
+use hv_contracts::ports::policy::{
+    DECISION_SOURCES, DecisionSource, Layer, PermissionMode, RuleEffect, WorkspaceTrust,
+};
+
+/// One decision source of every kind, in the order of `DECISION_SOURCES`.
+fn every_decision_source() -> Vec<DecisionSource> {
+    vec![
+        DecisionSource::ProtectedFloor {
+            pattern: "~/.ssh/**".to_owned(),
+            layer: Layer::Shipped,
+        },
+        DecisionSource::Rule {
+            id: "no-network".to_owned(),
+            layer: Layer::Workspace,
+            effect: RuleEffect::Deny,
+        },
+        DecisionSource::Grant {
+            request: "req-1".to_owned(),
+        },
+        DecisionSource::GrantExpired {
+            request: "req-2".to_owned(),
+            expires_at_unix_ms: 1_000,
+        },
+        DecisionSource::Mode {
+            mode: PermissionMode::Default,
+        },
+        DecisionSource::Trust {
+            trust: WorkspaceTrust::Untrusted,
+        },
+        DecisionSource::Hook {
+            id: "hook-1".to_owned(),
+            class: HookClass::Security,
+        },
+        DecisionSource::Sandbox,
+        DecisionSource::Opaque,
+        DecisionSource::Approval {
+            request: "req-3".to_owned(),
+            answered_via: Some("phone".to_owned()),
+        },
+        DecisionSource::Expiry {
+            request: "req-4".to_owned(),
+        },
+    ]
+}
+
+/// Condition (1): every kind maps to the twin under the same wire word, and
+/// the twin's form reads back as itself.
+#[test]
+fn w6_every_decision_source_maps_to_the_same_wire_word() {
+    let sources = every_decision_source();
+    let kinds: Vec<String> = sources
+        .iter()
+        .map(|source| {
+            serde_json::to_value(source).expect("encode")["kind"]
+                .as_str()
+                .expect("a kind word")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        kinds, DECISION_SOURCES,
+        "one source of every kind, in order"
+    );
+    for (source, kind) in sources.iter().zip(&kinds) {
+        let twin = ToolDecisionSource::try_from(source)
+            .unwrap_or_else(|e| panic!("{kind}: within its bounds, refused: {e}"));
+        let value = serde_json::to_value(&twin).expect("encode the twin");
+        assert_eq!(value["kind"], json!(kind), "{kind}: the same wire word");
+        assert!(value.get("body").is_some(), "{kind}: every kind has a body");
+        let back: ToolDecisionSource =
+            serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(back, twin, "{kind}: reads back as itself");
+    }
+}
+
+/// Condition (2): a pattern or an id past its bound is refused, never cut;
+/// at the bound it is accepted.
+#[test]
+fn w6_an_over_bound_pattern_or_id_is_refused_and_at_the_bound_accepted() {
+    let floor = |pattern: String| DecisionSource::ProtectedFloor {
+        pattern,
+        layer: Layer::Shipped,
+    };
+    let rule = |id: String| DecisionSource::Rule {
+        id,
+        layer: Layer::Workspace,
+        effect: RuleEffect::Deny,
+    };
+    assert!(ToolDecisionSource::try_from(&floor("p".repeat(LABEL_MAX_BYTES))).is_ok());
+    assert!(ToolDecisionSource::try_from(&floor("p".repeat(LABEL_MAX_BYTES + 1))).is_err());
+    assert!(ToolDecisionSource::try_from(&rule("r".repeat(ID_MAX_BYTES))).is_ok());
+    assert!(ToolDecisionSource::try_from(&rule("r".repeat(ID_MAX_BYTES + 1))).is_err());
+}
+
+/// The detail check reads the item's own code: a word of another code's row,
+/// or any word on a code with no row, is refused.
+#[test]
+fn w6_detail_admitted_reads_the_codes_own_row() {
+    for word in ["daily_own", "daily_team", "commission"] {
+        assert!(ErrorBody::detail_admitted("budget_refused", word), "{word}");
+        assert!(!ErrorBody::detail_admitted("pool_refused", word), "{word}");
+    }
+    assert!(!ErrorBody::detail_admitted("budget_refused", "daily"));
+}
