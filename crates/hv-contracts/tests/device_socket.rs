@@ -4,10 +4,10 @@
 
 use hv_contracts::device_socket::{
     AdmissionAnswer, AdmissionRequest, ClaimStatus, ClaimStatusRequest, ConfirmPairing,
-    ConnectionOpened, DeviceBinding, DeviceSocketFormError, DeviceSocketRefusal, DpopProof,
-    DpopThumbprint, OneTimeReference, OpenConnection, PairingCheck, PairingClaim, PairingClaimed,
-    PairingCode, PairingOffer, PairingQr, RelayAuthority, UNPAIR_CLOSES_WITHIN_MAX_MS, UNPAIR_PATH,
-    UnpairAnswer, UnpairOutcome, UnpairRequest,
+    ConnectionOpened, DeviceBinding, DeviceLinkLevel, DeviceSocketFormError, DeviceSocketRefusal,
+    DpopProof, DpopThumbprint, OneTimeReference, OpenConnection, PairingCheck, PairingClaim,
+    PairingClaimed, PairingCode, PairingOffer, PairingQr, RelayAuthority,
+    UNPAIR_CLOSES_WITHIN_MAX_MS, UNPAIR_PATH, UnpairAnswer, UnpairOutcome, UnpairRequest,
 };
 use hv_contracts::model::WireEnum;
 use serde_json::{Value, json};
@@ -466,6 +466,50 @@ fn a_session_not_of_the_bindings_person_reads_as_unknown() {
     let read: AdmissionAnswer =
         serde_json::from_value(answer.clone()).expect("an admission refusal");
     assert_eq!(serde_json::to_value(&read).expect("encode"), answer);
+}
+
+/// The converse level (the coordinator's ruling; integration's absent-only spelling): an admitted answer without
+/// `level` reads read_only and keeps its bytes; `converse` reads converse; a present `read_only`, `null` or
+/// another word is refused.
+#[test]
+fn the_admitted_answers_level_is_absent_only_and_present_only_as_converse() {
+    let admitted = |level: Option<serde_json::Value>| {
+        let mut answer = json!({"schema": "hypervibe.device-admission/1", "outcome": "admitted",
+            "admission": "adm-1", "device": "dev-1",
+            "acts_for": {"kind": "person", "id": "local:1000", "org": "local"},
+            "expires_at_ms": 1_795_000_060_000u64});
+        if let Some(level) = level {
+            answer["level"] = level;
+        }
+        answer
+    };
+    let absent: Result<AdmissionAnswer, _> = serde_json::from_value(admitted(None));
+    let converse: Result<AdmissionAnswer, _> =
+        serde_json::from_value(admitted(Some(json!("converse"))));
+    let read = [
+        absent.as_ref().ok().and_then(AdmissionAnswer::link_level),
+        converse.as_ref().ok().and_then(AdmissionAnswer::link_level),
+    ];
+    let bytes_kept = absent
+        .as_ref()
+        .ok()
+        .map(|answer| serde_json::to_value(answer).expect("encode") == admitted(None))
+        == Some(true)
+        && converse.as_ref().ok().map(|answer| {
+            serde_json::to_value(answer).expect("encode") == admitted(Some(json!("converse")))
+        }) == Some(true);
+    let refused: Vec<bool> = [json!(null), json!("read_only"), json!("drive")]
+        .into_iter()
+        .map(|level| serde_json::from_value::<AdmissionAnswer>(admitted(Some(level))).is_err())
+        .collect();
+    assert!(
+        read == [
+            Some(DeviceLinkLevel::ReadOnly),
+            Some(DeviceLinkLevel::Converse)
+        ] && bytes_kept
+            && refused == [true, true, true],
+        "OBSERVED the levels read {read:?}, bytes kept: {bytes_kept}, null / read_only / drive refused: {refused:?}; EXPECTED read_only then converse, both kept, all three refused"
+    );
 }
 
 /// The device road's names, which the service and the relay both read (integration's ruling of 22 November 2026,

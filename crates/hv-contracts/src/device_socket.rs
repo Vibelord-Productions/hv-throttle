@@ -627,6 +627,17 @@ pub enum AdmissionAnswer {
         acts_for: PrincipalRef,
         /// When the admission must be renewed by a readmit, in Unix milliseconds.
         expires_at_ms: u64,
+        /// The link's level when it is more than read_only (the coordinator's converse ruling of 21 November
+        /// 2026; integration's spelling). ABSENT-ONLY: present only as `converse`, absent meaning read_only, so an
+        /// older engine that refuses unknown members keeps reading a read_only answer's bytes; a present
+        /// `read_only`, `null` or another word is refused. Read it with [`AdmissionAnswer::link_level`]. Nothing of
+        /// it is stored on the binding (MA-0013 §8.6): it travels in the answer only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "converse_only"
+        )]
+        level: Option<DeviceLinkLevel>,
     },
     /// Refused by a closed word of the device road.
     Refused {
@@ -640,6 +651,41 @@ pub enum AdmissionAnswer {
         /// The schema word.
         schema: AdmissionSchema,
     },
+}
+
+wire_enum! {
+    /// The level a paired device's relay link is admitted at, spelled as the bridge grant's values. It travels in
+    /// the device admission's answer only ([`AdmissionAnswer::Admitted`]'s `level`).
+    pub enum DeviceLinkLevel {
+        /// Read requests and session output only.
+        ReadOnly = "read_only",
+        /// read_only's reads, and turn/start, turn/queue, turn/steer and input/request (the engine's gate).
+        Converse = "converse",
+    }
+}
+
+impl AdmissionAnswer {
+    /// The level an admitted answer grants the link: `converse` when the answer says so, read_only when it is
+    /// absent; `None` for a refusal or an unavailable answer.
+    pub fn link_level(&self) -> Option<DeviceLinkLevel> {
+        match self {
+            Self::Admitted { level, .. } => Some(level.unwrap_or(DeviceLinkLevel::ReadOnly)),
+            Self::Refused { .. } | Self::Unavailable { .. } => None,
+        }
+    }
+}
+
+/// The admitted answer's `level`: present only as `converse` (absent-only).
+fn converse_only<'de, D>(deserializer: D) -> Result<Option<DeviceLinkLevel>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match DeviceLinkLevel::deserialize(deserializer)? {
+        DeviceLinkLevel::ReadOnly => Err(serde::de::Error::custom(
+            "device.admission: read_only is spelled by absence",
+        )),
+        level => Ok(Some(level)),
+    }
 }
 
 wire_enum! {
