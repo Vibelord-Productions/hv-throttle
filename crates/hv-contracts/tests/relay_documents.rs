@@ -61,6 +61,16 @@ fn rs_a_value_of_one_of_the_four_kinds_crosses_and_null_is_a_value() {
 }
 
 #[test]
+fn rs_a_key_no_run_reads_yet_says_so() {
+    round_trips_settings(
+        "not applied to runs yet",
+        settings(vec![settings_row(
+            json!({"value": 4096, "applies": {"to": "not_yet", "at": "start"}}),
+        )]),
+    );
+}
+
+#[test]
 fn rs_a_held_back_row_names_why_and_how_long() {
     round_trips_settings(
         "held back for its kind",

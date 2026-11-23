@@ -56,6 +56,10 @@ wire_enum! {
         Runs = "runs",
         /// The session.
         Session = "session",
+        /// Not applied to runs yet: a registered key that no run reads today
+        /// (the service's census, held by name); `at` still says when it
+        /// would take effect once read.
+        NotYet = "not_yet",
     }
 }
 
