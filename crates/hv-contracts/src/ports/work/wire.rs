@@ -223,6 +223,16 @@ request!(WorkCommissionViewRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
 });
+// One page of `WorkPort::tasks`: the tasks of the caller's record scope
+// after `after`. The service fills the scope from the admitted caller and
+// takes none from the request, so the document carries no scope and no
+// session (hypervibe-service's R3; integration's condition 3). It is decoded
+// by the service's `command.work.list` handler; no session socket method
+// carries it, so no older holder ever meets it. (The `request!` macro takes
+// no attributes, so this is a plain comment.)
+request!(WorkTasksRequest {
+    after: Option<Id>,
+});
 
 /// A control for a submitted attempt. `control` is read under the
 /// crate's object-enum name: an elicitation answer is a one-member object.
@@ -444,5 +454,74 @@ mod tests {
             text.contains("principal"),
             "OBSERVED {text}; EXPECTED the refusal to name the principal member"
         );
+    }
+
+    #[test]
+    fn the_task_list_documents_refuse_an_over_long_id_and_an_unknown_stage() {
+        // Mutation that must make this red (integration's ask, 21 Nov): a
+        // bare string on the wire, so an over-long id or a fifth stage word
+        // decodes instead of refusing.
+        let long = "t".repeat(crate::ident::ID_MAX_BYTES + 1);
+        let request = serde_json::json!({ "after": long });
+        assert!(
+            serde_json::from_value::<WorkTasksRequest>(request).is_err(),
+            "EXPECTED an over-long cursor to refuse"
+        );
+        let good = serde_json::json!({
+            "task": "task-1",
+            "scope": "org-1",
+            "revision": 1,
+            "stage": "in_review",
+            "outcome": "an outcome",
+        });
+        let summary: crate::ports::work::TaskSummary =
+            serde_json::from_value(good.clone()).expect("a well-formed summary");
+        assert_eq!(
+            summary.stage,
+            Some(crate::ports::work::TaskStageKey::InReview)
+        );
+        let mut fifth = good.clone();
+        fifth["stage"] = serde_json::json!("blocked");
+        assert!(
+            serde_json::from_value::<crate::ports::work::TaskSummary>(fifth).is_err(),
+            "EXPECTED a stage outside the four keys to refuse"
+        );
+        let mut long_task = good;
+        long_task["task"] = serde_json::json!(long);
+        assert!(
+            serde_json::from_value::<crate::ports::work::TaskSummary>(long_task).is_err(),
+            "EXPECTED an over-long task id to refuse"
+        );
+    }
+
+    #[test]
+    fn the_task_list_record_unfit_word_is_pinned_letter_for_letter() {
+        // Mutation that must make this red (integration's ruling, 21 Nov
+        // 2026): any one character of the constant changed. The browser's
+        // Work area, the terminal and the phone match this word as a code;
+        // a respelt constant would still pass every test that names it only
+        // through `TASK_LIST_RECORD_UNFIT`.
+        assert_eq!(
+            crate::ports::work::TASK_LIST_RECORD_UNFIT,
+            "task_list_record_unfit",
+            "EXPECTED the wire word letter for letter"
+        );
+
+        let reply: WorkReply<crate::ports::work::TasksPage> =
+            WorkReply::from_result(Err(WorkError::Refused {
+                reason: format!(
+                    "{}: the stored scope of task \"task-1\" is not a contract value",
+                    crate::ports::work::TASK_LIST_RECORD_UNFIT
+                ),
+            }));
+        let text = serde_json::to_string(&reply).expect("encode");
+        assert_eq!(
+            text,
+            r#"{"kind":"error","body":{"error":{"refused":{"reason":"task_list_record_unfit: the stored scope of task \"task-1\" is not a contract value"}}}}"#,
+            "EXPECTED the refusal to cross the wire beginning with the pinned word"
+        );
+        let decoded: WorkReply<crate::ports::work::TasksPage> =
+            serde_json::from_str(&text).expect("decode");
+        assert_eq!(decoded, reply);
     }
 }

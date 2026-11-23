@@ -1,0 +1,189 @@
+{
+  "rule": "turn_commands",
+  "note": "What the engine answers each command in each turn state: taken, refused with its reason and sentence, or unreachable where no engine road produces the state. One table for both proofs (the coordinator's ruling, 22 Nov 2026): hv-engine's turn_commands test drives the real engine through every case and holds this table; hv-client's test holds that what the terminal offers in each state is a command this table says is taken. The engine's guards read only whether the thread has an active turn and whether the request answered is open; awaiting_input is an ended turn (a budget refusal ends it and clears the active turn), and paused has no producer. Rocket!'s facts at the line 8fe6204ae8d9.",
+  "cases": [
+    {
+      "state": "idle",
+      "command": "turn_start",
+      "engine": "taken"
+    },
+    {
+      "state": "idle",
+      "command": "turn_queue",
+      "engine": "taken"
+    },
+    {
+      "state": "idle",
+      "command": "steer",
+      "engine": {
+        "refused": "turn_not_active",
+        "word": "the turn is not the thread's active turn"
+      }
+    },
+    {
+      "state": "idle",
+      "command": "interrupt",
+      "engine": {
+        "refused": "turn_not_active",
+        "word": "the turn is not the thread's active turn"
+      }
+    },
+    {
+      "state": "idle",
+      "command": "answer",
+      "engine": {
+        "refused": "request_closed",
+        "word": "the request is closed"
+      }
+    },
+    {
+      "state": "running",
+      "command": "turn_start",
+      "engine": {
+        "refused": "turn_active",
+        "word": "the thread already has an active turn"
+      }
+    },
+    {
+      "state": "running",
+      "command": "turn_queue",
+      "engine": "taken"
+    },
+    {
+      "state": "running",
+      "command": "steer",
+      "engine": "taken"
+    },
+    {
+      "state": "running",
+      "command": "interrupt",
+      "engine": "taken"
+    },
+    {
+      "state": "running",
+      "command": "answer",
+      "engine": {
+        "refused": "request_closed",
+        "word": "the request is closed"
+      }
+    },
+    {
+      "state": "steering",
+      "command": "turn_start",
+      "engine": {
+        "refused": "turn_active",
+        "word": "the thread already has an active turn"
+      }
+    },
+    {
+      "state": "steering",
+      "command": "turn_queue",
+      "engine": "taken"
+    },
+    {
+      "state": "steering",
+      "command": "steer",
+      "engine": "taken"
+    },
+    {
+      "state": "steering",
+      "command": "interrupt",
+      "engine": "taken"
+    },
+    {
+      "state": "steering",
+      "command": "answer",
+      "engine": {
+        "refused": "request_closed",
+        "word": "the request is closed"
+      }
+    },
+    {
+      "state": "awaiting_approval",
+      "command": "turn_start",
+      "engine": {
+        "refused": "turn_active",
+        "word": "the thread already has an active turn"
+      }
+    },
+    {
+      "state": "awaiting_approval",
+      "command": "turn_queue",
+      "engine": "taken"
+    },
+    {
+      "state": "awaiting_approval",
+      "command": "steer",
+      "engine": "taken"
+    },
+    {
+      "state": "awaiting_approval",
+      "command": "interrupt",
+      "engine": "taken"
+    },
+    {
+      "state": "awaiting_approval",
+      "command": "answer",
+      "engine": "taken"
+    },
+    {
+      "state": "awaiting_input",
+      "command": "turn_start",
+      "engine": "taken"
+    },
+    {
+      "state": "awaiting_input",
+      "command": "turn_queue",
+      "engine": "taken"
+    },
+    {
+      "state": "awaiting_input",
+      "command": "steer",
+      "engine": {
+        "refused": "turn_not_active",
+        "word": "the turn is not the thread's active turn"
+      }
+    },
+    {
+      "state": "awaiting_input",
+      "command": "interrupt",
+      "engine": {
+        "refused": "turn_not_active",
+        "word": "the turn is not the thread's active turn"
+      }
+    },
+    {
+      "state": "awaiting_input",
+      "command": "answer",
+      "engine": {
+        "refused": "request_closed",
+        "word": "the request is closed"
+      }
+    },
+    {
+      "state": "paused",
+      "command": "turn_start",
+      "engine": "unreachable"
+    },
+    {
+      "state": "paused",
+      "command": "turn_queue",
+      "engine": "unreachable"
+    },
+    {
+      "state": "paused",
+      "command": "steer",
+      "engine": "unreachable"
+    },
+    {
+      "state": "paused",
+      "command": "interrupt",
+      "engine": "unreachable"
+    },
+    {
+      "state": "paused",
+      "command": "answer",
+      "engine": "unreachable"
+    }
+  ]
+}

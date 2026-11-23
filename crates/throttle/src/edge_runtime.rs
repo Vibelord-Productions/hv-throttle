@@ -1297,8 +1297,15 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                         run_budget: local_usage
                             .clone()
                             .map(|usage| crate::native_inference::run_budget::RunBudgetMount(
+                                // VIBE-3660a: the gate reads this home's claim
+                                // rows, so a call cut by a stop is counted.
                                 std::sync::Arc::new(
-                                    crate::native_inference::run_budget::RunBudgetGate::new(usage),
+                                    crate::native_inference::run_budget::RunBudgetGate::with_claims(
+                                        usage,
+                                        std::sync::Arc::new(crate::state::StateClaimRows(
+                                            state.clone(),
+                                        )),
+                                    ),
                                 ),
                             )),
                         operations: base_services.operations,
