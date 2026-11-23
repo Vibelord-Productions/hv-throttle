@@ -11,7 +11,7 @@ fn descriptor(kind: &str) -> Value {
         "summary": "The display mode.",
         "type": {"kind": kind, "values": ["off", "local", "all"]},
         "unit": "none", "default": if collection { json!(["local"]) } else { json!("local") },
-        "scopes": ["account"], "merge": "replace",
+        "scopes": ["account"], "merge": "replace", "guard": "none",
         "value_labels": {"off": "Hidden", "local": "This workspace", "all": "All workspaces"}
     });
     if kind == "choice_list" {
