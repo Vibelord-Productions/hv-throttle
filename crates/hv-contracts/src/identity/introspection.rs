@@ -556,7 +556,9 @@ pub struct LiveSession {
     expires_at: String,
     role: MembershipRole,
     session_method: SessionMethod,
-    trial: Option<TrialGrant>,
+    // Boxed: a person's session, the common answer, stays as small as it was
+    // (clippy's large_enum_variant on IntrospectionAnswer).
+    trial: Option<Box<TrialGrant>>,
 }
 
 impl LiveSession {
@@ -648,14 +650,14 @@ impl LiveSession {
             expires_at: expires_at.to_owned(),
             role: MembershipRole::Member,
             session_method: SessionMethod::CampaignTrial,
-            trial: Some(trial),
+            trial: Some(Box::new(trial)),
         })
     }
 
     /// The campaign trial's grant: present exactly on a `campaign_trial`
     /// session.
     pub fn trial(&self) -> Option<&TrialGrant> {
-        self.trial.as_ref()
+        self.trial.as_deref()
     }
 
     /// The person acting, or a campaign trial's machine principal.
@@ -770,7 +772,7 @@ impl Serialize for IntrospectionAnswer {
                 expires_at: Some(session.expires_at.as_str()),
                 role: Some(session.role),
                 session_method: Some(session.session_method),
-                trial: session.trial.as_ref(),
+                trial: session.trial.as_deref(),
             },
         };
         out.serialize(serializer)
