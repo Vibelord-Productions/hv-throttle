@@ -211,7 +211,7 @@ impl TryFrom<ServerRequestWire> for ServerRequest {
                     "only an approval names its offered answers",
                 ));
             }
-            let has = |d: ApprovalDecision| offered.iter().any(|o| *o == d);
+            let has = |d: ApprovalDecision| offered.contains(&d);
             if !has(ApprovalDecision::AllowOnce) || !has(ApprovalDecision::Deny) {
                 return Err(DecisionError::OfferedSet(
                     "an offered set holds allow_once and deny",
