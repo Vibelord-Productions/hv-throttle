@@ -652,6 +652,12 @@ impl Model {
         self.live.keys().copied().collect()
     }
 
+    fn has_eligible_waiter(&self, now: Tick) -> bool {
+        self.waiting
+            .values()
+            .any(|request| request_is_eligible(&self.view, now, request))
+    }
+
 }
 
 struct Simulation {
@@ -999,11 +1005,20 @@ fn random_event(rng: &mut Lcg, model: &Model, now: Tick) -> Event {
     match rng.high(100) {
         0..=39 => Event::Acquire(random_request(rng, now)),
         40..=59 => {
-            let lease = model
-                .live_leases()
+            let leases = model.live_leases();
+            let lease = leases
                 .get(rng.high(4) as usize)
                 .copied()
-                .unwrap_or(LeaseId(100_000 + rng.high(10_000)));
+                .or_else(|| {
+                    if model.has_eligible_waiter(now) {
+                        leases.first().copied()
+                    } else {
+                        Some(LeaseId(100_000 + rng.high(10_000)))
+                    }
+                });
+            let Some(lease) = lease else {
+                return Event::Tick;
+            };
             let outcome = match rng.high(4) {
                 0 => LeaseOutcome::Success,
                 1 => LeaseOutcome::Failed,
