@@ -29,6 +29,8 @@
                 "enum": [
                   "runs",
                   "session",
+                  "exec_runs",
+                  "terminal_view",
                   "not_yet"
                 ],
                 "type": "string"
