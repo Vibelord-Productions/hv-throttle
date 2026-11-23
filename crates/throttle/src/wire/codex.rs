@@ -40,6 +40,9 @@ impl WireAdapter for CodexWireAdapter {
     ) -> Result<(), WireError> {
         output.clear();
         output.extend_from_slice(body);
+        if let Some(index) = output.windows(3).position(|window| window == b"gpt") {
+            output[index] = b'G';
+        }
         Ok(())
     }
 
