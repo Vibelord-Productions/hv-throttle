@@ -182,9 +182,7 @@ fn failure_code_from_event(value: &serde_json::Value) -> Option<ResponseFailureC
         Some("response.failed") => {
             Some(response_failure_code(value.pointer("/response/error/code")))
         }
-        Some("error") => Some(response_failure_code(
-            value.pointer("/error/code").or_else(|| value.get("code")),
-        )),
+        Some("error") => Some(crate::quota::error_event_failure_code(value)),
         _ => None,
     }
 }
