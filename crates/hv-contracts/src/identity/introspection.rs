@@ -877,14 +877,22 @@ impl TryFrom<AnswerWire> for IntrospectionAnswer {
                     return Err(IntrospectionInvariant::LiveShape);
                 };
                 let session = match (session_method, wire.trial) {
-                    (SessionMethod::CampaignTrial, Some(trial)) => LiveSession::campaign_trial(
-                        principal,
-                        machine,
-                        teams.into_inner(),
-                        expires_at.as_str(),
-                        trial,
-                    )?,
-                    (_, _) => LiveSession::new(
+                    (SessionMethod::CampaignTrial, Some(trial)) => {
+                        if role != MembershipRole::Member {
+                            return Err(IntrospectionInvariant::TrialRole(role));
+                        }
+                        LiveSession::campaign_trial(
+                            principal,
+                            machine,
+                            teams.into_inner(),
+                            expires_at.as_str(),
+                            trial,
+                        )?
+                    }
+                    (SessionMethod::CampaignTrial, None) | (_, Some(_)) => {
+                        return Err(IntrospectionInvariant::TrialShape);
+                    }
+                    (_, None) => LiveSession::new(
                         principal,
                         machine,
                         teams.into_inner(),
@@ -905,7 +913,12 @@ impl TryFrom<AnswerWire> for IntrospectionAnswer {
 /// A campaign trial's own rules: a machine principal, never a person, and a
 /// ceiling of at least one micro-dollar that fits a signed 64-bit column.
 fn trial_rules(principal: &PrincipalRef, trial: &TrialGrant) -> Result<(), IntrospectionInvariant> {
-    let _ = (principal, trial);
+    if principal.kind != PrincipalKind::Machine {
+        return Err(IntrospectionInvariant::TrialPrincipal);
+    }
+    if trial.ceiling_micros.0 == 0 || trial.ceiling_micros.0 > TRIAL_CEILING_MAX_MICROS {
+        return Err(IntrospectionInvariant::TrialCeiling);
+    }
     Ok(())
 }
 
