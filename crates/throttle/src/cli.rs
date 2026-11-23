@@ -4914,8 +4914,16 @@ fn website_setup_config_text(
         "\n[website]\nbase_url = {:?}\ncache_max_secs = 3600\n",
         broker_url
     ));
+    let schema_version = crate::config::config_text_schema_version(&text)?;
     for account in selected {
-        text.push_str(&website_setup_account_block(account, team));
+        let block = website_setup_account_block(account, team);
+        crate::config::check_written_account_block(&block, schema_version).with_context(|| {
+            format!(
+                "Website3 account '{}' ({}) is not attached; no configuration was written",
+                account.label, account.provider
+            )
+        })?;
+        text.push_str(&block);
     }
     Ok(text)
 }
@@ -5706,13 +5714,23 @@ fn website_attach_text(
         _ => ("accounts", provider.as_str()),
     };
     let name = sanitize_account_name(&account.label, &account.id);
-    text.push_str(&format!(
+    let block = format!(
         "\n[[{table}]]\nname = {:?}\nprovider = {:?}\nplan_type = {:?}\ncredential_source = \"website-broker\"\ncredential_id = {:?}\n",
         name,
         canonical_provider,
         account.plan_type.as_deref().unwrap_or("website"),
         account.id,
-    ));
+    );
+    let schema_version = crate::config::config_text_schema_version(&text)?;
+    crate::config::check_written_account_block(&block, schema_version).with_context(|| {
+        format!(
+            "Website3 account '{}' ({}) is not attached; {} is unchanged",
+            account.label,
+            account.provider,
+            mutation_path.display()
+        )
+    })?;
+    text.push_str(&block);
     // Ensure a manually-created local config knows which Website3 broker owns
     // the reference. Existing [website] configuration remains authoritative.
     if !text.contains("[website]") {

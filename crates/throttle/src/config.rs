@@ -6094,6 +6094,53 @@ fn known_provider_word(account: &RawAccount) -> Result<Option<Provider>> {
     }
 }
 
+/// VIBE-3641 follow-on (3): the one account block a writer is about to
+/// append, read by this loader's own account parse and provider resolution,
+/// so the product never writes an account its loader refuses: an unknown
+/// provider word, or a native provider outside its pool at schema 2 and
+/// later. `block` is the exact text appended; `schema_version` is the
+/// file's. Only the parse and the provider are read here; the loader's later
+/// checks of an account's credential and plan are not run.
+pub(crate) fn check_written_account_block(block: &str, schema_version: u32) -> Result<()> {
+    let table: toml::Table =
+        toml::from_str(block).context("the account block to be written does not parse")?;
+    let (kind, accounts) = match (table.get("accounts"), table.get("pools")) {
+        (Some(accounts), None) => (PoolKind::Legacy, accounts),
+        (None, Some(toml::Value::Table(pools))) if pools.len() == 1 => {
+            let (pool, value) = pools.iter().next().context("one pool")?;
+            let kind: PoolKind = toml::Value::String(pool.clone())
+                .try_into()
+                .with_context(|| format!("the account block names pool '{pool}'"))?;
+            let accounts = value
+                .get("accounts")
+                .context("the account block names a pool and no accounts")?;
+            (kind, accounts)
+        }
+        _ => bail!("the account block to be written holds no single account table"),
+    };
+    let [account] = accounts.as_array().map(Vec::as_slice).unwrap_or_default() else {
+        bail!("the account block to be written holds no single account");
+    };
+    let account: RawAccount = account
+        .clone()
+        .try_into()
+        .context("the account to be written is refused by this service's loader")?;
+    resolved_account_provider(kind, &account, schema_version).map(|_| ())
+}
+
+/// The schema version a configuration text declares, as the loader reads it:
+/// absent is 1.
+pub(crate) fn config_text_schema_version(text: &str) -> Result<u32> {
+    let table: toml::Table = toml::from_str(text).context("the configuration does not parse")?;
+    match table.get("schema_version") {
+        None => Ok(1),
+        Some(value) => value
+            .as_integer()
+            .and_then(|version| u32::try_from(version).ok())
+            .context("schema_version is not a version number"),
+    }
+}
+
 /// VIBE-3641 R4: a routing word, refused naming its key when this service
 /// does not know it, so a misspelt word never becomes the default strategy.
 /// Absent is `None`: the caller's default then applies.
