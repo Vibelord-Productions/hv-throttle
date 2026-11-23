@@ -73,7 +73,8 @@
 //! machine principal and never a person, minted for one trial. Its live
 //! answer carries one more member, `trial` ([`TrialGrant`]): the trial's
 //! execution id, the one model row it may call and its ceiling in
-//! micro-dollars. Its role is `member`. Its `expires_at` is the trial's
+//! micro-dollars. Its role is `member`, and it carries at most one team, the
+//! campaign's own. Its `expires_at` is the trial's
 //! expiry, its deadline plus a margin; the grant has no second expiry. Only
 //! a `campaign_trial` answer carries `trial`, and it always does. What the
 //! session may reach (inference calls and a read of its own usage) and the
@@ -618,8 +619,9 @@ impl LiveSession {
     /// [`LiveSession::new`] that do not concern a person and these: the
     /// principal is a machine principal (the dedicated campaign principal,
     /// never a person), the role is `member`, the method is
-    /// `campaign_trial`, and the ceiling is at least one micro-dollar and at
-    /// most [`TRIAL_CEILING_MAX_MICROS`].
+    /// `campaign_trial`, the ceiling is at least one micro-dollar and at
+    /// most [`TRIAL_CEILING_MAX_MICROS`], and it carries at most one team, the
+    /// campaign's own (team routes and team budgets read a session's teams).
     pub fn campaign_trial(
         principal: PrincipalRef,
         machine: PrincipalRef,
@@ -628,6 +630,10 @@ impl LiveSession {
         trial: TrialGrant,
     ) -> Result<Self, IntrospectionInvariant> {
         trial_rules(&principal, &trial)?;
+        // At most the campaign's own team: team routes and team budgets read a session's teams (rocket-review a1).
+        if teams.len() > 1 {
+            return Err(IntrospectionInvariant::TrialTeams);
+        }
         if machine.kind != PrincipalKind::Machine {
             return Err(IntrospectionInvariant::MachineKind);
         }

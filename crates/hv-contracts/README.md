@@ -424,7 +424,7 @@ with any role but `member`. A `campaign_trial` session is built by
 `LiveSession::campaign_trial` alone and is answered live only with its
 `trial` member (`TrialGrant`: the trial's execution id, the one model row and
 the ceiling in micro-dollars). Its principal is a dedicated machine principal,
-never a person, and its role is `member`; its `expires_at` is the trial's
+never a person, its role is `member`, and it carries at most one team, the campaign's own; its `expires_at` is the trial's
 expiry. The team gate enforces the grant. `hv-service` serves the
 socket. `ports::identity::SessionIntrospectionPort` is the caller's port.
 
