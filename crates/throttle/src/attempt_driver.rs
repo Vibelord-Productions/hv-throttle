@@ -516,6 +516,10 @@ where
             }
         };
 
+        if let Err(error) = self.machine.step(AttemptEvent::RequestSent) {
+            self.release_after_error(LeaseOutcome::Unknown);
+            return Err(DriverError::Attempt(error));
+        }
         self.response = Some(reply.response);
         self.headers = reply.headers.clone();
         let mut verdict = match self.wire.classify(&reply.response, &reply.headers) {
@@ -554,10 +558,12 @@ where
     ) -> Result<Vec<AttemptAction>, DriverError> {
         self.settle_for_redispatch();
         let active = self.active.take().ok_or(DriverError::MissingLease)?;
-        let excluded = vec![active.lease.account.clone()];
-        let mut guard = active.guard;
+        let ActiveLease {
+            lease: old_lease,
+            mut guard,
+        } = active;
+        let excluded = vec![old_lease.account.clone()];
         guard.terminal(outcome);
-        drop(active.lease);
 
         let grant = self
             .lease_port
@@ -576,7 +582,7 @@ where
                 .upstream_port
                 .next()
                 .await
-                .map_err(|error| DriverError::Upstream(error))?;
+                .map_err(DriverError::Upstream)?;
             match event {
                 UpstreamEvent::Frame(frame) => {
                     if let Err(error) = self.wire.scan(&frame, &mut self.facts) {
@@ -691,6 +697,7 @@ mod tests {
     struct LeaseRecord {
         acquisitions: usize,
         releases: Vec<LeaseOutcome>,
+        exclusions: Vec<Vec<AccountRef>>,
     }
 
     #[derive(Clone)]
@@ -707,6 +714,7 @@ mod tests {
                 record: Arc::new(Mutex::new(LeaseRecord {
                     acquisitions: 0,
                     releases: Vec::new(),
+                    exclusions: Vec::new(),
                 })),
                 grants: Arc::new(Mutex::new(grants.into_iter().collect())),
                 next_id: Arc::new(Mutex::new(1)),
@@ -718,12 +726,17 @@ mod tests {
     impl LeasePort for LeaseDouble {
         fn acquire<'a>(
             &'a mut self,
-            _excluding: &'a [AccountRef],
+            excluding: &'a [AccountRef],
         ) -> PortFuture<'a, Result<LeaseGrant, Refusal>> {
             let record = Arc::clone(&self.record);
             let grants = Arc::clone(&self.grants);
             let next_id = Arc::clone(&self.next_id);
             let paid = self.paid;
+            record
+                .lock()
+                .expect("lease record lock")
+                .exclusions
+                .push(excluding.to_vec());
             let pending = grants
                 .lock()
                 .expect("grants lock")
@@ -776,6 +789,7 @@ mod tests {
         record: Arc<Mutex<MoneyRecord>>,
         refuse: bool,
         reserved: u64,
+        order: Arc<Mutex<Vec<&'static str>>>,
     }
 
     impl MoneyDouble {
@@ -788,7 +802,14 @@ mod tests {
                 })),
                 refuse: false,
                 reserved,
+                order: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn with_order(reserved: u64, order: Arc<Mutex<Vec<&'static str>>>) -> Self {
+            let mut money = Self::new(reserved);
+            money.order = order;
+            money
         }
     }
 
@@ -801,6 +822,7 @@ mod tests {
             let record = Arc::clone(&self.record);
             let reserved = self.reserved;
             let refuse = self.refuse;
+            let order = Arc::clone(&self.order);
             record.lock().expect("money record lock").hold_calls += 1;
             Box::pin(async move {
                 YieldOnce::new(()).await;
@@ -808,6 +830,7 @@ mod tests {
                     return Err(MoneyRefusal::Ceiling);
                 }
                 record.lock().expect("money record lock").acknowledgements += 1;
+                order.lock().expect("order lock").push("hold-acked");
                 let settlement_record = Arc::clone(&record);
                 Ok(HoldGuard::new(reserved, move |settlement| {
                     settlement_record
@@ -841,6 +864,16 @@ mod tests {
                 frames: Arc::new(Mutex::new(frames.into_iter().collect())),
                 order: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn with_order(
+            script: impl IntoIterator<Item = Result<UpstreamReply, UpstreamFailure>>,
+            frames: impl IntoIterator<Item = Result<UpstreamEvent, UpstreamFailure>>,
+            order: Arc<Mutex<Vec<&'static str>>>,
+        ) -> Self {
+            let mut upstream = Self::new(script, frames);
+            upstream.order = order;
+            upstream
         }
     }
 
@@ -1010,12 +1043,14 @@ mod tests {
     }
 
     fn drop_script() -> (LeaseDouble, MoneyDouble, UpstreamDouble, TimerDouble) {
+        let order = Arc::new(Mutex::new(Vec::new()));
         (
             LeaseDouble::new(true, [true, true]),
-            MoneyDouble::new(100),
-            UpstreamDouble::new(
+            MoneyDouble::with_order(100, Arc::clone(&order)),
+            UpstreamDouble::with_order(
                 [reply(429), Err(UpstreamFailure::BeforeBytes), reply(200)],
                 [Ok(UpstreamEvent::End)],
+                order,
             ),
             TimerDouble,
         )
@@ -1082,6 +1117,13 @@ mod tests {
                     .all(|record| record.amount == SettlementAmount::Reserved),
                 "drop point {drop_after} retains unknown liability"
             );
+            assert!(
+                money_record
+                    .settlements
+                    .iter()
+                    .all(|record| record.site == SettlementSite::GuardDrop),
+                "drop point {drop_after} records guard-drop settlement sites"
+            );
             assert_eq!(
                 *upstream.completed_sends.lock().expect("send count"),
                 *upstream.sends.lock().expect("send count"),
@@ -1114,6 +1156,17 @@ mod tests {
             3,
             "one dispatch for the initial attempt, replay, and rotation"
         );
+        assert_eq!(
+            *money.order.lock().expect("order lock"),
+            vec![
+                "hold-acked",
+                "send",
+                "hold-acked",
+                "send",
+                "hold-acked",
+                "send",
+            ]
+        );
     }
 
     #[test]
@@ -1134,6 +1187,24 @@ mod tests {
         ))
         .expect("unpaid driver");
         assert_eq!(money.record.lock().expect("money record").hold_calls, 0);
+    }
+
+    #[test]
+    fn rotation_excludes_the_account_used_by_the_previous_lease() {
+        let request_facts = facts();
+        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        poll_to_ready(full_driver(
+            &request_facts,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+        ))
+        .expect("full driver");
+        let record = lease.record.lock().expect("lease record").clone();
+        assert_eq!(record.exclusions.len(), 2);
+        assert!(record.exclusions[0].is_empty());
+        assert_eq!(record.exclusions[1], vec![AccountRef::new("acct-1").expect("account")]);
     }
 
     #[test]
@@ -1159,6 +1230,105 @@ mod tests {
         let record = lease.record.lock().expect("lease record");
         assert_eq!(record.acquisitions, 1);
         assert_eq!(record.releases.len(), 1);
+    }
+
+    #[test]
+    fn send_deadline_settles_the_hold_and_returns_a_refusal() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new([Err(UpstreamFailure::Deadline)], []);
+        let mut timer = TimerDouble;
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &WireDouble,
+        ))
+        .expect("deadline refusal");
+        assert!(matches!(
+            report.refusal.map(|refusal| refusal.reason),
+            Some(hv_inference::admission::owner::core::RefusalReason::Deadline)
+        ));
+        assert_eq!(money.record.lock().expect("money record").settlements.len(), 1);
+        assert_eq!(*upstream.completed_sends.lock().expect("send count"), 1);
+    }
+
+    #[test]
+    fn committed_transport_error_settles_scanned_facts() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new(
+            [reply(200)],
+            [Ok(UpstreamEvent::Frame(b"frame".to_vec())), Ok(UpstreamEvent::TransportError)],
+        );
+        let mut timer = TimerDouble;
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &WireDouble,
+        ))
+        .expect("transport settlement");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
+        assert_eq!(report.frames, vec![b"frame".to_vec()]);
+        assert_eq!(money.record.lock().expect("money record").settlements.len(), 1);
+        assert_eq!(
+            money.record.lock().expect("money record").settlements[0].amount,
+            SettlementAmount::Reserved
+        );
+    }
+
+    #[test]
+    fn attempt_budget_stops_further_rotations() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true, true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new([reply(429), reply(429)], []);
+        let mut timer = TimerDouble;
+        let report = poll_to_ready(run_attempt(
+            AttemptMachine::new(2).expect("attempt budget"),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &WireDouble,
+        ))
+        .expect("bounded rotation");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
+        assert_eq!(*upstream.completed_sends.lock().expect("send count"), 2);
+        assert_eq!(money.record.lock().expect("money record").hold_calls, 2);
+    }
+
+    #[test]
+    fn known_usage_settles_at_exact_amount() {
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let callback_records = Arc::clone(&records);
+        let hold = HoldGuard::new(100, move |record| {
+            callback_records.lock().expect("records lock").push(record);
+        });
+        hold.settle(StreamFacts {
+            usage: UsageFacts::Known {
+                input_tokens: 3,
+                output_tokens: 2,
+                cache_read_tokens: None,
+                cache_creation_tokens: None,
+            },
+            terminal: Some(TerminalEvent::Complete),
+            ..StreamFacts::default()
+        });
+        let records = records.lock().expect("records lock");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].amount, SettlementAmount::Exact);
+        assert_eq!(records[0].site, SettlementSite::Explicit);
     }
 
     #[test]
