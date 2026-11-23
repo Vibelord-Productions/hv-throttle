@@ -1,1 +1,957 @@
-//! Attempt driver adapter stub for HV-TRR-45.
+#![cfg_attr(not(test), expect(dead_code, reason = "HV-TRR-73 connects the driver; until then only its tests call it"))]
+
+//! The I/O shell for one [`hv_inference::dispatch::attempt::AttemptMachine`].
+
+use std::future::Future;
+use std::pin::Pin;
+
+use hv_inference::admission::owner::core::{AccountRef, Lease, LeaseOutcome, Refusal, Tick};
+use hv_inference::dispatch::attempt::{
+    AttemptAction, AttemptError, AttemptMachine,
+};
+use hv_inference::dispatch::tap::{StreamFacts, TerminalEvent, UsageFacts};
+use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireError};
+use hv_inference::http::facts::RequestFacts;
+
+type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// The request facts the driver may use while it runs the machine.
+#[derive(Clone, Copy, Debug)]
+struct AttemptRequest<'a> {
+    /// Parsed, content-free request facts.
+    facts: &'a RequestFacts,
+    /// Original request bytes retained by the caller's I/O shell.
+    body: &'a [u8],
+    /// The money and replay class supplied by the request context.
+    class: ProviderClass,
+    /// Whether an uncertain upstream result can be replayed safely.
+    replay_safe: bool,
+    /// Maximum number of retryable rotations for this request.
+    max_replays: u32,
+    /// Remaining dispatch budget for this request.
+    request_budget: u32,
+}
+
+/// The request-scoped class used by the 5xx rotation gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderClass {
+    /// A subscription-backed account may be redispatched.
+    Subscription,
+    /// The overflow account may be redispatched.
+    Overflow,
+    /// A local account may be redispatched.
+    Local,
+    /// A metered account cannot be redispatched after an uncertain result.
+    Metered,
+}
+
+impl ProviderClass {
+    fn may_redispatch(self) -> bool {
+        matches!(self, Self::Subscription | Self::Overflow | Self::Local)
+    }
+}
+
+/// A lease and its independent release right.
+struct LeaseGrant {
+    lease: Lease,
+    guard: LeaseGuard,
+}
+
+/// A lease release callback that runs once at the terminal boundary or on drop.
+struct LeaseGuard {
+    release: Option<Box<dyn FnOnce(LeaseOutcome)>>,
+}
+
+impl LeaseGuard {
+    fn new<F>(release: F) -> Self
+    where
+        F: FnOnce(LeaseOutcome) + 'static,
+    {
+        Self {
+            release: Some(Box::new(release)),
+        }
+    }
+
+    fn terminal(&mut self, outcome: LeaseOutcome) {
+        if let Some(release) = self.release.take() {
+            release(outcome);
+        }
+    }
+}
+
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        self.terminal(LeaseOutcome::Cancelled);
+    }
+}
+
+/// The site that settled one durable hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettlementSite {
+    /// The driver supplied definitive or unknown stream facts.
+    Explicit,
+    /// The driver future dropped while the hold was live.
+    GuardDrop,
+}
+
+/// Whether a hold settled at its reserved amount or at observed usage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettlementAmount {
+    /// No definitive usage was observed, so the reservation remains debited.
+    Reserved,
+    /// Definitive usage facts allow the authority to price the attempt.
+    Exact,
+}
+
+/// One settlement callback record passed to the money authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SettlementRecord {
+    facts: StreamFacts,
+    site: SettlementSite,
+    amount: SettlementAmount,
+    reserved: u64,
+}
+
+/// A durable hard-cap hold. Its acknowledgement exists before the guard is returned.
+struct HoldGuard {
+    reserved: u64,
+    settle: Option<Box<dyn FnOnce(SettlementRecord)>>,
+}
+
+impl HoldGuard {
+    fn new<F>(reserved: u64, settle: F) -> Self
+    where
+        F: FnOnce(SettlementRecord) + 'static,
+    {
+        Self {
+            reserved,
+            settle: Some(Box::new(settle)),
+        }
+    }
+
+    fn settle(mut self, facts: StreamFacts) {
+        self.finish(facts, SettlementSite::Explicit);
+    }
+
+    fn finish(&mut self, facts: StreamFacts, site: SettlementSite) {
+        if let Some(settle) = self.settle.take() {
+            let amount = match facts.usage {
+                UsageFacts::Unknown => SettlementAmount::Reserved,
+                UsageFacts::Known { .. } => SettlementAmount::Exact,
+            };
+            settle(SettlementRecord {
+                facts,
+                site,
+                amount,
+                reserved: self.reserved,
+            });
+        }
+    }
+}
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        self.finish(
+            unknown_facts(false, TerminalEvent::UnexpectedEnd),
+            SettlementSite::GuardDrop,
+        );
+    }
+}
+
+/// A typed refusal from the money authority before a durable hold exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoneyRefusal {
+    /// The domain's hard cap has no room for this hold.
+    Ceiling,
+    /// The domain's request budget is spent.
+    Budget,
+    /// The authority could not acknowledge the hold.
+    Unavailable,
+}
+
+/// A send failure classified before the driver chooses a machine event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpstreamFailure {
+    /// No upstream request bytes left the process.
+    BeforeBytes,
+    /// The client cancelled while the send was pending.
+    ClientGone,
+    /// The request deadline elapsed while the send was pending.
+    Deadline,
+    /// The outcome cannot be established at the send boundary.
+    Unknown,
+}
+
+/// A response envelope returned before the stream frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpstreamReply {
+    response: ResponseFacts,
+    headers: Vec<u8>,
+}
+
+/// One observation from the upstream stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpstreamEvent {
+    /// A complete frame that the driver forwards unchanged.
+    Frame(Vec<u8>),
+    /// The upstream stream ended without another frame.
+    End,
+    /// The transport failed after headers.
+    TransportError,
+    /// The client went away while the stream was active.
+    ClientGone,
+    /// The request deadline elapsed while the stream was active.
+    Deadline,
+}
+
+/// The lease owner port. It supplies an independent guard for each grant.
+trait LeasePort {
+    fn acquire<'a>(
+        &'a mut self,
+        excluding: &'a [AccountRef],
+    ) -> PortFuture<'a, Result<LeaseGrant, Refusal>>;
+}
+
+/// The money authority port. A successful future returns only after hold acknowledgement.
+trait MoneyPort {
+    fn hold<'a>(
+        &'a mut self,
+        lease: &'a Lease,
+        facts: &'a RequestFacts,
+    ) -> PortFuture<'a, Result<HoldGuard, MoneyRefusal>>;
+}
+
+/// The upstream forwarder port. It exposes response headers and then frames.
+trait UpstreamPort {
+    fn send<'a>(
+        &'a mut self,
+        lease: &'a Lease,
+        bytes: &'a [u8],
+    ) -> PortFuture<'a, Result<UpstreamReply, UpstreamFailure>>;
+
+    fn next<'a>(&'a mut self) -> PortFuture<'a, Result<UpstreamEvent, UpstreamFailure>>;
+}
+
+/// The injected monotonic timer used by a [`Backoff`](AttemptAction::Backoff) action.
+trait TimerPort {
+    fn wait<'a>(&'a mut self, until: Tick) -> PortFuture<'a, ()>;
+}
+
+/// Errors at the driver boundary carry no request or credential content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DriverError {
+    /// The machine rejected an observed event.
+    Attempt(AttemptError),
+    /// Admission refused before a lease existed.
+    Admission(Refusal),
+    /// The money authority refused a hold.
+    Money(MoneyRefusal),
+    /// The upstream failed before a terminal machine event was available.
+    Upstream(UpstreamFailure),
+    /// The wire adapter could not render, classify, or scan.
+    Wire(WireError),
+    /// An action list had no effect and no terminal settlement.
+    InvalidAction,
+    /// The request had no dispatch budget.
+    EmptyBudget,
+    /// A machine send action had no matching lease guard.
+    MissingLease,
+}
+
+/// The completed facts and bytes produced by one driver run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DriverReport {
+    response: Option<ResponseFacts>,
+    headers: Vec<u8>,
+    frames: Vec<Vec<u8>>,
+    facts: StreamFacts,
+    refusal: Option<Refusal>,
+}
+
+struct ActiveLease {
+    lease: Lease,
+    guard: LeaseGuard,
+}
+
+struct AttemptDriver<'a, L, M, U, T, W> {
+    machine: AttemptMachine,
+    request: AttemptRequest<'a>,
+    lease_port: &'a mut L,
+    money_port: &'a mut M,
+    upstream_port: &'a mut U,
+    timer_port: &'a mut T,
+    wire: &'a W,
+    active: Option<ActiveLease>,
+    pending_guard: Option<LeaseGuard>,
+    hold: Option<HoldGuard>,
+    response: Option<ResponseFacts>,
+    headers: Vec<u8>,
+    frames: Vec<Vec<u8>>,
+    facts: StreamFacts,
+    refusal: Option<Refusal>,
+    dispatches: u32,
+    replays: u32,
+}
+
+/// Run one attempt machine through its three effect ports.
+async fn run_attempt<'a, L, M, U, T, W>(
+    machine: AttemptMachine,
+    request: AttemptRequest<'a>,
+    lease_port: &'a mut L,
+    money_port: &'a mut M,
+    upstream_port: &'a mut U,
+    timer_port: &'a mut T,
+    wire: &'a W,
+) -> Result<DriverReport, DriverError>
+where
+    L: LeasePort,
+    M: MoneyPort,
+    U: UpstreamPort,
+    T: TimerPort,
+    W: WireAdapter,
+{
+    AttemptDriver {
+        machine,
+        request,
+        lease_port,
+        money_port,
+        upstream_port,
+        timer_port,
+        wire,
+        active: None,
+        pending_guard: None,
+        hold: None,
+        response: None,
+        headers: Vec::new(),
+        frames: Vec::new(),
+        facts: StreamFacts::default(),
+        refusal: None,
+        dispatches: 0,
+        replays: 0,
+    }
+    .run()
+    .await
+}
+
+impl<'a, L, M, U, T, W> AttemptDriver<'a, L, M, U, T, W>
+where
+    L: LeasePort,
+    M: MoneyPort,
+    U: UpstreamPort,
+    T: TimerPort,
+    W: WireAdapter,
+{
+    async fn run(self) -> Result<DriverReport, DriverError> {
+        // The first implementation slice is intentionally inert. The tests in
+        // this commit define the effect order before the shell is connected.
+        let _ = self.machine.state();
+        Ok(DriverReport::default())
+    }
+}
+
+fn unknown_facts(committed: bool, terminal: TerminalEvent) -> StreamFacts {
+    StreamFacts {
+        committed,
+        usage: UsageFacts::Unknown,
+        terminal: Some(terminal),
+        ..StreamFacts::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    use hv_contracts::ident::Name;
+    use hv_contracts::model::RequestClass;
+    use hv_inference::admission::owner::core::{LeaseId, ModelFamily};
+    use hv_inference::admission::trace::WaitTrace;
+    use hv_inference::dispatch::tap::StreamMarker;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct LeaseRecord {
+        acquisitions: usize,
+        releases: Vec<LeaseOutcome>,
+    }
+
+    #[derive(Clone)]
+    struct LeaseDouble {
+        record: Arc<Mutex<LeaseRecord>>,
+        grants: Arc<Mutex<VecDeque<bool>>>,
+        next_id: Arc<Mutex<u64>>,
+        paid: bool,
+    }
+
+    impl LeaseDouble {
+        fn new(paid: bool, grants: impl IntoIterator<Item = bool>) -> Self {
+            Self {
+                record: Arc::new(Mutex::new(LeaseRecord {
+                    acquisitions: 0,
+                    releases: Vec::new(),
+                })),
+                grants: Arc::new(Mutex::new(grants.into_iter().collect())),
+                next_id: Arc::new(Mutex::new(1)),
+                paid,
+            }
+        }
+    }
+
+    impl LeasePort for LeaseDouble {
+        fn acquire<'a>(
+            &'a mut self,
+            _excluding: &'a [AccountRef],
+        ) -> PortFuture<'a, Result<LeaseGrant, Refusal>> {
+            let record = Arc::clone(&self.record);
+            let grants = Arc::clone(&self.grants);
+            let next_id = Arc::clone(&self.next_id);
+            let paid = self.paid;
+            let pending = grants.lock().expect("grants lock").pop_front().unwrap_or(true);
+            Box::pin(async move {
+                YieldOnce::new(()).await;
+                if !pending {
+                    return Err(Refusal {
+                        reason: hv_inference::admission::owner::core::RefusalReason::NoEligibleAccount,
+                        waits: WaitTrace::default(),
+                    });
+                }
+                let mut id = next_id.lock().expect("id lock");
+                let lease_id = *id;
+                *id += 1;
+                record.lock().expect("lease record lock").acquisitions += 1;
+                let release_record = Arc::clone(&record);
+                let guard = LeaseGuard::new(move |outcome| {
+                    release_record
+                        .lock()
+                        .expect("lease record lock")
+                        .releases
+                        .push(outcome);
+                });
+                Ok(LeaseGrant {
+                    lease: Lease {
+                        id: LeaseId(lease_id),
+                        account: AccountRef::new(&format!("acct-{lease_id}")).expect("account"),
+                        family: ModelFamily(Name::new("model").expect("family")),
+                        paid,
+                        waits: WaitTrace::default(),
+                    },
+                    guard,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct MoneyRecord {
+        hold_calls: usize,
+        acknowledgements: usize,
+        settlements: Vec<SettlementRecord>,
+    }
+
+    #[derive(Clone)]
+    struct MoneyDouble {
+        record: Arc<Mutex<MoneyRecord>>,
+        refuse: bool,
+        reserved: u64,
+    }
+
+    impl MoneyDouble {
+        fn new(reserved: u64) -> Self {
+            Self {
+                record: Arc::new(Mutex::new(MoneyRecord {
+                    hold_calls: 0,
+                    acknowledgements: 0,
+                    settlements: Vec::new(),
+                })),
+                refuse: false,
+                reserved,
+            }
+        }
+    }
+
+    impl MoneyPort for MoneyDouble {
+        fn hold<'a>(
+            &'a mut self,
+            _lease: &'a Lease,
+            _facts: &'a RequestFacts,
+        ) -> PortFuture<'a, Result<HoldGuard, MoneyRefusal>> {
+            let record = Arc::clone(&self.record);
+            let reserved = self.reserved;
+            let refuse = self.refuse;
+            record.lock().expect("money record lock").hold_calls += 1;
+            Box::pin(async move {
+                YieldOnce::new(()).await;
+                if refuse {
+                    return Err(MoneyRefusal::Ceiling);
+                }
+                record
+                    .lock()
+                    .expect("money record lock")
+                    .acknowledgements += 1;
+                let settlement_record = Arc::clone(&record);
+                Ok(HoldGuard::new(reserved, move |settlement| {
+                    settlement_record
+                        .lock()
+                        .expect("money record lock")
+                        .settlements
+                        .push(settlement);
+                }))
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct UpstreamDouble {
+        sends: Arc<Mutex<usize>>,
+        completed_sends: Arc<Mutex<usize>>,
+        script: Arc<Mutex<VecDeque<Result<UpstreamReply, UpstreamFailure>>>>,
+        frames: Arc<Mutex<VecDeque<Result<UpstreamEvent, UpstreamFailure>>>>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl UpstreamDouble {
+        fn new(
+            script: impl IntoIterator<Item = Result<UpstreamReply, UpstreamFailure>>,
+            frames: impl IntoIterator<Item = Result<UpstreamEvent, UpstreamFailure>>,
+        ) -> Self {
+            Self {
+                sends: Arc::new(Mutex::new(0)),
+                completed_sends: Arc::new(Mutex::new(0)),
+                script: Arc::new(Mutex::new(script.into_iter().collect())),
+                frames: Arc::new(Mutex::new(frames.into_iter().collect())),
+                order: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl UpstreamPort for UpstreamDouble {
+        fn send<'a>(
+            &'a mut self,
+            _lease: &'a Lease,
+            _bytes: &'a [u8],
+        ) -> PortFuture<'a, Result<UpstreamReply, UpstreamFailure>> {
+            *self.sends.lock().expect("send count lock") += 1;
+            let completed = Arc::clone(&self.completed_sends);
+            let script = Arc::clone(&self.script);
+            let order = Arc::clone(&self.order);
+            Box::pin(async move {
+                YieldOnce::new(()).await;
+                order.lock().expect("order lock").push("send");
+                *completed.lock().expect("completed count lock") += 1;
+                script
+                    .lock()
+                    .expect("script lock")
+                    .pop_front()
+                    .unwrap_or(Err(UpstreamFailure::Unknown))
+            })
+        }
+
+        fn next<'a>(&'a mut self) -> PortFuture<'a, Result<UpstreamEvent, UpstreamFailure>> {
+            let frames = Arc::clone(&self.frames);
+            Box::pin(async move {
+                YieldOnce::new(()).await;
+                frames
+                    .lock()
+                    .expect("frame lock")
+                    .pop_front()
+                    .unwrap_or(Ok(UpstreamEvent::End))
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct TimerDouble;
+
+    impl TimerPort for TimerDouble {
+        fn wait<'a>(&'a mut self, _until: Tick) -> PortFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct WireDouble;
+
+    impl WireAdapter for WireDouble {
+        fn render(
+            &self,
+            _facts: &RequestFacts,
+            body: &[u8],
+            output: &mut Vec<u8>,
+        ) -> Result<(), WireError> {
+            output.extend_from_slice(body);
+            Ok(())
+        }
+
+        fn classify(&self, response: &ResponseFacts, _body: &[u8]) -> Result<Verdict, WireError> {
+            Ok(match response.status {
+                200..=299 => Verdict::Accepted,
+                429 => Verdict::RateLimited,
+                500..=599 => Verdict::RetryableFailure,
+                _ => Verdict::TerminalFailure,
+            })
+        }
+
+        fn scan(&self, _frame: &[u8], facts: &mut StreamFacts) -> Result<(), WireError> {
+            facts.first_event = Some(StreamMarker::MessageStart);
+            facts.end_event = Some(StreamMarker::MessageStop);
+            facts.terminal = Some(TerminalEvent::Complete);
+            facts.committed = true;
+            Ok(())
+        }
+
+        fn edit(
+            &self,
+            _facts: &RequestFacts,
+            body: &[u8],
+            _edits: &[hv_inference::dispatch::wire::WireEdit],
+            output: &mut Vec<u8>,
+        ) -> Result<(), WireError> {
+            output.extend_from_slice(body);
+            Ok(())
+        }
+    }
+
+    struct YieldOnce<T> {
+        value: Option<T>,
+        yielded: bool,
+    }
+
+    impl<T> YieldOnce<T> {
+        fn new(value: T) -> Self {
+            Self {
+                value: Some(value),
+                yielded: false,
+            }
+        }
+    }
+
+    impl<T: Unpin> Future for YieldOnce<T> {
+        type Output = T;
+
+        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if !self.yielded {
+                self.yielded = true;
+                Poll::Pending
+            } else {
+                Poll::Ready(self.value.take().expect("yield-once value"))
+            }
+        }
+    }
+
+    fn noop_waker() -> Waker {
+        futures_util::task::noop_waker()
+    }
+
+    fn facts() -> RequestFacts {
+        RequestFacts::from_body(br#"{"model":"model","stream":true}"#, RequestClass::Main)
+            .expect("facts")
+    }
+
+    fn request<'a>(facts: &'a RequestFacts, class: ProviderClass) -> AttemptRequest<'a> {
+        AttemptRequest {
+            facts,
+            body: br#"{"model":"model","stream":true}"#,
+            class,
+            replay_safe: true,
+            max_replays: 2,
+            request_budget: 4,
+        }
+    }
+
+    fn machine() -> AttemptMachine {
+        AttemptMachine::new(4).expect("attempt budget")
+    }
+
+    fn reply(status: u16) -> Result<UpstreamReply, UpstreamFailure> {
+        Ok(UpstreamReply {
+            response: ResponseFacts {
+                status,
+                retry_after_ms: None,
+            },
+            headers: Vec::new(),
+        })
+    }
+
+    fn full_driver<'a>(
+        facts: &'a RequestFacts,
+        lease: &'a mut LeaseDouble,
+        money: &'a mut MoneyDouble,
+        upstream: &'a mut UpstreamDouble,
+        timer: &'a mut TimerDouble,
+    ) -> impl Future<Output = Result<DriverReport, DriverError>> + 'a {
+        run_attempt(
+            machine(),
+            request(facts, ProviderClass::Subscription),
+            lease,
+            money,
+            upstream,
+            timer,
+            &WireDouble,
+        )
+    }
+
+    fn drop_script() -> (LeaseDouble, MoneyDouble, UpstreamDouble, TimerDouble) {
+        (
+            LeaseDouble::new(true, [true, true]),
+            MoneyDouble::new(100),
+            UpstreamDouble::new(
+                [reply(429), Err(UpstreamFailure::BeforeBytes), reply(200)],
+                [Ok(UpstreamEvent::End)],
+            ),
+            TimerDouble,
+        )
+    }
+
+    #[test]
+    fn drop_at_each_await_releases_lease_and_settles_holds() {
+        let request_facts = facts();
+        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let mut future = Box::pin(full_driver(
+            &request_facts,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+        ));
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut pending_points = 0_usize;
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Pending => pending_points += 1,
+                Poll::Ready(result) => {
+                    result.expect("full driver");
+                    break;
+                }
+            }
+        }
+        assert!(pending_points > 0, "driver must expose await drop points");
+        println!("drop points: {pending_points}");
+        drop(future);
+
+        for drop_after in 0..=pending_points {
+            let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+            let mut future = Box::pin(full_driver(
+                &request_facts,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+            ));
+            let mut polls = 0;
+            while polls < drop_after {
+                assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+                polls += 1;
+            }
+            drop(future);
+            let lease_record = lease.record.lock().expect("lease record").clone();
+            let money_record = money.record.lock().expect("money record").clone();
+            assert_eq!(
+                lease_record.acquisitions,
+                lease_record.releases.len(),
+                "drop point {drop_after} releases each acquired lease"
+            );
+            assert_eq!(
+                money_record.acknowledgements,
+                money_record.settlements.len(),
+                "drop point {drop_after} settles each acknowledged hold"
+            );
+            assert!(
+                money_record
+                    .settlements
+                    .iter()
+                    .all(|record| record.amount == SettlementAmount::Reserved),
+                "drop point {drop_after} retains unknown liability"
+            );
+            assert_eq!(
+                *upstream.completed_sends.lock().expect("send count"),
+                *upstream.sends.lock().expect("send count"),
+                "drop point {drop_after} sends no bytes after the drop"
+            );
+        }
+    }
+
+    #[test]
+    fn paid_hold_ack_precedes_each_dispatch() {
+        let request_facts = facts();
+        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let result = poll_to_ready(full_driver(
+            &request_facts,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+        ));
+        result.expect("full driver");
+        let money_record = money.record.lock().expect("money record").clone();
+        assert_eq!(money_record.hold_calls, 3);
+        assert_eq!(money_record.acknowledgements, 3);
+        assert_eq!(
+            *upstream.completed_sends.lock().expect("send count"),
+            3,
+            "one dispatch for the initial attempt, replay, and rotation"
+        );
+    }
+
+    #[test]
+    fn unpaid_lease_takes_no_hold() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(false, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new([reply(200)], [Ok(UpstreamEvent::End)]);
+        let mut timer = TimerDouble;
+        poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Metered),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &WireDouble,
+        ))
+        .expect("unpaid driver");
+        assert_eq!(money.record.lock().expect("money record").hold_calls, 0);
+    }
+
+    #[test]
+    fn refused_hold_sends_nothing_and_releases_the_lease() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        money.refuse = true;
+        let mut upstream = UpstreamDouble::new([], []);
+        let mut timer = TimerDouble;
+        let error = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &WireDouble,
+        ))
+        .expect_err("hold refusal must be returned");
+        assert_eq!(error, DriverError::Money(MoneyRefusal::Ceiling));
+        assert_eq!(*upstream.sends.lock().expect("send count"), 0);
+        let record = lease.record.lock().expect("lease record");
+        assert_eq!(record.acquisitions, 1);
+        assert_eq!(record.releases.len(), 1);
+    }
+
+    #[test]
+    fn retryable_failure_gate_requires_replay_safe_provider_and_budget() {
+        for (class, replay_safe, max_replays, budget) in [
+            (ProviderClass::Metered, true, 2, 2),
+            (ProviderClass::Subscription, false, 2, 2),
+            (ProviderClass::Subscription, true, 0, 2),
+            (ProviderClass::Subscription, true, 2, 1),
+        ] {
+            let request_facts = facts();
+            let mut lease = LeaseDouble::new(true, [true]);
+            let mut money = MoneyDouble::new(100);
+            let mut upstream = UpstreamDouble::new([reply(500)], []);
+            let mut timer = TimerDouble;
+            let mut request = request(&request_facts, class);
+            request.replay_safe = replay_safe;
+            request.max_replays = max_replays;
+            request.request_budget = budget;
+            let report = poll_to_ready(run_attempt(
+                machine(),
+                request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &WireDouble,
+            ))
+            .expect("gated failure settles");
+            assert_eq!(report.refusal, None);
+            assert_eq!(*upstream.completed_sends.lock().expect("send count"), 1);
+            assert_eq!(
+                money.record.lock().expect("money record").settlements.len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn settlement_table_keeps_unknown_usage_reserved() {
+        let request_facts = facts();
+        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        poll_to_ready(full_driver(
+            &request_facts,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+        ))
+        .expect("full driver");
+        let settlements = money.record.lock().expect("money record").settlements.clone();
+        assert_eq!(settlements.len(), 3);
+        assert!(settlements.iter().all(|record| {
+            record.amount == SettlementAmount::Reserved
+                && record.site == SettlementSite::Explicit
+                && record.reserved == 100
+        }));
+    }
+
+    #[test]
+    fn source_scan_rejects_pool_and_store_names() {
+        let source = include_str!("attempt_driver.rs");
+        let source = source
+            .split_once("#[cfg(test)]")
+            .map_or(source, |(production, _)| production);
+        println!("scanned {} production bytes", source.len());
+        for name in [
+            "claude", "codex", "kimi", "deepseek", "zai", "muse", "fable", "anthropic",
+            "openai", "StateStore", "rusqlite", "sqlx", "Connection", "persist",
+            "reserve_budget", "complete_budget_reservation",
+        ] {
+            assert!(
+                !source.to_ascii_lowercase().contains(&name.to_ascii_lowercase()),
+                "production source contains forbidden name {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_rejects_complete_budget_reservation() {
+        let source = include_str!("attempt_driver.rs");
+        let production = source
+            .split_once("#[cfg(test)]")
+            .map_or(source, |(head, _)| head);
+        assert!(!production.contains("complete_budget_reservation"));
+    }
+
+    #[test]
+    fn rotation_settlement_keeps_reserved_amount() {
+        let request_facts = facts();
+        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        poll_to_ready(full_driver(
+            &request_facts,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+        ))
+        .expect("full driver");
+        let settlements = money.record.lock().expect("money record").settlements.clone();
+        assert!(settlements.iter().all(|record| {
+            record.facts.usage == UsageFacts::Unknown
+                && record.amount == SettlementAmount::Reserved
+        }));
+    }
+
+    fn poll_to_ready<F: Future>(future: F) -> F::Output {
+        let mut future = Box::pin(future);
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => {}
+            }
+        }
+    }
+}
