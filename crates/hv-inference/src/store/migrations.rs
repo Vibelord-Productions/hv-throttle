@@ -189,14 +189,20 @@ pub const MIGRATIONS: &[Migration] = &[
         sqlite: include_str!("../../migrations/sqlite/0016_facts_commission_index.sql"),
         postgres: include_str!("../../migrations/postgres/0016_facts_commission_index.sql"),
     },
+    Migration {
+        version: 17,
+        slug: "requests_campaign_trial",
+        sqlite: include_str!("../../migrations/sqlite/0017_requests_campaign_trial.sql"),
+        postgres: include_str!("../../migrations/postgres/0017_requests_campaign_trial.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
 const _: () = assert!(
-    WRITER_SCHEMA == 16,
-    "0001..0016 set the writer schema to 16"
+    WRITER_SCHEMA == 17,
+    "0001..0017 set the writer schema to 17"
 );
 
 /// One journal row as an adapter read it.
@@ -348,7 +354,7 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                (1..=16).collect::<Vec<_>>()
+                (1..=17).collect::<Vec<_>>()
             );
             let journal: Vec<JournalRow> = (1..=WRITER_SCHEMA).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
