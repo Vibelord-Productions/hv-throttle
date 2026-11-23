@@ -1420,11 +1420,12 @@
                                           "starts_process",
                                           "starts_run",
                                           "outlives_session",
+                                          "reaches_network",
                                           "opaque"
                                         ],
                                         "type": "string"
                                       },
-                                      "maxItems": 4,
+                                      "maxItems": 5,
                                       "type": "array"
                                     },
                                     "expires_at_unix_ms": {
@@ -6537,11 +6538,12 @@
                                           "starts_process",
                                           "starts_run",
                                           "outlives_session",
+                                          "reaches_network",
                                           "opaque"
                                         ],
                                         "type": "string"
                                       },
-                                      "maxItems": 4,
+                                      "maxItems": 5,
                                       "type": "array"
                                     },
                                     "expires_at_unix_ms": {
@@ -11602,11 +11604,12 @@
                                           "starts_process",
                                           "starts_run",
                                           "outlives_session",
+                                          "reaches_network",
                                           "opaque"
                                         ],
                                         "type": "string"
                                       },
-                                      "maxItems": 4,
+                                      "maxItems": 5,
                                       "type": "array"
                                     },
                                     "expires_at_unix_ms": {
