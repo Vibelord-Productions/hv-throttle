@@ -11148,6 +11148,15 @@ mod tests {
                 "provider = ".to_owned(),
             ),
             (
+                "a string in an unsigned 64-bit key",
+                REFUSAL_FIXTURE.replace(
+                    "socket_path = \"/run/hv-refusal-census/inference.sock\"\n",
+                    &format!("socket_path = \"/run/hv-refusal-census/inference.sock\"\nreasoning_block_retention = \"{PLANTED_VALUE}\"\n"),
+                ),
+                "`reasoning_block_retention`: expected an integer of 0 or more, found a string".to_owned(),
+                "reasoning_block_retention = ".to_owned(),
+            ),
+            (
                 "a server routing word at schema 4",
                 REFUSAL_FIXTURE.replace("health_check_enabled = false\n", &format!("health_check_enabled = false\nrouting_strategy = \"{PLANTED_VALUE}\"\n")),
                 "`server.routing_strategy` names an unknown routing strategy. The model service's configuration is at schema version 4, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger.".to_owned(),
@@ -11191,6 +11200,37 @@ mod tests {
         );
         assert_eq!(refusal.line, None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// rocket-ux-mockup r7: serde's own expectation is never repeated. An
+    /// expectation the kind table does not map, a malformed form and any
+    /// other parse refusal about a key take that key's fallback; a signed
+    /// 64-bit integer is "an integer"; the refusals that name only a key read
+    /// as the parser said them.
+    #[test]
+    fn an_expectation_the_kind_table_does_not_map_takes_the_keys_fallback() {
+        let fallback = "`budget` holds a value the model service can't use.";
+        for message in [
+            "invalid type: string \"x\", expected a decimal USD string",
+            "invalid value: integer `5`, expected a decimal USD string",
+            "invalid type: string \"x\"",
+            "unknown variant `x`, there are no variants",
+            "invalid length 2, expected a pair",
+        ] {
+            assert_eq!(
+                reworded_parse_refusal(message, "budget").as_deref(),
+                Some(fallback),
+                "OBSERVED the rewording of {message:?}"
+            );
+        }
+        assert_eq!(
+            reworded_parse_refusal("invalid type: string \"x\", expected i64", "budget").as_deref(),
+            Some("`budget`: expected an integer, found a string")
+        );
+        assert_eq!(
+            reworded_parse_refusal("unknown field `x`, expected `y`", "budget"),
+            None
+        );
     }
 
     /// rocket-review's nit on VIBE-3641 follow-on (1) and rocket-ux-mockup's:
