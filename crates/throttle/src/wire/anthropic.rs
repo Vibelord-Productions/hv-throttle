@@ -73,7 +73,7 @@ impl WireAdapter for AnthropicAdapter {
 
         Ok(match response.status {
             401 => Verdict::AuthenticationRejected,
-            403 => Verdict::RequestRejected,
+            403 => Verdict::AuthenticationRejected,
             400 => Verdict::RequestRejected,
             500 | 502 | 503 | 504 => Verdict::RetryableFailure,
             529 => Verdict::Overloaded,
