@@ -257,6 +257,28 @@ fn a_partial_is_refused_beside_a_value_another_code_with_nothing_uncounted_or_no
 }
 
 #[test]
+fn a_partial_stands_only_as_a_measurement() {
+    // integration's word (23 November 2026, rocket-review's class C): an
+    // "at least" sum is a measurement by its nature; a target or a limit
+    // beside it is refused, never printed as if it were one.
+    let base =
+        |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
+    for standing in ["existing_target", "proposed_target", "adopted_limit"] {
+        let document = base(
+            json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "standing": standing, "partial": {"counted": 5, "uncounted": 1}}),
+        );
+        assert!(
+            decode(&document.to_string()).is_err(),
+            "{standing} beside a partial decoded"
+        );
+    }
+    let measured = base(
+        json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "standing": "measurement", "partial": {"counted": 5, "uncounted": 1}}),
+    );
+    assert!(decode(&measured.to_string()).is_ok(), "a measured partial");
+}
+
+#[test]
 fn a_reading_without_titles_units_or_words_writes_none() {
     // Read by wire names: an absent reading's own `word` is not a state's.
     for name in ["all-not-served.json", "mixed.json", "needs-and-age.json"] {
