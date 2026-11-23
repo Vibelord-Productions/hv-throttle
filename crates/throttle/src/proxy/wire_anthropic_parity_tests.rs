@@ -210,11 +210,17 @@ fn legacy_verdict(case: &RecordedResponse) -> Verdict {
             };
         }
     }
-    if case.provider == "kimi" && super::is_kimi_quota_exhausted_body(case.body) {
+    if case.provider == "kimi"
+        && case.status == 429
+        && super::is_kimi_quota_exhausted_body(case.body)
+    {
         // The Kimi 429 arm calls is_kimi_quota_exhausted_body at proxy.rs:22570.
         return Verdict::BalanceExhausted;
     }
-    if case.provider == "deepseek" && super::is_deepseek_quota_exhausted_body(case.body) {
+    if case.provider == "deepseek"
+        && case.status == 429
+        && super::is_deepseek_quota_exhausted_body(case.body)
+    {
         // The DeepSeek 429 arm calls is_deepseek_quota_exhausted_body at proxy.rs:22726.
         return Verdict::BalanceExhausted;
     }
