@@ -37,11 +37,7 @@ impl WireAdapter for OpenAiCompatAdapter {
         }
 
         if response.status == 429 {
-            return Ok(if is_deepseek_quota_exhausted_body(body) {
-                Verdict::BalanceExhausted
-            } else {
-                Verdict::RateLimited
-            });
+            return Ok(Verdict::RateLimited);
         }
 
         Ok(match response.status {
