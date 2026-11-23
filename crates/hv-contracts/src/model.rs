@@ -162,6 +162,11 @@ wire_enum! {
         StartsRun = "starts_run",
         /// Its effect outlives the session (a memory write).
         OutlivesSession = "outlives_session",
+        /// It reaches the network: a web fetch, whose address and answer may
+        /// carry workspace text to another host (the coordinator's ruling on
+        /// rocket-review's finding, 23 Nov 2026). An all-tools grant never
+        /// covers it; a tool grant covers its own tool's network calls.
+        ReachesNetwork = "reaches_network",
     }
 }
 

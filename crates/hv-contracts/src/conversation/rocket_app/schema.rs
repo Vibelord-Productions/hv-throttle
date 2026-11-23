@@ -550,7 +550,7 @@ impl WireSchema for super::item::ToolRefusal {
 impl WireSchema for super::item::AllToolsCeiling {
     fn schema() -> Value {
         object(vec![
-            required::<BoundedVec<super::item::LeftOutReach, 4>>("except"),
+            required::<BoundedVec<super::item::LeftOutReach, 5>>("except"),
             required::<u64>("expires_at_unix_ms"),
         ])
     }

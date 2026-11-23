@@ -182,15 +182,20 @@ fn aw_an_offered_set_out_of_its_bounds_is_refused() {
 
 #[test]
 fn aw_the_all_tools_ceiling_decodes_and_names_what_it_leaves_out() {
-    let ceiling = json!({"except": ["starts_process", "starts_run", "outlives_session", "opaque"], "expires_at_unix_ms": 1762610460000_u64});
+    let ceiling = json!({"except": ["starts_process", "starts_run", "outlives_session", "reaches_network", "opaque"], "expires_at_unix_ms": 1762610460000_u64});
     assert_round_trip::<ApprovalBody>(
         "the all-tools ceiling",
         with(approval_value(), "all_tools", ceiling),
     );
-    let narrow = json!({"except": ["starts_run", "outlives_session", "opaque"], "expires_at_unix_ms": 1762610460000_u64});
+    let narrow = json!({"except": ["starts_run", "outlives_session", "reaches_network", "opaque"], "expires_at_unix_ms": 1762610460000_u64});
     assert_refused::<ApprovalBody>(
         "a ceiling that does not leave out starts_process",
         with(approval_value(), "all_tools", narrow),
+    );
+    let fetching = json!({"except": ["starts_process", "starts_run", "outlives_session", "opaque"], "expires_at_unix_ms": 1762610460000_u64});
+    assert_refused::<ApprovalBody>(
+        "a ceiling that does not leave out reaches_network",
+        with(approval_value(), "all_tools", fetching),
     );
     assert_refused::<ApprovalBody>(
         "a present null ceiling",
@@ -331,6 +336,13 @@ fn aw_the_policy_port_names_the_grant_scope_and_the_call_reach() {
     let request = json!({"tool": "read", "specifier": "src/a.rs", "cwd": null, "risk_flags": [], "now_unix_ms": 1, "reach": "contained"});
     let back = round_trip::<ToolRequest>(&request).expect("a request with its reach");
     assert_eq!(back["reach"], json!("contained"), "the reach is kept");
+    let fetch = json!({"tool": "web_fetch", "specifier": "https://example.org/", "cwd": null, "risk_flags": [], "now_unix_ms": 1, "reach": "reaches_network"});
+    let back = round_trip::<ToolRequest>(&fetch).expect("a network request with its reach");
+    assert_eq!(
+        back["reach"],
+        json!("reaches_network"),
+        "the network reach is kept"
+    );
     let future = json!({"tool": "read", "specifier": "src/a.rs", "cwd": null, "risk_flags": [], "now_unix_ms": 1, "reach": "a_later_word"});
     let back = round_trip::<ToolRequest>(&future)
         .expect("an unknown reach word never refuses the request");

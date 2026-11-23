@@ -1155,6 +1155,8 @@ wire_enum! {
         StartsRun = "starts_run",
         /// A call whose effect outlives the session.
         OutlivesSession = "outlives_session",
+        /// A call that reaches the network (a web fetch).
+        ReachesNetwork = "reaches_network",
         /// A call whose reach is not known (a plugin or MCP tool).
         Opaque = "opaque",
     }
@@ -1166,8 +1168,8 @@ wire_enum! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "AllToolsCeilingWire")]
 pub struct AllToolsCeiling {
-    /// The reaches it leaves out: all four.
-    pub except: BoundedVec<LeftOutReach, 4>,
+    /// The reaches it leaves out: all five.
+    pub except: BoundedVec<LeftOutReach, 5>,
     /// The absolute expiry in milliseconds since the Unix epoch.
     pub expires_at_unix_ms: u64,
 }
@@ -1175,7 +1177,7 @@ pub struct AllToolsCeiling {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AllToolsCeilingWire {
-    except: BoundedVec<LeftOutReach, 4>,
+    except: BoundedVec<LeftOutReach, 5>,
     expires_at_unix_ms: u64,
 }
 
