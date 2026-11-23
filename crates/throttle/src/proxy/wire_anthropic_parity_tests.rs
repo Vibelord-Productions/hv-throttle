@@ -636,6 +636,51 @@ fn anthropic_provider_429_arms_match_legacy_helpers() {
     println!("anthropic provider 429 cases: {count}");
 }
 
+const ERROR_EVENT_GUARDS: &[(&str, &[u8])] = &[
+    (
+        "error-event/non-object-error-ignores-top-level-code",
+        br#"{"type":"error","error":"text","code":"server_is_overloaded"}"#,
+    ),
+    (
+        "error-event/object-without-code-ignores-top-level-code",
+        br#"{"type":"error","error":{"type":"overloaded_error"},"code":"server_is_overloaded"}"#,
+    ),
+    (
+        "error-event/top-level-code-without-error-is-typed",
+        br#"{"type":"error","code":"server_is_overloaded"}"#,
+    ),
+];
+
+#[test]
+fn anthropic_error_event_codes_match_the_legacy_reader() {
+    assert!(!ERROR_EVENT_GUARDS.is_empty());
+    let adapter = adapter_for_provider("anthropic");
+    let mut count = 0usize;
+    for (name, body) in ERROR_EVENT_GUARDS {
+        let value = serde_json::from_slice::<serde_json::Value>(body)
+            .unwrap_or_else(|error| panic!("{name} is invalid JSON: {error}"));
+        // The legacy reader is quota.rs:817, through error_event_code at :804.
+        let legacy_code = crate::quota::error_event_failure_code(&value);
+        let expected = RESPONSE_FAILURE_TO_VERDICT
+            .iter()
+            .find_map(|(code, verdict)| (*code == legacy_code).then_some(*verdict))
+            .unwrap_or_else(|| panic!("{name} has no verdict mapping"));
+        let actual = adapter
+            .classify(
+                &ResponseFacts {
+                    status: 200,
+                    retry_after_ms: None,
+                },
+                body,
+            )
+            .unwrap_or_else(|error| panic!("{name} returned no verdict: {error:?}"));
+        assert_eq!(actual, expected, "{name}");
+        count += 1;
+    }
+    assert!(count > 0);
+    println!("anthropic error-event guard cases: {count}");
+}
+
 // This table follows quota.rs:275-300. The legacy scanner maps each typed
 // response failure to the closed wire verdict without reading message text.
 const RESPONSE_FAILURE_TO_VERDICT: &[(ResponseFailureCode, Verdict)] = &[
