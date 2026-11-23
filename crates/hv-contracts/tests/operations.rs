@@ -620,7 +620,8 @@ fn the_schema_names_its_dialect_stays_in_the_subset_and_names_the_nine_codes() {
         .map(|code| serde_json::to_value(code).expect("a word"))
         .collect();
     assert_eq!(words.len(), 9);
-    // The absent branch is the one branch whose properties name `absent`.
+    // Two branches name `absent`: the general one, whose code is any of the
+    // nine, and the partial's, whose code is `not_measured` alone.
     let branches = document["properties"]["readings"]["items"]["oneOf"]
         .as_array()
         .expect("the reading's branches");
@@ -628,10 +629,33 @@ fn the_schema_names_its_dialect_stays_in_the_subset_and_names_the_nine_codes() {
         .iter()
         .filter(|branch| branch["properties"].get("absent").is_some())
         .collect();
-    assert_eq!(absent.len(), 1, "one absent branch");
     assert_eq!(
-        absent[0]["properties"]["absent"]["properties"]["code"]["enum"],
+        absent.len(),
+        2,
+        "the general absent branch and the partial's"
+    );
+    let general: Vec<&&Json> = absent
+        .iter()
+        .filter(|branch| branch["properties"].get("partial").is_none())
+        .collect();
+    assert_eq!(general.len(), 1, "one general absent branch");
+    assert_eq!(
+        general[0]["properties"]["absent"]["properties"]["code"]["enum"],
         json!(words)
+    );
+    let partial: Vec<&&Json> = absent
+        .iter()
+        .filter(|branch| branch["properties"].get("partial").is_some())
+        .collect();
+    assert_eq!(partial.len(), 1, "one partial branch");
+    assert_eq!(
+        partial[0]["properties"]["absent"]["properties"]["code"]["const"],
+        json!("not_measured")
+    );
+    assert_eq!(
+        partial[0]["required"],
+        json!(["id", "absent", "unit", "partial"]),
+        "a partial carries its unit"
     );
     for word in &words {
         let page = json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "absent": {"code": word}}]});
