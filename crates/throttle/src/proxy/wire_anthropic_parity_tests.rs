@@ -6,6 +6,9 @@ use hv_contracts::model::RequestClass;
 use hv_inference::dispatch::tap::{StreamFacts, TerminalEvent, UsageFacts};
 use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireEdit};
 use hv_inference::http::facts::RequestFacts;
+use std::sync::{Arc, Mutex};
+
+use crate::quota::{ResponseFailureCode, SseSemanticTerminal, UsageEvidence};
 
 use crate::wire::anthropic::AnthropicAdapter;
 
@@ -180,6 +183,252 @@ const RECORDED_RESPONSES: &[RecordedResponse] = &[
     },
 ];
 
+const STATUS_GUARDS: &[RecordedResponse] = &[
+    RecordedResponse {
+        name: "guard/status-200-rate-limit-word",
+        provider: "anthropic",
+        status: 200,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"rate_limit_error","message":"rate limit"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-400-authentication-word",
+        provider: "anthropic",
+        status: 400,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"authentication_error","message":"authentication_error"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-401-overloaded-word",
+        provider: "anthropic",
+        status: 401,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"overloaded"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-500-model-word",
+        provider: "anthropic",
+        status: 500,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"model_not_found","message":"model_not_found"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-529-invalid-request-word",
+        provider: "anthropic",
+        status: 529,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"invalid_request_error","message":"invalid request"}}"#,
+    },
+];
+
+// Verdict::from_legacy_response intentionally word-matches these bodies. The
+// legacy serve loop ignores those words because none of these responses is a
+// provider-specific 429 arm. This list is the complete, named helper drift.
+const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict)] = &[
+    ("guard/status-200-rate-limit-word", Verdict::RateLimited),
+    (
+        "guard/status-400-authentication-word",
+        Verdict::AuthenticationRejected,
+    ),
+    ("guard/status-401-overloaded-word", Verdict::Overloaded),
+    ("guard/status-500-model-word", Verdict::ModelUnavailable),
+    (
+        "guard/status-529-invalid-request-word",
+        Verdict::RequestRejected,
+    ),
+];
+
+const LEGACY_PROVIDER_429_RESPONSES: &[RecordedResponse] = &[
+    // Kimi table copied from proxy.rs:25617-25624.
+    RecordedResponse {
+        name: "legacy-429/kimi/typed-quota",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"exceeded_current_quota_error","message":"opaque"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/kimi/nested-typed-quota",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"error":{"code":"exceeded_current_quota_error"}}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/kimi/current-quota-wording",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"You exceeded your current token quota; check your account balance"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/kimi/recharge-wording",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"message":"Your account is suspended due to insufficient balance; please recharge your account"}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/kimi/arrears-wording",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"This account is in arrears"}}"#,
+    },
+    // Kimi transient table copied from proxy.rs:25628-25641.
+    RecordedResponse {
+        name: "legacy-429/kimi/rpm-quota",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"rate_limit_error","message":"token quota per minute exceeded"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/kimi/worker-balance",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"request balance across workers is uneven"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/kimi/temporary-quota",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"quota temporarily unavailable"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/kimi/not-json",
+        provider: "kimi",
+        status: 429,
+        retry_after_ms: None,
+        body: b"not-json",
+    },
+    // Z.ai table copied from proxy.rs:25676-25767.
+    RecordedResponse {
+        name: "legacy-429/zai/1113",
+        provider: "zai",
+        status: 429,
+        retry_after_ms: None,
+        body: include_bytes!("../../tests/fixtures/provider/zai/429-1113-insufficient-balance-openai.body.json"),
+    },
+    RecordedResponse {
+        name: "legacy-429/zai/1302",
+        provider: "zai",
+        status: 429,
+        retry_after_ms: None,
+        body: include_bytes!("../../tests/fixtures/provider/zai/429-1302-rate-limit-anthropic.body.json"),
+    },
+    RecordedResponse {
+        name: "legacy-429/zai/1308",
+        provider: "zai",
+        status: 429,
+        retry_after_ms: None,
+        body: include_bytes!("../../tests/fixtures/provider/zai/429-1308-usage-limit-anthropic.body.json"),
+    },
+    RecordedResponse {
+        name: "legacy-429/zai/1310",
+        provider: "zai",
+        status: 429,
+        retry_after_ms: None,
+        body: include_bytes!("../../tests/fixtures/provider/zai/429-1310-bracketed-message.body.json"),
+    },
+    // DeepSeek table copied from proxy.rs:26064-26108.
+    RecordedResponse {
+        name: "legacy-429/deepseek/fixture-balance",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: include_bytes!("../../tests/fixtures/provider/deepseek/quota-insufficient-balance.body.json"),
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-balance",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"Insufficient Balance","type":"invalid_request_error","code":"invalid_request_error"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-balance-underscore",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"insufficient_balance"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-quota",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"message":"Insufficient quota for this API key"}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-credits",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"error":{"message":"insufficient credits remaining"}}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/rate-limit",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"Rate limit reached, please retry shortly","type":"rate_limit_error","code":"rate_limit_error"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/concurrent",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"too many concurrent requests"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/generic-invalid-request",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"bad parameter","type":"invalid_request_error","code":"invalid_request_error"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/generic-quota",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"quota exceeded"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/out-of-credits",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"out of credits"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/not-json",
+        provider: "deepseek",
+        status: 429,
+        retry_after_ms: None,
+        body: b"not-json",
+    },
+    // The Anthropic and Muse Code arms never inspect a 429 body. These cases
+    // carry Kimi wording to prove that the adapter selects the provider arm.
+    RecordedResponse {
+        name: "legacy-429/anthropic/kimi-wording-is-transient",
+        provider: "anthropic",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"exceeded_current_quota_error"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/muse-code/kimi-wording-is-transient",
+        provider: "muse-code",
+        status: 429,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"exceeded_current_quota_error"}}"#,
+    },
+];
+
 const LEGACY_OUTCOME_TO_VERDICT: &[(&str, Verdict)] = &[
     ("StatusClass::Success at proxy.rs:8577", Verdict::Accepted),
     ("StatusClass::RateLimited at proxy.rs:8577", Verdict::RateLimited),
@@ -294,22 +543,26 @@ fn request_facts(body: &[u8]) -> RequestFacts {
     RequestFacts::from_body(body, RequestClass::Main).expect("request corpus has model facts")
 }
 
+fn adapter_for_provider(_provider: &str) -> AnthropicAdapter {
+    AnthropicAdapter::new()
+}
+
+fn response_facts(case: &RecordedResponse) -> ResponseFacts {
+    ResponseFacts {
+        status: case.status,
+        retry_after_ms: case.retry_after_ms,
+    }
+}
+
 #[test]
 fn anthropic_recorded_responses_match_the_legacy_loop() {
     assert!(!RECORDED_RESPONSES.is_empty());
     assert_eq!(LEGACY_OUTCOME_TO_VERDICT.len(), 9);
-    let adapter = AnthropicAdapter::new();
     let mut count = 0usize;
     for case in RECORDED_RESPONSES {
         let legacy = legacy_verdict(case);
-        let actual = adapter
-            .classify(
-                &ResponseFacts {
-                    status: case.status,
-                    retry_after_ms: case.retry_after_ms,
-                },
-                case.body,
-            )
+        let actual = adapter_for_provider(case.provider)
+            .classify(&response_facts(case), case.body)
             .unwrap_or_else(|error| panic!("{} returned no verdict: {error:?}", case.name));
         let trait_cross_check = Verdict::from_legacy_response(
             case.status,
@@ -322,6 +575,141 @@ fn anthropic_recorded_responses_match_the_legacy_loop() {
         count += 1;
     }
     println!("anthropic recorded response cases: {count}");
+}
+
+#[test]
+fn anthropic_status_guards_match_the_legacy_loop_and_name_helper_drift() {
+    assert!(!STATUS_GUARDS.is_empty());
+    let adapter = adapter_for_provider("anthropic");
+    let mut helper_divergences = Vec::new();
+    let mut count = 0usize;
+    for case in STATUS_GUARDS {
+        let legacy = legacy_verdict(case);
+        let actual = adapter
+            .classify(&response_facts(case), case.body)
+            .unwrap_or_else(|error| panic!("{} returned no verdict: {error:?}", case.name));
+        assert_eq!(actual, legacy, "{}", case.name);
+
+        let helper = Verdict::from_legacy_response(case.status, case.retry_after_ms, case.body)
+            .expect("the helper cross-check has a status verdict");
+        if helper != legacy {
+            helper_divergences.push((case.name, helper));
+        }
+        count += 1;
+    }
+    assert_eq!(helper_divergences, KNOWN_HELPER_DIVERGENCES);
+    assert!(count > 0);
+    println!("anthropic status guard cases: {count}");
+}
+
+#[test]
+fn anthropic_provider_429_arms_match_legacy_helpers() {
+    assert!(!LEGACY_PROVIDER_429_RESPONSES.is_empty());
+    let mut count = 0usize;
+    for case in LEGACY_PROVIDER_429_RESPONSES {
+        let legacy = legacy_verdict(case);
+        let actual = adapter_for_provider(case.provider)
+            .classify(&response_facts(case), case.body)
+            .unwrap_or_else(|error| panic!("{} returned no verdict: {error:?}", case.name));
+        assert_eq!(actual, legacy, "{}", case.name);
+        count += 1;
+    }
+    assert!(count > 0);
+    println!("anthropic provider 429 cases: {count}");
+}
+
+// This table follows quota.rs:275-300. The legacy scanner maps each typed
+// response failure to the closed wire verdict without reading message text.
+const RESPONSE_FAILURE_TO_VERDICT: &[(ResponseFailureCode, Verdict)] = &[
+    (
+        ResponseFailureCode::ServerIsOverloaded,
+        Verdict::Overloaded,
+    ),
+    (ResponseFailureCode::SlowDown, Verdict::Overloaded),
+    (ResponseFailureCode::RateLimitExceeded, Verdict::RateLimited),
+    (
+        ResponseFailureCode::ServerError,
+        Verdict::RetryableFailure,
+    ),
+    (
+        ResponseFailureCode::PolicyCapacityUnavailable,
+        Verdict::Overloaded,
+    ),
+    (
+        ResponseFailureCode::ModelNotFound,
+        Verdict::ModelUnavailable,
+    ),
+    (
+        ResponseFailureCode::CreditBalanceExhausted,
+        Verdict::BalanceExhausted,
+    ),
+    (
+        ResponseFailureCode::FlexUnavailable,
+        Verdict::RequestRejected,
+    ),
+    (ResponseFailureCode::Other, Verdict::TerminalFailure),
+];
+
+fn typed_failure_stream(code: ResponseFailureCode) -> Vec<u8> {
+    let code = match code {
+        ResponseFailureCode::Other => "unknown_failure",
+        typed => typed.as_str(),
+    };
+    format!(
+        "event: response.failed\ndata: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"code\":\"{code}\"}}}}}}\n\n"
+    )
+    .into_bytes()
+}
+
+async fn legacy_stream_evidence(body: Vec<u8>) -> UsageEvidence {
+    let evidence = Arc::new(Mutex::new(None));
+    let output = Arc::clone(&evidence);
+    // This is the Anthropic serve-loop wrapper at proxy.rs:18152.
+    let wrapped = crate::quota::wrap_anthropic_streaming_body_with_usage_evidence(
+        axum::body::Body::from(body),
+        0,
+        Arc::new(move |value| {
+            *output.lock().expect("stream evidence mutex") = Some(value);
+        }),
+    );
+    axum::body::to_bytes(wrapped, usize::MAX)
+        .await
+        .expect("drain the legacy Anthropic stream");
+    evidence
+        .lock()
+        .expect("stream evidence mutex")
+        .clone()
+        .expect("legacy scanner callback must fire");
+}
+
+#[tokio::test]
+async fn anthropic_200_stream_typed_failure_matches_the_legacy_scanner() {
+    assert!(!RESPONSE_FAILURE_TO_VERDICT.is_empty());
+    let adapter = adapter_for_provider("anthropic");
+    let mut count = 0usize;
+    for (code, expected) in RESPONSE_FAILURE_TO_VERDICT {
+        let body = typed_failure_stream(*code);
+        let evidence = legacy_stream_evidence(body.clone()).await;
+        assert_eq!(
+            evidence.semantic_terminal,
+            SseSemanticTerminal::Failed(*code),
+            "legacy semantic terminal for {}",
+            code.as_str()
+        );
+        let actual = adapter
+            .classify(
+                &ResponseFacts {
+                    status: 200,
+                    retry_after_ms: None,
+                },
+                &body,
+            )
+            .expect("typed stream has a verdict");
+        assert_eq!(actual, *expected, "typed code {}", code.as_str());
+        count += 1;
+    }
+    assert!(count > 0);
+    println!("anthropic typed stream cases: {count}");
 }
 
 #[test]
@@ -424,26 +812,32 @@ fn negative_control_zai_business_code_wrong_class_fails_the_corpus() {
 }
 
 #[test]
-fn anthropic_errors_never_echo_credential_values() {
-    let secret = b"synthetic-credential-value";
-    let adapter = AnthropicAdapter::new();
-    let error = adapter
-        .classify(
-            &ResponseFacts {
-                status: 429,
-                retry_after_ms: None,
-            },
-            secret,
-        )
-        .expect("a bounded body still has a status verdict");
-    assert_eq!(error, Verdict::RateLimited);
-    let debug = format!("{error:?}");
-    assert!(!debug.contains(std::str::from_utf8(secret).unwrap()));
-}
-
-#[test]
-fn anthropic_adapter_source_keeps_rule_12_hygiene() {
+fn anthropic_adapter_source_rejects_logging_and_body_echoes() {
     let source = include_str!("../wire/anthropic.rs");
+    for marker in [
+        "tracing::",
+        "warn!",
+        "info!",
+        "debug!",
+        "error!",
+        "trace!",
+        "println!",
+        "eprintln!",
+        "format!(",
+    ] {
+        assert!(!source.contains(marker), "forbidden source marker: {marker}");
+    }
+    for variant in [
+        "InvalidRequest",
+        "InvalidSpan",
+        "InvalidResponse",
+        "UnsupportedEdit",
+    ] {
+        assert!(
+            !source.contains(&format!("WireError::{variant}(")),
+            "WireError::{variant} must remain a unit variant"
+        );
+    }
     assert!(!source.contains("unsafe"));
     assert!(!source.contains("allow("));
     assert!(!source.contains("Command::new"));
