@@ -154,7 +154,10 @@ impl WireSchema for Reading {
             optional::<u64>("observed_at_unix_ms"),
             optional::<Label>("title"),
             required::<Unit>("unit"),
-            optional::<Standing>("standing"),
+            optional_schema(
+                "standing",
+                json!({ "type": "string", "const": "measurement" }),
+            ),
             required::<Partial>("partial"),
         ]);
         partial["description"] = json!(

@@ -147,6 +147,8 @@ pub struct Reading {
     /// Beside `absent` `not_measured` only: the part of a sum that could be
     /// counted, and how many parts could not. It is never a figure: a reader
     /// writes it as "at least" its counted part (OPS-FR-03).
+    /// Its standing, when stated, is `measurement`: an "at least" sum is never
+    /// a target or a limit (integration, 23 November 2026).
     pub partial: Option<Partial>,
 }
 
@@ -216,6 +218,12 @@ impl TryFrom<ReadingWire> for Reading {
             }
             if wire.unit.is_none() {
                 return Err("a partial carries its unit");
+            }
+            if wire
+                .standing
+                .is_some_and(|standing| standing != Standing::Measurement)
+            {
+                return Err("a partial stands only as a measurement");
             }
         }
         let partial = wire.partial.is_some();
