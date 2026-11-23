@@ -39,6 +39,54 @@ filegroup(
 )
 
 hv_integration_test(
+    name = "admission_owner_simulation",
+    package = "crates/hv-inference",
+    crate_name = "admission_owner_simulation",
+    crate_root = "admission_owner_simulation.rs",
+    srcs = ["admission_owner_simulation.rs"],
+    features = [
+        "default",
+        "pg",
+        "sqlite",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv",
+        "//crates/hv-sys:hv-sys",
+    ],
+    data = [
+        "//crates/hv-inference:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "admission_owner_simulation__hv_all",
+    package = "crates/hv-inference",
+    crate_name = "admission_owner_simulation",
+    crate_root = "admission_owner_simulation.rs",
+    srcs = ["admission_owner_simulation.rs"],
+    features = [
+        "default",
+        "pg",
+        "pg-tests",
+        "sqlite",
+        "test-support",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv_all",
+        "//crates/hv-sys:hv-sys_hv_all",
+    ],
+    data = [
+        "//crates/hv-inference:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "invariant_register",
     package = "crates/hv-inference",
     crate_name = "invariant_register",
@@ -1218,6 +1266,7 @@ hv_integration_test(
         "//crates/throttle/tests:wire_verdicts_corpus.rs",
         "//crates/throttle:Cargo.toml",
         ":all_files",
+        "admission_owner_simulation.rs",
         "invariant_register.rs",
     ],
     size = "medium",
@@ -2405,6 +2454,7 @@ hv_integration_test(
         "//crates/throttle/tests:wire_verdicts_corpus.rs",
         "//crates/throttle:Cargo.toml",
         ":all_files",
+        "admission_owner_simulation.rs",
         "invariant_register.rs",
     ],
     size = "medium",
