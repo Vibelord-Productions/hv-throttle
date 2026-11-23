@@ -104,6 +104,7 @@ exports_files(
         "src/conversation/rocket_app/turn_instructions.rs",
         "src/conversation/rocket_app/word4.rs",
         "src/conversation/rocket_app/word5.rs",
+        "src/conversation/rocket_app/word7.rs",
         "src/conversation/rocket_app/work.rs",
         "src/conversation/rocket_app/workflow.rs",
         "src/conversation/schema.rs",

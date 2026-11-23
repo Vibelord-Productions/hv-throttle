@@ -421,6 +421,22 @@
         "interrupted",
         "cancelled"
       ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy"
+      ],
+      "body_kinds": [
+        "markdown"
+      ],
+      "compact": "explainer.title",
+      "kind": "explainer",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "completed"
+      ]
     }
   ],
   "protocol": "rocket.app",
