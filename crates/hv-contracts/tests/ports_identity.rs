@@ -83,6 +83,7 @@ fn observations_carry_no_content() {
         generation: Generation(2),
         kind: ObservationKind::TurnCompleted,
         at_unix_ms: 1_762_610_460_000,
+        turn: None,
     };
     let keys = keys_of(&observation);
     for content in ["text", "content", "prompt"] {
@@ -318,5 +319,53 @@ fn a_thread_report_decodes_only_whole_and_bounded() {
     assert!(
         serde_json::from_value::<ThreadReport>(over).is_err(),
         "a thread id over 128 bytes is refused"
+    );
+}
+
+/// The turn ordinal (the coordinator's form of record, 23 November 2026):
+/// one absent-only number on a `turn_started` observation, refused on any
+/// other kind and as `null`; the older form decodes and an observation
+/// without one encodes as the older form did.
+#[test]
+fn a_turn_ordinal_rides_turn_started_only() {
+    let base = serde_json::json!({
+        "native_session_id": NATIVE,
+        "generation": 1,
+        "kind": "turn_started",
+        "at_unix_ms": 10
+    });
+    let older: SessionObservation =
+        serde_json::from_value(base.clone()).expect("the older form decodes");
+    assert_eq!(older.turn, None);
+    assert_eq!(
+        serde_json::to_value(&older).expect("encodes"),
+        base,
+        "without an ordinal the observation encodes as the older form"
+    );
+    let mut started = base.clone();
+    started["turn"] = serde_json::json!(12);
+    let decoded: SessionObservation =
+        serde_json::from_value(started.clone()).expect("an ordinal on turn_started decodes");
+    assert_eq!(decoded.turn, Some(12));
+    assert_eq!(serde_json::to_value(&decoded).expect("encodes"), started);
+    for kind in ["started", "resumed", "turn_completed", "ended"] {
+        let mut other = started.clone();
+        other["kind"] = serde_json::json!(kind);
+        assert!(
+            serde_json::from_value::<SessionObservation>(other).is_err(),
+            "an ordinal on {kind} is refused"
+        );
+    }
+    let mut null = base.clone();
+    null["turn"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<SessionObservation>(null).is_err(),
+        "a null ordinal is refused"
+    );
+    let mut text = base;
+    text["turn"] = serde_json::json!("turn-12");
+    assert!(
+        serde_json::from_value::<SessionObservation>(text).is_err(),
+        "the ordinal is a number, never the key's text"
     );
 }
