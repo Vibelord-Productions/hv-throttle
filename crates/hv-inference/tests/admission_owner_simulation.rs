@@ -22,8 +22,8 @@ use hv_contracts::ident::Name;
 use hv_contracts::ports::inference::{CapacityCause, CapacityScope};
 use hv_inference::accounts::view::{AccountView, AccountsView, CredentialHandle};
 use hv_inference::admission::owner::core::{
-    AccountRef, AcquireRequest, AdmissionCore, Decision, Eligibility, FairnessKey, LeaseId,
-    LeaseOutcome, ModelFamily, PoolRow, RefusalReason, RequestClass, Step, Tick, Ticket,
+    AccountRef, AcquireRequest, Acquisition, AdmissionCore, Decision, Eligibility, FairnessKey,
+    LeaseId, LeaseOutcome, ModelFamily, PoolRow, RefusalReason, RequestClass, Step, Tick, Ticket,
 };
 
 const FAMILY_A: &str = "family-a";
@@ -80,6 +80,287 @@ struct Counts {
     wakeups: usize,
 }
 
+/// Public results and sent events form the only observation of the owner.
+struct OwnerLedger {
+    pool: PoolRow,
+    view: Arc<AccountsView>,
+    waiting: Vec<Waiting>,
+    live: BTreeMap<LeaseId, GrantInfo>,
+    granted_tickets: BTreeSet<Ticket>,
+    released_leases: BTreeSet<LeaseId>,
+}
+
+impl OwnerLedger {
+    fn new(pool: PoolRow, view: Arc<AccountsView>) -> Self {
+        Self {
+            pool,
+            view,
+            waiting: Vec::new(),
+            live: BTreeMap::new(),
+            granted_tickets: BTreeSet::new(),
+            released_leases: BTreeSet::new(),
+        }
+    }
+
+    fn remove_waiting(&mut self, ticket: Ticket) -> Option<Waiting> {
+        let index = self
+            .waiting
+            .iter()
+            .position(|waiting| waiting.ticket == ticket)?;
+        Some(self.waiting.remove(index))
+    }
+
+    fn waiting_contains(&self, ticket: Ticket) -> bool {
+        self.waiting
+            .iter()
+            .any(|waiting| waiting.ticket == ticket)
+    }
+
+    fn step_grants(step: &Step) -> Vec<GrantInfo> {
+        step.grants
+            .iter()
+            .map(|grant| GrantInfo {
+                ticket: grant.ticket,
+                lease: grant.lease.id,
+                account: grant.lease.account.clone(),
+                family: grant.lease.family.clone(),
+            })
+            .collect()
+    }
+
+    fn apply_expired(&mut self, step: &Step) {
+        for (ticket, _) in &step.expired {
+            self.remove_waiting(*ticket);
+        }
+    }
+
+    fn check_inv03_for_waiting_grant(&self, now: Tick, grant: &GrantInfo) {
+        let Some(index) = self
+            .waiting
+            .iter()
+            .position(|waiting| waiting.ticket == grant.ticket)
+        else {
+            panic!(
+                "INV-03: granted ticket {:?} was not waiting in the owner ledger",
+                grant.ticket
+            );
+        };
+        let request = &self.waiting[index].request;
+        let older_eligible = self.waiting[..index].iter().any(|waiting| {
+            waiting.request.fairness == request.fairness
+                && request_is_eligible(&self.view, now, &waiting.request)
+        });
+        assert!(
+            !older_eligible,
+            "INV-03: a newer ticket skipped an older eligible ticket"
+        );
+    }
+
+    fn check_inv03_for_direct_grant(
+        &self,
+        now: Tick,
+        grant: &GrantInfo,
+        request: &AcquireRequest,
+    ) {
+        let older_eligible = self.waiting.iter().any(|waiting| {
+            waiting.request.fairness == request.fairness
+                && request_is_eligible(&self.view, now, &waiting.request)
+        });
+        assert!(
+            !older_eligible,
+            "INV-03: a direct grant skipped an older eligible ticket"
+        );
+        assert!(
+            !self.waiting_contains(grant.ticket),
+            "INV-13: a direct grant left its ticket parked"
+        );
+    }
+
+    fn record_grant(&mut self, grant: GrantInfo) {
+        assert!(
+            !self.released_leases.contains(&grant.lease),
+            "INV-13: a lease id reappeared after release"
+        );
+        assert!(
+            self.granted_tickets.insert(grant.ticket),
+            "INV-13: a ticket received more than one grant"
+        );
+        assert!(
+            self.live.insert(grant.lease, grant).is_none(),
+            "INV-13: a live lease id was granted twice"
+        );
+    }
+
+    fn apply_step_grants(&mut self, now: Tick, grants: &[GrantInfo]) {
+        for grant in grants {
+            self.check_inv03_for_waiting_grant(now, grant);
+            let removed = self.remove_waiting(grant.ticket);
+            assert!(
+                removed.is_some(),
+                "INV-03: a grant did not consume its waiting ticket"
+            );
+            self.record_grant(grant.clone());
+        }
+    }
+
+    fn apply_acquire(
+        &mut self,
+        now: Tick,
+        request: AcquireRequest,
+        actual: &Acquisition,
+    ) {
+        self.apply_expired(&actual.step);
+        let grants = Self::step_grants(&actual.step);
+        self.apply_step_grants(now, &grants);
+        match &actual.decision {
+            Decision::Granted(lease) => {
+                let grant = GrantInfo {
+                    ticket: Ticket(lease.id.0),
+                    lease: lease.id,
+                    account: lease.account.clone(),
+                    family: lease.family.clone(),
+                };
+                self.check_inv03_for_direct_grant(now, &grant, &request);
+                self.record_grant(grant);
+            }
+            Decision::Parked(ticket) => {
+                assert!(
+                    !self.granted_tickets.contains(ticket),
+                    "INV-13: a parked ticket was granted before it entered the queue"
+                );
+                self.waiting.push(Waiting {
+                    ticket: *ticket,
+                    request,
+                });
+            }
+            Decision::Refused(_) => {}
+        }
+    }
+
+    fn check_release(
+        &self,
+        now: Tick,
+        lease: LeaseId,
+        outcome: LeaseOutcome,
+        grants: &[GrantInfo],
+    ) {
+        let waiting_before = &self.waiting;
+        let wakeups: Vec<GrantInfo> = grants
+            .iter()
+            .filter(|grant| {
+                waiting_before
+                    .iter()
+                    .any(|waiting| waiting.ticket == grant.ticket)
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            wakeups, grants,
+            "CT-2: release wake-ups must equal the grants in its step"
+        );
+        let unique_tickets: BTreeSet<Ticket> = grants.iter().map(|grant| grant.ticket).collect();
+        assert_eq!(
+            unique_tickets.len(),
+            grants.len(),
+            "CT-2: a release returned the same wake-up more than once"
+        );
+
+        let live_before = self.live.contains_key(&lease);
+        if !live_before {
+            assert!(
+                grants.is_empty(),
+                "INV-13: an unknown or already released lease freed capacity"
+            );
+        } else if matches!(outcome, LeaseOutcome::Failed)
+            && self.live.len() == self.pool.max_in_flight()
+            && waiting_before
+                .iter()
+                .any(|waiting| request_is_eligible(&self.view, now, &waiting.request))
+        {
+            assert!(
+                !grants.is_empty(),
+                "INV-13: a failed release of a live lease freed no capacity"
+            );
+        }
+    }
+
+    fn apply_release(
+        &mut self,
+        now: Tick,
+        lease: LeaseId,
+        outcome: LeaseOutcome,
+        actual: &Step,
+    ) {
+        let grants = Self::step_grants(actual);
+        self.check_release(now, lease, outcome, &grants);
+        self.apply_expired(actual);
+        if self.live.remove(&lease).is_some() {
+            assert!(
+                self.released_leases.insert(lease),
+                "INV-13: a live lease was released more than once"
+            );
+        }
+        self.apply_step_grants(now, &grants);
+    }
+
+    fn apply_cancel(&mut self, now: Tick, ticket: Ticket, actual: &Step) {
+        self.remove_waiting(ticket);
+        let lease = LeaseId(ticket.0);
+        if self.live.remove(&lease).is_some() {
+            assert!(
+                self.released_leases.insert(lease),
+                "INV-13: a cancelled lease was released more than once"
+            );
+        }
+        self.apply_expired(actual);
+        let grants = Self::step_grants(actual);
+        self.apply_step_grants(now, &grants);
+    }
+
+    fn apply_view(&mut self, now: Tick, view: Arc<AccountsView>, actual: &Step) {
+        self.view = view;
+        self.apply_expired(actual);
+        let grants = Self::step_grants(actual);
+        self.apply_step_grants(now, &grants);
+    }
+
+    fn apply_pool(&mut self, now: Tick, pool: PoolRow, accepted: bool, actual: &Step) {
+        if accepted {
+            self.pool = pool;
+        }
+        self.apply_expired(actual);
+        let grants = Self::step_grants(actual);
+        self.apply_step_grants(now, &grants);
+    }
+
+    fn apply_tick(&mut self, now: Tick, actual: &Step) {
+        self.apply_expired(actual);
+        let grants = Self::step_grants(actual);
+        self.apply_step_grants(now, &grants);
+    }
+
+    fn check_invariants(&self, now: Tick) {
+        assert!(
+            self.live.len() <= self.pool.max_in_flight(),
+            "INV-13: live leases exceed the accepted pool limit"
+        );
+        if self.live.len() < self.pool.max_in_flight() {
+            let eligible = self
+                .waiting
+                .iter()
+                .find(|waiting| request_is_eligible(&self.view, now, &waiting.request));
+            assert!(
+                eligible.is_none(),
+                "INV-14: an eligible waiter remains parked with free capacity"
+            );
+        }
+    }
+}
+
+fn request_is_eligible(view: &AccountsView, now: Tick, request: &AcquireRequest) -> bool {
+    request.deadline > now && Model::eligible_account(view, now, request).is_some()
+}
+
 /// Independent bookkeeping for one simulated owner epoch.
 struct Model {
     pool: PoolRow,
@@ -87,7 +368,6 @@ struct Model {
     keys: VecDeque<(FairnessKey, VecDeque<Ticket>)>,
     waiting: BTreeMap<Ticket, AcquireRequest>,
     live: BTreeMap<LeaseId, Ticket>,
-    consumed: BTreeSet<LeaseId>,
     sequence: u64,
 }
 
@@ -99,7 +379,6 @@ impl Model {
             keys: VecDeque::new(),
             waiting: BTreeMap::new(),
             live: BTreeMap::new(),
-            consumed: BTreeSet::new(),
             sequence: 0,
         }
     }
@@ -265,7 +544,7 @@ impl Model {
                 });
             assert!(
                 !older_eligible,
-                "INV-03 model selected a turn while an older eligible ticket waited"
+                "model: selected a turn while an older eligible ticket waited"
             );
 
             let (fairness, mut tickets) = self
@@ -336,24 +615,14 @@ impl Model {
     }
 
     fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> ExpectedStep {
-        if self.live.remove(&lease).is_some() {
-            assert!(
-                self.consumed.insert(lease),
-                "INV-13 lease released more than once"
-            );
-        }
+        self.live.remove(&lease);
         self.drain(now)
     }
 
     fn cancel(&mut self, now: Tick, ticket: Ticket) -> ExpectedStep {
         self.remove_waiting(ticket);
         let lease = LeaseId(ticket.0);
-        if self.live.remove(&lease).is_some() {
-            assert!(
-                self.consumed.insert(lease),
-                "INV-13 lease cancelled more than once"
-            );
-        }
+        self.live.remove(&lease);
         self.drain(now)
     }
 
@@ -383,32 +652,11 @@ impl Model {
         self.live.keys().copied().collect()
     }
 
-    fn waiter_is_eligible(&self, ticket: Ticket, now: Tick) -> bool {
-        self.waiting
-            .get(&ticket)
-            .and_then(|request| Self::eligible_account(&self.view, now, request))
-            .is_some()
-    }
-
-    /// Check the three invariants using only this independent event ledger.
-    fn check_invariants(&self, now: Tick) {
-        assert!(
-            self.live.len() <= self.pool.max_in_flight(),
-            "INV-13: live leases exceed the pool limit"
-        );
-        if self.live.len() < self.pool.max_in_flight() {
-            assert!(
-                self.waiting
-                    .keys()
-                    .all(|ticket| !self.waiter_is_eligible(*ticket, now)),
-                "INV-14: an eligible waiter remains parked with free capacity"
-            );
-        }
-    }
 }
 
 struct Simulation {
     owner: AdmissionCore,
+    ledger: OwnerLedger,
     model: Model,
     now: Tick,
     counts: Counts,
@@ -418,6 +666,7 @@ impl Simulation {
     fn new(pool: PoolRow, view: Arc<AccountsView>) -> Self {
         Self {
             owner: AdmissionCore::new(pool, CapacityScope::Person, view.clone()),
+            ledger: OwnerLedger::new(pool, view.clone()),
             model: Model::new(pool, view),
             now: Tick(0),
             counts: Counts::default(),
@@ -428,50 +677,57 @@ impl Simulation {
         let now = self.now;
         match event {
             Event::Acquire(request) => {
-                let (expected_decision, expected_step) = self.model.acquire(now, request.clone());
-                let actual = self.owner.acquire(now, request);
+                let actual = self.owner.acquire(now, request.clone());
+                self.ledger.apply_acquire(now, request.clone(), &actual);
+                self.ledger.check_invariants(now);
+                let (expected_decision, expected_step) = self.model.acquire(now, request);
                 compare_decision(&actual.decision, &expected_decision);
                 compare_step(&actual.step, &expected_step);
             }
             Event::Release(lease, outcome) => {
-                let expected = self.model.release(now, lease, outcome);
                 let actual = self.owner.release(now, lease, outcome);
+                self.ledger.apply_release(now, lease, outcome, &actual);
+                self.ledger.check_invariants(now);
+                let expected = self.model.release(now, lease, outcome);
                 compare_step(&actual, &expected);
-                assert_eq!(
-                    actual.grants.len(),
-                    expected.grants.len(),
-                    "CT-2: release wake-ups must equal its grants"
-                );
                 self.counts.releases += 1;
                 self.counts.wakeups += actual.grants.len();
             }
             Event::Cancel(ticket) => {
-                let expected = self.model.cancel(now, ticket);
                 let actual = self.owner.cancel(now, ticket);
+                self.ledger.apply_cancel(now, ticket, &actual);
+                self.ledger.check_invariants(now);
+                let expected = self.model.cancel(now, ticket);
                 compare_step(&actual, &expected);
             }
             Event::SetView(view) => {
-                let expected = self.model.set_view(now, view.clone());
-                let actual = self.owner.set_view(now, view);
+                let actual = self.owner.set_view(now, view.clone());
+                self.ledger.apply_view(now, view.clone(), &actual);
+                self.ledger.check_invariants(now);
+                let expected = self.model.set_view(now, view);
                 compare_step(&actual, &expected);
             }
             Event::SetPool(pool) => {
-                let (expected_accepted, expected_step) = self.model.set_pool(now, pool);
                 let (actual_accepted, actual_step) = self.owner.set_pool(now, pool);
+                self.ledger
+                    .apply_pool(now, pool, actual_accepted, &actual_step);
+                self.ledger.check_invariants(now);
+                let (expected_accepted, expected_step) = self.model.set_pool(now, pool);
                 assert_eq!(
                     actual_accepted, expected_accepted,
-                    "pool acceptance diverged"
+                    "differential: owner and model diverged (pool acceptance)"
                 );
                 compare_step(&actual_step, &expected_step);
             }
             Event::Tick => {
-                let expected = self.model.drain(now);
                 let actual = self.owner.tick(now);
+                self.ledger.apply_tick(now, &actual);
+                self.ledger.check_invariants(now);
+                let expected = self.model.drain(now);
                 compare_step(&actual, &expected);
             }
         }
         self.counts.events += 1;
-        self.model.check_invariants(now);
     }
 
     fn advance(&mut self, ticks: u64) {
@@ -482,17 +738,33 @@ impl Simulation {
 fn compare_decision(actual: &Decision, expected: &ExpectedDecision) {
     match (actual, expected) {
         (Decision::Granted(actual), ExpectedDecision::Granted(expected)) => {
-            assert_eq!(actual.id, expected.lease, "INV-03: grant ticket changed");
-            assert_eq!(actual.account, expected.account, "selected account changed");
-            assert_eq!(actual.family, expected.family, "selected family changed");
+            assert_eq!(
+                actual.id,
+                expected.lease,
+                "differential: owner and model diverged (grant ticket)"
+            );
+            assert_eq!(
+                actual.account,
+                expected.account,
+                "differential: owner and model diverged (selected account)"
+            );
+            assert_eq!(
+                actual.family,
+                expected.family,
+                "differential: owner and model diverged (selected family)"
+            );
         }
         (Decision::Parked(actual), ExpectedDecision::Parked(expected)) => {
-            assert_eq!(actual, expected, "parked ticket changed");
+            assert_eq!(
+                actual,
+                expected,
+                "differential: owner and model diverged (parked ticket)"
+            );
         }
         (Decision::Refused(actual), ExpectedDecision::RefusedDeadline) => {
             assert!(
                 matches!(actual.reason, RefusalReason::Deadline),
-                "deadline refusal changed: {:?}",
+                "differential: owner and model diverged (deadline refusal): {:?}",
                 actual.reason
             );
         }
@@ -506,11 +778,13 @@ fn compare_decision(actual: &Decision, expected: &ExpectedDecision) {
                         retry_after_ms: None,
                     }
                 ),
-                "capacity refusal changed: {:?}",
+                "differential: owner and model diverged (capacity refusal): {:?}",
                 actual.reason
             );
         }
-        (actual, expected) => panic!("decision diverged: actual={actual:?}, expected={expected:?}"),
+        (actual, expected) => panic!(
+            "differential: owner and model diverged (decision): actual={actual:?}, expected={expected:?}"
+        ),
     }
 }
 
@@ -527,14 +801,18 @@ fn compare_step(actual: &Step, expected: &ExpectedStep) {
         .collect();
     assert_eq!(
         actual_grants, expected.grants,
-        "INV-03: owner grant order or selected turn diverged"
+        "differential: owner and model diverged (grant order or selected turn)"
     );
     let actual_expired = actual
         .expired
         .iter()
         .map(|(ticket, _)| *ticket)
         .collect::<BTreeSet<_>>();
-    assert_eq!(actual_expired, expected.expired, "deadline expiry diverged");
+    assert_eq!(
+        actual_expired,
+        expected.expired,
+        "differential: owner and model diverged (deadline expiry)"
+    );
 }
 
 fn account(value: &str) -> AccountRef {
@@ -813,6 +1091,19 @@ fn inv03_guard_finds_newer_ticket_of_the_same_key() {
         RequestClass::Subagent,
         Tick(100),
     )));
+    assert_eq!(
+        simulation.ledger.waiting.len(),
+        2,
+        "INV-03: guard did not park two same-key tickets"
+    );
+    assert!(
+        simulation
+            .ledger
+            .waiting
+            .iter()
+            .all(|waiting| request_is_eligible(&simulation.ledger.view, simulation.now, &waiting.request)),
+        "INV-03: guard did not leave two eligible same-key tickets waiting"
+    );
     simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
     assert!(simulation.counts.events > 0);
     println!("INV-03 guard events={}", simulation.counts.events);
@@ -834,6 +1125,18 @@ fn inv13_guard_finds_a_lease_that_was_not_released() {
         RequestClass::Workflow,
         Tick(100),
     )));
+    assert!(
+        simulation.ledger.live.contains_key(&LeaseId(1)),
+        "INV-13: guard did not create a live lease"
+    );
+    assert!(
+        simulation
+            .ledger
+            .waiting
+            .iter()
+            .any(|waiting| request_is_eligible(&simulation.ledger.view, simulation.now, &waiting.request)),
+        "INV-13: guard did not create an eligible waiter"
+    );
     simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Failed));
     assert!(simulation.counts.events > 0);
     println!("INV-13 guard events={}", simulation.counts.events);
@@ -855,7 +1158,20 @@ fn inv14_guard_finds_an_eligible_waiter_left_parked() {
         RequestClass::Subagent,
         Tick(100),
     )));
-    simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Cancelled));
+    assert_eq!(
+        simulation.ledger.live.len(),
+        simulation.ledger.pool.max_in_flight(),
+        "INV-14: guard did not fill the pool"
+    );
+    assert!(
+        simulation
+            .ledger
+            .waiting
+            .iter()
+            .any(|waiting| request_is_eligible(&simulation.ledger.view, simulation.now, &waiting.request)),
+        "INV-14: guard did not leave an eligible waiter"
+    );
+    simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
     assert!(simulation.counts.events > 0);
     println!("INV-14 guard events={}", simulation.counts.events);
 }
@@ -882,6 +1198,16 @@ fn ct2_guard_finds_an_extra_release_wakeup() {
         RequestClass::Command,
         Tick(100),
     )));
+    assert_eq!(
+        simulation.ledger.live.len(),
+        simulation.ledger.pool.max_in_flight(),
+        "CT-2: guard did not fill the pool before release"
+    );
+    assert_eq!(
+        simulation.ledger.waiting.len(),
+        1,
+        "CT-2: guard did not leave one wake-up waiting"
+    );
     simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Unknown));
     assert!(simulation.counts.events > 0);
     println!("CT-2 guard events={}", simulation.counts.events);
@@ -902,19 +1228,19 @@ fn starvation_bound_counts_eligible_service_opportunities() {
     let blocked_ticket = Ticket(2);
     let mut blocked_opportunities = 0;
     for _ in 0..8 {
-        if blocked
-            .model
-            .waiter_is_eligible(blocked_ticket, blocked.now)
-        {
+        if blocked.ledger.waiting.iter().any(|waiting| {
+            waiting.ticket == blocked_ticket
+                && request_is_eligible(&blocked.ledger.view, blocked.now, &waiting.request)
+        }) {
             blocked_opportunities += 1;
         }
         blocked.apply(Event::Tick);
         blocked.advance(1);
     }
-    if blocked
-        .model
-        .waiter_is_eligible(blocked_ticket, blocked.now)
-    {
+    if blocked.ledger.waiting.iter().any(|waiting| {
+        waiting.ticket == blocked_ticket
+            && request_is_eligible(&blocked.ledger.view, blocked.now, &waiting.request)
+    }) {
         blocked_opportunities += 1;
     }
     blocked.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
@@ -922,7 +1248,14 @@ fn starvation_bound_counts_eligible_service_opportunities() {
         blocked_opportunities, 0,
         "required capacity never became free"
     );
-    assert!(blocked.model.waiting.contains_key(&blocked_ticket));
+    assert!(
+        blocked
+            .ledger
+            .waiting
+            .iter()
+            .any(|waiting| waiting.ticket == blocked_ticket),
+        "INV-14: blocked waiter disappeared before its required capacity became free"
+    );
 
     let mut eligible =
         Simulation::new(PoolRow::new(1, 8).expect("test pool"), view_for(0, Tick(0)));
@@ -940,11 +1273,23 @@ fn starvation_bound_counts_eligible_service_opportunities() {
     )));
     let eligible_ticket = Ticket(2);
     let mut eligible_opportunities = 0;
-    if eligible.model.waiting.contains_key(&eligible_ticket) {
+    if eligible
+        .ledger
+        .waiting
+        .iter()
+        .any(|waiting| waiting.ticket == eligible_ticket)
+    {
         eligible_opportunities += 1;
     }
     eligible.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
-    assert!(!eligible.model.waiting.contains_key(&eligible_ticket));
+    assert!(
+        !eligible
+            .ledger
+            .waiting
+            .iter()
+            .any(|waiting| waiting.ticket == eligible_ticket),
+        "INV-14: eligible waiter remained parked after capacity became free"
+    );
     assert!(eligible_opportunities <= STARVATION_ELIGIBLE_SERVICE_OPPORTUNITY_BOUND);
     assert!(eligible.counts.events > 0 && blocked.counts.events > 0);
     println!(
