@@ -6872,61 +6872,83 @@ fn refusal_file_leaves_table(
     }
 }
 
-/// A parse refusal in TOML's kind words (rocket-ux-mockup, r5): the key, what
-/// it expects and what the file has, never the file's value. `None` for a
-/// message of another form, which then reads as the parser said it.
+/// A parse refusal in TOML's kind words (rocket-ux-mockup, r5 and r7): the
+/// key, what it expects and what the file has, never the file's value and
+/// never serde's own words. An expectation the table does not map, and any
+/// other form of parse refusal about a key, takes the fallback for that key.
+/// `None` only for the refusals that name a key and no value (an unknown,
+/// missing or duplicate field), which read as the parser said them.
 fn reworded_parse_refusal(message: &str, key: &str) -> Option<String> {
+    let fallback = || format!("`{key}` holds a value the model service can't use.");
     if let Some(rest) = message.strip_prefix("invalid type: ") {
-        let (found, expected) = rest.rsplit_once(", expected ")?;
-        let expected = toml_kind_expected(expected.trim());
+        let Some((found, expected)) = rest.rsplit_once(", expected ") else {
+            return Some(fallback());
+        };
+        let Some(expected) = toml_kind_expected(expected.trim()) else {
+            return Some(fallback());
+        };
         return Some(match toml_kind_found(found) {
             Some(found) => format!("`{key}`: expected {expected}, found {found}"),
             None => format!("`{key}`: expected {expected}"),
         });
     }
     if let Some(rest) = message.strip_prefix("invalid value: ") {
-        let (_, expected) = rest.rsplit_once(", expected ")?;
-        return Some(format!(
-            "`{key}`: expected {}",
-            toml_kind_expected(expected.trim())
-        ));
+        return Some(
+            rest.rsplit_once(", expected ")
+                .and_then(|(_, expected)| toml_kind_expected(expected.trim()))
+                .map(|expected| format!("`{key}`: expected {expected}"))
+                .unwrap_or_else(fallback),
+        );
     }
     if let Some(rest) = message.strip_prefix("unknown variant ") {
-        let (_, expected) = rest.rsplit_once(", expected ")?;
-        let words: Vec<&str> = expected
-            .trim()
-            .trim_start_matches("one of ")
-            .split([',', ' '])
-            .filter(|word| word.starts_with('`') && word.ends_with('`') && word.len() > 1)
-            .map(|word| &word[1..word.len() - 1])
-            .collect();
+        let words: Vec<&str> = rest
+            .rsplit_once(", expected ")
+            .map(|(_, expected)| {
+                expected
+                    .trim()
+                    .trim_start_matches("one of ")
+                    .split([',', ' '])
+                    .filter(|word| word.starts_with('`') && word.ends_with('`') && word.len() > 1)
+                    .map(|word| &word[1..word.len() - 1])
+                    .collect()
+            })
+            .unwrap_or_default();
         if words.is_empty() {
-            return None;
+            return Some(fallback());
         }
         return Some(format!("`{key}`: expected one of {}", words.join(", ")));
     }
-    None
+    if ["unknown field ", "missing field ", "duplicate field "]
+        .iter()
+        .any(|form| message.starts_with(form))
+    {
+        return None;
+    }
+    Some(fallback())
 }
 
-/// What serde expected, in TOML's words: an integer states its range.
-fn toml_kind_expected(expected: &str) -> String {
-    match expected {
-        "u8" => "an integer from 0 to 255".to_owned(),
-        "u16" => "an integer from 0 to 65535".to_owned(),
-        "u32" => "an integer from 0 to 4294967295".to_owned(),
-        "u64" | "usize" => "an integer from 0 to 18446744073709551615".to_owned(),
-        "i8" => "an integer from -128 to 127".to_owned(),
-        "i16" => "an integer from -32768 to 32767".to_owned(),
-        "i32" => "an integer from -2147483648 to 2147483647".to_owned(),
-        "i64" | "isize" => "an integer from -9223372036854775808 to 9223372036854775807".to_owned(),
-        "f32" | "f64" => "a float".to_owned(),
-        "a boolean" => "a boolean".to_owned(),
-        "a string" | "a borrowed string" | "path string" | "a character" => "a string".to_owned(),
-        "a sequence" => "an array".to_owned(),
-        "a map" => "a table".to_owned(),
-        other if other.starts_with("struct ") => "a table".to_owned(),
-        other => other.to_owned(),
-    }
+/// What serde expected, in TOML's words (rocket-ux-mockup r7): an integer
+/// narrower than TOML's own states its range, a signed one is "an integer",
+/// an unsigned 64-bit one is "an integer of 0 or more". `None` for an
+/// expectation the table does not map, which is never repeated.
+fn toml_kind_expected(expected: &str) -> Option<&'static str> {
+    Some(match expected {
+        "u8" => "an integer from 0 to 255",
+        "u16" => "an integer from 0 to 65535",
+        "u32" => "an integer from 0 to 4294967295",
+        "u64" | "usize" => "an integer of 0 or more",
+        "i8" => "an integer from -128 to 127",
+        "i16" => "an integer from -32768 to 32767",
+        "i32" => "an integer from -2147483648 to 2147483647",
+        "i64" | "isize" => "an integer",
+        "f32" | "f64" => "a float",
+        "a boolean" => "a boolean",
+        "a string" | "a borrowed string" | "path string" | "a character" => "a string",
+        "a sequence" => "an array",
+        "a map" => "a table",
+        other if other.starts_with("struct ") => "a table",
+        _ => return None,
+    })
 }
 
 /// What the file holds, in TOML's words, from serde's `Unexpected` (whose
