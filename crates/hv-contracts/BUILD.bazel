@@ -152,6 +152,7 @@ exports_files(
         "src/installation_record/sabotage-installation-record.sh",
         "src/installation_record/tests.rs",
         "src/lib.rs",
+        "src/local_file.rs",
         "src/mention.rs",
         "src/model.rs",
         "src/money.rs",

@@ -4791,14 +4791,7 @@ async fn cmd_setup_website(
         bail!("No Website3 accounts selected");
     }
 
-    let mut text = config_template(&[]);
-    text.push_str(&format!(
-        "\n[website]\nbase_url = {:?}\ncache_max_secs = 3600\n",
-        broker.base_url
-    ));
-    for account in selected {
-        text.push_str(&website_setup_account_block(&account, team.as_ref()));
-    }
+    let text = website_setup_config_text(&broker.base_url, &selected, team.as_ref())?;
     let text = with_initial_env_file(text, env_file.as_deref())?;
     commit_initial_config(config_p.clone(), text).await?;
     if install_clients {
@@ -4907,6 +4900,32 @@ fn team_accounts_for_setup(
             available: true,
         })
         .collect()
+}
+
+/// The whole configuration `throttle setup --mode website` writes: the
+/// template, the broker it names and one block per selected account.
+fn website_setup_config_text(
+    broker_url: &str,
+    selected: &[crate::website::InventoryAccount],
+    team: Option<&crate::website::TeamSummary>,
+) -> Result<String> {
+    let mut text = config_template(&[]);
+    text.push_str(&format!(
+        "\n[website]\nbase_url = {:?}\ncache_max_secs = 3600\n",
+        broker_url
+    ));
+    let schema_version = crate::config::config_text_schema_version(&text)?;
+    for account in selected {
+        let block = website_setup_account_block(account, team);
+        crate::config::check_written_account_block(&block, schema_version).with_context(|| {
+            format!(
+                "Website3 account '{}' ({}) is not attached; no configuration was written",
+                account.label, account.provider
+            )
+        })?;
+        text.push_str(&block);
+    }
+    Ok(text)
 }
 
 fn website_setup_account_block(
@@ -5655,53 +5674,72 @@ async fn attach_website_account(
     account: &crate::website::InventoryAccount,
 ) -> Result<()> {
     let path = config_override.unwrap_or_else(config_path);
-    let account_id = account.id.clone();
-    let account_provider = account.provider.clone();
-    let account_label = account.label.clone();
-    let account_plan = account.plan_type.clone();
+    let account = account.clone();
     let broker_url = broker.base_url.clone();
     let mutation_path = path.clone();
     // DEF-388 PRIVATE_CONFIG_OWNER_ENTRY: website-account-attachment
     crate::config::mutate_private_config_file_async(path, move |text| {
-        let mut text = text
-            .with_context(|| {
-                format!(
-                    "No config found at {}; run `throttle setup --mode website` first",
-                    mutation_path.display()
-                )
-            })?
-            .to_owned();
-        if crate::config::attachment_inventory_from_text(&mutation_path, &text)?
-            .iter()
-            .any(|item| item.credential_id == account_id)
-        {
-            return Ok(((), None));
-        }
-        let provider = account_provider.to_ascii_lowercase();
-        let (table, canonical_provider) = match provider.as_str() {
-            "anthropic" | "claude" => ("pools.claude.accounts", "anthropic-api"),
-            "openai" | "codex" => ("pools.codex.accounts", "openai-api"),
-            _ => ("accounts", provider.as_str()),
-        };
-        let name = sanitize_account_name(&account_label, &account_id);
-        text.push_str(&format!(
-            "\n[[{table}]]\nname = {:?}\nprovider = {:?}\nplan_type = {:?}\ncredential_source = \"website-broker\"\ncredential_id = {:?}\n",
-            name,
-            canonical_provider,
-            account_plan.as_deref().unwrap_or("website"),
-            account_id,
-        ));
-        // Ensure a manually-created local config knows which Website3 broker owns
-        // the reference. Existing [website] configuration remains authoritative.
-        if !text.contains("[website]") {
-            text.push_str(&format!(
-                "\n[website]\nbase_url = {:?}\ncache_max_secs = 3600\n",
-                broker_url
-            ));
-        }
-        Ok(((), Some(text)))
+        let written = website_attach_text(&mutation_path, text, &account, &broker_url)?;
+        Ok(((), written))
     })
     .await
+}
+
+/// The configuration after one Website3 account is attached to `text`, the
+/// file at `mutation_path`; `None` when the account is already attached.
+fn website_attach_text(
+    mutation_path: &std::path::Path,
+    text: Option<&str>,
+    account: &crate::website::InventoryAccount,
+    broker_url: &str,
+) -> Result<Option<String>> {
+    let mut text = text
+        .with_context(|| {
+            format!(
+                "No config found at {}; run `throttle setup --mode website` first",
+                mutation_path.display()
+            )
+        })?
+        .to_owned();
+    if crate::config::attachment_inventory_from_text(mutation_path, &text)?
+        .iter()
+        .any(|item| item.credential_id == account.id)
+    {
+        return Ok(None);
+    }
+    let provider = account.provider.to_ascii_lowercase();
+    let (table, canonical_provider) = match provider.as_str() {
+        "anthropic" | "claude" => ("pools.claude.accounts", "anthropic-api"),
+        "openai" | "codex" => ("pools.codex.accounts", "openai-api"),
+        _ => ("accounts", provider.as_str()),
+    };
+    let name = sanitize_account_name(&account.label, &account.id);
+    let block = format!(
+        "\n[[{table}]]\nname = {:?}\nprovider = {:?}\nplan_type = {:?}\ncredential_source = \"website-broker\"\ncredential_id = {:?}\n",
+        name,
+        canonical_provider,
+        account.plan_type.as_deref().unwrap_or("website"),
+        account.id,
+    );
+    let schema_version = crate::config::config_text_schema_version(&text)?;
+    crate::config::check_written_account_block(&block, schema_version).with_context(|| {
+        format!(
+            "Website3 account '{}' ({}) is not attached; {} is unchanged",
+            account.label,
+            account.provider,
+            mutation_path.display()
+        )
+    })?;
+    text.push_str(&block);
+    // Ensure a manually-created local config knows which Website3 broker owns
+    // the reference. Existing [website] configuration remains authoritative.
+    if !text.contains("[website]") {
+        text.push_str(&format!(
+            "\n[website]\nbase_url = {:?}\ncache_max_secs = 3600\n",
+            broker_url
+        ));
+    }
+    Ok(Some(text))
 }
 
 fn validate_env_file_path(env_file: &std::path::Path) -> Result<()> {
@@ -31972,6 +32010,108 @@ preserve = "yes"
             !personal.contains("team_id"),
             "personal setup must retain its pre-teams wire shape"
         );
+    }
+
+    fn broker_account(provider: &str) -> crate::website::InventoryAccount {
+        crate::website::InventoryAccount {
+            id: format!("{provider}/vibe3641"),
+            provider: provider.into(),
+            label: format!("{provider} account"),
+            plan_type: None,
+            available: true,
+        }
+    }
+
+    /// VIBE-3641 follow-on (3): setup never writes an account its own loader
+    /// refuses. An unknown provider word, and a native provider outside its
+    /// pool at schema 2 and later, are refused before anything is written,
+    /// with the loader's own reason.
+    #[test]
+    fn website_setup_writes_no_account_its_own_loader_refuses() {
+        for (word, reason) in [
+            ("nonesuch", "names unknown provider 'nonesuch'"),
+            ("kimi", "must be declared under [pools.claude]"),
+        ] {
+            let written =
+                website_setup_config_text("https://broker.invalid", &[broker_account(word)], None);
+            match written {
+                Ok(text) => panic!(
+                    "OBSERVED setup wrote a configuration with provider {word:?} ({} bytes); EXPECTED a refusal naming {reason:?}",
+                    text.len()
+                ),
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    assert!(
+                        error.contains(reason),
+                        "OBSERVED refusal {error:?}; EXPECTED it to carry the loader's reason {reason:?}"
+                    );
+                }
+            }
+        }
+        for word in ["claude", "openai-api", "groq"] {
+            let text = website_setup_config_text(
+                "https://broker.invalid",
+                &[broker_account(word)],
+                None,
+            )
+            .unwrap_or_else(|error| {
+                panic!("OBSERVED setup refused provider {word:?}: {error:#}; EXPECTED it written")
+            });
+            assert!(
+                text.contains(&format!("credential_id = \"{word}/vibe3641\"")),
+                "OBSERVED no block for {word:?}; EXPECTED the account written"
+            );
+        }
+    }
+
+    /// VIBE-3641 follow-on (3): attaching one Website3 account never writes an
+    /// account the loader refuses; the refusal carries the loader's reason and
+    /// the file keeps its text.
+    #[test]
+    fn website_attach_writes_no_account_its_own_loader_refuses() {
+        let path = std::path::Path::new("/nonexistent/vibe3641/config.toml");
+        let existing = config_template(&[]);
+        for (word, reason) in [
+            ("nonesuch", "names unknown provider 'nonesuch'"),
+            ("kimi", "must be declared under [pools.claude]"),
+        ] {
+            match website_attach_text(
+                path,
+                Some(&existing),
+                &broker_account(word),
+                "https://broker.invalid",
+            ) {
+                Ok(written) => panic!(
+                    "OBSERVED attach returned {:?} for provider {word:?}; EXPECTED a refusal naming {reason:?}",
+                    written.map(|text| text.len())
+                ),
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    assert!(
+                        error.contains(reason),
+                        "OBSERVED refusal {error:?}; EXPECTED it to carry the loader's reason {reason:?}"
+                    );
+                }
+            }
+        }
+        for word in ["claude", "groq"] {
+            let written = website_attach_text(
+                path,
+                Some(&existing),
+                &broker_account(word),
+                "https://broker.invalid",
+            )
+            .unwrap_or_else(|error| {
+                panic!("OBSERVED attach refused provider {word:?}: {error:#}; EXPECTED it written")
+            });
+            let text = written.unwrap_or_else(|| {
+                panic!("OBSERVED attach wrote nothing for {word:?}; EXPECTED the account appended")
+            });
+            assert!(
+                text.contains(&format!("credential_id = \"{word}/vibe3641\"")),
+                "OBSERVED no block for {word:?}; EXPECTED the account appended"
+            );
+        }
     }
 
     fn setup_team(team_id: &str, slug: &str) -> crate::website::TeamSummary {
