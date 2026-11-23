@@ -24,6 +24,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::session_list::ThreadRef;
 use crate::ident::{BoundedVec, Generation, Opaque, PAGE_MAX_ITEMS};
 use crate::identity::introspection::{IntrospectionAnswer, IntrospectionRequest};
 use crate::ports::GrammarError;
@@ -379,6 +380,24 @@ pub struct SessionObservation {
     pub kind: ObservationKind,
     /// When, as the caller's time.
     pub at_unix_ms: u64,
+}
+
+/// One thread an engine minted in a session, as the engine reports it to the
+/// session registry (the engine's thread report: S2's reader, form B as the
+/// coordinator ruled on 23 November 2026). Every member is required.
+///
+/// The creation time identifies the thread for the life of its record: the
+/// same report replays, and the same thread with another creation time is
+/// refused. It is never shown to a person as a time and never orders
+/// threads across sessions (rocket-review's boundary 9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReport {
+    /// The session the thread belongs to; the caller must have registered it.
+    pub native_session_id: NativeSessionId,
+    /// The thread's id as the engine minted it.
+    pub thread: ThreadRef,
+    /// When the engine started the thread: the time of its start event.
+    pub created_at_unix_ms: u64,
 }
 
 /// What an observation reports.
