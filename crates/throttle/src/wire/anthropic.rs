@@ -128,16 +128,24 @@ impl WireAdapter for AnthropicAdapter {
 
 fn classify_429(dialect: AnthropicDialect, body: &[u8]) -> Verdict {
     match dialect {
-        AnthropicDialect::Kimi => is_kimi_quota_exhausted_body(body)
-            .then_some(Verdict::BalanceExhausted)
-            .unwrap_or(Verdict::RateLimited),
+        AnthropicDialect::Kimi => {
+            if is_kimi_quota_exhausted_body(body) {
+                Verdict::BalanceExhausted
+            } else {
+                Verdict::RateLimited
+            }
+        }
         AnthropicDialect::Zai => zai_business_code(body)
             .filter(|code| is_zai_durable_code(*code))
             .map(|_| Verdict::BalanceExhausted)
             .unwrap_or(Verdict::RateLimited),
-        AnthropicDialect::DeepSeek => is_deepseek_quota_exhausted_body(body)
-            .then_some(Verdict::BalanceExhausted)
-            .unwrap_or(Verdict::RateLimited),
+        AnthropicDialect::DeepSeek => {
+            if is_deepseek_quota_exhausted_body(body) {
+                Verdict::BalanceExhausted
+            } else {
+                Verdict::RateLimited
+            }
+        }
         AnthropicDialect::Claude | AnthropicDialect::MuseCode => Verdict::RateLimited,
     }
 }

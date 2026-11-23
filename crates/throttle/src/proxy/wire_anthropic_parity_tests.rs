@@ -223,7 +223,6 @@ const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict)] = &[
         "guard/status-400-authentication-word",
         Verdict::AuthenticationRejected,
     ),
-    ("guard/status-401-overloaded-word", Verdict::Overloaded),
     ("guard/status-500-model-word", Verdict::ModelUnavailable),
     (
         "guard/status-529-invalid-request-word",
