@@ -44,8 +44,10 @@ impl WireAdapter for OpenAiCompatAdapter {
         {
             return Ok(Verdict::ModelUnavailable);
         }
-        if deepseek_balance_exhausted(body)
-            || has(b"insufficient_balance")
+        if deepseek_balance_exhausted(body) {
+            return Ok(Verdict::RateLimited);
+        }
+        if has(b"insufficient_balance")
             || has(b"insufficient_quota")
             || has(b"insufficient balance")
             || has(b"quota exhausted")
