@@ -672,7 +672,7 @@ enum Expect {
 }
 
 /// Every refused fixture and its one reason.
-const REFUSED: [(&str, Expect); 22] = [
+const REFUSED: [(&str, Expect); 25] = [
     (
         "routing-escalation-lengthened.json",
         Expect::Rule("escalation_lengthened"),
@@ -781,6 +781,18 @@ const REFUSED: [(&str, Expect); 22] = [
     (
         "index-row-revision-conflict.json",
         Expect::Conflict("index-row-host-open.json"),
+    ),
+    (
+        "index-row-engine-carries-title.json",
+        Expect::Rule("engine_row_carries_text"),
+    ),
+    (
+        "index-row-engine-carries-option-label.json",
+        Expect::Rule("engine_row_carries_text"),
+    ),
+    (
+        "index-row-host-title-missing.json",
+        Expect::Rule("text_missing"),
     ),
 ];
 
@@ -1420,6 +1432,220 @@ fn each_key_form_has_one_publisher() {
         json!({"kind": "service", "module": "work", "item": "w-17"})
     );
     assert_eq!(INDEX_UNAVAILABLE, "index_unavailable");
+}
+
+/// `value` without request text: its title, every option label, `blocks`
+/// and `effect` written `null`.
+fn without_text(mut value: Value) -> Value {
+    for member in ["title", "blocks", "effect"] {
+        value[member] = Value::Null;
+    }
+    if let Some(options) = value["options"].as_array_mut() {
+        for option in options {
+            option["label"] = Value::Null;
+        }
+    }
+    value
+}
+
+/// What the row decoder answers for `value`: accepted, or the rule's code
+/// and sentence, or (for a decode refusal) the index's refusal and serde's
+/// message.
+fn judged(value: &Value) -> Result<(), (String, String)> {
+    let bytes = serde_json::to_vec(value).expect("bytes");
+    match index::decode(&bytes) {
+        Ok(_) => Ok(()),
+        Err(IndexRowError::Invalid(invalid)) => {
+            Err((invalid.code().to_owned(), invalid.to_string()))
+        }
+        Err(other) => Err((
+            format!("a decode refusal answered {}", other.refusal()),
+            other.to_string(),
+        )),
+    }
+}
+
+/// The coordinator's 5c-1b ruling (23 November 2026): an engine row of the
+/// decisions index carries no request text. What a request says stays in
+/// the engine's own record, and a person reads it by opening the
+/// conversation. Its title, every option label, `blocks` and `effect` are
+/// written `null`: such a row decodes, passes its rules, re-encodes with the
+/// same members and fits the export, and both engine builders write it so.
+/// A host row and a service row keep their text.
+#[test]
+fn an_engine_row_carries_no_text() {
+    let schema = decision_schema::index_row_document();
+    for (case, row) in [
+        ("a launched engine", engine_launched()),
+        ("a standalone engine", engine_standalone()),
+    ] {
+        let built = serde_json::to_value(&row).expect("value");
+        let bare = without_text(built.clone());
+        assert_eq!(
+            judged(&bare),
+            Ok(()),
+            "{case}: an engine row without request text is accepted"
+        );
+        let decoded = index::decode(&serde_json::to_vec(&bare).expect("bytes"))
+            .map(|row| serde_json::to_value(row).expect("value"));
+        assert_eq!(
+            decoded.as_ref().ok(),
+            Some(&bare),
+            "{case}: re-encodes with every text member written null"
+        );
+        assert!(
+            valid(&schema, &bare),
+            "{case}: the export accepts an engine row without text"
+        );
+        assert_eq!(
+            built, bare,
+            "{case}: the builder writes no request text on an engine row"
+        );
+    }
+    for (case, row) in [
+        ("a host row", host_row(None, OBSERVED_UNIX_MS)),
+        ("an answered host row", answered_row()),
+        ("a lane-local host row", lane_local()),
+        ("an input row", input_row()),
+        ("a service row", service_row()),
+    ] {
+        let value = serde_json::to_value(&row).expect("value");
+        assert!(value["title"].is_string(), "{case}: keeps its title");
+        for option in value["options"].as_array().expect("options") {
+            assert!(option["label"].is_string(), "{case}: keeps its labels");
+        }
+        assert_eq!(judged(&value), Ok(()), "{case}");
+    }
+}
+
+/// The two rules of the 5c-1b ruling: an engine row with any request text
+/// (a title, an option label, `blocks` or `effect`) is refused
+/// `engine_row_carries_text`, naming the first such member; a host or
+/// service row whose title or an option label is `null` is refused
+/// `text_missing`. Both are rules, so the refused row keeps a valid shape
+/// and the index answers `index_row_invalid`.
+#[test]
+fn text_on_an_engine_row_or_missing_on_a_host_row_is_refused() {
+    let schema = decision_schema::index_row_document();
+    let launched = without_text(serde_json::to_value(engine_launched()).expect("value"));
+    let standalone = without_text(serde_json::to_value(engine_standalone()).expect("value"));
+    let host = serde_json::to_value(host_row(None, OBSERVED_UNIX_MS)).expect("value");
+    let service = serde_json::to_value(service_row()).expect("value");
+    let input = serde_json::to_value(input_row()).expect("value");
+    type Case = (
+        &'static str,
+        Value,
+        fn(&mut Value),
+        &'static str,
+        &'static str,
+    );
+    let cases: [Case; 10] = [
+        (
+            "a title on an engine row",
+            launched.clone(),
+            |v| v["title"] = json!("Accept the Work result for the migration fix?"),
+            "engine_row_carries_text",
+            "title",
+        ),
+        (
+            "an option label on an engine row",
+            launched.clone(),
+            |v| v["options"][1]["label"] = json!("Reject"),
+            "engine_row_carries_text",
+            "label",
+        ),
+        (
+            "blocks on an engine row",
+            launched.clone(),
+            |v| v["blocks"] = json!("The candidate waits for acceptance."),
+            "engine_row_carries_text",
+            "blocks",
+        ),
+        (
+            "effect on an engine row",
+            launched.clone(),
+            |v| v["effect"] = json!("Accepting records the disposition on the Work item."),
+            "engine_row_carries_text",
+            "effect",
+        ),
+        (
+            "an option label on a standalone engine's row",
+            standalone,
+            |v| v["options"][0]["label"] = json!("PostgreSQL"),
+            "engine_row_carries_text",
+            "label",
+        ),
+        (
+            "a null title on a host row",
+            host.clone(),
+            |v| v["title"] = Value::Null,
+            "text_missing",
+            "title",
+        ),
+        (
+            "a null option label on a host row",
+            host,
+            |v| v["options"][2]["label"] = Value::Null,
+            "text_missing",
+            "label",
+        ),
+        (
+            "a null title on an input row",
+            input,
+            |v| v["title"] = Value::Null,
+            "text_missing",
+            "title",
+        ),
+        (
+            "a null title on a service row",
+            service.clone(),
+            |v| v["title"] = Value::Null,
+            "text_missing",
+            "title",
+        ),
+        (
+            "a null option label on a service row",
+            service,
+            |v| v["options"][0]["label"] = Value::Null,
+            "text_missing",
+            "label",
+        ),
+    ];
+    for (case, base, plant, code, member) in cases {
+        let mut value = base;
+        plant(&mut value);
+        match judged(&value) {
+            Err((found, sentence)) => {
+                assert_eq!(found, code, "{case}: {sentence}");
+                assert!(
+                    sentence.contains(member),
+                    "{case}: the sentence names {member}: {sentence}"
+                );
+            }
+            Ok(()) => panic!("{case}: accepted; expected {code}"),
+        }
+        assert!(
+            valid(&schema, &value),
+            "{case}: a rule refusal keeps a valid shape"
+        );
+    }
+    // The first offending member is the one named: the title before the
+    // labels, the labels before `blocks`, `blocks` before `effect`.
+    let mut several = launched;
+    several["effect"] = json!("Accepting records the disposition on the Work item.");
+    several["title"] = json!("Accept the Work result for the migration fix?");
+    let named = judged(&several);
+    assert_eq!(
+        named.as_ref().map_err(|(code, _)| code.as_str()),
+        Err("engine_row_carries_text"),
+        "{named:?}"
+    );
+    if let Err((_, sentence)) = &named {
+        assert!(
+            sentence.contains("title") && !sentence.contains("effect"),
+            "the first offending member is named: {sentence}"
+        );
+    }
 }
 
 /// A faulty row, by case: the edit of a valid row and the rule word its
