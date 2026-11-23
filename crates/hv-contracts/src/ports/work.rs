@@ -1106,6 +1106,74 @@ impl<'de> Deserialize<'de> for ProjectId {
     }
 }
 
+wire_enum! {
+    /// A Work Project's state (S1 member 2). Archive changes the state and
+    /// deletes nothing: the Project, its name and every task that names it
+    /// stay readable.
+    pub enum ProjectState {
+        /// Tasks may name it.
+        Active = "active",
+        /// Kept as history: no new task names it, and it is not renamed.
+        Archived = "archived",
+    }
+}
+
+/// One Work Project as Work answers it (S1 member 2; Master §4.1: personal
+/// 0.7 holds one Work Project in one workspace, the owner its sole
+/// principal). Work alone writes it: the owner creates, renames and
+/// archives it (VIBE-3729 D5). The id never changes; a rename moves no
+/// reference, because a task names its Project by id, never by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectView {
+    /// The stable id.
+    pub project: ProjectId,
+    /// The name a person gave it: one line, not blank.
+    pub name: crate::ident::PersonLabel,
+    /// Active or archived.
+    pub state: ProjectState,
+    /// The record revision: 1 at create, one more for each rename or
+    /// archive. A rename or an archive names the revision it read.
+    pub revision: u64,
+}
+
+/// The most Projects in one [`ProjectsPage`].
+pub const PROJECTS_PAGE_MAX: usize = 100;
+
+/// One page of the caller's Projects, in id order (S1 member 2). A page
+/// never holds a Project of another record scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectsPage {
+    /// The page's Projects, in id order.
+    pub projects: crate::ident::BoundedVec<ProjectView, PROJECTS_PAGE_MAX>,
+    /// The Project id to ask after for the next page; absent on the last
+    /// page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<ProjectId>,
+    /// Whether the list is whole: true only on the last page.
+    pub complete: bool,
+}
+
+/// A Project mutation by a principal that is not a person: only the owner
+/// creates, renames or archives the Work Project; no agent does
+/// (VIBE-3729 D5).
+pub const PROJECT_OWNER_ONLY: &str = "project_owner_only";
+/// A create while the scope holds an active Project: personal 0.7 holds
+/// one Work Project (Master §4.1). The reason names the active one.
+pub const PROJECT_EXISTS: &str = "project_exists";
+/// A rename or archive of an archived Project, or a task that names an
+/// archived Project.
+pub const PROJECT_ARCHIVED: &str = "project_archived";
+/// A task names a Project its record scope does not hold. A read of such a
+/// Project answers Work's `not_found`.
+pub const PROJECT_NOT_FOUND: &str = "project_not_found";
+/// A task revision that names another Project than the task's: no move
+/// between Projects in 0.7 (VIBE-3729 D5).
+pub const PROJECT_MOVE_NOT_SERVED: &str = "project_move_not_served";
+/// A Project name that is blank or more than one line.
+pub const PROJECT_NAME_INVALID: &str = "project_name_invalid";
+
 /// The verification of the candidate ended failed: the executor refused the
 /// hand-over or reported a failure, or Work settled it failed itself
 /// because no start was left that would be handed the check: its

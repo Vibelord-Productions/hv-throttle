@@ -3384,3 +3384,72 @@ fn a_listed_task_and_the_list_request_carry_the_project_additively() {
     assert!(serde_json::from_value::<WorkTasksRequest>(json!({"project": null})).is_err());
     assert!(serde_json::from_value::<WorkTasksRequest>(json!({"project": "task-1"})).is_err());
 }
+
+#[test]
+fn a_project_view_page_and_its_requests_have_one_strict_form() {
+    // S1 member 2. Mutations that must make this red: a state outside the
+    // two words; a name with a direction control; an unknown member; a
+    // present null for an optional member; an id of another form.
+    use hv_contracts::ports::work::wire::{
+        WorkProjectArchiveRequest, WorkProjectCreateRequest, WorkProjectRenameRequest,
+        WorkProjectShowRequest, WorkProjectsRequest,
+    };
+    use hv_contracts::ports::work::{PROJECTS_PAGE_MAX, ProjectState, ProjectView, ProjectsPage};
+    let view = json!({"project": PROJECT, "name": "Hypervibe", "state": "active", "revision": 1});
+    let read: ProjectView = serde_json::from_value(view.clone()).unwrap();
+    assert_eq!(read.state, ProjectState::Active);
+    assert_eq!(serde_json::to_value(&read).unwrap(), view);
+    for (member, value) in [
+        ("state", json!("deleted")),
+        ("name", json!("left\u{202e}right")),
+        ("name", json!("")),
+        ("project", json!("task-1")),
+    ] {
+        let mut bad = view.clone();
+        bad[member] = value.clone();
+        assert!(
+            serde_json::from_value::<ProjectView>(bad).is_err(),
+            "{member}: {value}"
+        );
+    }
+    let mut extra = view.clone();
+    extra["owner"] = json!("person-1");
+    assert!(serde_json::from_value::<ProjectView>(extra).is_err());
+
+    let page = json!({"projects": [view.clone()], "complete": true});
+    let read: ProjectsPage = serde_json::from_value(page.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), page);
+    let full: Vec<serde_json::Value> = (0..=PROJECTS_PAGE_MAX).map(|_| view.clone()).collect();
+    assert!(
+        serde_json::from_value::<ProjectsPage>(json!({"projects": full, "complete": false}))
+            .is_err(),
+        "a page past its bound"
+    );
+
+    let create: WorkProjectCreateRequest =
+        serde_json::from_value(json!({"name": "Hypervibe"})).unwrap();
+    assert_eq!(create.name.as_str(), "Hypervibe");
+    assert!(
+        serde_json::from_value::<WorkProjectCreateRequest>(
+            json!({"name": "Hypervibe", "scope": "org-1"})
+        )
+        .is_err()
+    );
+    let rename: WorkProjectRenameRequest =
+        serde_json::from_value(json!({"project": PROJECT, "revision": 2, "name": "Hypervibe 0.7"}))
+            .unwrap();
+    assert_eq!(rename.revision, 2);
+    let archive: WorkProjectArchiveRequest =
+        serde_json::from_value(json!({"project": PROJECT, "revision": 3})).unwrap();
+    assert_eq!(archive.project.as_str(), PROJECT);
+    assert!(
+        serde_json::from_value::<WorkProjectArchiveRequest>(json!({"project": PROJECT})).is_err(),
+        "an archive names the revision it read"
+    );
+    let show: WorkProjectShowRequest = serde_json::from_value(json!({"project": PROJECT})).unwrap();
+    assert_eq!(show.project.as_str(), PROJECT);
+    let first: WorkProjectsRequest = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(first.after, None);
+    assert_eq!(serde_json::to_value(&first).unwrap(), json!({}));
+    assert!(serde_json::from_value::<WorkProjectsRequest>(json!({"after": null})).is_err());
+}

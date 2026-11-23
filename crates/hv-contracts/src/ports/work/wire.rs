@@ -244,6 +244,64 @@ pub struct WorkTasksRequest {
     pub project: Option<ProjectId>,
 }
 
+/// `command.work.project.create` (S1 member 2): the owner creates the
+/// scope's Work Project. The operation id is the command's own; the scope
+/// and the principal are the admitted caller's, never the request's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectCreateRequest {
+    /// The Project's name.
+    pub name: crate::ident::PersonLabel,
+}
+
+/// `command.work.project.rename` (S1 member 2): a new name at the next
+/// revision; the id never changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectRenameRequest {
+    /// The Project.
+    pub project: ProjectId,
+    /// The revision the caller read; another answers `revision_conflict`.
+    pub revision: u64,
+    /// The new name.
+    pub name: crate::ident::PersonLabel,
+}
+
+/// `command.work.project.archive` (S1 member 2): the Project reads
+/// archived at the next revision; nothing is deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectArchiveRequest {
+    /// The Project.
+    pub project: ProjectId,
+    /// The revision the caller read; another answers `revision_conflict`.
+    pub revision: u64,
+}
+
+/// `command.work.project.show` (S1 member 2): one Project of the caller's
+/// record scope. A Project of another scope answers `not_found`, as one
+/// that does not exist does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectShowRequest {
+    /// The Project.
+    pub project: ProjectId,
+}
+
+/// `command.work.project.list` (S1 member 2): one page of the caller's
+/// Projects after `after`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectsRequest {
+    /// The last Project id of the page before; absent for the first page.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub after: Option<ProjectId>,
+}
+
 /// A control for a submitted attempt. `control` is read under the
 /// crate's object-enum name: an elicitation answer is a one-member object.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
