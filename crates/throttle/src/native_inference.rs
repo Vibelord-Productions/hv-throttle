@@ -4032,6 +4032,102 @@ mod tests {
         );
     }
 
+    /// The "native call ended" line of one call whose stream ends with
+    /// `delta` in its `message_delta` and no content block, as the empty
+    /// refusals of testing's s3i-t3682 did (VIBE-3682).
+    async fn ended_line_for(delta: &str) -> String {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from(format!(
+            "data: {{\"type\":\"message_delta\",\"delta\":{delta},\"usage\":{{\"output_tokens\":0}}}}\n\n\
+             data: {{\"type\":\"message_stop\"}}\n\n"
+        )))
+        .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one",
+            lines.len()
+        );
+        text
+    }
+
+    /// VIBE-3682 part 1a: a refusal's category reaches the "native call
+    /// ended" line as a closed word, and its explanation never does
+    /// (rocket-review's boundary condition 2). The provider sends the detail
+    /// on `message_delta.delta.stop_details` (the SDK's RawMessageDeltaEvent
+    /// Delta): `{type, category, explanation}`, a category of null when the
+    /// refusal maps to no named category, and `stop_details` null for other
+    /// stops. `no_details` (stop_details null) and `absent` (no stop_details
+    /// read) are told apart, so a paid reading can say where the detail came.
+    #[tokio::test]
+    async fn a_refusal_logs_its_category_as_a_closed_word_and_never_its_explanation() {
+        for (delta, word, never) in [
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"bio","explanation":"EXPLAIN-MARK \u001b[2J"}}"#,
+                "stop_category=bio",
+                Some("EXPLAIN-MARK"),
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"weird_new","explanation":"EXPLAIN-MARK"}}"#,
+                "stop_category=other",
+                Some("weird_new"),
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":null,"explanation":null}}"#,
+                "stop_category=uncategorized",
+                None,
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":null}"#,
+                "stop_category=no_details",
+                None,
+            ),
+            (r#"{"stop_reason":"refusal"}"#, "stop_category=absent", None),
+            (
+                r#"{"stop_reason":"end_turn"}"#,
+                "stop_category=absent",
+                None,
+            ),
+        ] {
+            let text = ended_line_for(delta).await;
+            assert!(
+                text.contains(word),
+                "OBSERVED {text:?} for the delta {delta}; EXPECTED the terminal line to carry {word}"
+            );
+            if let Some(never) = never {
+                assert!(
+                    !text.contains(never),
+                    "OBSERVED {never:?} in the log {text:?}; EXPECTED the explanation and an unknown category never logged"
+                );
+            }
+            assert!(
+                !text.contains('\u{1b}'),
+                "OBSERVED a raw ESC byte in the log {text:?}; EXPECTED none"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_stream_its_caller_drops_after_the_first_event_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());
