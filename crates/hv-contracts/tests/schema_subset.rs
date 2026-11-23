@@ -16,6 +16,8 @@ use hv_contracts::conversation::rocket_app::schema::{self, WireSchema};
 use hv_contracts::conversation::rocket_app::word4::{
     ABSENT_ONLY_MEMBERS, AbsentOnlyMember, ListedValue, WORD4_VALUES,
 };
+use hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS;
+use hv_contracts::conversation::rocket_app::word6::WORD6_MEMBERS;
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -263,6 +265,7 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "ErrorBody" => Some(ErrorBody::schema()),
         "ArtifactBody" => Some(ArtifactBody::schema()),
         "MessageBody" => Some(MessageBody::schema()),
+        "ErrorBody" => Some(ErrorBody::schema()),
         "TurnState" => Some(TurnState::schema()),
         _ => None,
     }
@@ -368,16 +371,18 @@ fn every_document_stays_inside_the_subset() {
     for (name, document) in &documents {
         subset_violations(document, name, &mut violations);
     }
-    let (admitted, findings) =
-        absent_only_exceptions(&documents, ABSENT_ONLY_MEMBERS, &listed_type_schema);
-    let (admitted5, findings5) = absent_only_exceptions(
-        &documents,
-        hv_contracts::conversation::rocket_app::word6::WORD6_MEMBERS,
-        &listed_type_schema,
-    );
-    violations.retain(|line| !admitted.contains(line) && !admitted5.contains(line));
+    // Word 4's rows, word 5's one row and word 6's eight: the only optional
+    // members the subset admits beyond its two older places, chained in word
+    // order.
+    let rows: Vec<AbsentOnlyMember> = ABSENT_ONLY_MEMBERS
+        .iter()
+        .chain(WORD5_MEMBERS)
+        .chain(WORD6_MEMBERS)
+        .copied()
+        .collect();
+    let (admitted, findings) = absent_only_exceptions(&documents, &rows, &listed_type_schema);
+    violations.retain(|line| !admitted.contains(line));
     violations.extend(findings);
-    violations.extend(findings5);
     subset_violations(
         &hv_contracts::identity::device_grant::schema::document(),
         "device_grants",
@@ -618,6 +623,33 @@ fn the_absent_only_table_is_checked_both_ways() {
             .any(|line| line.contains("word-4 row Thread.listed") && line.contains("(E2)")),
         "a row on Thread is refused: {violations:?}"
     );
+}
+
+/// Word 5 is one row, the VIBE-3682 unit's declined end on the error item
+/// (the coordinator's ruling of 23 November 2026), and no row of word 4 is
+/// listed again.
+#[test]
+fn the_word_5_table_is_the_declined_end_alone() {
+    assert_eq!(WORD5_MEMBERS.len(), 1, "the decision row's bound");
+    let row = WORD5_MEMBERS[0];
+    assert_eq!(
+        (
+            row.document,
+            row.type_name,
+            row.member,
+            row.pointer,
+            row.word
+        ),
+        ("rocket.app/1", "ErrorBody", "declined", "", 5)
+    );
+    assert!(
+        ABSENT_ONLY_MEMBERS
+            .iter()
+            .all(|old| (old.type_name, old.member) != (row.type_name, row.member)),
+        "word 5's row is not a row of word 4"
+    );
+    assert!(hv_contracts::conversation::rocket_app::word5::WORD5_VALUES.is_empty());
+    assert!(hv_contracts::conversation::rocket_app::word5::WORD5_KINDS.is_empty());
 }
 
 /// The table is word 4's eleven rows, every one of word 4, and none on Thread.

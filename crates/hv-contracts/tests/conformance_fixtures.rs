@@ -296,6 +296,7 @@ fn transcript() -> Built {
             unresolved: None,
             inference_refusal: None,
             effect_change: None,
+            declined: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
             detail: None,
@@ -1113,6 +1114,7 @@ fn runtime_facts() -> Built {
             }),
             inference_refusal: None,
             effect_change: None,
+            declined: None,
             detail: None,
         }),
     );
@@ -1126,6 +1128,7 @@ fn runtime_facts() -> Built {
             unresolved: None,
             inference_refusal: None,
             effect_change: None,
+            declined: None,
             detail: None,
         }),
     );

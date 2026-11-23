@@ -6,6 +6,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "none",
       "key": "lanes.presentation.pinned",
       "merge": "replace",
       "owner": "lanes",
@@ -26,6 +27,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "none",
       "key": "lanes.presentation.hidden",
       "merge": "replace",
       "owner": "lanes",
@@ -46,6 +48,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "none",
       "key": "lanes.presentation.hidden_boards",
       "merge": "replace",
       "owner": "lanes",
@@ -68,6 +71,7 @@
           "rule": "lexicographic"
         }
       },
+      "guard": "none",
       "key": "lanes.presentation.board_order",
       "merge": "replace",
       "owner": "lanes",
@@ -91,6 +95,7 @@
         "member_key": "lane",
         "rule": "keyed_max"
       },
+      "guard": "none",
       "key": "lanes.presentation.viewed_done",
       "merge": "replace",
       "owner": "lanes",
@@ -121,6 +126,7 @@
           "rule": "fields"
         }
       },
+      "guard": "none",
       "key": "lanes.presentation.theme",
       "merge": "replace",
       "owner": "lanes",
@@ -145,6 +151,7 @@
           "rule": "declaration_order"
         }
       },
+      "guard": "none",
       "key": "lanes.presentation.appearance.mode",
       "merge": "replace",
       "nullable": true,
@@ -173,6 +180,7 @@
           "rule": "declaration_order"
         }
       },
+      "guard": "none",
       "key": "lanes.presentation.appearance.colour_tier",
       "merge": "replace",
       "nullable": true,
@@ -202,6 +210,7 @@
           "rule": "declaration_order"
         }
       },
+      "guard": "none",
       "key": "lanes.presentation.appearance.glyphs",
       "merge": "replace",
       "nullable": true,
@@ -230,6 +239,7 @@
           "rule": "true_wins"
         }
       },
+      "guard": "none",
       "key": "lanes.presentation.fleet_fold",
       "merge": "replace",
       "owner": "lanes",
@@ -253,6 +263,7 @@
           "rule": "fields"
         }
       },
+      "guard": "none",
       "key": "lanes.presentation.resume",
       "merge": "replace",
       "nullable": true,
@@ -270,6 +281,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.site.fleet_admin",
       "merge": "replace",
       "nullable": true,
@@ -286,6 +298,7 @@
     },
     {
       "default": true,
+      "guard": "none",
       "key": "lanes.site.names_auto",
       "merge": "replace",
       "owner": "lanes",
@@ -300,6 +313,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.site.commit_author",
       "merge": "replace",
       "nullable": true,
@@ -317,6 +331,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.board.title",
       "merge": "replace",
       "nullable": true,
@@ -333,6 +348,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.board.coordinator",
       "merge": "replace",
       "nullable": true,
@@ -349,6 +365,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.board.commit_target",
       "merge": "replace",
       "nullable": true,
@@ -369,6 +386,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "none",
       "key": "lanes.board.registered_sessions",
       "merge": "replace",
       "owner": "lanes",
@@ -386,6 +404,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.lane.display_name",
       "merge": "replace",
       "nullable": true,
@@ -402,6 +421,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.lane.address",
       "merge": "replace",
       "nullable": true,
@@ -418,6 +438,7 @@
     },
     {
       "default": 120,
+      "guard": "none",
       "key": "lanes.account.notify_quiet_s",
       "merge": "replace",
       "owner": "lanes",
@@ -434,6 +455,7 @@
     },
     {
       "default": true,
+      "guard": "none",
       "key": "lanes.device.notify",
       "merge": "replace",
       "owner": "lanes",
@@ -448,6 +470,7 @@
     },
     {
       "default": "90",
+      "guard": "none",
       "key": "lanes.device.dim",
       "merge": "replace",
       "owner": "lanes",
@@ -466,6 +489,7 @@
     },
     {
       "default": "auto",
+      "guard": "none",
       "key": "lanes.device.editor",
       "merge": "replace",
       "owner": "lanes",
@@ -487,6 +511,7 @@
     },
     {
       "default": "cursor",
+      "guard": "none",
       "key": "lanes.device.handles",
       "merge": "replace",
       "owner": "lanes",
@@ -506,6 +531,7 @@
     },
     {
       "default": true,
+      "guard": "none",
       "key": "lanes.device.paste_uploads",
       "merge": "replace",
       "owner": "lanes",
@@ -523,6 +549,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "permission",
       "key": "lanes.device.upload_allow",
       "merge": "replace",
       "owner": "lanes",
@@ -539,6 +566,7 @@
     },
     {
       "default": "/home/coder/.tmp",
+      "guard": "none",
       "key": "lanes.device.tmp_dir",
       "merge": "replace",
       "owner": "lanes",
@@ -555,6 +583,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.device.tmp_optout",
       "merge": "replace",
       "owner": "lanes",
@@ -570,6 +599,7 @@
     },
     {
       "default": 1048576,
+      "guard": "none",
       "key": "lanes.device.display_backlog_bytes",
       "merge": "replace",
       "owner": "lanes",
@@ -586,6 +616,7 @@
     },
     {
       "default": 5,
+      "guard": "none",
       "key": "lanes.device.display_stall_s",
       "merge": "replace",
       "owner": "lanes",
@@ -602,6 +633,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.device.display_stall_record",
       "merge": "replace",
       "owner": "lanes",
@@ -616,6 +648,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.device.label",
       "merge": "replace",
       "nullable": true,
@@ -632,6 +665,7 @@
     },
     {
       "default": true,
+      "guard": "none",
       "key": "lanes.device.desktop",
       "merge": "replace",
       "owner": "lanes",
@@ -646,6 +680,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.device.palette",
       "merge": "replace",
       "owner": "lanes",
@@ -660,6 +695,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.device.coder_launch",
       "merge": "replace",
       "owner": "lanes",
@@ -674,6 +710,7 @@
     },
     {
       "default": 100,
+      "guard": "none",
       "key": "lanes.device.text_size_percent",
       "merge": "replace",
       "owner": "lanes",
@@ -690,6 +727,7 @@
     },
     {
       "default": "comfortable",
+      "guard": "none",
       "key": "lanes.device.density",
       "merge": "replace",
       "owner": "lanes",
@@ -708,6 +746,7 @@
     },
     {
       "default": true,
+      "guard": "none",
       "key": "lanes.device.web_mobile_ui",
       "merge": "replace",
       "owner": "lanes",
@@ -722,6 +761,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.role",
       "merge": "replace",
       "nullable": true,
@@ -742,6 +782,7 @@
     },
     {
       "default": [],
+      "guard": "none",
       "key": "lanes.host.rs",
       "merge": "replace",
       "owner": "lanes",
@@ -761,6 +802,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.rs_mcp_exclude",
       "merge": "replace",
       "nullable": true,
@@ -781,6 +823,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.feature.operations",
       "merge": "replace",
       "owner": "lanes",
@@ -796,6 +839,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.feature.build_writes",
       "merge": "replace",
       "owner": "lanes",
@@ -811,6 +855,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.feature.planner",
       "merge": "replace",
       "owner": "lanes",
@@ -826,6 +871,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.feature.tool_repair",
       "merge": "replace",
       "owner": "lanes",
@@ -841,6 +887,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.feature.connector_github",
       "merge": "replace",
       "owner": "lanes",
@@ -856,6 +903,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.feature.connector_linear",
       "merge": "replace",
       "owner": "lanes",
@@ -871,6 +919,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.feature.projects",
       "merge": "replace",
       "owner": "lanes",
@@ -887,6 +936,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.topology",
       "merge": "replace",
       "nullable": true,
@@ -908,6 +958,7 @@
     },
     {
       "default": 250,
+      "guard": "none",
       "key": "lanes.host.hook_read_deadline_ms",
       "merge": "replace",
       "owner": "lanes",
@@ -925,6 +976,7 @@
     },
     {
       "default": 250,
+      "guard": "none",
       "key": "lanes.host.hook_commit_deadline_ms",
       "merge": "replace",
       "owner": "lanes",
@@ -942,6 +994,7 @@
     },
     {
       "default": "warn",
+      "guard": "none",
       "key": "lanes.host.site_hook",
       "merge": "replace",
       "owner": "lanes",
@@ -960,6 +1013,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.statusd_slices",
       "merge": "replace",
       "nullable": true,
@@ -981,6 +1035,7 @@
     },
     {
       "default": false,
+      "guard": "none",
       "key": "lanes.host.gc_unregistered",
       "merge": "replace",
       "owner": "lanes",
@@ -995,6 +1050,7 @@
     },
     {
       "default": 21600,
+      "guard": "none",
       "key": "lanes.host.gc_idle_s",
       "merge": "replace",
       "owner": "lanes",
@@ -1011,6 +1067,7 @@
     },
     {
       "default": "agents",
+      "guard": "none",
       "key": "lanes.host.peers",
       "merge": "replace",
       "owner": "lanes",
@@ -1031,6 +1088,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.throttle.container",
       "merge": "replace",
       "nullable": true,
@@ -1047,6 +1105,7 @@
     },
     {
       "default": "http://127.0.0.1:19181",
+      "guard": "none",
       "key": "lanes.host.throttle.control",
       "merge": "replace",
       "owner": "lanes",
@@ -1062,6 +1121,7 @@
     },
     {
       "default": null,
+      "guard": "account",
       "key": "lanes.host.throttle.remote_url",
       "merge": "replace",
       "nullable": true,
@@ -1078,6 +1138,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.throttle.log_dir",
       "merge": "replace",
       "nullable": true,
@@ -1094,6 +1155,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.throttle.projection",
       "merge": "replace",
       "nullable": true,
@@ -1110,6 +1172,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.fleet_dashboard_url",
       "merge": "replace",
       "nullable": true,
@@ -1126,6 +1189,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.push.url",
       "merge": "replace",
       "nullable": true,
@@ -1142,6 +1206,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.push.topic",
       "merge": "replace",
       "nullable": true,
@@ -1158,6 +1223,7 @@
     },
     {
       "default": 120,
+      "guard": "none",
       "key": "lanes.host.push.quiet_s",
       "merge": "replace",
       "owner": "lanes",
@@ -1174,6 +1240,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.push.action_url",
       "merge": "replace",
       "nullable": true,
@@ -1190,6 +1257,7 @@
     },
     {
       "default": "latest",
+      "guard": "none",
       "key": "lanes.host.update_channel",
       "merge": "replace",
       "owner": "lanes",
@@ -1209,6 +1277,7 @@
     },
     {
       "default": 8185,
+      "guard": "none",
       "key": "lanes.host.docs.port",
       "merge": "replace",
       "owner": "lanes",
@@ -1231,6 +1300,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "none",
       "key": "lanes.host.docs.domains",
       "merge": "replace",
       "owner": "lanes",
@@ -1247,6 +1317,7 @@
     },
     {
       "default": null,
+      "guard": "credential",
       "key": "lanes.host.docs.age_recipient",
       "merge": "replace",
       "nullable": true,
@@ -1263,6 +1334,7 @@
     },
     {
       "default": 8184,
+      "guard": "none",
       "key": "lanes.host.enrol.port",
       "merge": "replace",
       "owner": "lanes",
@@ -1285,6 +1357,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "permission",
       "key": "lanes.host.enrol.domains",
       "merge": "replace",
       "owner": "lanes",
@@ -1301,6 +1374,7 @@
     },
     {
       "default": null,
+      "guard": "permission",
       "key": "lanes.host.enrol.request_mode",
       "merge": "replace",
       "nullable": true,
@@ -1316,6 +1390,7 @@
     },
     {
       "default": 3,
+      "guard": "none",
       "key": "lanes.host.status_interval_s",
       "merge": "replace",
       "owner": "lanes",
@@ -1333,6 +1408,7 @@
     },
     {
       "default": 1024,
+      "guard": "none",
       "key": "lanes.host.inbox_lanes_max",
       "merge": "replace",
       "owner": "lanes",
@@ -1356,6 +1432,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
+      "guard": "none",
       "key": "lanes.host.guard.agents",
       "merge": "replace",
       "owner": "lanes",
@@ -1373,6 +1450,7 @@
     },
     {
       "default": 1000,
+      "guard": "none",
       "key": "lanes.host.guard.uid",
       "merge": "replace",
       "owner": "lanes",
@@ -1390,6 +1468,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.guard.state_dir",
       "merge": "replace",
       "nullable": true,
@@ -1407,6 +1486,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.studio_host",
       "merge": "replace",
       "nullable": true,
@@ -1429,6 +1509,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.installation",
       "merge": "replace",
       "nullable": true,
@@ -1451,6 +1532,7 @@
     },
     {
       "default": null,
+      "guard": "permission",
       "key": "lanes.host.relay",
       "merge": "replace",
       "nullable": true,
@@ -1473,6 +1555,7 @@
     },
     {
       "default": "none",
+      "guard": "none",
       "key": "lanes.workspace.bus",
       "merge": "replace",
       "owner": "lanes",
@@ -1492,6 +1575,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.harness.claude.profile",
       "merge": "replace",
       "nullable": true,
@@ -1516,6 +1600,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.harness.codex.profile",
       "merge": "replace",
       "nullable": true,
@@ -1540,6 +1625,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.harness.kimi.profile",
       "merge": "replace",
       "nullable": true,
@@ -1564,6 +1650,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.harness.grok.profile",
       "merge": "replace",
       "nullable": true,
@@ -1588,6 +1675,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.harness.muse.profile",
       "merge": "replace",
       "nullable": true,
@@ -1612,6 +1700,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.harness.zcode.profile",
       "merge": "replace",
       "nullable": true,
@@ -1641,6 +1730,7 @@
         "member_key": "name",
         "rule": "keyed_max"
       },
+      "guard": "none",
       "key": "lanes.presentation.layouts",
       "merge": "replace",
       "owner": "lanes",
@@ -1659,6 +1749,7 @@
     },
     {
       "default": 300000,
+      "guard": "none",
       "key": "lanes.decisions.stale_after",
       "merge": "replace",
       "owner": "lanes",
@@ -1677,6 +1768,7 @@
     },
     {
       "default": 4,
+      "guard": "none",
       "key": "lanes.builds.join.max_candidates",
       "merge": "replace",
       "owner": "lanes",
@@ -1693,6 +1785,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.builds.join.receipt_read_budget",
       "merge": "replace",
       "nullable": true,
@@ -1714,6 +1807,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.index_retry_s",
       "merge": "replace",
       "nullable": true,
@@ -1736,6 +1830,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.index_publish_timeout_s",
       "merge": "replace",
       "nullable": true,
@@ -1758,6 +1853,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.host.index_backlog_max",
       "merge": "replace",
       "nullable": true,
@@ -1780,6 +1876,7 @@
     },
     {
       "default": 40,
+      "guard": "none",
       "key": "lanes.layout.tile.min.conversation.cols",
       "merge": "replace",
       "owner": "lanes",
@@ -1796,6 +1893,7 @@
     },
     {
       "default": 12,
+      "guard": "none",
       "key": "lanes.layout.tile.min.conversation.rows",
       "merge": "replace",
       "owner": "lanes",
@@ -1812,6 +1910,7 @@
     },
     {
       "default": 24,
+      "guard": "none",
       "key": "lanes.layout.tile.min.terminal.cols",
       "merge": "replace",
       "owner": "lanes",
@@ -1828,6 +1927,7 @@
     },
     {
       "default": 8,
+      "guard": "none",
       "key": "lanes.layout.tile.min.terminal.rows",
       "merge": "replace",
       "owner": "lanes",
@@ -1844,6 +1944,7 @@
     },
     {
       "default": 12,
+      "guard": "none",
       "key": "lanes.layout.ops_dock.rows",
       "merge": "replace",
       "owner": "lanes",
@@ -1860,6 +1961,7 @@
     },
     {
       "default": true,
+      "guard": "none",
       "key": "lanes.layout.reserve_last_column",
       "merge": "replace",
       "owner": "lanes",
@@ -1874,6 +1976,7 @@
     },
     {
       "default": null,
+      "guard": "none",
       "key": "lanes.decisions.host_unseen_after",
       "merge": "replace",
       "nullable": true,
@@ -1897,6 +2000,7 @@
     },
     {
       "default": 2592000000,
+      "guard": "none",
       "key": "lanes.host.operation_journal.retention",
       "merge": "replace",
       "owner": "lanes",
@@ -1914,6 +2018,7 @@
     },
     {
       "default": 30,
+      "guard": "none",
       "key": "lanes.terminal.theme_grace_ms",
       "merge": "replace",
       "owner": "lanes",
@@ -1932,6 +2037,7 @@
     },
     {
       "default": 0.5,
+      "guard": "none",
       "key": "lanes.terminal.theme_light_luminance",
       "merge": "replace",
       "owner": "lanes",

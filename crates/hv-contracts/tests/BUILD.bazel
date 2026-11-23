@@ -171,7 +171,7 @@ exports_files(
         "ports_work_offer.rs",
         "presentation.rs",
         "record_word4.rs",
-        "record_word6.rs",
+        "record_word5.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
         "relay_socket.rs",
@@ -1861,15 +1861,11 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "record_word6",
+    name = "record_word5",
     package = "crates/hv-contracts",
-    crate_name = "record_word6",
-    crate_root = "record_word6.rs",
-    srcs = [
-        "common/mod.rs",
-        "record_word6.rs",
-    ],
-    compile_data = ["fixtures/workspace/enrollment.json"],
+    crate_name = "record_word5",
+    crate_root = "record_word5.rs",
+    srcs = ["record_word5.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -2237,7 +2233,11 @@ hv_integration_test(
     crate_root = "settings.rs",
     srcs = ["settings.rs"],
     compile_data = [
+        "//:docs/contracts/hypervibe-service/settings-registry.json",
         "//:docs/contracts/lanes2/manifests/settings.json",
+        "//:docs/contracts/throttle/settings-registry.json",
+        "//apps/hv-agent:settings/client.settings.json",
+        "//apps/hv-agent:settings/policy.settings.json",
         "fixtures/lanes.settings.json",
     ],
     features = [
