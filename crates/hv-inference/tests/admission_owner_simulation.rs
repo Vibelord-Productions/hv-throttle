@@ -889,10 +889,7 @@ fn ct2_guard_finds_an_extra_release_wakeup() {
 
 #[test]
 fn starvation_bound_counts_eligible_service_opportunities() {
-    let mut blocked = Simulation::new(
-        PoolRow::new(1, 8).expect("test pool"),
-        view_for(0, Tick(0)),
-    );
+    let mut blocked = Simulation::new(PoolRow::new(1, 8).expect("test pool"), view_for(0, Tick(0)));
     blocked.apply(Event::Acquire(request(
         1,
         FAMILY_A,
