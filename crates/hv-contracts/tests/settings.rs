@@ -2675,3 +2675,164 @@ fn the_terminal_theme_probe_has_separate_registered_grace_and_luminance_values()
     assert_eq!(threshold.unit, Unit::Fraction);
     assert_eq!(threshold.scopes, grace.scopes);
 }
+
+/// One descriptor of `key` as a registry document, with `guard` when given.
+fn guard_document(key: &str, guard: Option<Value>) -> String {
+    let mut descriptor = json!({
+        "key": key,
+        "owner": "example",
+        "summary": "The most items one queue holds.",
+        "type": { "kind": "integer", "min": 1, "max": 1000 },
+        "unit": "count",
+        "default": 64,
+        "scopes": ["product", "organization", "account"],
+        "merge": "replace"
+    });
+    if let Some(guard) = guard {
+        descriptor["guard"] = guard;
+    }
+    json!({ "schema": REGISTRY_SCHEMA, "settings": [descriptor] }).to_string()
+}
+
+/// The guard word a loaded registry writes back for its one descriptor.
+fn written_guard(registry: &Registry) -> Value {
+    let document = serde_json::to_value(registry.to_document()).expect("a document serializes");
+    document["settings"][0]["guard"].clone()
+}
+
+/// The guard words, one per family, and `none`.
+const GUARD_WORDS: &[&str] = &[
+    "none",
+    "permission",
+    "budget",
+    "credential",
+    "account",
+    "approval",
+    "model",
+];
+
+/// C1 (settings-store design D4, rocket-review's condition): every
+/// descriptor says which stored layers may set its key, as one word. A
+/// descriptor written without it is refused whole, never read as unguarded.
+#[test]
+fn a_descriptor_without_its_guard_is_refused() {
+    match Registry::from_json(&guard_document("example.queue.max_items", None)) {
+        Err(RegistryLoadError::Json(error)) => {
+            assert!(error.contains("missing field `guard`"), "{error}")
+        }
+        other => panic!("a descriptor without its guard is refused: {other:?}"),
+    }
+    for word in [json!(true), json!(null), json!("guarded"), json!("Model")] {
+        assert!(
+            matches!(
+                Registry::from_json(&guard_document(
+                    "example.queue.max_items",
+                    Some(word.clone())
+                )),
+                Err(RegistryLoadError::Json(_))
+            ),
+            "{word} is not a guard word"
+        );
+    }
+}
+
+/// C1: each guard word reads and writes as itself on a key outside every
+/// guarded namespace, where the owner's choice stands.
+#[test]
+fn every_guard_word_is_read_and_written_as_one_word() {
+    for word in GUARD_WORDS {
+        let registry = Registry::from_json(&guard_document(
+            "example.queue.max_items",
+            Some(json!(word)),
+        ))
+        .unwrap_or_else(|e| panic!("guard {word}: {e:?}"));
+        assert_eq!(written_guard(&registry), json!(word));
+    }
+}
+
+/// C1: a key in a guarded namespace declares that namespace's family; `none`
+/// or another family is refused by name. The namespace is matched by whole
+/// segments, so a key that only shares its first letters is free.
+#[test]
+fn a_key_in_a_guarded_namespace_declares_its_family() {
+    let namespaces = [
+        ("policy.example_rule", "permission"),
+        ("approval.example_expiry_s", "approval"),
+        ("commission.budget.example_micro_usd", "budget"),
+        ("inference.account.example_ttl_s", "account"),
+        ("inference.model", "model"),
+        ("inference.effort", "model"),
+    ];
+    for (key, family) in namespaces {
+        let registry = Registry::from_json(&guard_document(key, Some(json!(family))))
+            .unwrap_or_else(|e| panic!("{key} guarded {family}: {e:?}"));
+        assert_eq!(written_guard(&registry), json!(family), "{key}");
+        for other in GUARD_WORDS.iter().filter(|w| **w != family) {
+            match Registry::from_json(&guard_document(key, Some(json!(other)))) {
+                Err(RegistryLoadError::Registry(error)) => {
+                    let text = error.to_string();
+                    assert!(
+                        text.contains(&format!("{key} is in the guarded namespace"))
+                            && text.contains(&format!("guard {family}"))
+                            && text.contains(&format!("declares {other}")),
+                        "{text}"
+                    );
+                }
+                other_result => panic!("{key} guarded {other} is refused: {other_result:?}"),
+            }
+        }
+    }
+    for key in [
+        "policyx.example_rule",
+        "inference.modelx",
+        "inference.models.x",
+    ] {
+        let registry = Registry::from_json(&guard_document(key, Some(json!("none"))))
+            .unwrap_or_else(|e| panic!("{key} is outside every guarded namespace: {e:?}"));
+        assert_eq!(written_guard(&registry), json!("none"), "{key}");
+    }
+}
+
+/// C1: the shipped registries declare their guarded keys. One key of each
+/// family read from its owner's document.
+#[test]
+fn the_shipped_registries_guard_their_permission_budget_approval_and_model_keys() {
+    let documents = [
+        (
+            include_str!("../../../apps/hv-agent/settings/policy.settings.json"),
+            "policy.permission_mode",
+            "permission",
+        ),
+        (
+            include_str!("../../../apps/hv-agent/settings/client.settings.json"),
+            "commission.budget.inference_micro_usd",
+            "budget",
+        ),
+        (
+            include_str!("../../../apps/hv-agent/settings/client.settings.json"),
+            "inference.effort",
+            "model",
+        ),
+        (
+            include_str!("../../../docs/contracts/hypervibe-service/settings-registry.json"),
+            "approval.expiry_s",
+            "approval",
+        ),
+        (
+            include_str!("../../../docs/contracts/throttle/settings-registry.json"),
+            "inference.account.connect.confirmation_ttl_s",
+            "account",
+        ),
+    ];
+    for (text, key, family) in documents {
+        let registry = Registry::from_json(text).unwrap_or_else(|e| panic!("{key}: {e:?}"));
+        let document = serde_json::to_value(registry.to_document()).expect("serializes");
+        let descriptor = document["settings"]
+            .as_array()
+            .expect("settings")
+            .iter()
+            .find(|d| d["key"] == json!(key))
+            .unwrap_or_else(|| panic!("{key} is registered"));
+        assert_eq!(descriptor["guard"], json!(family), "{key}");
+    }
+}
