@@ -1066,6 +1066,132 @@
    ]
   },
   {
+   "name": "V1: a result captured under the former target, arriving after the target moved, fills the former target only",
+   "rule": "V1",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "change_target"
+     },
+     "effects": [
+      {
+       "type": "pick_target",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "target",
+      "target": {
+       "conversation": "rk_B",
+       "scope": {
+        "thread": "thr_B"
+       },
+       "label": "Budget"
+      },
+      "revision": 9
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Budget",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "and the notes",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "fill",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "revision": 4,
+       "text": "and the notes",
+       "capturedAt": 1000
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Budget",
+      "heard": "and the notes",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
    "name": "V3: Mute keeps what was said and captures nothing new; Unmute resumes",
    "rule": "V3",
    "start": {
