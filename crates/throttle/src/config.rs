@@ -10480,7 +10480,9 @@ mod tests {
     /// VIBE-3641 follow-on (1), rocket-review's read (Q3): the refusal record's
     /// reason is outside text a reader beside the service carries, so it is
     /// one line and bounded to the contract's ShortText bytes, cut at a
-    /// character boundary, however long the loader's message is.
+    /// character boundary, however long the loader's message is. A cut reason
+    /// ends with the truncation mark `…`, counted inside the bound, so it never
+    /// reads as whole (rocket-ux-mockup); a whole one carries no mark.
     #[test]
     fn a_refused_configurations_reason_is_one_bounded_line() {
         let long = format!("{}\n{}", "\u{e9}".repeat(3000), "tail");
@@ -10489,13 +10491,22 @@ mod tests {
         assert!(
             refusal.reason.len() <= hv_contracts::ident::TEXT_MAX_BYTES
                 && !refusal.reason.contains('\n')
-                && refusal.reason.starts_with('\u{e9}'),
-            "OBSERVED a reason of {} bytes (newline {}); EXPECTED one line within {} bytes",
+                && refusal.reason.starts_with('\u{e9}')
+                && refusal.reason.ends_with('\u{2026}'),
+            "OBSERVED a reason of {} bytes (newline {}, ending {:?}); EXPECTED one line within {} bytes, ending with the truncation mark",
             refusal.reason.len(),
             refusal.reason.contains('\n'),
+            refusal.reason.chars().last(),
             hv_contracts::ident::TEXT_MAX_BYTES
         );
         assert_eq!(refusal.line, None);
+        // A reason within the bound is whole and carries no mark.
+        let short = ConfigRefusal::of_text(
+            Path::new("/c/config.toml"),
+            None,
+            &anyhow::anyhow!("unknown field `x`"),
+        );
+        assert_eq!(short.reason, "unknown field `x`");
     }
 
     /// VIBE-3641 follow-on (2): at schema 2 and later `server.routing_strategy`
