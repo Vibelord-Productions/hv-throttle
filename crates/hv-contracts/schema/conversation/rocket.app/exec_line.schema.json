@@ -1203,22 +1203,6 @@
                                                         "body": {
                                                           "additionalProperties": false,
                                                           "properties": {
-                                                            "layer": {
-                                                              "enum": [
-                                                                "shipped",
-                                                                "org",
-                                                                "board",
-                                                                "workspace",
-                                                                "user",
-                                                                "device",
-                                                                "repository",
-                                                                "workflow",
-                                                                "plugin",
-                                                                "run",
-                                                                "child"
-                                                              ],
-                                                              "type": "string"
-                                                            },
                                                             "pattern": {
                                                               "maxLength": 256,
                                                               "minLength": 1,
@@ -1228,8 +1212,7 @@
                                                             }
                                                           },
                                                           "required": [
-                                                            "pattern",
-                                                            "layer"
+                                                            "pattern"
                                                           ],
                                                           "type": "object"
                                                         },
@@ -1263,27 +1246,10 @@
                                                               "type": "string",
                                                               "x-lanes-alphabet": "token",
                                                               "x-lanes-max-bytes": 128
-                                                            },
-                                                            "layer": {
-                                                              "enum": [
-                                                                "shipped",
-                                                                "org",
-                                                                "board",
-                                                                "workspace",
-                                                                "user",
-                                                                "device",
-                                                                "repository",
-                                                                "workflow",
-                                                                "plugin",
-                                                                "run",
-                                                                "child"
-                                                              ],
-                                                              "type": "string"
                                                             }
                                                           },
                                                           "required": [
                                                             "id",
-                                                            "layer",
                                                             "effect"
                                                           ],
                                                           "type": "object"
@@ -6525,22 +6491,6 @@
                                                         "body": {
                                                           "additionalProperties": false,
                                                           "properties": {
-                                                            "layer": {
-                                                              "enum": [
-                                                                "shipped",
-                                                                "org",
-                                                                "board",
-                                                                "workspace",
-                                                                "user",
-                                                                "device",
-                                                                "repository",
-                                                                "workflow",
-                                                                "plugin",
-                                                                "run",
-                                                                "child"
-                                                              ],
-                                                              "type": "string"
-                                                            },
                                                             "pattern": {
                                                               "maxLength": 256,
                                                               "minLength": 1,
@@ -6550,8 +6500,7 @@
                                                             }
                                                           },
                                                           "required": [
-                                                            "pattern",
-                                                            "layer"
+                                                            "pattern"
                                                           ],
                                                           "type": "object"
                                                         },
@@ -6585,27 +6534,10 @@
                                                               "type": "string",
                                                               "x-lanes-alphabet": "token",
                                                               "x-lanes-max-bytes": 128
-                                                            },
-                                                            "layer": {
-                                                              "enum": [
-                                                                "shipped",
-                                                                "org",
-                                                                "board",
-                                                                "workspace",
-                                                                "user",
-                                                                "device",
-                                                                "repository",
-                                                                "workflow",
-                                                                "plugin",
-                                                                "run",
-                                                                "child"
-                                                              ],
-                                                              "type": "string"
                                                             }
                                                           },
                                                           "required": [
                                                             "id",
-                                                            "layer",
                                                             "effect"
                                                           ],
                                                           "type": "object"
@@ -11795,22 +11727,6 @@
                                                         "body": {
                                                           "additionalProperties": false,
                                                           "properties": {
-                                                            "layer": {
-                                                              "enum": [
-                                                                "shipped",
-                                                                "org",
-                                                                "board",
-                                                                "workspace",
-                                                                "user",
-                                                                "device",
-                                                                "repository",
-                                                                "workflow",
-                                                                "plugin",
-                                                                "run",
-                                                                "child"
-                                                              ],
-                                                              "type": "string"
-                                                            },
                                                             "pattern": {
                                                               "maxLength": 256,
                                                               "minLength": 1,
@@ -11820,8 +11736,7 @@
                                                             }
                                                           },
                                                           "required": [
-                                                            "pattern",
-                                                            "layer"
+                                                            "pattern"
                                                           ],
                                                           "type": "object"
                                                         },
@@ -11855,27 +11770,10 @@
                                                               "type": "string",
                                                               "x-lanes-alphabet": "token",
                                                               "x-lanes-max-bytes": 128
-                                                            },
-                                                            "layer": {
-                                                              "enum": [
-                                                                "shipped",
-                                                                "org",
-                                                                "board",
-                                                                "workspace",
-                                                                "user",
-                                                                "device",
-                                                                "repository",
-                                                                "workflow",
-                                                                "plugin",
-                                                                "run",
-                                                                "child"
-                                                              ],
-                                                              "type": "string"
                                                             }
                                                           },
                                                           "required": [
                                                             "id",
-                                                            "layer",
                                                             "effect"
                                                           ],
                                                           "type": "object"
