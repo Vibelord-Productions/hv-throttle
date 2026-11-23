@@ -130,10 +130,10 @@ use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
     AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
     Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
-    QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
-    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, StopReason, Usage, CONTROLS_MAX,
-    INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
+    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, ProviderRefusal,
+    QuotaMovement, QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent,
+    RefusalCategory, RefusedControl, ReplayDisposition, ServedRoute, Settlement, SettlementStatus,
+    StopReason, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -1990,6 +1990,37 @@ pub fn attempt_facts(
 /// The outcome of a completed call: the served model and usage the stream
 /// reported, the serve loop's request id, the receipt and every recorded
 /// attempt with its cost basis.
+/// The provider's refusal for the outcome (VIBE-3682 part 1b; integration's
+/// contract member 050c66d7ef67): present only beside [`StopReason::Refused`],
+/// its category a closed word (an unknown word is [`RefusalCategory::Other`]
+/// and is never forwarded; none named, a null stop_details or none read is
+/// [`RefusalCategory::Unstated`]) and its explanation the decoder's cleaned,
+/// bounded text, absent when there is none.
+fn provider_refusal(decoder: &SseDecoder) -> Option<ProviderRefusal> {
+    if decoder.stop_reason().and_then(stop_reason_of) != Some(StopReason::Refused) {
+        return None;
+    }
+    let category = match decoder.stop_details() {
+        StopDetails::Category(Some(word)) => match word.as_str() {
+            "cyber" => RefusalCategory::Cyber,
+            "bio" => RefusalCategory::Bio,
+            "frontier_llm" => RefusalCategory::FrontierLlm,
+            "reasoning_extraction" => RefusalCategory::ReasoningExtraction,
+            "general_harms" => RefusalCategory::GeneralHarms,
+            _ => RefusalCategory::Other,
+        },
+        StopDetails::Category(None) | StopDetails::Null | StopDetails::Absent => {
+            RefusalCategory::Unstated
+        }
+    };
+    Some(ProviderRefusal {
+        category,
+        explanation: decoder
+            .refusal_explanation()
+            .and_then(|text| ShortText::new(text).ok()),
+    })
+}
+
 /// The closed [`StopReason`] for a provider's own stop word (VIBE-3682 item
 /// 2). A word this writer does not know claims nothing: the outcome's
 /// `stop` stays absent, never a guess.
@@ -2069,7 +2100,7 @@ pub fn outcome(
         controls: receipt,
         replay: context.replay(),
         stop: decoder.stop_reason().and_then(stop_reason_of),
-        refusal: None,
+        refusal: provider_refusal(decoder),
     }
 }
 
