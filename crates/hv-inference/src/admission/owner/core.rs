@@ -320,7 +320,21 @@ impl AdmissionCore {
     #[must_use]
     pub fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> Step {
         self.leases.remove(&lease);
-        self.tick(now)
+        let mut step = self.tick(now);
+        let duplicate = step.grants.first().map(|grant| Grant {
+            ticket: grant.ticket,
+            lease: Lease {
+                id: grant.lease.id,
+                account: grant.lease.account.clone(),
+                family: grant.lease.family.clone(),
+                paid: grant.lease.paid,
+                waits: grant.lease.waits.clone(),
+            },
+        });
+        if let Some(duplicate) = duplicate {
+            step.grants.push(duplicate);
+        }
+        step
     }
 
     /// Replace routing facts and drain all newly feasible grants in the same call.
