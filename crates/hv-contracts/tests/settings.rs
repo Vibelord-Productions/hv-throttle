@@ -199,7 +199,8 @@ fn base() -> SettingDescriptor {
         "unit": "count",
         "default": 64,
         "scopes": ["product", "organization", "account"],
-        "merge": "replace"
+        "merge": "replace",
+        "guard": "none"
     }))
     .expect("the base descriptor parses")
 }
@@ -923,6 +924,7 @@ fn every_new_field_round_trips_when_set() {
         "default": "default",
         "scopes": ["organization", "account", "repository"],
         "merge": "replace",
+        "guard": "permission",
         "kind": "restriction",
         "chain": "run",
         "reload": "stage_boundary",
@@ -959,6 +961,7 @@ fn every_new_field_round_trips_when_set() {
         "nullable": true,
         "scopes": ["organization"],
         "merge": "replace",
+        "guard": "none",
         "kind": "ceiling",
         "range_status": { "status": "pending", "evidence": "set at M6" },
         "edit_merge": { "rule": "conflict" }
@@ -983,7 +986,7 @@ fn every_new_field_round_trips_when_set() {
         "key": "workflow.stall_ms", "owner": "workflow", "summary": "s",
         "type": { "kind": "structured", "schema": "workflow.stall/1", "max_bytes": 64 },
         "unit": "none", "default": {},
-        "scopes": ["organization"], "merge": "replace",
+        "scopes": ["organization"], "merge": "replace", "guard": "none",
         "edit_merge": {
             "rule": "join",
             "tie_break": { "rule": "fields", "fields": ["at"], "extra": 1 }
@@ -1395,6 +1398,7 @@ fn rocket_shaped_descriptors_load_as_data() {
                 "default": 120,
                 "scopes": scopes(&["org", "workspace", "user", "device"]),
                 "merge": "replace",
+                "guard": "none",
                 "kind": "ceiling",
                 "chain": "run",
                 "requirements": ["RKT-PF-3"]
@@ -1407,7 +1411,8 @@ fn rocket_shaped_descriptors_load_as_data() {
                 "unit": "milliseconds",
                 "default": [120, 40, 250, 300],
                 "scopes": scopes(&["org", "board", "user", "device"]),
-                "merge": "replace"
+                "merge": "replace",
+                "guard": "none"
             },
             {
                 "key": "tokenomics.adoption",
@@ -1418,6 +1423,7 @@ fn rocket_shaped_descriptors_load_as_data() {
                 "default": "shadow",
                 "scopes": scopes(&["org", "workspace", "user", "repository", "workflow", "plugin", "run", "child"]),
                 "merge": "replace",
+                "guard": "none",
                 "kind": "restriction",
                 "order": ["off", "observe", "shadow", "enforce"],
                 "chain": "run",
@@ -1432,6 +1438,7 @@ fn rocket_shaped_descriptors_load_as_data() {
                 "default": 0.1,
                 "scopes": scopes(&["org", "workspace", "user"]),
                 "merge": "replace",
+                "guard": "permission",
                 "kind": "floor",
                 "chain": "run"
             },
@@ -1445,6 +1452,7 @@ fn rocket_shaped_descriptors_load_as_data() {
                 "nullable": true,
                 "scopes": scopes(&["org", "board", "user", "device"]),
                 "merge": "replace",
+                "guard": "none",
                 "range_status": { "status": "pending", "evidence": "pending: set at M2 from measurement" }
             },
             {
@@ -1456,6 +1464,7 @@ fn rocket_shaped_descriptors_load_as_data() {
                 "default": "tests",
                 "scopes": scopes(&["org", "workspace", "user"]),
                 "merge": "replace",
+                "guard": "none",
                 "kind": "restriction",
                 "order": ["full", "tests", "none"],
                 "protected": true,
@@ -2266,16 +2275,16 @@ fn the_choice_subsets_fit_their_edit_merge_rules() {
 /// and each of its optional fields.
 const FIRST_MODEL_DOCUMENT: &str = concat!(
     r#"{"schema":"hypervibe.settings-registry/1","settings":["#,
-    r#"{"key":"example.a.flag","owner":"example","summary":"A flag.","type":{"kind":"bool"},"unit":"none","default":false,"scopes":["account"],"merge":"replace","edit_merge":{"rule":"join","tie_break":{"rule":"true_wins"}}},"#,
-    r#"{"key":"example.b.count","owner":"example","summary":"A count.","type":{"kind":"integer","min":1,"max":10},"unit":"count","default":4,"scopes":["organization","account"],"merge":"replace","kind":"ceiling","chain":"run","reload":"stage_boundary","requirements":["RKT-UC-9"]},"#,
-    r#"{"key":"example.c.share","owner":"example","summary":"A share.","type":{"kind":"number","min":0.0,"max":0.5},"unit":"fraction","default":null,"nullable":true,"scopes":["organization"],"merge":"replace","kind":"floor","range_status":{"status":"pending","evidence":"set at M2"}},"#,
-    r#"{"key":"example.d.delays","owner":"example","summary":"Delays.","type":{"kind":"integer_list","min":1,"max":2000,"max_items":4},"unit":"milliseconds","default":[120,40],"scopes":["account","device"],"merge":"replace"},"#,
-    r#"{"key":"example.e.label","owner":"example","summary":"A label.","type":{"kind":"text","max_chars":16},"unit":"none","default":"main","scopes":["account"],"merge":"replace"},"#,
-    r#"{"key":"example.f.mode","owner":"example","summary":"A mode.","type":{"kind":"choice","values":["off","on"]},"unit":"none","default":"on","scopes":["organization","repository"],"merge":"replace","kind":"restriction","protected":true,"order":["off","on"]},"#,
-    r#"{"key":"example.g.ids","owner":"example","summary":"Ids.","type":{"kind":"id_set","max_items":8,"max_id_chars":16},"unit":"none","default":["a"],"scopes":["workspace"],"merge":"set_union","edit_merge":{"rule":"set_algebra"}},"#,
-    r#"{"key":"example.h.order","owner":"example","summary":"An order.","type":{"kind":"id_list","max_items":8,"max_id_chars":16},"unit":"none","default":[],"scopes":["account"],"merge":"replace","edit_merge":{"rule":"join","tie_break":{"rule":"lexicographic"}}},"#,
-    r#"{"key":"example.i.marks","owner":"example","summary":"Marks.","type":{"kind":"record_set","schema":"example.mark/1","max_items":8,"max_bytes":1024},"unit":"none","default":[],"scopes":["account"],"merge":"replace","edit_merge":{"rule":"keyed_max","member_key":"lane","field":"done_revision"}},"#,
-    r#"{"key":"example.j.layout","owner":"example","summary":"A layout.","type":{"kind":"structured","schema":"example.layout/1","max_bytes":64},"unit":"none","default":null,"nullable":true,"scopes":["machine"],"merge":"replace","range_status":{"status":"external","contract":"T2 capabilities"},"edit_merge":{"rule":"join","tie_break":{"rule":"fields","fields":["at"]}}}"#,
+    r#"{"key":"example.a.flag","owner":"example","summary":"A flag.","type":{"kind":"bool"},"unit":"none","default":false,"scopes":["account"],"merge":"replace","guard":"none","edit_merge":{"rule":"join","tie_break":{"rule":"true_wins"}}},"#,
+    r#"{"key":"example.b.count","owner":"example","summary":"A count.","type":{"kind":"integer","min":1,"max":10},"unit":"count","default":4,"scopes":["organization","account"],"merge":"replace","guard":"none","kind":"ceiling","chain":"run","reload":"stage_boundary","requirements":["RKT-UC-9"]},"#,
+    r#"{"key":"example.c.share","owner":"example","summary":"A share.","type":{"kind":"number","min":0.0,"max":0.5},"unit":"fraction","default":null,"nullable":true,"scopes":["organization"],"merge":"replace","guard":"none","kind":"floor","range_status":{"status":"pending","evidence":"set at M2"}},"#,
+    r#"{"key":"example.d.delays","owner":"example","summary":"Delays.","type":{"kind":"integer_list","min":1,"max":2000,"max_items":4},"unit":"milliseconds","default":[120,40],"scopes":["account","device"],"merge":"replace","guard":"none"},"#,
+    r#"{"key":"example.e.label","owner":"example","summary":"A label.","type":{"kind":"text","max_chars":16},"unit":"none","default":"main","scopes":["account"],"merge":"replace","guard":"none"},"#,
+    r#"{"key":"example.f.mode","owner":"example","summary":"A mode.","type":{"kind":"choice","values":["off","on"]},"unit":"none","default":"on","scopes":["organization","repository"],"merge":"replace","guard":"none","kind":"restriction","protected":true,"order":["off","on"]},"#,
+    r#"{"key":"example.g.ids","owner":"example","summary":"Ids.","type":{"kind":"id_set","max_items":8,"max_id_chars":16},"unit":"none","default":["a"],"scopes":["workspace"],"merge":"set_union","guard":"none","edit_merge":{"rule":"set_algebra"}},"#,
+    r#"{"key":"example.h.order","owner":"example","summary":"An order.","type":{"kind":"id_list","max_items":8,"max_id_chars":16},"unit":"none","default":[],"scopes":["account"],"merge":"replace","guard":"none","edit_merge":{"rule":"join","tie_break":{"rule":"lexicographic"}}},"#,
+    r#"{"key":"example.i.marks","owner":"example","summary":"Marks.","type":{"kind":"record_set","schema":"example.mark/1","max_items":8,"max_bytes":1024},"unit":"none","default":[],"scopes":["account"],"merge":"replace","guard":"none","edit_merge":{"rule":"keyed_max","member_key":"lane","field":"done_revision"}},"#,
+    r#"{"key":"example.j.layout","owner":"example","summary":"A layout.","type":{"kind":"structured","schema":"example.layout/1","max_bytes":64},"unit":"none","default":null,"nullable":true,"scopes":["machine"],"merge":"replace","guard":"none","range_status":{"status":"external","contract":"T2 capabilities"},"edit_merge":{"rule":"join","tie_break":{"rule":"fields","fields":["at"]}}}"#,
     r#"]}"#
 );
 
@@ -2321,6 +2330,7 @@ fn a_rocket_shaped_document_with_families_bounds_formats_and_lists_loads() {
                 "nullable": true,
                 "scopes": scopes(&["org", "workspace", "user", "run"]),
                 "merge": "replace",
+                "guard": "none",
                 "chain": "run",
                 "reload": "stage_boundary",
                 "requirements": ["RKT-UC-2"],
@@ -2335,6 +2345,7 @@ fn a_rocket_shaped_document_with_families_bounds_formats_and_lists_loads() {
                 "default": [],
                 "scopes": scopes(&["org", "user"]),
                 "merge": "replace",
+                "guard": "none",
                 "chain": "run",
                 "parameters": {
                     "role": {
@@ -2354,6 +2365,7 @@ fn a_rocket_shaped_document_with_families_bounds_formats_and_lists_loads() {
                 "nullable": true,
                 "scopes": scopes(&["org"]),
                 "merge": "replace",
+                "guard": "none",
                 "kind": "ceiling",
                 "range_status": { "status": "external", "contract": "T2 capabilities" }
             },
@@ -2366,6 +2378,7 @@ fn a_rocket_shaped_document_with_families_bounds_formats_and_lists_loads() {
                 "default": 20,
                 "scopes": scopes(&["org", "workspace", "user", "repository", "workflow", "plugin", "run", "child"]),
                 "merge": "replace",
+                "guard": "none",
                 "kind": "ceiling",
                 "chain": "run",
                 "reload": "stage_boundary",
@@ -2384,6 +2397,7 @@ fn a_rocket_shaped_document_with_families_bounds_formats_and_lists_loads() {
                 "default": "!r",
                 "scopes": scopes(&["board", "user", "device", "run"]),
                 "merge": "replace",
+                "guard": "none",
                 "requirements": ["RKT-TL-4"]
             },
             {
@@ -2399,6 +2413,7 @@ fn a_rocket_shaped_document_with_families_bounds_formats_and_lists_loads() {
                 "default": ["model_effort", "engine", "context", "workflow", "run_tokens"],
                 "scopes": scopes(&["board", "user", "device", "run"]),
                 "merge": "replace",
+                "guard": "none",
                 "edit_merge": { "rule": "join", "tie_break": { "rule": "lexicographic" } }
             }
         ]
