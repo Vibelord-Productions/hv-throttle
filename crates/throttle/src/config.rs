@@ -10352,6 +10352,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// VIBE-3641 follow-on (2): at schema 2 and later `server.routing_strategy`
+    /// decides nothing (each pool's own word does), so a misspelt word there
+    /// is refused saying the key has no effect and can be removed, in
+    /// rocket-ux-mockup's words (r1, 23 Nov). At version 1 the key decides,
+    /// and today's sentence stands.
+    #[test]
+    fn a_misspelt_server_routing_word_says_the_key_has_no_effect_from_schema_2() {
+        let dir = temp_dir("config-server-routing-no-effect");
+        let path = dir.join("config.toml");
+        let pooled = |version: u32, server: &str| {
+            format!(
+                "schema_version = {version}\n[server]\nhost = \"127.0.0.1\"\n{server}\
+                 [pools.claude]\nport = 8082\n\
+                 [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        for version in [2, 4] {
+            let error =
+                load_config_text(&path, &pooled(version, "routing_strategy = \"maximun\"\n"))
+                    .expect_err("a misspelt server routing word is refused");
+            let message = format!("{error:#}");
+            let expected = format!(
+                "server.routing_strategy names unknown routing strategy 'maximun'. The model service's configuration is at schema version {version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+            );
+            assert!(
+                message.contains(&expected),
+                "OBSERVED {message:?}; EXPECTED the no-effect sentence {expected:?}"
+            );
+        }
+        let version_one = |server: &str| {
+            format!(
+                "[server]\nhost = \"127.0.0.1\"\nport = 8082\n{server}\
+                 [[accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        let resolved = load_config_text(&path, &version_one("routing_strategy = \"stagger\"\n"))
+            .unwrap_or_else(|error| panic!("a version 1 server routing word loads: {error:#}"));
+        assert_eq!(resolved.server.routing_strategy, RoutingStrategy::Stagger);
+        let error = load_config_text(&path, &version_one("routing_strategy = \"maximun\"\n"))
+            .expect_err("a misspelt version 1 server routing word is refused");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("server.routing_strategy names unknown routing strategy 'maximun'; this service knows reaper, carousel, cushion, optimal, maximus and stagger")
+                && !message.contains("no effect"),
+            "OBSERVED {message:?}; EXPECTED today's sentence at version 1, where the key decides"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// BEY-7181: `[bridge].codex_remote_compaction_v2` is an additive,
     /// default-off boolean. Absent (or an absent `[bridge]` table) resolves to
     /// `false`; an explicit boolean is honored; a non-boolean value refuses
