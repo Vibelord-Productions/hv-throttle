@@ -3245,3 +3245,39 @@ fn proposal_details_match_the_scoped_registry_without_refusal_codes() {
     }
     assert!(serde_json::from_str::<UnverifiableReason>("\"unknown\"").is_err());
 }
+
+/// C3.1 (the workspace track's work-view read): a page's read time is one
+/// optional member. An older writer's page, which has no such member, still
+/// decodes and reads as no read time; a stamped page round-trips; the member
+/// is never written as `null`, and a `null` is refused, so absent is its
+/// one spelling. Any other new member is still refused.
+#[test]
+fn a_tasks_page_carries_its_read_time_or_none_in_one_spelling() {
+    use hv_contracts::ports::work::{TasksPage, WORK_VIEW_FRESH_MS};
+    let older = json!({"tasks": [], "complete": true});
+    let page: TasksPage = serde_json::from_value(older.clone())
+        .expect("a page from a writer that does not stamp its read time decodes");
+    assert_eq!(page.read_at_unix_ms, None);
+    assert_eq!(
+        serde_json::to_value(&page).unwrap(),
+        older,
+        "an unstamped page is written with no read-time member, never null"
+    );
+
+    let stamped = json!({"tasks": [], "complete": false, "read_at_unix_ms": 1_700_000_000_000u64});
+    let page: TasksPage = serde_json::from_value(stamped.clone()).expect("a stamped page decodes");
+    assert_eq!(page.read_at_unix_ms, Some(1_700_000_000_000));
+    assert_eq!(serde_json::to_value(&page).unwrap(), stamped);
+
+    let null = json!({"tasks": [], "complete": true, "read_at_unix_ms": null});
+    assert!(
+        serde_json::from_value::<TasksPage>(null).is_err(),
+        "a null read time is refused: absent is the one spelling"
+    );
+    let unknown = json!({"tasks": [], "complete": true, "read_basis": "index"});
+    assert!(
+        serde_json::from_value::<TasksPage>(unknown).is_err(),
+        "the page keeps refusing members it does not name"
+    );
+    assert_eq!(WORK_VIEW_FRESH_MS, 30_000);
+}
