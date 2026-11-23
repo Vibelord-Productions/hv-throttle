@@ -6553,8 +6553,9 @@ pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
 /// the refusal is about one line (a parse refusal, such as a key the loader
 /// does not know), and the loader's own reason on one line, within the
 /// contract's ShortText bytes (`TEXT_MAX_BYTES`), ending with `…` where it
-/// was cut. A refusal read
-/// after the parse (an unknown provider or routing word) names no line.
+/// was cut. The reason repeats no value of the file (the coordinator's row
+/// on the residual class C): a refusal read after the parse names the line
+/// where its value sits when the value sits in one place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigRefusal {
     pub path: PathBuf,
@@ -6577,49 +6578,89 @@ impl ConfigRefusal {
     }
 
     /// The refusal of loading `text` as the file at `path`.
+    ///
+    /// The reason leaves the process (the model service's last log line and
+    /// status Details), so it names the key and what is wrong, never a value
+    /// of the file (the coordinator's row on the residual class C, 23 Nov; a
+    /// key pasted into a wrong field must not come back). A parse refusal is
+    /// said in TOML's kind words; a sentence of the loader's that repeats a
+    /// value is reworded whole without it, in rocket-ux-mockup's words
+    /// (vibe3641 record r5, r6); any other sentence that would repeat one is
+    /// replaced by the fallback, which names the key and the line where the
+    /// value sits. The throttle CLI's own message is not changed.
     pub fn of_text(path: &Path, text: Option<&str>, error: &anyhow::Error) -> Self {
+        let leaves = text.map(refusal_file_leaves).unwrap_or_default();
         let parse = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<toml::de::Error>());
-        let line = parse
-            .and_then(toml::de::Error::span)
-            .zip(text)
-            .and_then(|(span, text)| text.get(..span.start))
-            .map(|before| before.matches('\n').count() + 1);
-        let reason = match parse {
-            Some(parse) => parse.message().to_owned(),
-            None => format!("{error:#}"),
+        let span = parse.and_then(toml::de::Error::span);
+        let line_at = |offset: usize| {
+            text.and_then(|text| text.get(..offset))
+                .map(|before| before.matches('\n').count() + 1)
         };
-        // Outside text a reader carries (rocket-review, Q3): one line, cut at
-        // a character boundary to the contract's ShortText bytes. A cut ends
-        // with the registry's truncation mark, counted inside the bound, so
-        // it never reads as whole (rocket-ux-mockup).
-        const MARK: char = '\u{2026}';
-        let mut bounded = String::new();
-        for word in reason.split_whitespace() {
-            for c in (!bounded.is_empty())
-                .then_some(' ')
-                .into_iter()
-                .chain(word.chars())
-            {
-                if bounded.len() + c.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
-                    while bounded.len() + MARK.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
-                        bounded.pop();
-                    }
-                    bounded.push(MARK);
-                    return Self {
-                        path: path.to_owned(),
-                        line,
-                        reason: bounded,
-                    };
-                }
-                bounded.push(c);
+        let mut line = span.as_ref().and_then(|span| line_at(span.start));
+        let reworded = match (parse, span.as_ref()) {
+            (Some(parse), span) => {
+                let key = span.and_then(|span| {
+                    leaves
+                        .leaves
+                        .iter()
+                        .find(|leaf| {
+                            leaf.span.start <= span.start
+                                && span.start < leaf.span.end.max(leaf.span.start + 1)
+                        })
+                        .map(|leaf| leaf.key.as_str())
+                });
+                key.and_then(|key| reworded_parse_refusal(parse.message(), key))
             }
-        }
+            (None, _) => error.chain().find_map(|cause| {
+                let (reason, place) = reworded_load_refusal(&cause.to_string())?;
+                let at = match &place {
+                    RefusalPlace::Value { key, value } => leaves.place_of(key, value),
+                    RefusalPlace::AccountProvider(account) => {
+                        leaves.place_in_account(account, "provider")
+                    }
+                };
+                if let Some(at) = at {
+                    line = line_at(at);
+                }
+                Some(reason)
+            }),
+        };
+        let reason = match reworded {
+            Some(reason) => reason,
+            None => {
+                let said = match parse {
+                    Some(parse) => parse.message().to_owned(),
+                    None => format!("{error:#}"),
+                };
+                match leaves.repeated_in(&said) {
+                    None => said,
+                    Some(value) => {
+                        let places: Vec<&RefusalFileLeaf> = leaves
+                            .leaves
+                            .iter()
+                            .filter(|leaf| leaf.text.as_deref() == Some(value))
+                            .collect();
+                        match places.as_slice() {
+                            [one] => {
+                                line = line_at(one.span.start);
+                                format!("`{}` holds a value the model service can't use.", one.key)
+                            }
+                            _ => {
+                                line = None;
+                                "A value in this file can't be used by the model service."
+                                    .to_owned()
+                            }
+                        }
+                    }
+                }
+            }
+        };
         Self {
             path: path.to_owned(),
             line,
-            reason: bounded,
+            reason: drawn_on_one_line(&reason),
         }
     }
 
@@ -6654,6 +6695,353 @@ impl std::fmt::Display for ConfigRefusal {
 }
 
 impl std::error::Error for ConfigRefusal {}
+
+/// Outside text a reader carries (rocket-review, Q3; its bidi nit): one line,
+/// every character the shared rule draws
+/// (`hv_contracts::ident::is_drawable_char`), whitespace said as one space,
+/// cut at a character boundary to the contract's ShortText bytes. A cut ends
+/// with the registry's truncation mark, counted inside the bound and never
+/// after a space, so it never reads as whole (rocket-ux-mockup).
+fn drawn_on_one_line(reason: &str) -> String {
+    const MARK: char = '\u{2026}';
+    let drawn = reason
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| hv_contracts::ident::is_drawable_char(*c))
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if drawn.len() <= hv_contracts::ident::TEXT_MAX_BYTES {
+        return drawn;
+    }
+    let mut end = hv_contracts::ident::TEXT_MAX_BYTES - MARK.len_utf8();
+    while !drawn.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut cut = drawn[..end].trim_end().to_owned();
+    cut.push(MARK);
+    cut
+}
+
+/// One value of a configuration file, with its place: the key that holds it,
+/// its byte span, its text when it is a string, and the table it stands in.
+#[derive(Debug)]
+struct RefusalFileLeaf {
+    key: String,
+    span: std::ops::Range<usize>,
+    text: Option<String>,
+    table: usize,
+}
+
+/// Every value of a configuration file and every key and table name in it.
+#[derive(Debug, Default)]
+struct RefusalFileLeaves {
+    leaves: Vec<RefusalFileLeaf>,
+    keys: BTreeSet<String>,
+}
+
+impl RefusalFileLeaves {
+    /// The byte offset of the first `key` whose string is `value`.
+    fn place_of(&self, key: &str, value: &str) -> Option<usize> {
+        self.leaves
+            .iter()
+            .find(|leaf| leaf.key == key && leaf.text.as_deref() == Some(value))
+            .map(|leaf| leaf.span.start)
+    }
+
+    /// The offset of `key` in the table where `name = account` stands: the
+    /// account's own line for its provider.
+    fn place_in_account(&self, account: &str, key: &str) -> Option<usize> {
+        let table = self
+            .leaves
+            .iter()
+            .find(|leaf| leaf.key == "name" && leaf.text.as_deref() == Some(account))?
+            .table;
+        self.leaves
+            .iter()
+            .find(|leaf| leaf.table == table && leaf.key == key)
+            .or_else(|| {
+                self.leaves
+                    .iter()
+                    .find(|leaf| leaf.table == table && leaf.key == "name")
+            })
+            .map(|leaf| leaf.span.start)
+    }
+
+    /// The first string value of the file `said` repeats: quoted, or at
+    /// word boundaries when it is 8 bytes or longer. A value that is also a
+    /// key or table name of the file is a name the person reads, not a
+    /// value, and is not withheld (rocket-ux-mockup, r5).
+    fn repeated_in(&self, said: &str) -> Option<&str> {
+        self.leaves.iter().find_map(|leaf| {
+            let value = leaf.text.as_deref()?;
+            if value.is_empty() || self.keys.contains(value) {
+                return None;
+            }
+            let quoted = [
+                format!("'{value}'"),
+                format!("`{value}`"),
+                format!("\"{value}\""),
+            ];
+            let repeated = quoted.iter().any(|q| said.contains(q.as_str()))
+                || (value.len() >= 8 && repeats_as_a_word(said, value));
+            repeated.then_some(value)
+        })
+    }
+}
+
+fn repeats_as_a_word(said: &str, value: &str) -> bool {
+    let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    said.match_indices(value).any(|(at, _)| {
+        !joins(said[..at].chars().next_back()) && !joins(said[at + value.len()..].chars().next())
+    })
+}
+
+/// The values of `text` with their places, read with the spans the parser
+/// keeps; a text that does not parse has none.
+fn refusal_file_leaves(text: &str) -> RefusalFileLeaves {
+    let mut out = RefusalFileLeaves::default();
+    if let Ok(document) = toml_edit::ImDocument::parse(text) {
+        let mut next = 0;
+        refusal_file_leaves_table(&document, 0, &mut next, &mut out);
+    }
+    out
+}
+
+fn refusal_file_leaves_value(
+    key: &str,
+    value: &toml_edit::Value,
+    table: usize,
+    next: &mut usize,
+    out: &mut RefusalFileLeaves,
+) {
+    match value {
+        toml_edit::Value::Array(array) => {
+            for item in array.iter() {
+                refusal_file_leaves_value(key, item, table, next, out);
+            }
+        }
+        toml_edit::Value::InlineTable(inline) => {
+            *next += 1;
+            let id = *next;
+            for (inner_key, item) in inline.iter() {
+                out.keys.insert(inner_key.to_owned());
+                refusal_file_leaves_value(inner_key, item, id, next, out);
+            }
+        }
+        other => {
+            if let Some(span) = other.span() {
+                out.leaves.push(RefusalFileLeaf {
+                    key: key.to_owned(),
+                    span,
+                    text: other.as_str().map(str::to_owned),
+                    table,
+                });
+            }
+        }
+    }
+}
+
+fn refusal_file_leaves_table(
+    table: &toml_edit::Table,
+    id: usize,
+    next: &mut usize,
+    out: &mut RefusalFileLeaves,
+) {
+    for (key, item) in table.iter() {
+        out.keys.insert(key.to_owned());
+        match item {
+            toml_edit::Item::Value(value) => refusal_file_leaves_value(key, value, id, next, out),
+            toml_edit::Item::Table(inner) => {
+                *next += 1;
+                let inner_id = *next;
+                refusal_file_leaves_table(inner, inner_id, next, out);
+            }
+            toml_edit::Item::ArrayOfTables(array) => {
+                for inner in array.iter() {
+                    *next += 1;
+                    let inner_id = *next;
+                    refusal_file_leaves_table(inner, inner_id, next, out);
+                }
+            }
+            toml_edit::Item::None => {}
+        }
+    }
+}
+
+/// A parse refusal in TOML's kind words (rocket-ux-mockup, r5): the key, what
+/// it expects and what the file has, never the file's value. `None` for a
+/// message of another form, which then reads as the parser said it.
+fn reworded_parse_refusal(message: &str, key: &str) -> Option<String> {
+    if let Some(rest) = message.strip_prefix("invalid type: ") {
+        let (found, expected) = rest.rsplit_once(", expected ")?;
+        let expected = toml_kind_expected(expected.trim());
+        return Some(match toml_kind_found(found) {
+            Some(found) => format!("`{key}`: expected {expected}, found {found}"),
+            None => format!("`{key}`: expected {expected}"),
+        });
+    }
+    if let Some(rest) = message.strip_prefix("invalid value: ") {
+        let (_, expected) = rest.rsplit_once(", expected ")?;
+        return Some(format!(
+            "`{key}`: expected {}",
+            toml_kind_expected(expected.trim())
+        ));
+    }
+    if let Some(rest) = message.strip_prefix("unknown variant ") {
+        let (_, expected) = rest.rsplit_once(", expected ")?;
+        let words: Vec<&str> = expected
+            .trim()
+            .trim_start_matches("one of ")
+            .split(|c: char| c == ',' || c == ' ')
+            .filter(|word| word.starts_with('`') && word.ends_with('`') && word.len() > 1)
+            .map(|word| &word[1..word.len() - 1])
+            .collect();
+        if words.is_empty() {
+            return None;
+        }
+        return Some(format!("`{key}`: expected one of {}", words.join(", ")));
+    }
+    None
+}
+
+/// What serde expected, in TOML's words: an integer states its range.
+fn toml_kind_expected(expected: &str) -> String {
+    match expected {
+        "u8" => "an integer from 0 to 255".to_owned(),
+        "u16" => "an integer from 0 to 65535".to_owned(),
+        "u32" => "an integer from 0 to 4294967295".to_owned(),
+        "u64" | "usize" => "an integer from 0 to 18446744073709551615".to_owned(),
+        "i8" => "an integer from -128 to 127".to_owned(),
+        "i16" => "an integer from -32768 to 32767".to_owned(),
+        "i32" => "an integer from -2147483648 to 2147483647".to_owned(),
+        "i64" | "isize" => "an integer from -9223372036854775808 to 9223372036854775807".to_owned(),
+        "f32" | "f64" => "a float".to_owned(),
+        "a boolean" => "a boolean".to_owned(),
+        "a string" | "a borrowed string" | "path string" | "a character" => "a string".to_owned(),
+        "a sequence" => "an array".to_owned(),
+        "a map" => "a table".to_owned(),
+        other if other.starts_with("struct ") => "a table".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// What the file holds, in TOML's words, from serde's `Unexpected` (whose
+/// value is never repeated).
+fn toml_kind_found(found: &str) -> Option<&'static str> {
+    [
+        ("boolean", "a boolean"),
+        ("integer", "an integer"),
+        ("floating point", "a float"),
+        ("string", "a string"),
+        ("character", "a string"),
+        ("sequence", "an array"),
+        ("map", "a table"),
+    ]
+    .into_iter()
+    .find(|(serde, _)| found.starts_with(serde))
+    .map(|(_, toml)| toml)
+}
+
+/// The loader's sentences that repeat a value, reworded whole without it
+/// (rocket-ux-mockup, r6), with the key and value whose place is the line.
+/// Where a reworded refusal's value sits, for the record's line.
+#[derive(Debug)]
+enum RefusalPlace {
+    /// The first `key` whose string is the value.
+    Value { key: &'static str, value: String },
+    /// The provider of the account of this name.
+    AccountProvider(String),
+}
+
+fn reworded_load_refusal(said: &str) -> Option<(String, RefusalPlace)> {
+    const ROUTING: &str = "reaper, carousel, cushion, optimal, maximus, stagger";
+    const SOURCES: &str = "local-store, provider-cli, env-file, website-broker, none, recorded";
+    let between = |text: &str, open: &str, close: &str| -> Option<String> {
+        let rest = &text[text.find(open)? + open.len()..];
+        Some(rest[..rest.find(close)?].to_owned())
+    };
+    if said.contains(" names unknown provider '") {
+        let word = between(said, " names unknown provider '", "'; this service knows ")?;
+        let known = &said[said.find("; this service knows ")? + "; this service knows ".len()..];
+        return Some((
+            format!("`provider`: expected one of {known}"),
+            RefusalPlace::Value {
+                key: "provider",
+                value: word,
+            },
+        ));
+    }
+    if said.starts_with("server.routing_strategy names unknown routing strategy '") {
+        let word = between(said, "unknown routing strategy '", "'")?;
+        let version = between(said, "is at schema version ", ",")?;
+        return Some((
+            format!(
+                "`server.routing_strategy` names an unknown routing strategy. The model service's configuration is at schema version {version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+            ),
+            RefusalPlace::Value { key: "routing_strategy", value: word },
+        ));
+    }
+    if said.contains(" names unknown routing strategy '") {
+        let word = between(said, " names unknown routing strategy '", "'")?;
+        return Some((
+            format!("`routing_strategy`: expected one of {ROUTING}"),
+            RefusalPlace::Value {
+                key: "routing_strategy",
+                value: word,
+            },
+        ));
+    }
+    if let Some(rest) = said.strip_prefix("Unsupported credential_source '") {
+        let word = rest.strip_suffix('\'').unwrap_or(rest).to_owned();
+        return Some((
+            format!("`credential_source`: expected one of {SOURCES}"),
+            RefusalPlace::Value {
+                key: "credential_source",
+                value: word,
+            },
+        ));
+    }
+    if said.starts_with("Upstream URL must use http or https")
+        || said.starts_with("Invalid upstream URL: ")
+    {
+        let url = match said.strip_prefix("Invalid upstream URL: ") {
+            Some(url) => url.to_owned(),
+            None => said[said.find("': ")? + 3..].to_owned(),
+        };
+        return Some((
+            "`upstream_url`: expected an http or https URL".to_owned(),
+            RefusalPlace::Value {
+                key: "upstream_url",
+                value: url,
+            },
+        ));
+    }
+    if let Some(url) =
+        said.strip_prefix("Upstream URL must not point to loopback or link-local addresses: ")
+    {
+        return Some((
+            "`upstream_url`: must not point to a loopback or link-local address".to_owned(),
+            RefusalPlace::Value {
+                key: "upstream_url",
+                value: url.to_owned(),
+            },
+        ));
+    }
+    if let Some(at) = said.find(" pool account '") {
+        let pool = &said[..at];
+        let rest = &said[at + " pool account '".len()..];
+        let (account, wanted) = rest.split_once("' must use provider ")?;
+        return Some((
+            format!("`provider`: expected {wanted} for an account in a {pool} pool"),
+            RefusalPlace::AccountProvider(account.to_owned()),
+        ));
+    }
+    None
+}
 
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
     load_config_with_broker(path, None)
