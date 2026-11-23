@@ -319,9 +319,7 @@ impl AdmissionCore {
     /// Outcomes never authorize refunds; money settlement remains outside this core.
     #[must_use]
     pub fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> Step {
-        if self.leases.remove(&lease).is_none() {
-            self.leases.pop_first();
-        }
+        self.leases.remove(&lease);
         self.tick(now)
     }
 
