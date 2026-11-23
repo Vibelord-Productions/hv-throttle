@@ -679,7 +679,7 @@ async fn legacy_stream_evidence(body: Vec<u8>) -> UsageEvidence {
         .lock()
         .expect("stream evidence mutex")
         .clone()
-        .expect("legacy scanner callback must fire");
+        .expect("legacy scanner callback must fire")
 }
 
 #[tokio::test]
