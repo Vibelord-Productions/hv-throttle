@@ -2233,7 +2233,11 @@ hv_integration_test(
     crate_root = "settings.rs",
     srcs = ["settings.rs"],
     compile_data = [
+        "//:docs/contracts/hypervibe-service/settings-registry.json",
         "//:docs/contracts/lanes2/manifests/settings.json",
+        "//:docs/contracts/throttle/settings-registry.json",
+        "//apps/hv-agent:settings/client.settings.json",
+        "//apps/hv-agent:settings/policy.settings.json",
         "fixtures/lanes.settings.json",
     ],
     features = [
