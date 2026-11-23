@@ -843,6 +843,17 @@ pub fn items_every_kind() -> Vec<Item> {
                 },
             ),
         ),
+        // The inline explainer (VIBE-3726, record word 7).
+        item(
+            28,
+            ItemStatus::Completed,
+            ItemBody::Explainer(ExplainerBody {
+                title: label("How the cache works"),
+                markup: content("<p>The <b>cache</b> keeps the last read.</p>"),
+                text_fallback: content("The cache keeps the last read."),
+                height_max: 400,
+            }),
+        ),
     ]
 }
 

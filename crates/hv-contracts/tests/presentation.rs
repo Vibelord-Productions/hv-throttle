@@ -40,7 +40,7 @@ fn every_kind_has_exactly_one_declaration_in_kind_order() {
         .iter()
         .map(|declared| declared.compact.as_str())
         .collect();
-    assert_eq!(compacts.len(), 19, "every compact form id is distinct");
+    assert_eq!(compacts.len(), 20, "every compact form id is distinct");
     for declared in &declaration.kinds {
         let prefix = format!("{}.", declared.kind.wire());
         assert!(
