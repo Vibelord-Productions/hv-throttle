@@ -6156,6 +6156,21 @@ fn routing_strategy_word(key: &str, word: Option<&str>) -> Result<Option<Routing
     }
 }
 
+/// VIBE-3641 follow-on (2): from schema 2 `server.routing_strategy` decides
+/// nothing, because each pool's own `routing_strategy` decides (a pool with
+/// none takes the constant default, never this key). A word this service
+/// does not know is still refused, saying the key has no effect and can be
+/// removed, so a person is not told a money setting is wrong when it decides
+/// nothing. The sentence is rocket-ux-mockup's (r1, 23 Nov).
+fn unused_server_routing_word(word: Option<&str>, schema_version: u32) -> Result<()> {
+    match word {
+        Some(word) if RoutingStrategy::from_str(word).is_none() => bail!(
+            "server.routing_strategy names unknown routing strategy '{word}'. The model service's configuration is at schema version {schema_version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// Resolve one account's provider with the exact defaults, aliases, case
 /// folding, and pool-membership validation used by normal configuration
 /// loading.  Lock-owned automatic edits call this same function rather than
@@ -6863,11 +6878,18 @@ fn load_config_text_with_broker(
     lanes_binding.validate_for_listener(raw.server.remote_key.is_some())?;
 
     // VIBE-3641 R4: the word is read at every schema version, so a word this
-    // service does not know is refused rather than becoming the default.
-    let server_routing_strategy = routing_strategy_word(
-        "server.routing_strategy",
-        raw.server.routing_strategy.as_deref(),
-    )?;
+    // service does not know is refused rather than becoming the default. From
+    // schema 2 the key decides nothing (each pool's own word does), and the
+    // refusal says so (follow-on 2).
+    let server_routing_strategy = if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
+        unused_server_routing_word(raw.server.routing_strategy.as_deref(), schema_version)?;
+        None
+    } else {
+        routing_strategy_word(
+            "server.routing_strategy",
+            raw.server.routing_strategy.as_deref(),
+        )?
+    };
     let server = ServerConfig {
         host: raw.server.host,
         port: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
