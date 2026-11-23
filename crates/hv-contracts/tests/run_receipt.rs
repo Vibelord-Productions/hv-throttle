@@ -2989,7 +2989,7 @@ fn a_call_refused_before_sending_reads_not_sent_with_its_cause() {
     assert_eq!(to_value(&cost), wire);
     for refused in [
         json!({"state": "not_sent"}),
-        json!({"state": "not_sent", "cause": "budget"}),
+        json!({"state": "not_sent", "cause": "guessed"}),
         json!({"state": "not_sent", "cause": "commission_budget", "micros": 0}),
         json!({"state": "not_sent", "cause": "commission_budget", "reason": "not_priced"}),
     ] {
