@@ -403,6 +403,7 @@ pub fn error_item() -> ItemBody {
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
     })
