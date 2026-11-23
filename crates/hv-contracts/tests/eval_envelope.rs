@@ -71,7 +71,7 @@ fn the_never_started_fixture_names_every_absent_member() {
     assert_eq!(envelope.replaces, Some(Id::new("e-0004-B-0").expect("id")));
     for (_, field) in OPTIONAL {
         assert!(!envelope.has(field), "{field} is absent");
-        assert!(envelope.missing.iter().any(|named| *named == field));
+        assert!(envelope.missing.contains(&field));
     }
 }
 
