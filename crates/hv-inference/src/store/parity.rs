@@ -649,6 +649,9 @@ const OTHER_OPERATION: &str = "01890a5d-ac96-774b-bcce-b302099a8058";
 const PERSON: &str = "oidc-6b1e0c5a";
 /// RFC 7638's example thumbprint: 43 base64url characters.
 const THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
+/// A benchmark campaign's reserved machine principal (VIBE-3730), as the
+/// introspection answer of a campaign trial session names it.
+const CAMPAIGN: &str = "campaign-7c1d2e9f";
 
 /// A served remote request of `ORG`, stamped from a live answer.
 fn served_request(n: u32) -> RequestRow {
@@ -678,6 +681,21 @@ fn served_request(n: u32) -> RequestRow {
         capacity_cause: None,
         capacity_scope: None,
     }
+}
+
+/// A served remote request of `ORG` under a campaign trial session (0017,
+/// VIBE-3730): the session method is `campaign_trial`, and its principal and
+/// its actor are the campaign's machine, never a person. Its operation is
+/// its own, so the retried operation's count stands.
+fn trial_request(n: u32) -> RequestRow {
+    let mut row = served_request(n);
+    row.operation_id = Some(uuid(0x1700 + n));
+    row.principal_kind = some("machine");
+    row.principal_id = some(CAMPAIGN);
+    row.session_method = some("campaign_trial");
+    row.actor_kind = some("machine");
+    row.actor_id = some(CAMPAIGN);
+    row
 }
 
 /// Claims exercise both the team key and the NULL organization key.
@@ -820,6 +838,18 @@ fn request_cases() -> Vec<RequestCase> {
     unstamped.actor_id = None;
     let mut machine = served_request(0x50a);
     machine.session_method = some("machine_standing");
+    // 0017's one row CHECK ties a campaign trial to its machine: each wrong
+    // pair is its own row, and each breaks that CHECK alone.
+    let mut person_as_machine_actor = served_request(0x511);
+    person_as_machine_actor.actor_kind = some("machine");
+    let mut trial_as_person_actor = trial_request(0x512);
+    trial_as_person_actor.actor_kind = some("person");
+    let mut trial_of_a_person = trial_request(0x513);
+    trial_of_a_person.principal_kind = some("person");
+    let mut person_of_a_machine = served_request(0x514);
+    person_of_a_machine.principal_kind = some("machine");
+    let mut trial_without_its_actor = refused_request(0x515, "not_live");
+    trial_without_its_actor.session_method = some("campaign_trial");
     let mut half_capacity = refused_request(0x50b, "concurrency");
     half_capacity.capacity_cause = some("concurrency");
     let mut half_actor = refused_request(0x50c, "not_live");
@@ -946,7 +976,43 @@ fn request_cases() -> Vec<RequestCase> {
             "a machine actor's session method",
             machine,
             None,
-            check("requests_session_method_check"),
+            check("requests_session_methods_check"),
+        ),
+        case(
+            "a campaign trial's request, stamped with its machine",
+            trial_request(0x510),
+            Some(verdict(0x510, Some(ORG), "live")),
+            Verdict::Accepted,
+        ),
+        case(
+            "a person's session with a machine actor",
+            person_as_machine_actor,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a campaign trial with a person actor",
+            trial_as_person_actor,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a campaign trial of a person principal",
+            trial_of_a_person,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a person's session of a machine principal",
+            person_of_a_machine,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a campaign trial with no actor and no principal",
+            trial_without_its_actor,
+            None,
+            check("requests_trial_machine_check"),
         ),
         case(
             "a cause without its scope",
