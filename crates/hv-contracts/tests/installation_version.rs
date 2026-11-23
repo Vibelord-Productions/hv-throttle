@@ -16,7 +16,12 @@ fn read(path: &Path) -> String {
 
 #[test]
 fn every_golden_report_parses_checks_and_round_trips() {
-    for name in ["hyper", "hv-agent", "hv-inferenced.team-server.dev"] {
+    for name in [
+        "hyper",
+        "hv-agent",
+        "hv-inferenced.team-server.dev",
+        "hv-service.served",
+    ] {
         let text = read(&dir().join(format!("{name}.json")));
         let report = VersionReport::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
@@ -58,7 +63,7 @@ fn every_refused_fixture_is_refused() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 9, "every refused fixture is read");
+    assert_eq!(seen, 14, "every refused fixture is read");
 }
 
 #[test]
@@ -142,4 +147,57 @@ fn a_supervisor_observation_is_optional_bounded_and_closed() {
     assert!(VersionReport::parse(&value.to_string()).is_err());
     value["supervisor"] = json!({"incarnation": "sup-a"});
     assert!(VersionReport::parse(&value.to_string()).is_err());
+}
+
+/// `served_actions` (integration's ruling of 22 November 2026): only
+/// hv-service carries it; it is sorted, each ActionId once, never empty
+/// (absent is the one spelling of "not said"), and at most
+/// MAX_SERVED_ACTIONS long. Mutation that must make this red: the check
+/// lets an unsorted, a repeated or an empty list through.
+#[test]
+fn the_served_actions_are_sorted_each_once_and_never_empty() {
+    let refusal = |name: &str| {
+        VersionReport::parse(&read(&dir().join("refused").join(name)))
+            .err()
+            .map(|error| format!("{error:?}"))
+    };
+    let observed = [
+        refusal("served_actions_unsorted.json"),
+        refusal("served_actions_twice.json"),
+        refusal("served_actions_empty.json"),
+    ];
+    let expected = [
+        Some(format!("{:?}", VersionError::ServedActions)),
+        Some(format!("{:?}", VersionError::ServedActions)),
+        Some(format!("{:?}", VersionError::ServedActions)),
+    ];
+    assert_eq!(
+        observed, expected,
+        "OBSERVED {observed:?}; EXPECTED each list refused by the served-actions rule"
+    );
+    // Absent is the one spelling of "not said": an explicit null is refused
+    // while decoding (integration's condition).
+    let null = refusal("served_actions_null.json").unwrap_or_default();
+    assert!(
+        null.starts_with("Decode("),
+        "OBSERVED {null}; EXPECTED a null served_actions refused while decoding"
+    );
+    let over = refusal("served_actions_over_bound.json").unwrap_or_default();
+    assert!(
+        over.starts_with("Decode("),
+        "OBSERVED {over}; EXPECTED 257 ActionIds refused while decoding"
+    );
+    let served = VersionReport::parse(&read(&dir().join("hv-service.served.json"))).unwrap();
+    let agent = VersionReport::parse(&read(&dir().join("hv-agent.json"))).unwrap();
+    assert_eq!(
+        (
+            served
+                .served_actions
+                .as_ref()
+                .map(|list| list.as_slice().len()),
+            agent.served_actions.is_none()
+        ),
+        (Some(3), true),
+        "OBSERVED hv-service's list and hv-agent's absence"
+    );
 }
