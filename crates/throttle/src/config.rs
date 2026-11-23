@@ -6896,7 +6896,7 @@ fn reworded_parse_refusal(message: &str, key: &str) -> Option<String> {
         let words: Vec<&str> = expected
             .trim()
             .trim_start_matches("one of ")
-            .split(|c: char| c == ',' || c == ' ')
+            .split([',', ' '])
             .filter(|word| word.starts_with('`') && word.ends_with('`') && word.len() > 1)
             .map(|word| &word[1..word.len() - 1])
             .collect();
@@ -10919,6 +10919,9 @@ mod tests {
         [classifier]\n\
         enabled = false\n\
         \n\
+        [inference]\n\
+        socket_path = \"/run/hv-refusal-census/inference.sock\"\n\
+        \n\
         [pools.claude]\n\
         port = 18582\n\
         routing_strategy = \"reaper\"\n\
@@ -11069,6 +11072,12 @@ mod tests {
         assert!(
             refused > 0,
             "OBSERVED no refusal in the census; EXPECTED some leaf refused"
+        );
+        // The fallback is a detector of its own (a sentence no table row
+        // rewords): the census must reach it, or it proves only the table.
+        assert!(
+            !fallback.is_empty(),
+            "OBSERVED no leaf on the fallback sentence; EXPECTED the inference socket path's refusal there"
         );
         assert!(
             leaked.is_empty(),
