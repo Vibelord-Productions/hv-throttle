@@ -166,9 +166,6 @@ fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>
 
 /// Why `value` cannot cross as a relay value, or `None`.
 pub fn relay_value_problem(value: &Value) -> Option<&'static str> {
-    if checks_off() {
-        return None;
-    }
     if value.is_array() || value.is_object() {
         return Some("a relay value is a bool, number, string or null, never an array or object");
     }
@@ -191,18 +188,11 @@ impl TryFrom<SettingsRelayRowWire> for SettingsRelayRow {
                 RelayValue::Value(value)
             }
             (None, Some(why), Some(value_bytes)) => {
-                if !checks_off()
-                    && why == HeldBack::Size
-                    && value_bytes <= RELAY_VALUE_MAX_BYTES as u64
-                {
+                if why == HeldBack::Size && value_bytes <= RELAY_VALUE_MAX_BYTES as u64 {
                     return Err("a value held back for its size is longer than 256 bytes");
                 }
                 RelayValue::HeldBack { why, value_bytes }
             }
-            _ if checks_off() => RelayValue::HeldBack {
-                why: HeldBack::Kind,
-                value_bytes: 0,
-            },
             _ => {
                 return Err(
                     "a relay setting carries a value, or held_back with value_bytes, and nothing else",
@@ -262,17 +252,15 @@ impl TryFrom<SettingsRelayWire> for SettingsRelayDocument {
     type Error = &'static str;
 
     fn try_from(w: SettingsRelayWire) -> Result<Self, Self::Error> {
-        if !checks_off() {
-            if w.schema != SETTINGS_RELAY_SCHEMA {
-                return Err("not hypervibe.settings-relay/1");
-            }
-            if w.settings
-                .iter()
-                .zip(w.settings.iter().skip(1))
-                .any(|(a, b)| a.key.as_str() >= b.key.as_str())
-            {
-                return Err("relay settings are in strictly ascending key order");
-            }
+        if w.schema != SETTINGS_RELAY_SCHEMA {
+            return Err("not hypervibe.settings-relay/1");
+        }
+        if w.settings
+            .iter()
+            .zip(w.settings.iter().skip(1))
+            .any(|(a, b)| a.key.as_str() >= b.key.as_str())
+        {
+            return Err("relay settings are in strictly ascending key order");
         }
         Ok(SettingsRelayDocument {
             revision: w.revision,
@@ -403,23 +391,21 @@ impl TryFrom<SessionsRelayWire> for SessionsRelayDocument {
     type Error = &'static str;
 
     fn try_from(w: SessionsRelayWire) -> Result<Self, Self::Error> {
-        if !checks_off() {
-            if w.schema != SESSIONS_RELAY_SCHEMA {
-                return Err("not hypervibe.sessions-relay/1");
-            }
-            if w.project_name_max_chars != PROJECT_NAME_MAX_CHARS {
-                return Err("project_name_max_chars is 64");
-            }
-            if w.labels_cut == Some(false) {
-                return Err("labels_cut is absent or true, never false");
-            }
-            if w.labels
-                .iter()
-                .zip(w.labels.iter().skip(1))
-                .any(|(a, b)| a >= b)
-            {
-                return Err("relay labels are distinct and in code-point order");
-            }
+        if w.schema != SESSIONS_RELAY_SCHEMA {
+            return Err("not hypervibe.sessions-relay/1");
+        }
+        if w.project_name_max_chars != PROJECT_NAME_MAX_CHARS {
+            return Err("project_name_max_chars is 64");
+        }
+        if w.labels_cut == Some(false) {
+            return Err("labels_cut is absent or true, never false");
+        }
+        if w.labels
+            .iter()
+            .zip(w.labels.iter().skip(1))
+            .any(|(a, b)| a >= b)
+        {
+            return Err("relay labels are distinct and in code-point order");
         }
         Ok(SessionsRelayDocument {
             observed_at_unix_ms: w.observed_at_unix_ms,
@@ -443,9 +429,4 @@ impl From<SessionsRelayDocument> for SessionsRelayWire {
             next: d.next,
         }
     }
-}
-
-/// RED: every check reads as off until the member's checks land.
-const fn checks_off() -> bool {
-    true
 }
