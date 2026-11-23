@@ -2041,6 +2041,7 @@ pub fn outcome(
         controls: receipt,
         replay: context.replay(),
         stop: decoder.stop_reason().and_then(stop_reason_of),
+        refusal: None,
     }
 }
 

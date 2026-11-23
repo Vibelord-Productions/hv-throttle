@@ -1967,6 +1967,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         controls: largest_receipt(),
         replay: Vec::new(),
         stop: None,
+        refusal: None,
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);
