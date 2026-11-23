@@ -495,6 +495,7 @@ fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry(
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: common::name(EXECUTION_HOLDER_GONE),
         message: common::short("this session can no longer run commands"),
     };
