@@ -837,9 +837,10 @@ impl Trajectory {
 }
 
 wire_enum! {
-    /// An optional member of a [`TrialEnvelope`]. An absent member is named
-    /// in the envelope's `missing` list, so no field is absent without a
-    /// word.
+    /// An optional member of a [`TrialEnvelope`] that evidence fills. An
+    /// absent one is named in the envelope's `missing` list, so no such
+    /// member is absent without a word. `replaces` is not one of them: its
+    /// absence means a first execution.
     pub enum EnvelopeField {
         /// `started_at_unix_ms`.
         StartedAt = "started_at",
@@ -935,7 +936,8 @@ pub struct TrialEnvelope {
         deserialize_with = "crate::ident::present"
     )]
     pub workspace_output: Option<Digest>,
-    /// Every optional member that is absent, each named once.
+    /// Every absent member that evidence fills, each named once
+    /// (`replaces` is never named: its absence means a first execution).
     pub missing: BoundedVec<EnvelopeField, LIST_MAX>,
 }
 
@@ -984,8 +986,9 @@ impl TrialEnvelope {
 
     /// The envelope's own rules: an execution never replaces itself, blocks
     /// count from 1, the times keep their order, a trial that never started
-    /// has no verdict time, and every optional member is either present or
-    /// named in `missing`, never both and never twice.
+    /// has no verdict time, and every member that evidence fills (each
+    /// [`EnvelopeField`]) is either present or named in `missing`, never
+    /// both and never twice.
     pub fn check(&self) -> Result<(), EnvelopeRefusal> {
         if self.replaces.as_ref() == Some(&self.execution) {
             return Err(EnvelopeRefusal::ReplacesItself);
