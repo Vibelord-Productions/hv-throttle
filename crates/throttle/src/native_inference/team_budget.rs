@@ -165,6 +165,26 @@ impl AttemptRecord {
     }
 }
 
+/// The session a usage fact carries (VIBE-3690 member 3; rocket-review's
+/// conditions S1 to S4): the request's `Attribution.session`, which is the
+/// CALLER'S UNSIGNED WORD, kept only as canonical lowercase UUID text. Any
+/// other text, a control character or an over-long value is not stored, so
+/// the column's check never refuses the fact and nothing uncleaned is kept.
+/// It feeds the session ledger and the conversation-to-project join only:
+/// never a grant, a payer or a budget key (`BudgetKey::Session` is test-only
+/// until a later member binds the session to something the service knows).
+pub fn fact_session_id(
+    attribution: &hv_contracts::ports::inference::Attribution,
+) -> Option<String> {
+    let text = attribution.session.as_deref()?;
+    if text.len() > 36 {
+        return None;
+    }
+    uuid::Uuid::try_parse(text)
+        .ok()
+        .map(|session| session.hyphenated().to_string())
+}
+
 /// What a settled call's usage facts carry besides its cost: the R5 join
 /// keys (Throttle's request id and the engine's operation id), the turn key
 /// for display, the model asked for, and the provider attempts the serve
@@ -181,6 +201,9 @@ pub struct SettledCall {
     pub turn_key: Option<String>,
     /// The commission id that keys the run ledger across resumed attempts.
     pub commission_id: Option<String>,
+    /// The request's session, as [`fact_session_id`] keeps it: the caller's
+    /// unsigned word, canonical UUID text or none (VIBE-3690 member 3).
+    pub session_id: Option<String>,
     /// The model the request named.
     pub model: Option<String>,
     /// Every provider attempt the serve loop recorded, in order.
@@ -201,6 +224,7 @@ impl SettledCall {
                 .commission
                 .as_ref()
                 .map(|id| id.as_str().to_owned()),
+            session_id: fact_session_id(&request.attribution),
             model: Some(request.model.model.as_str().to_owned()),
             attempts: Vec::new(),
         }
@@ -275,6 +299,9 @@ impl SettledCall {
         fact.capacity_class = Some(capacity_class.to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.commission_id = self.commission_id.clone();
+        // The caller's unsigned word (VIBE-3690 member 3): kept for the
+        // session ledger and the project join, never for a grant or a payer.
+        fact.session_id = self.session_id.clone();
         fact.request_id =
             is_canonical_uuid(&attempt.request_id).then(|| attempt.request_id.clone());
         // Its cost basis is unknown and never settles: no quota observation
@@ -335,6 +362,9 @@ impl SettledCall {
         fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.commission_id = self.commission_id.clone();
+        // The caller's unsigned word (VIBE-3690 member 3): kept for the
+        // session ledger and the project join, never for a grant or a payer.
+        fact.session_id = self.session_id.clone();
         fact.request_id = self
             .request_id
             .clone()
