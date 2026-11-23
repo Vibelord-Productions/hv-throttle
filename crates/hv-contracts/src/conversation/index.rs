@@ -164,8 +164,19 @@ pub const INDEX_ROW_INVALID: &str = "index_row_invalid";
 /// content. Not retried.
 pub const REVISION_CONFLICT: &str = "revision_conflict";
 
+/// The index's refusal of a publish that would open one more row in an
+/// engine session already holding [`INDEX_OPEN_ROWS_PER_SESSION`] open rows.
+/// Nothing is written. Not retried until a row of that session closes.
+pub const INDEX_SESSION_FULL: &str = "index_session_full";
+
 /// The largest encoded row, in bytes: four lanes2 text bounds, 16 KiB.
 pub const INDEX_ROW_MAX_BYTES: usize = 4 * TEXT_MAX_BYTES;
+
+/// The most open rows one engine session holds in the index (contract
+/// section 3.8). The publisher's outbox and the index read this one number.
+/// A revision or the close of a row the session already holds is never
+/// refused by it.
+pub const INDEX_OPEN_ROWS_PER_SESSION: u32 = 64;
 
 /// The largest title (the first question's text), in bytes: a quarter of the
 /// lanes2 text bound. The list truncates it again for display. A host or
