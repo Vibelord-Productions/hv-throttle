@@ -413,9 +413,7 @@ impl TryFrom<SessionObservationWire> for SessionObservation {
     type Error = String;
 
     fn try_from(wire: SessionObservationWire) -> Result<Self, Self::Error> {
-        // RED: the kind is not checked until the member's fix commit.
-        if wire.turn.is_some() && wire.kind == ObservationKind::Ended && wire.at_unix_ms == u64::MAX
-        {
+        if wire.turn.is_some() && wire.kind != ObservationKind::TurnStarted {
             return Err("a turn ordinal is carried by a turn_started observation only".to_owned());
         }
         Ok(Self {
