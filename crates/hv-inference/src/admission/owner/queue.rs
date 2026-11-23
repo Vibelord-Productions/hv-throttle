@@ -61,7 +61,7 @@ impl FairQueue {
         mut eligible: impl FnMut(&AcquireRequest) -> Option<T>,
     ) -> Option<(Waiting, T)> {
         let (key, index, value) = self.keys.iter().enumerate().find_map(|(key, (_, q))| {
-            q.iter().enumerate().find_map(|(index, waiting)| {
+                q.iter().enumerate().rev().find_map(|(index, waiting)| {
                 eligible(&waiting.request).map(|value| (key, index, value))
             })
         })?;
