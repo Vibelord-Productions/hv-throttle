@@ -326,9 +326,11 @@ fn w6_fixtures_bless() {
     }
 }
 
-/// Read by value, with no file: the form before word 6 is unchanged, every
-/// present value decodes and re-encodes to its own bytes, and `null` and
-/// every refused instance are refused.
+/// Read by value, with no file: the form before word 6 decodes to the same
+/// value, every present value decodes and re-encodes to the same value, and
+/// `null` and every refused instance are refused. Values are compared as
+/// JSON, not text: a `Value` encodes its members in key order, the type in
+/// member order. The fixture walk below holds the bytes.
 #[test]
 fn w6_every_member_reads_absent_and_present_and_refuses_the_rest() {
     let mut failures = Vec::new();
@@ -339,9 +341,12 @@ fn w6_every_member_reads_absent_and_present_and_refuses_the_rest() {
             present,
             refused,
         } = row_instances(row);
+        let same = |text: &str, bytes: &str| {
+            serde_json::from_str::<Value>(text).ok() == serde_json::from_str::<Value>(bytes).ok()
+        };
         let absent_text = serde_json::to_string(&absent).expect("encode");
         match reencode(row.type_name, &absent_text) {
-            Ok(bytes) if bytes == absent_text => {}
+            Ok(bytes) if same(&absent_text, &bytes) => {}
             Ok(bytes) => failures.push(format!("{id} absent: re-encodes to {bytes}")),
             Err(e) => failures.push(format!("{id} absent: refused: {e}")),
         }
@@ -349,7 +354,7 @@ fn w6_every_member_reads_absent_and_present_and_refuses_the_rest() {
             let text =
                 serde_json::to_string(&with_member(&absent, row.member, value)).expect("encode");
             match reencode(row.type_name, &text) {
-                Ok(bytes) if bytes == text => {}
+                Ok(bytes) if same(&text, &bytes) => {}
                 Ok(bytes) => {
                     failures.push(format!("{id} present {}: re-encodes to {bytes}", n + 1))
                 }
