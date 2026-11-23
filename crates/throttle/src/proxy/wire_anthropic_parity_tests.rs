@@ -213,6 +213,13 @@ const LEGACY_OUTCOME_TO_VERDICT: &[(&str, Verdict)] = &[
     ),
 ];
 
+fn mapped_legacy_verdict(outcome: &str) -> Verdict {
+    LEGACY_OUTCOME_TO_VERDICT
+        .iter()
+        .find_map(|(label, verdict)| (*label == outcome).then_some(*verdict))
+        .unwrap_or_else(|| panic!("legacy outcome is missing from the mapping table: {outcome}"))
+}
+
 fn legacy_verdict(case: &RecordedResponse) -> Verdict {
     // The Anthropic serve loop dispatches its status arm at proxy.rs:15994.
     // The status classifier is StatusClass::of at proxy.rs:8577.
@@ -222,9 +229,11 @@ fn legacy_verdict(case: &RecordedResponse) -> Verdict {
         // is_zai_quota_exhausted_body at proxy.rs:22700.
         if let Some(code) = super::zai_business_code(case.body) {
             return if super::is_zai_durable_quota_code(code) {
-                Verdict::BalanceExhausted
+                mapped_legacy_verdict(
+                    "provider durable quota body at proxy.rs:22622, 22640, 22700",
+                )
             } else {
-                Verdict::RateLimited
+                mapped_legacy_verdict("StatusClass::RateLimited at proxy.rs:8577")
             };
         }
     }
@@ -233,14 +242,18 @@ fn legacy_verdict(case: &RecordedResponse) -> Verdict {
         && super::is_kimi_quota_exhausted_body(case.body)
     {
         // The Kimi 429 arm calls is_kimi_quota_exhausted_body at proxy.rs:22570.
-        return Verdict::BalanceExhausted;
+        return mapped_legacy_verdict(
+            "provider durable quota body at proxy.rs:22622, 22640, 22700",
+        );
     }
     if case.provider == "deepseek"
         && case.status == 429
         && super::is_deepseek_quota_exhausted_body(case.body)
     {
         // The DeepSeek 429 arm calls is_deepseek_quota_exhausted_body at proxy.rs:22726.
-        return Verdict::BalanceExhausted;
+        return mapped_legacy_verdict(
+            "provider durable quota body at proxy.rs:22622, 22640, 22700",
+        );
     }
     if case.provider == "codex"
         && super::is_codex_entitlement_denial(
@@ -249,17 +262,31 @@ fn legacy_verdict(case: &RecordedResponse) -> Verdict {
         )
     {
         // The Codex loop calls is_codex_entitlement_denial at proxy.rs:23003.
-        return Verdict::ModelUnavailable;
+        return mapped_legacy_verdict("Codex entitlement helper at proxy.rs:23003");
     }
 
     match status_class {
-        super::StatusClass::Success => Verdict::Accepted,
-        super::StatusClass::RateLimited => Verdict::RateLimited,
-        super::StatusClass::Overloaded => Verdict::Overloaded,
-        super::StatusClass::Unauthorized => Verdict::AuthenticationRejected,
-        super::StatusClass::BadRequest => Verdict::RequestRejected,
-        super::StatusClass::ServerError => Verdict::RetryableFailure,
-        super::StatusClass::Forbidden | super::StatusClass::Other => Verdict::TerminalFailure,
+        super::StatusClass::Success => {
+            mapped_legacy_verdict("StatusClass::Success at proxy.rs:8577")
+        }
+        super::StatusClass::RateLimited => {
+            mapped_legacy_verdict("StatusClass::RateLimited at proxy.rs:8577")
+        }
+        super::StatusClass::Overloaded => {
+            mapped_legacy_verdict("StatusClass::Overloaded at proxy.rs:8577")
+        }
+        super::StatusClass::Unauthorized => {
+            mapped_legacy_verdict("StatusClass::Unauthorized at proxy.rs:8577")
+        }
+        super::StatusClass::BadRequest => {
+            mapped_legacy_verdict("StatusClass::BadRequest at proxy.rs:8577")
+        }
+        super::StatusClass::ServerError => {
+            mapped_legacy_verdict("StatusClass::ServerError at proxy.rs:8577")
+        }
+        super::StatusClass::Forbidden | super::StatusClass::Other => {
+            mapped_legacy_verdict("unmatched status arm at proxy.rs:15994")
+        }
     }
 }
 
@@ -270,7 +297,7 @@ fn request_facts(body: &[u8]) -> RequestFacts {
 #[test]
 fn anthropic_recorded_responses_match_the_legacy_loop() {
     assert!(!RECORDED_RESPONSES.is_empty());
-    assert!(!LEGACY_OUTCOME_TO_VERDICT.is_empty());
+    assert_eq!(LEGACY_OUTCOME_TO_VERDICT.len(), 9);
     let adapter = AnthropicAdapter::new();
     let mut count = 0usize;
     for case in RECORDED_RESPONSES {
