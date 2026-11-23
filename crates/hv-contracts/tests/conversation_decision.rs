@@ -184,7 +184,16 @@ fn note(value: &str) -> Note {
 fn option(option_id: &str, label: &str, role: Option<OptionRole>) -> IndexOption {
     IndexOption {
         option_id: id(option_id),
-        label: OptionLabel::new(label).expect("fixture label"),
+        label: Some(OptionLabel::new(label).expect("fixture label")),
+        role,
+    }
+}
+
+/// An engine row's option: no label (5c-1b).
+fn bare_option(option_id: &str, role: Option<OptionRole>) -> IndexOption {
+    IndexOption {
+        option_id: id(option_id),
+        label: None,
         role,
     }
 }
@@ -221,7 +230,7 @@ fn host_row(close: Option<CloseCause>, observed_at_unix_ms: u64) -> IndexRow {
         lane_label: Some(Label::new("rocket").expect("label")),
         host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Permission,
-        title: title("Run the migration against main?"),
+        title: Some(title("Run the migration against main?")),
         question_count: questions(1),
         options: options(vec![
             option("allow_once", "Allow once", Some(OptionRole::Approve)),
@@ -263,7 +272,7 @@ fn lane_local() -> IndexRow {
         },
         revision: positive(1),
         kind: DecisionKind::Question,
-        title: title("Which branch should the fix land on?"),
+        title: Some(title("Which branch should the fix land on?")),
         options: options(vec![
             option("tools-e2e", "tools-e2e", None),
             option("main", "main", None),
@@ -286,13 +295,15 @@ fn input_row() -> IndexRow {
             prompt: id("p-0004"),
         },
         kind: DecisionKind::Input,
-        title: title("Describe the failing test."),
+        title: Some(title("Describe the failing test.")),
         options: BoundedVec::empty(),
         ..lane_local()
     }
 }
 
-/// A full engine row: a Work result of an engine Lanes launched.
+/// A full engine row: a Work result of an engine Lanes launched. It carries
+/// no request text (5c-1b): no title, no option label, no `blocks` and no
+/// `effect`.
 fn engine_launched() -> IndexRow {
     IndexRow {
         key: IndexKey::Engine {
@@ -304,16 +315,16 @@ fn engine_launched() -> IndexRow {
         lane_label: Some(Label::new("rocket").expect("label")),
         host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Result,
-        title: title("Accept the Work result for the migration fix?"),
+        title: None,
         question_count: questions(1),
         options: options(vec![
-            option("accept", "Accept", Some(OptionRole::Approve)),
-            option("reject", "Reject", Some(OptionRole::Reject)),
+            bare_option("accept", Some(OptionRole::Approve)),
+            bare_option("reject", Some(OptionRole::Reject)),
         ]),
         recommended: None,
-        blocks: Some(note("The candidate waits for acceptance.")),
+        blocks: None,
         undoable: Some(true),
-        effect: Some(note("Accepting records the disposition on the Work item.")),
+        effect: None,
         expires_at_unix_ms: None,
         routing: Some(keep_waiting()),
         phase: Phase::Open,
@@ -327,7 +338,8 @@ fn engine_launched() -> IndexRow {
     }
 }
 
-/// A standalone engine's question (Just me): no lane, no routing, expired.
+/// A standalone engine's question (Just me): no lane, no routing, expired,
+/// and no request text (5c-1b).
 fn engine_standalone() -> IndexRow {
     IndexRow {
         key: IndexKey::Engine {
@@ -339,11 +351,11 @@ fn engine_standalone() -> IndexRow {
         lane_label: None,
         host_id: None,
         kind: DecisionKind::Question,
-        title: title("Which database should the tests use?"),
+        title: None,
         question_count: questions(2),
         options: options(vec![
-            option("postgres", "PostgreSQL", None),
-            option("sqlite", "SQLite", None),
+            bare_option("postgres", None),
+            bare_option("sqlite", None),
         ]),
         recommended: Some(id("postgres")),
         blocks: None,
@@ -370,7 +382,7 @@ fn service_row() -> IndexRow {
             item: id("w-17"),
         },
         lane: Some(lane()),
-        title: title("Close the stale Work item w-17?"),
+        title: Some(title("Close the stale Work item w-17?")),
         options: options(vec![
             option("close", "Close it", Some(OptionRole::Approve)),
             option("keep", "Keep it", Some(OptionRole::Reject)),
@@ -1390,7 +1402,7 @@ fn a_republish_of_one_id_is_a_replay_or_a_revision_conflict() {
     let later = host_row(None, OBSERVED_UNIX_MS + 5_000);
     assert_eq!(judge_republish(&stored, &later), Republish::Replay);
     let other = IndexRow {
-        title: title("Run the migration against main now?"),
+        title: Some(title("Run the migration against main now?")),
         ..stored.clone()
     };
     assert_eq!(judge_republish(&stored, &other), Republish::Conflict);
@@ -1672,7 +1684,7 @@ fn every_row_detector_bites_on_its_planted_fault() {
     ] {
         assert_eq!(row.check(), Ok(()), "{:?}", row.key);
     }
-    let planted: [PlantedRow; 15] = [
+    let planted: [PlantedRow; 20] = [
         (
             "a host row with a lane member",
             || IndexRow {
@@ -1704,6 +1716,52 @@ fn every_row_detector_bites_on_its_planted_fault() {
                 ..host_row(None, OBSERVED_UNIX_MS)
             },
             "result_outside_engine",
+        ),
+        (
+            "a title on an engine row",
+            || IndexRow {
+                title: Some(title("Accept the Work result for the migration fix?")),
+                ..engine_launched()
+            },
+            "engine_row_carries_text",
+        ),
+        (
+            "option labels on an engine row",
+            || IndexRow {
+                options: options(vec![
+                    option("accept", "Accept", Some(OptionRole::Approve)),
+                    option("reject", "Reject", Some(OptionRole::Reject)),
+                ]),
+                ..engine_launched()
+            },
+            "engine_row_carries_text",
+        ),
+        (
+            "effect on a standalone engine's row",
+            || IndexRow {
+                effect: Some(note("Accepting records the disposition on the Work item.")),
+                ..engine_standalone()
+            },
+            "engine_row_carries_text",
+        ),
+        (
+            "a host row without its title",
+            || IndexRow {
+                title: None,
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "text_missing",
+        ),
+        (
+            "a service row with an unlabelled option",
+            || IndexRow {
+                options: options(vec![
+                    option("close", "Close it", Some(OptionRole::Approve)),
+                    bare_option("keep", Some(OptionRole::Reject)),
+                ]),
+                ..service_row()
+            },
+            "text_missing",
         ),
         (
             "a question without options",
@@ -1936,15 +1994,16 @@ fn a_full_row_fits_the_row_bound_and_a_larger_one_is_too_large() {
     ));
 }
 
-/// Every member at its limit: an engine key and lane (the longest key),
-/// the longest kind, cause and channel words, 32 options and a routing
-/// block of four steps; the texts made of `fill`.
+/// Every member at its limit: a service key and a lane (an engine row is
+/// longer by its key but carries no request text, 5c-1b, so the longest row
+/// is a service row with every text), the longest kind, cause and channel
+/// words, 32 options and a routing block of four steps; the texts made of
+/// `fill`.
 fn worst_row(fill: char) -> IndexRow {
     let token = |c: char, n: usize| c.to_string().repeat(n);
     let text = |n: usize| fill.to_string().repeat(n);
     let wide_lane =
         LaneIdentity::new(&token('a', 64), &token('w', 128), &token('l', 128)).expect("lane");
-    let session = id(&token('s', 128));
     let wide = || {
         Audience::Subject(
             GrantSubject::new(SubjectKind::Workspace, &token('i', 128), &token('g', 128))
@@ -1964,7 +2023,7 @@ fn worst_row(fill: char) -> IndexRow {
         ),
         escalation_cap_s: Some(seconds(u32::MAX)),
         fallback: Fallback::Option(id(&token('o', 128))),
-        authority: Authority::Engine(session.clone()),
+        authority: Authority::Service,
         link: Link::Lane(LaneLink {
             lane: wide_lane.clone(),
             host: id(&token('h', 128)),
@@ -1974,22 +2033,24 @@ fn worst_row(fill: char) -> IndexRow {
         }),
     };
     IndexRow {
-        key: IndexKey::Engine {
-            session,
-            request: id(&token('r', 128)),
+        key: IndexKey::Service {
+            module: name(&token('m', 64)),
+            item: id(&token('r', 128)),
         },
         revision: positive(u64::MAX),
         lane: Some(wide_lane),
         lane_label: Some(Label::new(&text(256)).expect("label")),
         host_id: Some(id(&token('h', 128))),
         kind: DecisionKind::Permission,
-        title: Title::new(&text(INDEX_TITLE_MAX_BYTES)).expect("title"),
+        title: Some(Title::new(&text(INDEX_TITLE_MAX_BYTES)).expect("title")),
         question_count: questions(4),
         options: options(
             (0..PROMPT_OPTIONS_MAX)
                 .map(|_| IndexOption {
                     option_id: id(&token('o', 128)),
-                    label: OptionLabel::new(&text(INDEX_OPTION_LABEL_MAX_BYTES)).expect("label"),
+                    label: Some(
+                        OptionLabel::new(&text(INDEX_OPTION_LABEL_MAX_BYTES)).expect("label"),
+                    ),
                     role: Some(OptionRole::Approve),
                 })
                 .collect(),
