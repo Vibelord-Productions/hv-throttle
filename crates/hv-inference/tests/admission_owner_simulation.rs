@@ -255,8 +255,13 @@ impl OwnerLedger {
 
         let live_before = self.live.contains_key(&lease);
         if !live_before {
+            // A release of an id that is not live frees no slot. The owner
+            // still drains at this call's tick, so a waiter that time made
+            // eligible may take a slot that was ALREADY free; it may not take
+            // more than those.
+            let free_before = self.pool.max_in_flight().saturating_sub(self.live.len());
             assert!(
-                grants.is_empty(),
+                grants.len() <= free_before,
                 "INV-13: an unknown or already released lease freed capacity"
             );
         } else if matches!(outcome, LeaseOutcome::Failed)
@@ -633,12 +638,6 @@ impl Model {
     fn live_leases(&self) -> Vec<LeaseId> {
         self.live.keys().copied().collect()
     }
-
-    fn has_eligible_waiter(&self, now: Tick) -> bool {
-        self.waiting
-            .values()
-            .any(|request| request_is_eligible(&self.view, now, request))
-    }
 }
 
 struct Simulation {
@@ -985,17 +984,11 @@ fn random_event(rng: &mut Lcg, model: &Model, now: Tick) -> Event {
     match rng.high(100) {
         0..=39 => Event::Acquire(random_request(rng, now)),
         40..=59 => {
-            let leases = model.live_leases();
-            let lease = leases.get(rng.high(4) as usize).copied().or_else(|| {
-                if model.has_eligible_waiter(now) {
-                    leases.first().copied()
-                } else {
-                    Some(LeaseId(100_000 + rng.high(10_000)))
-                }
-            });
-            let Some(lease) = lease else {
-                return Event::Tick;
-            };
+            let lease = model
+                .live_leases()
+                .get(rng.high(4) as usize)
+                .copied()
+                .unwrap_or(LeaseId(100_000 + rng.high(10_000)));
             let outcome = match rng.high(4) {
                 0 => LeaseOutcome::Success,
                 1 => LeaseOutcome::Failed,
@@ -1140,6 +1133,62 @@ fn inv13_guard_finds_a_lease_that_was_not_released() {
     simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Failed));
     assert!(simulation.counts.events > 0);
     println!("INV-13 guard events={}", simulation.counts.events);
+}
+
+#[test]
+fn inv13_guard_finds_an_unknown_or_repeated_release_that_frees_capacity() {
+    let mut simulation =
+        Simulation::new(PoolRow::new(1, 8).expect("test pool"), view_for(0, Tick(0)));
+    simulation.apply(Event::Acquire(request(
+        1,
+        FAMILY_A,
+        RequestClass::Main,
+        Tick(100),
+    )));
+    simulation.apply(Event::Acquire(request(
+        2,
+        FAMILY_A,
+        RequestClass::Workflow,
+        Tick(100),
+    )));
+    simulation.apply(Event::Acquire(request(
+        3,
+        FAMILY_A,
+        RequestClass::Command,
+        Tick(100),
+    )));
+    assert_eq!(
+        simulation.ledger.live.len(),
+        simulation.ledger.pool.max_in_flight(),
+        "INV-13: guard did not fill the pool"
+    );
+    assert_eq!(
+        simulation.ledger.waiting.len(),
+        2,
+        "INV-13: guard did not leave two eligible waiters"
+    );
+    simulation.apply(Event::Release(LeaseId(90_000), LeaseOutcome::Unknown));
+    simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
+    assert!(
+        simulation.ledger.released_leases.contains(&LeaseId(1)),
+        "INV-13: guard did not release the first lease"
+    );
+    assert_eq!(
+        simulation.ledger.live.len(),
+        simulation.ledger.pool.max_in_flight(),
+        "INV-13: guard did not refill the pool from a waiter"
+    );
+    simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
+    assert_eq!(
+        simulation.ledger.waiting.len(),
+        1,
+        "INV-13: a repeated release served a waiter"
+    );
+    assert!(simulation.counts.events > 0);
+    println!(
+        "INV-13 unknown-release guard events={}",
+        simulation.counts.events
+    );
 }
 
 #[test]
