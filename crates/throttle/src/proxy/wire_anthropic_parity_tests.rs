@@ -576,7 +576,7 @@ fn response_facts(case: &RecordedResponse) -> ResponseFacts {
 #[test]
 fn anthropic_recorded_responses_match_the_legacy_loop() {
     assert!(!RECORDED_RESPONSES.is_empty());
-    assert_eq!(LEGACY_OUTCOME_TO_VERDICT.len(), 8);
+    assert_eq!(LEGACY_OUTCOME_TO_VERDICT.len(), 9);
     let mut count = 0usize;
     for case in RECORDED_RESPONSES {
         let legacy = legacy_verdict(case);
