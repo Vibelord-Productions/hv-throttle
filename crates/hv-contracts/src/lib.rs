@@ -167,6 +167,7 @@ pub mod package;
 pub mod ports;
 pub mod refusal;
 pub mod registry;
+pub mod relay_documents;
 pub mod relay_socket;
 pub mod run_receipt;
 pub mod schema;
