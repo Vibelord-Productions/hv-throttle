@@ -349,13 +349,16 @@ impl AttemptMachine {
                 self.state = AttemptState::Committed;
                 Ok(vec![AttemptAction::Commit])
             }
-            Verdict::RateLimited | Verdict::Overloaded => self.rotate_or_settle(),
-            Verdict::RetryableFailure => self.retry_or_settle(),
-            Verdict::AuthenticationRejected
+            Verdict::RateLimited
+            | Verdict::Overloaded
+            | Verdict::AuthenticationRejected
             | Verdict::ModelUnavailable
-            | Verdict::RequestRejected
-            | Verdict::BalanceExhausted
-            | Verdict::TerminalFailure => {
+            | Verdict::BalanceExhausted => self.rotate_or_settle(),
+            // The driver owns the replay-safe and no-unheld-spend conditions
+            // for this rotation (HV-TRR-45). The machine lacks those facts, so
+            // this arm does not mean an unconditional rotation.
+            Verdict::RetryableFailure => self.rotate_or_settle(),
+            Verdict::RequestRejected | Verdict::TerminalFailure => {
                 self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
             }
         }
@@ -516,9 +519,7 @@ mod tests {
                 }
             };
             let mut machine = AttemptMachine::new(2).unwrap();
-            machine
-                .step(AttemptEvent::LeaseGranted(lease(1)))
-                .unwrap();
+            machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();
             machine.step(AttemptEvent::RequestSent).unwrap();
             assert_eq!(machine.step(headers(verdict)).unwrap(), vec![expected]);
         }
@@ -528,9 +529,7 @@ mod tests {
                 continue;
             }
             let mut machine = AttemptMachine::new(1).unwrap();
-            machine
-                .step(AttemptEvent::LeaseGranted(lease(1)))
-                .unwrap();
+            machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();
             machine.step(AttemptEvent::RequestSent).unwrap();
             assert_eq!(
                 machine.step(headers(verdict)).unwrap(),
