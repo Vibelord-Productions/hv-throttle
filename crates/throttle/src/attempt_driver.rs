@@ -1,4 +1,10 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "HV-TRR-73 connects the driver; until then only its tests call it"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "HV-TRR-73 connects the driver; until then only its tests call it"
+    )
+)]
 
 //! The I/O shell for one [`hv_inference::dispatch::attempt::AttemptMachine`].
 
@@ -6,9 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use hv_inference::admission::owner::core::{AccountRef, Lease, LeaseOutcome, Refusal, Tick};
-use hv_inference::dispatch::attempt::{
-    AttemptAction, AttemptError, AttemptMachine,
-};
+use hv_inference::dispatch::attempt::{AttemptAction, AttemptError, AttemptEvent, AttemptMachine};
 use hv_inference::dispatch::tap::{StreamFacts, TerminalEvent, UsageFacts};
 use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireError};
 use hv_inference::http::facts::RequestFacts;
@@ -268,11 +272,13 @@ struct DriverReport {
     refusal: Option<Refusal>,
 }
 
+/// The lease and release guard that stay live across one dispatch.
 struct ActiveLease {
     lease: Lease,
     guard: LeaseGuard,
 }
 
+/// Mutable shell state for one machine invocation.
 struct AttemptDriver<'a, L, M, U, T, W> {
     machine: AttemptMachine,
     request: AttemptRequest<'a>,
@@ -341,11 +347,321 @@ where
     T: TimerPort,
     W: WireAdapter,
 {
-    async fn run(self) -> Result<DriverReport, DriverError> {
-        // The first implementation slice is intentionally inert. The tests in
-        // this commit define the effect order before the shell is connected.
-        let _ = self.machine.state();
-        Ok(DriverReport::default())
+    async fn run(mut self) -> Result<DriverReport, DriverError> {
+        if self.request.request_budget == 0 {
+            return Err(DriverError::EmptyBudget);
+        }
+        let grant = self
+            .lease_port
+            .acquire(&[])
+            .await
+            .map_err(DriverError::Admission)?;
+        self.pending_guard = Some(grant.guard);
+        let actions = self
+            .machine
+            .step(AttemptEvent::LeaseGranted(grant.lease))
+            .map_err(DriverError::Attempt)?;
+        self.process(actions).await
+    }
+
+    async fn process(
+        &mut self,
+        mut actions: Vec<AttemptAction>,
+    ) -> Result<DriverReport, DriverError> {
+        loop {
+            let mut next = None;
+            let mut waited = false;
+            for action in actions {
+                match action {
+                    AttemptAction::Send(lease) => {
+                        self.install_lease(lease)?;
+                        next = Some(self.dispatch().await?);
+                        break;
+                    }
+                    AttemptAction::Replay => {
+                        self.replays = self.replays.saturating_add(1);
+                        self.settle_for_redispatch();
+                        if self.dispatches >= self.request.request_budget {
+                            return self.finish(unknown_facts(
+                                false,
+                                TerminalEvent::UnexpectedEnd,
+                            ));
+                        }
+                        next = Some(self.dispatch().await?);
+                        break;
+                    }
+                    AttemptAction::Rotate(outcome) => {
+                        if self.dispatches >= self.request.request_budget {
+                            self.settle_for_redispatch();
+                            return self.finish(unknown_facts(
+                                false,
+                                TerminalEvent::UnexpectedEnd,
+                            ));
+                        }
+                        next = Some(self.rotate(outcome).await?);
+                        break;
+                    }
+                    AttemptAction::Backoff(until) => {
+                        self.timer_port.wait(until).await;
+                        waited = true;
+                    }
+                    AttemptAction::Commit => {
+                        next = Some(self.stream().await?);
+                        break;
+                    }
+                    AttemptAction::Refuse(refusal) => {
+                        self.refusal = Some(refusal);
+                    }
+                    AttemptAction::Settle(facts) => return self.finish(facts),
+                }
+            }
+            if let Some(next_actions) = next {
+                actions = next_actions;
+                continue;
+            }
+            if waited {
+                return Err(DriverError::InvalidAction);
+            }
+            return Err(DriverError::InvalidAction);
+        }
+    }
+
+    fn install_lease(&mut self, lease: Lease) -> Result<(), DriverError> {
+        let guard = self.pending_guard.take().ok_or(DriverError::MissingLease)?;
+        if self.active.is_some() {
+            return Err(DriverError::MissingLease);
+        }
+        self.active = Some(ActiveLease { lease, guard });
+        Ok(())
+    }
+
+    async fn dispatch(&mut self) -> Result<Vec<AttemptAction>, DriverError> {
+        if self.active.is_none() {
+            return Err(DriverError::MissingLease);
+        }
+        if self.dispatches >= self.request.request_budget {
+            return Err(DriverError::EmptyBudget);
+        }
+        self.dispatches += 1;
+
+        let paid = self
+            .active
+            .as_ref()
+            .map(|active| active.lease.paid)
+            .ok_or(DriverError::MissingLease)?;
+        if paid {
+            let hold = self
+                .money_port
+                .hold(
+                    &self
+                        .active
+                        .as_ref()
+                        .ok_or(DriverError::MissingLease)?
+                        .lease,
+                    self.request.facts,
+                )
+                .await;
+            match hold {
+                Ok(hold) => self.hold = Some(hold),
+                Err(refusal) => {
+                    self.release_after_error(LeaseOutcome::Failed);
+                    return Err(DriverError::Money(refusal));
+                }
+            }
+        }
+
+        let mut rendered = Vec::new();
+        if let Err(error) = self
+            .wire
+            .render(self.request.facts, self.request.body, &mut rendered)
+        {
+            self.release_after_error(LeaseOutcome::Unknown);
+            return Err(DriverError::Wire(error));
+        }
+
+        let reply = match self
+            .upstream_port
+            .send(
+                &self
+                    .active
+                    .as_ref()
+                    .ok_or(DriverError::MissingLease)?
+                    .lease,
+                &rendered,
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(UpstreamFailure::BeforeBytes) => {
+                return self
+                    .machine
+                    .step(AttemptEvent::SendFailedBeforeBytes)
+                    .map_err(DriverError::Attempt);
+            }
+            Err(UpstreamFailure::ClientGone) => {
+                return self
+                    .machine
+                    .step(AttemptEvent::ClientGone)
+                    .map_err(DriverError::Attempt);
+            }
+            Err(UpstreamFailure::Deadline) => {
+                return self
+                    .machine
+                    .step(AttemptEvent::Deadline)
+                    .map_err(DriverError::Attempt);
+            }
+            Err(error) => {
+                self.release_after_error(LeaseOutcome::Unknown);
+                return Err(DriverError::Upstream(error));
+            }
+        };
+
+        self.response = Some(reply.response);
+        self.headers = reply.headers.clone();
+        let mut verdict = match self.wire.classify(&reply.response, &reply.headers) {
+            Ok(verdict) => verdict,
+            Err(error) => {
+                self.release_after_error(LeaseOutcome::Unknown);
+                return Err(DriverError::Wire(error));
+            }
+        };
+        if verdict == Verdict::RetryableFailure {
+            if self.retryable_rotation_allowed(reply.response) {
+                self.replays = self.replays.saturating_add(1);
+            } else {
+                verdict = Verdict::TerminalFailure;
+            }
+        }
+        self.machine
+            .step(AttemptEvent::Headers {
+                response: reply.response,
+                verdict,
+            })
+            .map_err(DriverError::Attempt)
+    }
+
+    fn retryable_rotation_allowed(&self, response: ResponseFacts) -> bool {
+        (500..=599).contains(&response.status)
+            && self.request.replay_safe
+            && self.request.class.may_redispatch()
+            && self.replays < self.request.max_replays
+            && self.dispatches < self.request.request_budget
+    }
+
+    async fn rotate(
+        &mut self,
+        outcome: LeaseOutcome,
+    ) -> Result<Vec<AttemptAction>, DriverError> {
+        self.settle_for_redispatch();
+        let active = self.active.take().ok_or(DriverError::MissingLease)?;
+        let excluded = vec![active.lease.account.clone()];
+        let mut guard = active.guard;
+        guard.terminal(outcome);
+        drop(active.lease);
+
+        let grant = self
+            .lease_port
+            .acquire(&excluded)
+            .await
+            .map_err(DriverError::Admission)?;
+        self.pending_guard = Some(grant.guard);
+        self.machine
+            .step(AttemptEvent::LeaseGranted(grant.lease))
+            .map_err(DriverError::Attempt)
+    }
+
+    async fn stream(&mut self) -> Result<Vec<AttemptAction>, DriverError> {
+        loop {
+            let event = self
+                .upstream_port
+                .next()
+                .await
+                .map_err(|error| DriverError::Upstream(error))?;
+            match event {
+                UpstreamEvent::Frame(frame) => {
+                    if let Err(error) = self.wire.scan(&frame, &mut self.facts) {
+                        self.release_after_error(LeaseOutcome::Unknown);
+                        return Err(DriverError::Wire(error));
+                    }
+                    self.frames.push(frame);
+                }
+                UpstreamEvent::End => {
+                    if self.facts.terminal.is_none() {
+                        self.facts.terminal = Some(TerminalEvent::StreamEnd);
+                    }
+                    return self
+                        .machine
+                        .step(AttemptEvent::StreamEnd(self.facts.clone()))
+                        .map_err(DriverError::Attempt);
+                }
+                UpstreamEvent::TransportError => {
+                    self.facts.terminal = Some(TerminalEvent::UpstreamError);
+                    return self
+                        .machine
+                        .step(AttemptEvent::UpstreamError(self.facts.clone()))
+                        .map_err(DriverError::Attempt);
+                }
+                UpstreamEvent::ClientGone => {
+                    return self
+                        .machine
+                        .step(AttemptEvent::ClientGone)
+                        .map_err(DriverError::Attempt);
+                }
+                UpstreamEvent::Deadline => {
+                    return self
+                        .machine
+                        .step(AttemptEvent::Deadline)
+                        .map_err(DriverError::Attempt);
+                }
+            }
+        }
+    }
+
+    fn settle_for_redispatch(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            hold.settle(unknown_facts(false, TerminalEvent::UnexpectedEnd));
+        }
+    }
+
+    fn release_after_error(&mut self, outcome: LeaseOutcome) {
+        if let Some(hold) = self.hold.take() {
+            hold.settle(unknown_facts(false, TerminalEvent::UnexpectedEnd));
+        }
+        if let Some(mut active) = self.active.take() {
+            active.guard.terminal(outcome);
+        }
+    }
+
+    fn finish(&mut self, facts: StreamFacts) -> Result<DriverReport, DriverError> {
+        self.facts = facts.clone();
+        if let Some(hold) = self.hold.take() {
+            hold.settle(facts.clone());
+        }
+        if let Some(mut active) = self.active.take() {
+            active.guard.terminal(lease_outcome(&facts));
+        }
+        self.pending_guard.take();
+        Ok(DriverReport {
+            response: self.response,
+            headers: std::mem::take(&mut self.headers),
+            frames: std::mem::take(&mut self.frames),
+            facts,
+            refusal: self.refusal.take(),
+        })
+    }
+}
+
+fn lease_outcome(facts: &StreamFacts) -> LeaseOutcome {
+    match facts.terminal {
+        Some(TerminalEvent::Complete) => LeaseOutcome::Success,
+        Some(TerminalEvent::ClientGone | TerminalEvent::Deadline) => LeaseOutcome::Cancelled,
+        Some(
+            TerminalEvent::StreamEnd
+            | TerminalEvent::UpstreamError
+            | TerminalEvent::UnexpectedEnd
+            | TerminalEvent::BodyLimit,
+        )
+        | None => LeaseOutcome::Unknown,
     }
 }
 
@@ -408,12 +724,17 @@ mod tests {
             let grants = Arc::clone(&self.grants);
             let next_id = Arc::clone(&self.next_id);
             let paid = self.paid;
-            let pending = grants.lock().expect("grants lock").pop_front().unwrap_or(true);
+            let pending = grants
+                .lock()
+                .expect("grants lock")
+                .pop_front()
+                .unwrap_or(true);
             Box::pin(async move {
                 YieldOnce::new(()).await;
                 if !pending {
                     return Err(Refusal {
-                        reason: hv_inference::admission::owner::core::RefusalReason::NoEligibleAccount,
+                        reason:
+                            hv_inference::admission::owner::core::RefusalReason::NoEligibleAccount,
                         waits: WaitTrace::default(),
                     });
                 }
@@ -486,10 +807,7 @@ mod tests {
                 if refuse {
                     return Err(MoneyRefusal::Ceiling);
                 }
-                record
-                    .lock()
-                    .expect("money record lock")
-                    .acknowledgements += 1;
+                record.lock().expect("money record lock").acknowledgements += 1;
                 let settlement_record = Arc::clone(&record);
                 Ok(HoldGuard::new(reserved, move |settlement| {
                     settlement_record
@@ -776,14 +1094,18 @@ mod tests {
     fn paid_hold_ack_precedes_each_dispatch() {
         let request_facts = facts();
         let (mut lease, mut money, mut upstream, mut timer) = drop_script();
-        let result = poll_to_ready(full_driver(
+        let report = poll_to_ready(full_driver(
             &request_facts,
             &mut lease,
             &mut money,
             &mut upstream,
             &mut timer,
         ));
-        result.expect("full driver");
+        let report = report.expect("full driver");
+        assert_eq!(report.response.map(|response| response.status), Some(200));
+        assert!(report.headers.is_empty());
+        assert!(report.frames.is_empty());
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::StreamEnd));
         let money_record = money.record.lock().expect("money record").clone();
         assert_eq!(money_record.hold_calls, 3);
         assert_eq!(money_record.acknowledgements, 3);
@@ -887,7 +1209,12 @@ mod tests {
             &mut timer,
         ))
         .expect("full driver");
-        let settlements = money.record.lock().expect("money record").settlements.clone();
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
         assert_eq!(settlements.len(), 3);
         assert!(settlements.iter().all(|record| {
             record.amount == SettlementAmount::Reserved
@@ -904,12 +1231,27 @@ mod tests {
             .map_or(source, |(production, _)| production);
         println!("scanned {} production bytes", source.len());
         for name in [
-            "claude", "codex", "kimi", "deepseek", "zai", "muse", "fable", "anthropic",
-            "openai", "StateStore", "rusqlite", "sqlx", "Connection", "persist",
-            "reserve_budget", "complete_budget_reservation",
+            "claude",
+            "codex",
+            "kimi",
+            "deepseek",
+            "zai",
+            "muse",
+            "fable",
+            "anthropic",
+            "openai",
+            "StateStore",
+            "rusqlite",
+            "sqlx",
+            "Connection",
+            "persist",
+            "reserve_budget",
+            "complete_budget_reservation",
         ] {
             assert!(
-                !source.to_ascii_lowercase().contains(&name.to_ascii_lowercase()),
+                !source
+                    .to_ascii_lowercase()
+                    .contains(&name.to_ascii_lowercase()),
                 "production source contains forbidden name {name}"
             );
         }
@@ -925,6 +1267,34 @@ mod tests {
     }
 
     #[test]
+    fn port_error_vocabulary_is_closed() {
+        let _ = [
+            ProviderClass::Subscription,
+            ProviderClass::Overflow,
+            ProviderClass::Local,
+            ProviderClass::Metered,
+        ];
+        let _ = [
+            MoneyRefusal::Ceiling,
+            MoneyRefusal::Budget,
+            MoneyRefusal::Unavailable,
+        ];
+        let _ = [
+            UpstreamFailure::BeforeBytes,
+            UpstreamFailure::ClientGone,
+            UpstreamFailure::Deadline,
+            UpstreamFailure::Unknown,
+        ];
+        let _ = [
+            UpstreamEvent::Frame(Vec::new()),
+            UpstreamEvent::End,
+            UpstreamEvent::TransportError,
+            UpstreamEvent::ClientGone,
+            UpstreamEvent::Deadline,
+        ];
+    }
+
+    #[test]
     fn rotation_settlement_keeps_reserved_amount() {
         let request_facts = facts();
         let (mut lease, mut money, mut upstream, mut timer) = drop_script();
@@ -936,10 +1306,14 @@ mod tests {
             &mut timer,
         ))
         .expect("full driver");
-        let settlements = money.record.lock().expect("money record").settlements.clone();
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
         assert!(settlements.iter().all(|record| {
-            record.facts.usage == UsageFacts::Unknown
-                && record.amount == SettlementAmount::Reserved
+            record.facts.usage == UsageFacts::Unknown && record.amount == SettlementAmount::Reserved
         }));
     }
 
