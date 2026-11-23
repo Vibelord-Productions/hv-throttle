@@ -1,0 +1,2370 @@
+{
+  "rule": "stretch",
+  "note": "Chat's work line (the coordinator's Addition 5 of 23 Nov 2026; rocket-ux-mockup's work-line words; Rocket!'s yes on what stays in the flow): the items of one turn between two pieces of the flow fold under ONE line. Each item is as rocket.app/1 serves it; `place` is the rule's answer: `flow` stands in the flow, `head` draws the stretch (with `calls`, the calls it counts), `under` is drawn by the head above it. A stretch with calls 0 draws its items as before. hv-client rules::work_stretch, rules::in_stretch and rules::is_call.",
+  "cases": [
+    {
+      "name": "calls-between-prose",
+      "note": "Three calls between a person's message and the reply: one work line of three calls.",
+      "items": [
+        {
+          "place": "flow",
+          "item": {
+            "id": "calls-between-prose-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610460100,
+            "completed_at_unix_ms": 1762610460150,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.edit",
+              "item.restore",
+              "item.fork_here",
+              "item.label",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "message",
+              "body": {
+                "controls": null,
+                "role": "you",
+                "text": "Make select faster",
+                "truncated": false
+              }
+            }
+          }
+        },
+        {
+          "place": "head",
+          "calls": 3,
+          "item": {
+            "id": "calls-between-prose-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "calls-between-prose-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "calls-between-prose-3",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "flow",
+          "item": {
+            "id": "calls-between-prose-4",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460200,
+            "completed_at_unix_ms": 1762610460250,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.edit",
+              "item.restore",
+              "item.fork_here",
+              "item.label",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "message",
+              "body": {
+                "controls": null,
+                "role": "assistant",
+                "text": "Select now reads the 7-day window.",
+                "truncated": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reasoning-and-calls",
+      "note": "A thought folds under the line with the calls and is not counted.",
+      "items": [
+        {
+          "place": "flow",
+          "item": {
+            "id": "reasoning-and-calls-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610460100,
+            "completed_at_unix_ms": 1762610460150,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.edit",
+              "item.restore",
+              "item.fork_here",
+              "item.label",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "message",
+              "body": {
+                "controls": null,
+                "role": "you",
+                "text": "Make select faster",
+                "truncated": false
+              }
+            }
+          }
+        },
+        {
+          "place": "head",
+          "calls": 2,
+          "item": {
+            "id": "reasoning-and-calls-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460200,
+            "completed_at_unix_ms": 1762610460250,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "reasoning.expand",
+              "item.label"
+            ],
+            "body": {
+              "kind": "reasoning",
+              "body": {
+                "form": "readable",
+                "origin": {
+                  "provider": "anthropic",
+                  "model": "fable",
+                  "engine": "native"
+                },
+                "text": "Read select.rs first.\nThen the tests.",
+                "opaque_bytes": null,
+                "reasoning_scope": null
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "reasoning-and-calls-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "reasoning-and-calls-3",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460500,
+            "completed_at_unix_ms": 1762610460550,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label"
+            ],
+            "body": {
+              "kind": "file_change",
+              "body": {
+                "path": "src/pool/select.rs",
+                "added": 14,
+                "removed": 3,
+                "diff": "@@ -1,3 +1,14 @@\n-old\n+new",
+                "truncated": false
+              }
+            }
+          }
+        },
+        {
+          "place": "flow",
+          "item": {
+            "id": "reasoning-and-calls-4",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460200,
+            "completed_at_unix_ms": 1762610460250,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.edit",
+              "item.restore",
+              "item.fork_here",
+              "item.label",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "message",
+              "body": {
+                "controls": null,
+                "role": "assistant",
+                "text": "Select now reads the 7-day window.",
+                "truncated": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reasoning-alone",
+      "note": "A stretch with no call: the host draws its thought row as before (calls 0).",
+      "items": [
+        {
+          "place": "flow",
+          "item": {
+            "id": "reasoning-alone-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610460100,
+            "completed_at_unix_ms": 1762610460150,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.edit",
+              "item.restore",
+              "item.fork_here",
+              "item.label",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "message",
+              "body": {
+                "controls": null,
+                "role": "you",
+                "text": "Make select faster",
+                "truncated": false
+              }
+            }
+          }
+        },
+        {
+          "place": "head",
+          "calls": 0,
+          "item": {
+            "id": "reasoning-alone-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460200,
+            "completed_at_unix_ms": 1762610460250,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "reasoning.expand",
+              "item.label"
+            ],
+            "body": {
+              "kind": "reasoning",
+              "body": {
+                "form": "readable",
+                "origin": {
+                  "provider": "anthropic",
+                  "model": "fable",
+                  "engine": "native"
+                },
+                "text": "Read select.rs first.\nThen the tests.",
+                "opaque_bytes": null,
+                "reasoning_scope": null
+              }
+            }
+          }
+        },
+        {
+          "place": "flow",
+          "item": {
+            "id": "reasoning-alone-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460200,
+            "completed_at_unix_ms": 1762610460250,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.edit",
+              "item.restore",
+              "item.fork_here",
+              "item.label",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "message",
+              "body": {
+                "controls": null,
+                "role": "assistant",
+                "text": "Select now reads the 7-day window.",
+                "truncated": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-ask-splits-the-stretch",
+      "note": "An ask that waits stands in the flow and splits the stretch.",
+      "items": [
+        {
+          "place": "head",
+          "calls": 1,
+          "item": {
+            "id": "an-ask-splits-the-stretch-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": null,
+            "request_class": "main",
+            "usage": null,
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": null,
+            "status": "running",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "flow",
+          "item": {
+            "id": "an-ask-splits-the-stretch-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610460800,
+            "completed_at_unix_ms": null,
+            "status": "awaiting_approval",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "approval.answer"
+            ],
+            "body": {
+              "kind": "approval",
+              "body": {
+                "request": "req-1",
+                "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000021",
+                "revision": 1,
+                "generation": 1,
+                "kind": "command",
+                "summary": "cargo test -p pool select::",
+                "cwd": null,
+                "worktree": null,
+                "sandbox": null,
+                "policy": null,
+                "effect_digest": null,
+                "always": null,
+                "risk_flags": [
+                  "network"
+                ],
+                "decision": null
+              }
+            }
+          }
+        },
+        {
+          "place": "head",
+          "calls": 1,
+          "item": {
+            "id": "an-ask-splits-the-stretch-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-decided-ask-folds",
+      "note": "An ask already answered is work: it folds and is not counted.",
+      "items": [
+        {
+          "place": "head",
+          "calls": 2,
+          "item": {
+            "id": "a-decided-ask-folds-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "a-decided-ask-folds-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610460800,
+            "completed_at_unix_ms": 1762610460850,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "approval.answer"
+            ],
+            "body": {
+              "kind": "approval",
+              "body": {
+                "request": "req-1",
+                "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000021",
+                "revision": 1,
+                "generation": 1,
+                "kind": "command",
+                "summary": "cargo test -p pool select::",
+                "cwd": null,
+                "worktree": null,
+                "sandbox": null,
+                "policy": null,
+                "effect_digest": null,
+                "always": null,
+                "risk_flags": [
+                  "network"
+                ],
+                "decision": "allow_once"
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "a-decided-ask-folds-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-failure-and-a-refusal-fold",
+      "note": "A failed and a denied call fold into the line (Addition 5): they are in its opened view.",
+      "items": [
+        {
+          "place": "head",
+          "calls": 3,
+          "item": {
+            "id": "a-failure-and-a-refusal-fold-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460400,
+            "completed_at_unix_ms": 1762610460450,
+            "status": "failed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "linear.search",
+                "summary": "search team:Platform",
+                "call_id": "call-2",
+                "output": null,
+                "exit_code": -1,
+                "duration_ms": null,
+                "truncated": true,
+                "attempt": null,
+                "mcp_outcome": "tool_error",
+                "structured": null,
+                "attempt_owner": null
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "a-failure-and-a-refusal-fold-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460700,
+            "completed_at_unix_ms": 1762610460750,
+            "status": "denied",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-7",
+                "output": "denied by you",
+                "exit_code": null,
+                "duration_ms": null,
+                "truncated": false,
+                "attempt": null,
+                "mcp_outcome": null,
+                "structured": null,
+                "attempt_owner": null
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "a-failure-and-a-refusal-fold-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "flow",
+          "item": {
+            "id": "a-failure-and-a-refusal-fold-3",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460200,
+            "completed_at_unix_ms": 1762610460250,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.edit",
+              "item.restore",
+              "item.fork_here",
+              "item.label",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "message",
+              "body": {
+                "controls": null,
+                "role": "assistant",
+                "text": "Select now reads the 7-day window.",
+                "truncated": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-error-the-agent-got-past-folds",
+      "note": "An error item that is not an unresolved effect or the provider's refusal folds.",
+      "items": [
+        {
+          "place": "head",
+          "calls": 2,
+          "item": {
+            "id": "an-error-the-agent-got-past-folds-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "an-error-the-agent-got-past-folds-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610460600,
+            "completed_at_unix_ms": 1762610460650,
+            "status": "failed",
+            "actions": [
+              "item.expand",
+              "item.copy"
+            ],
+            "body": {
+              "kind": "error",
+              "body": {
+                "code": "stream_interrupted",
+                "message": "The stream was cut mid-response; the partial item is kept.",
+                "unresolved": null,
+                "inference_refusal": null,
+                "effect_change": null
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "an-error-the-agent-got-past-folds-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-unresolved-effect-stays",
+      "note": "effect_unknown carries its settling road: it stands in the flow and splits the stretch.",
+      "items": [
+        {
+          "place": "head",
+          "calls": 1,
+          "item": {
+            "id": "an-unresolved-effect-stays-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "flow",
+          "item": {
+            "id": "an-unresolved-effect-stays-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610466200,
+            "completed_at_unix_ms": 1762610466250,
+            "status": "failed",
+            "actions": [
+              "item.expand",
+              "item.copy"
+            ],
+            "body": {
+              "kind": "error",
+              "body": {
+                "code": "effect_unknown",
+                "message": "Effect unresolved after storage loss",
+                "unresolved": {
+                  "owner": "work",
+                  "obligations": [
+                    {
+                      "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000003e",
+                      "attempt": "attempt-62",
+                      "summary": "Retain the original effect"
+                    }
+                  ],
+                  "recovery": "reconcile"
+                },
+                "inference_refusal": null,
+                "effect_change": null
+              }
+            }
+          }
+        },
+        {
+          "place": "head",
+          "calls": 1,
+          "item": {
+            "id": "an-unresolved-effect-stays-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-declined-call-is-the-turns-ending",
+      "note": "An error item model_declined is the turn's ending, never folded (hyper-swift's point 2).",
+      "items": [
+        {
+          "place": "head",
+          "calls": 2,
+          "item": {
+            "id": "a-declined-call-is-the-turns-ending-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "under",
+          "item": {
+            "id": "a-declined-call-is-the-turns-ending-1",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "flow",
+          "item": {
+            "id": "a-declined-call-is-the-turns-ending-2",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": null,
+            "served_model": null,
+            "request_class": null,
+            "usage": null,
+            "started_at_unix_ms": 1762610460600,
+            "completed_at_unix_ms": 1762610460650,
+            "status": "failed",
+            "actions": [
+              "item.expand",
+              "item.copy"
+            ],
+            "body": {
+              "kind": "error",
+              "body": {
+                "code": "model_declined",
+                "message": "The stream was cut mid-response; the partial item is kept.",
+                "unresolved": null,
+                "inference_refusal": null,
+                "effect_change": null
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-turn-boundary-cuts",
+      "note": "Calls of two turns are two stretches.",
+      "items": [
+        {
+          "place": "head",
+          "calls": 1,
+          "item": {
+            "id": "a-turn-boundary-cuts-0",
+            "thread": "t-1",
+            "turn": "turn-1",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        },
+        {
+          "place": "head",
+          "calls": 1,
+          "item": {
+            "id": "a-turn-boundary-cuts-1",
+            "thread": "t-1",
+            "turn": "turn-2",
+            "parent": null,
+            "engine": "native",
+            "requested_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "served_model": {
+              "pool": "claude",
+              "model": "fable",
+              "effort": "high"
+            },
+            "request_class": "main",
+            "usage": {
+              "tokens": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "cache_read_tokens": 9800,
+                "cache_write_tokens": null,
+                "reasoning_tokens": 120
+              },
+              "request_id": "req_0193",
+              "turn_key": "tk-1"
+            },
+            "started_at_unix_ms": 1762610460300,
+            "completed_at_unix_ms": 1762610460350,
+            "status": "completed",
+            "actions": [
+              "item.expand",
+              "item.copy",
+              "item.label",
+              "artifact.open",
+              "context.omit",
+              "context.replace",
+              "context.pin",
+              "context.restore"
+            ],
+            "body": {
+              "kind": "tool",
+              "body": {
+                "tool": "shell",
+                "summary": "cargo test -p pool select::",
+                "call_id": "call-1",
+                "output": "14 passed, 0 failed",
+                "exit_code": 0,
+                "duration_ms": 4200,
+                "truncated": false,
+                "attempt": "attempt-1",
+                "mcp_outcome": null,
+                "structured": {
+                  "columns": [
+                    "suite",
+                    "passed",
+                    "failed"
+                  ],
+                  "rows": [
+                    [
+                      "select",
+                      "14",
+                      "0"
+                    ],
+                    [
+                      "window",
+                      "6",
+                      "0"
+                    ]
+                  ],
+                  "truncated": true,
+                  "rest": {
+                    "kind": "table",
+                    "part": "structured",
+                    "bytes": 48,
+                    "digest": null,
+                    "inline": "monitor\t3\t0",
+                    "truncated": true
+                  }
+                },
+                "attempt_owner": "throttle"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
