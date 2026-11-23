@@ -54,6 +54,24 @@ const RECORDED_RESPONSES: &[RecordedResponse] = &[
         body: include_bytes!("../../tests/fixtures/provider/anthropic/unified-429-rejected.json"),
     },
     RecordedResponse {
+        name: "provider/impossible/anthropic-unified-remaining.json",
+        provider: "anthropic",
+        status: 200,
+        retry_after_ms: None,
+        body: include_bytes!(
+            "../../tests/fixtures/provider/impossible/anthropic-unified-remaining.json"
+        ),
+    },
+    RecordedResponse {
+        name: "provider/impossible/anthropic-quota-remaining.json",
+        provider: "anthropic",
+        status: 200,
+        retry_after_ms: None,
+        body: include_bytes!(
+            "../../tests/fixtures/provider/impossible/anthropic-quota-remaining.json"
+        ),
+    },
+    RecordedResponse {
         name: "provider/kimi/usages-2026-07-29.body.json",
         provider: "kimi",
         status: 200,
