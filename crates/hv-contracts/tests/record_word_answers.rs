@@ -47,6 +47,17 @@ fn approval_request() -> Value {
     serde_json::to_value(request).expect("encode the request")
 }
 
+/// A command approval with no recommended answer and no fallback, so only the
+/// offered set's own check stands between a set without allow_once or deny and
+/// the reader (the decision fields' check reads a named answer from the set).
+fn bare_approval_request() -> Value {
+    with(
+        approval_request(),
+        "decision",
+        json!({"recommended": null, "effect": null, "blocks": null, "undoable": null, "expires_at_unix_ms": null, "fallback": null}),
+    )
+}
+
 fn result_request() -> Value {
     let request = common::server_requests()
         .into_iter()
@@ -127,14 +138,26 @@ fn aw_a_request_carries_its_offered_set_and_its_options_follow_it() {
 
 #[test]
 fn aw_an_offered_set_out_of_its_bounds_is_refused() {
+    assert_round_trip::<ServerRequest>(
+        "a bare approval offering allow_once and deny",
+        with(
+            bare_approval_request(),
+            "offered",
+            json!(["allow_once", "deny"]),
+        ),
+    );
     assert_refused::<ServerRequest>(
         "no allow_once",
-        with(approval_request(), "offered", json!(["allow_tool", "deny"])),
+        with(
+            bare_approval_request(),
+            "offered",
+            json!(["allow_tool", "deny"]),
+        ),
     );
     assert_refused::<ServerRequest>(
         "no deny",
         with(
-            approval_request(),
+            bare_approval_request(),
             "offered",
             json!(["allow_once", "allow_tool"]),
         ),
