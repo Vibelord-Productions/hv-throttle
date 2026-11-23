@@ -6155,6 +6155,97 @@
         "params"
       ],
       "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "workspace/files"
+        },
+        "params": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "body": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cursor": {
+                      "oneOf": [
+                        {
+                          "maxLength": 512,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 512
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "limit": {
+                      "maximum": 500,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "query": {
+                      "oneOf": [
+                        {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 256
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "query_id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "query_id",
+                    "query",
+                    "limit",
+                    "cursor"
+                  ],
+                  "type": "object"
+                },
+                "method": {
+                  "const": "workspace/files"
+                }
+              },
+              "required": [
+                "method",
+                "body"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
     }
   ],
   "title": "JSON-RPC request rocket.app/1 (PRD 5B.12)"

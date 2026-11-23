@@ -656,6 +656,13 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             .into_iter()
             .collect()
     };
+    let method_set: BTreeSet<String> = MethodName::schema()["enum"]
+        .as_array()
+        .expect("the method enum lists its names")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let mut failures = Vec::new();
     for (key, earlier) in &snapshot {
         let (file, pointer) = key.split_once('#').expect("file#pointer");
@@ -689,7 +696,15 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             let listed = WORD4_VALUES
                 .iter()
                 .any(|listed| listed.value == value.as_str() && listed_set(listed) == now_set);
-            if !listed {
+            // A method no record holds needs no record word (integration's
+            // ruling of 23 November 2026), and only on a set that is the
+            // whole MethodName set: every other new closed value keeps its
+            // word.
+            let unrecorded = now_set == method_set
+                && UNRECORDED_METHODS
+                    .iter()
+                    .any(|method| method.wire() == value.as_str());
+            if !listed && !unrecorded {
                 failures.push(format!("{key}: {value} is on no list"));
             }
         }
@@ -1083,15 +1098,15 @@ fn method_name_agrees() {
     }
     assert_eq!(
         MethodName::ALL.len(),
-        59,
-        "44 rocket.app/1 methods (36 client + 7 server + 1 notification) + 15 Work port methods"
+        60,
+        "45 rocket.app/1 methods (37 client + 7 server + 1 notification) + 15 Work port methods"
     );
     let exported: Vec<Value> = MethodName::ALL
         .iter()
         .filter(|method| !method.is_work_port_method())
         .map(|method| Value::from(method.wire()))
         .collect();
-    assert_eq!(exported.len(), 44);
+    assert_eq!(exported.len(), 45);
     let listed = MethodName::schema()["enum"]
         .as_array()
         .cloned()

@@ -201,6 +201,10 @@ wire_enum! {
         /// Commit or revise a commission draft (S15): the server request
         /// `work/commission`.
         WorkCommission = "work/commission",
+        /// List workspace files for a local-file mention (client; capability
+        /// `workspace/files`): a read answered by the root, never recorded
+        /// ([`UNRECORDED_METHODS`]).
+        WorkspaceFiles = "workspace/files",
         /// An event of the item stream (notification).
         Event = "event",
     }
@@ -250,7 +254,8 @@ impl MethodName {
             | MethodName::InputStatus
             | MethodName::ConnectionClose
             | MethodName::ReviewStart
-            | MethodName::UsageRead => Some(self.wire()),
+            | MethodName::UsageRead
+            | MethodName::WorkspaceFiles => Some(self.wire()),
             MethodName::WorkPropose
             | MethodName::WorkAdmit
             | MethodName::WorkSubmit
@@ -539,6 +544,9 @@ pub enum Params {
     /// Commit or revise a commission draft (S15).
     #[serde(rename = "work/commission")]
     WorkCommission(ServerRequest),
+    /// `workspace/files`.
+    #[serde(rename = "workspace/files")]
+    WorkspaceFiles(WorkspaceFilesParams),
 }
 
 impl Params {
@@ -625,6 +633,7 @@ impl Params {
             Params::McpElicitation(_) => MethodName::McpElicitation,
             Params::WorkResult(_) => MethodName::WorkResult,
             Params::WorkCommission(_) => MethodName::WorkCommission,
+            Params::WorkspaceFiles(_) => MethodName::WorkspaceFiles,
         }
     }
 
@@ -840,6 +849,9 @@ pub enum ResultBody {
     /// The answer to a commission card (S15).
     #[serde(rename = "work/commission")]
     WorkCommission(Answer),
+    /// `workspace/files`.
+    #[serde(rename = "workspace/files")]
+    WorkspaceFiles(WorkspaceFilesResult),
 }
 
 impl ResultBody {
@@ -904,6 +916,7 @@ impl ResultBody {
             ResultBody::McpElicitation(_) => MethodName::McpElicitation,
             ResultBody::WorkResult(_) => MethodName::WorkResult,
             ResultBody::WorkCommission(_) => MethodName::WorkCommission,
+            ResultBody::WorkspaceFiles(_) => MethodName::WorkspaceFiles,
         }
     }
 }
@@ -1428,6 +1441,109 @@ pub struct ThreadForkResult {
     /// it snapped to (PRD section 5B.19).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub snapped_from: Option<ItemId>,
+}
+
+/// The methods no record ever holds (integration's list, 23 November 2026;
+/// VIBE-3720 v2, journey 4). Each is a read the root answers before the
+/// host: it is never written to the engine's journal, an event, an exec line
+/// or an input disposition, so its name never reaches an older reader of a
+/// record and needs no record word. A later entry is an integration
+/// admission, and each entry has a test that a call leaves the session's
+/// journal byte for byte as it was.
+pub const UNRECORDED_METHODS: &[MethodName] = &[MethodName::WorkspaceFiles];
+
+/// The alphabet word a refused [`WorkspacePath`] names.
+pub const WORKSPACE_PATH_ALPHABET: &str = "workspace-path";
+
+/// The most bytes of a [`WorkspacePath`].
+pub const WORKSPACE_PATH_MAX_BYTES: usize = crate::ident::LABEL_MAX_BYTES * 4;
+
+/// A path relative to the session's workspace root, as `workspace/files`
+/// lists it: text with no control character, at most
+/// [`WORKSPACE_PATH_MAX_BYTES`], `/` between its parts, no leading `/`, and
+/// no empty, `.` or `..` part. It is checked at decode, so a client is never
+/// handed an absolute path or one that climbs out of the root.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkspacePath(String);
+
+impl WorkspacePath {
+    /// Validate and wrap `value`.
+    pub fn new(value: &str) -> Result<Self, crate::ident::BoundError> {
+        let text = crate::ident::Text::<WORKSPACE_PATH_MAX_BYTES>::new(value)?.into_string();
+        if let Some(c) = text.chars().find(|c| c.is_control()) {
+            return Err(crate::ident::BoundError::Alphabet {
+                alphabet: WORKSPACE_PATH_ALPHABET,
+                byte_or_char: format!("U+{:04X}", u32::from(c)),
+            });
+        }
+        if let Some(part) = text
+            .split('/')
+            .find(|part| part.is_empty() || *part == "." || *part == "..")
+        {
+            return Err(crate::ident::BoundError::Alphabet {
+                alphabet: WORKSPACE_PATH_ALPHABET,
+                byte_or_char: format!("the path part {part:?}"),
+            });
+        }
+        Ok(Self(text))
+    }
+
+    /// The path, workspace-relative.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Serialize for WorkspacePath {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspacePath {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::new(&value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `workspace/files` parameters: a page of the workspace's files whose path
+/// holds `query`, for a local-file mention. Ranked: the exact path first,
+/// then a path whose file name starts with the query, then any path that
+/// holds it; within a tier the shorter path first, then byte order, so the
+/// pages of one query never reorder. A client drops an answer whose
+/// `query_id` is not its newest; the engine echoes it and never cancels a
+/// walk on the client's word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceFilesParams {
+    /// The client's id of this query, echoed in the result.
+    pub query_id: Id,
+    /// The text a path must hold; `None` lists from the top.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub query: Option<crate::ident::Text<256>>,
+    /// How many rows, 1 to the engine's `rocket.workspace_files.page_max`
+    /// (refused above it, never clamped).
+    pub limit: PageLimit,
+    /// The `next` of the previous page of the same query.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub cursor: Option<Cursor>,
+}
+
+/// `workspace/files` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceFilesResult {
+    /// The query's id, as sent.
+    pub query_id: Id,
+    /// The page: at most `limit` workspace-relative paths.
+    pub rows: BoundedVec<WorkspacePath, PAGE_MAX_ITEMS>,
+    /// The cursor of the next page, when more rows remain.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub next: Option<Cursor>,
+    /// Whether the walk stopped at its bound, so a file of the workspace may
+    /// be missing from every page.
+    pub partial: bool,
 }
 
 /// `thread/list` parameters: a page of this engine's own threads, newest
