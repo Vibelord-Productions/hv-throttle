@@ -42,6 +42,17 @@ pub const WORD7_MEMBERS: &[AbsentOnlyMember] = &[
     member("Item", "stretch_summary"),
     // VIBE-3726 A1: which part of a reply an assistant message is.
     member("MessageBody", "part"),
+    // VIBE-3724 (Amendment 1, point 6): the grant's scope word, on the
+    // engine journal's PolicyGrant record. The policy port exports no
+    // schema, so its row is read by its decoder only (as word 4's
+    // inference rows are); absent reads as today's meaning.
+    AbsentOnlyMember {
+        document: "rocket.engine-journal",
+        type_name: "SessionGrant",
+        member: "scope",
+        pointer: "",
+        word: WORD,
+    },
 ];
 
 const fn value(type_name: &'static str, value: &'static str) -> ListedValue {
