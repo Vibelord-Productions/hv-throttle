@@ -6,7 +6,8 @@
 # bounded for the outcome and never reaches a log line. Each plant puts one
 # wrong shape back:
 #   P1 the explanation keeps its control characters (the cleaner skipped);
-#   P2 the outcome carries no refusal again;
+#   P2 the outcome carries no refusal again (read by the plain decline and
+#      by a decline after part of an answer, testing's F-c22-1);
 #   P3 the explanation is written on the "native call ended" line.
 set -euo pipefail
 
@@ -94,6 +95,7 @@ trap restore_and_rebuild EXIT
 T=native_inference::tests
 DECLINED="$T::a_declined_call_completes_with_the_providers_refusal"
 LINE="$T::a_refusal_logs_its_category_as_a_closed_word_and_never_its_explanation"
+AFTER="$T::a_decline_after_answer_text_keeps_the_text_and_ends_refused"
 
 tests=0
 reds=0
@@ -136,6 +138,7 @@ planted() {
 
 run_test baseline_declined "$DECLINED" ok
 run_test baseline_line "$LINE" ok
+run_test baseline_after "$AFTER" ok
 
 planted P1
 run_test P1 "$DECLINED" FAILED
@@ -143,12 +146,13 @@ restore P1
 
 planted P2
 run_test P2 "$DECLINED" FAILED
+run_test P2_after "$AFTER" FAILED
 restore P2
 
 planted P3
 run_test P3 "$LINE" FAILED
 restore P3
 
-test "$tests" -eq 5
-test "$reds" -eq 3
+test "$tests" -eq 7
+test "$reds" -eq 4
 echo "plants=3 red_by_name=$reds"

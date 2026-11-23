@@ -1429,8 +1429,6 @@ pub fn request_shape(plan: &Plan, rendered: &Rendered) -> RequestShape {
     shape
 }
 
-/// The provider's stop words the terminal line names as they are
-/// (VIBE-3682). Any other word is logged as `other`.
 /// VIBE-3682 part 1a: the provider's refusal categories (its refusal page,
 /// read 23 Nov 2026). An unknown category is logged as `other` and never as
 /// itself.
@@ -1459,6 +1457,8 @@ fn stop_category_word(details: &StopDetails) -> &'static str {
     }
 }
 
+/// The provider's stop words the terminal line names as they are
+/// (VIBE-3682). Any other word is logged as `other`.
 const STOP_WORDS: &[&str] = &[
     "end_turn",
     "max_tokens",
@@ -4422,6 +4422,83 @@ mod tests {
             panic!("OBSERVED the stream's last line in {text:?} for {delta}; EXPECTED a Completed outcome");
         };
         outcome
+    }
+
+    /// VIBE-3682 part 1b, the second shape (testing's F-c22-1 in C9's paid
+    /// look): the provider declines in a text-only turn after part of an
+    /// answer has streamed. The partial text is forwarded as it came, the
+    /// outcome still ends `refused` with the provider's refusal, and the call
+    /// line names the category. Nothing in the writer depends on what came
+    /// before the decline.
+    #[tokio::test]
+    async fn a_decline_after_answer_text_keeps_the_text_and_ends_refused() {
+        use hv_contracts::ports::inference::RefusalCategory;
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial answer\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":\"bio\",\"explanation\":\"Declined.\"}},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let events: Vec<InferenceEvent> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| serde_json::from_str::<InferenceEvent>(line).ok())
+            .collect();
+        let streamed: String = events
+            .iter()
+            .filter_map(|event| match event {
+                InferenceEvent::TextDelta { text } => Some(text.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            streamed, "Partial answer",
+            "OBSERVED the forwarded text {streamed:?} in {text:?}; EXPECTED the partial answer as it came"
+        );
+        let Some(InferenceEvent::Completed(outcome)) = events.last() else {
+            panic!("OBSERVED the last event in {text:?}; EXPECTED a Completed outcome");
+        };
+        assert_eq!(
+            (
+                outcome.stop,
+                outcome.refusal.as_ref().map(|refusal| refusal.category)
+            ),
+            (Some(StopReason::Refused), Some(RefusalCategory::Bio)),
+            "OBSERVED stop {:?} and refusal {:?} after a partial answer; EXPECTED refused with the provider's category",
+            outcome.stop,
+            outcome.refusal
+        );
+        let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        assert!(
+            log.lines().any(|line| line.contains("native call ended")
+                && line.contains("stop_reason=refusal")
+                && line.contains("stop_category=bio")
+                && line.contains("text=1")),
+            "OBSERVED the log {log:?}; EXPECTED one call line with stop_reason=refusal, stop_category=bio and text=1"
+        );
     }
 
     /// VIBE-3682 part 1b: a declined call hands the engine a typed declined
