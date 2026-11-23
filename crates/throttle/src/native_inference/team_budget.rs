@@ -668,6 +668,77 @@ mod tests {
         assert!(response.headers().get(header::RETRY_AFTER).is_none());
     }
 
+    /// The analytics session fill (coordinator's ruling on VIBE-3690's
+    /// member 3; rocket-review's conditions S1 to S4): a settled call's fact
+    /// carries the request's session, the caller's unsigned word, only as a
+    /// canonical lowercase UUID. Any other text, a control character or an
+    /// over-long value is not stored, so the column's check never refuses the
+    /// fact and nothing uncleaned is kept.
+    #[test]
+    fn a_settled_fact_carries_the_requests_session_only_as_a_canonical_uuid() {
+        use hv_contracts::ident::{BoundedVec, Content, Name, OperationId};
+        use hv_contracts::ports::inference::{
+            Attribution, CatalogRevision, PromptMessage, PromptRole, Provenance, RequestControls,
+            Substitution,
+        };
+        let request = |session: Option<String>| InferenceRequest {
+            operation_id: OperationId::new("01890a5d-ac96-774b-bcce-b302099a8057").unwrap(),
+            request_class: hv_contracts::model::RequestClass::Main,
+            model: hv_contracts::model::ModelRef {
+                pool: Name::new("claude").unwrap(),
+                model: Name::new("claude-sonnet-4-6").unwrap(),
+                effort: None,
+            },
+            messages: vec![PromptMessage::from_text(
+                PromptRole::User,
+                Content::new("a question").unwrap(),
+                Provenance::Human,
+            )]
+            .try_into()
+            .unwrap(),
+            tools: BoundedVec::empty(),
+            attribution: Attribution {
+                session,
+                ..Attribution::default()
+            },
+            cache_intent: None,
+            substitution: Substitution::None,
+            reasoning_scope: None,
+            deadline_unix_ms: None,
+            controls: RequestControls::default(),
+            catalog_revision: CatalogRevision(1),
+            session: None,
+            run_budget: None,
+        };
+        let deployment = "11111111-1111-4111-8111-111111111111";
+        for (session, stored) in [
+            (
+                Some("0B9D1C2E-5A6F-4C3D-9E8F-001122334455".to_owned()),
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455"),
+            ),
+            (
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned()),
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455"),
+            ),
+            (Some("not a session \u{1b}[2J".to_owned()), None),
+            (Some("x".repeat(5000)), None),
+            (None, None),
+        ] {
+            let fact = SettledCall::of(&request(session.clone()))
+                .fact(&hold(), &Cost::Unknown, deployment, 5)
+                .expect("a fact");
+            assert_eq!(
+                fact.session_id.as_deref(),
+                stored,
+                "OBSERVED the fact's session {:?} for the request's {:?}; EXPECTED {stored:?}",
+                fact.session_id,
+                session
+                    .as_deref()
+                    .map(|text| text.chars().take(40).collect::<String>())
+            );
+        }
+    }
+
     #[test]
     fn a_settled_fact_carries_both_join_keys_and_never_a_zero_for_an_unknown() {
         let call = SettledCall {
