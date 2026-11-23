@@ -6544,6 +6544,86 @@ pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
 /// `config`'s own tests and non-serving call paths use [`load_config`], which
 /// defers broker resolution (leaving `website-broker` accounts with no
 /// credential) so plain config loading performs no Website3 I/O.
+/// VIBE-3641 follow-on (1): a configuration the loader refused, said as one
+/// record a reader beside the model service (the installation's readiness)
+/// can carry to the setup or update outcome: the file, the file's line when
+/// the refusal is about one line (a parse refusal, such as a key the loader
+/// does not know), and the loader's own reason on one line. A refusal read
+/// after the parse (an unknown provider or routing word) names no line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigRefusal {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub reason: String,
+}
+
+impl ConfigRefusal {
+    /// The refusal of loading the file at `path`. The line is counted in the
+    /// file's own text, read again by the bounded private reader the load
+    /// uses; when that text cannot be read, no line is claimed.
+    pub fn of_file(path: &Path, error: &anyhow::Error) -> Self {
+        let bytes = read_private_file_bounded(path, "configuration", PRIVATE_CONFIG_MAX_BYTES)
+            .ok()
+            .flatten();
+        let text = bytes
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
+        Self::of_text(path, text, error)
+    }
+
+    /// The refusal of loading `text` as the file at `path`.
+    pub fn of_text(path: &Path, text: Option<&str>, error: &anyhow::Error) -> Self {
+        let parse = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<toml::de::Error>());
+        let line = parse
+            .and_then(toml::de::Error::span)
+            .zip(text)
+            .and_then(|(span, text)| text.get(..span.start))
+            .map(|before| before.matches('\n').count() + 1);
+        let reason = match parse {
+            Some(parse) => parse.message().to_owned(),
+            None => format!("{error:#}"),
+        };
+        Self {
+            path: path.to_owned(),
+            line,
+            reason: reason.split_whitespace().collect::<Vec<_>>().join(" "),
+        }
+    }
+
+    /// The record: `{"path", "line", "reason"}`, `line` null when the
+    /// refusal is not about one line. Serialized, it is one line.
+    pub fn record(&self) -> serde_json::Value {
+        serde_json::json!({
+            "path": self.path.to_string_lossy(),
+            "line": self.line,
+            "reason": self.reason,
+        })
+    }
+}
+
+impl std::fmt::Display for ConfigRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(
+                f,
+                "configuration {} refused at line {line}: {}",
+                self.path.display(),
+                self.reason
+            ),
+            None => write!(
+                f,
+                "configuration {} refused: {}",
+                self.path.display(),
+                self.reason
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigRefusal {}
+
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
     load_config_with_broker(path, None)
 }
