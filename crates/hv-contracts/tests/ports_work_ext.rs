@@ -3253,7 +3253,7 @@ fn proposal_details_match_the_scoped_registry_without_refusal_codes() {
 /// one spelling. Any other new member is still refused.
 #[test]
 fn a_tasks_page_carries_its_read_time_or_none_in_one_spelling() {
-    use hv_contracts::ports::work::{TasksPage, WORK_VIEW_FRESH_MS};
+    use hv_contracts::ports::work::TasksPage;
     let older = json!({"tasks": [], "complete": true});
     let page: TasksPage = serde_json::from_value(older.clone())
         .expect("a page from a writer that does not stamp its read time decodes");
@@ -3279,5 +3279,4 @@ fn a_tasks_page_carries_its_read_time_or_none_in_one_spelling() {
         serde_json::from_value::<TasksPage>(unknown).is_err(),
         "the page keeps refusing members it does not name"
     );
-    assert_eq!(WORK_VIEW_FRESH_MS, 30_000);
 }

@@ -1793,9 +1793,3 @@ pub struct TasksPage {
     )]
     pub read_at_unix_ms: Option<u64>,
 }
-
-/// How long a work view stays fresh, in milliseconds on the reader's own
-/// clock from when it received the answer (C3.1). An older view is stale
-/// and is drawn with its age, and a stale view never says that nothing
-/// needs the person.
-pub const WORK_VIEW_FRESH_MS: u64 = 30_000;
