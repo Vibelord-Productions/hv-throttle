@@ -6,7 +6,9 @@
 #   P1 the gate no longer refuses beside an unheld API-key call with no
 #      amount (it is summed as nothing again);
 #   P2 a served name with no row of its own is no longer priced by the row it
-#      was admitted under.
+#      was admitted under;
+#   P3 (part 3, C2) any served name with no row is priced by the admitted row
+#      again, not only the admitted model's dated twin.
 set -euo pipefail
 
 called_as="$0"
@@ -27,8 +29,13 @@ PLANTS = {
     ),
     "P2": (
         "apps/hv-inferenced/src/lib.rs",
-        "        Ok(None) => throttle::pricing::strict_api_cost_micros(admitted_model, spend),\n",
-        "        Ok(None) => throttle::pricing::strict_api_cost_micros(served_model, spend),\n",
+        "            throttle::pricing::strict_api_cost_micros(admitted_model, spend)\n",
+        "            throttle::pricing::strict_api_cost_micros(served_model, spend)\n",
+    ),
+    "P3": (
+        "apps/hv-inferenced/src/lib.rs",
+        "        .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))\n",
+        "        .is_some_and(|_| true) || !served.is_empty()\n",
     ),
 }
 
@@ -66,16 +73,30 @@ cp "$gate_file" "$out/run_budget.rs.original"
 cp "$fact_file" "$out/lib.rs.original"
 
 restore_and_rebuild() {
-    cp "$out/run_budget.rs.original" "$gate_file"
-    cp "$out/lib.rs.original" "$fact_file"
-    timeout 3000 cargo test --locked -p hv-inferenced --lib --no-run \
-        > "$out/closing-build.log" 2>&1 || echo "CLOSING_BUILD FAILED"
+    # VIBE-3673: keep the status. The script's own status stands; a
+    # failed restore of either file or a failed closing build makes a
+    # passing run fail. Both files are restored whatever the first does.
+    local primary=$?
+    local restored=0
+    cp "$out/run_budget.rs.original" "$gate_file" || restored=1
+    cp "$out/lib.rs.original" "$fact_file" || restored=1
+    if [ "$restored" -ne 0 ]; then
+        echo "RESTORE FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    if ! timeout 3000 cargo test --locked -p hv-inferenced --lib --no-run \
+            > "$out/closing-build.log" 2>&1; then
+        echo "CLOSING_BUILD FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    exit "$primary"
 }
 trap restore_and_rebuild EXIT
 
 GATE=native_inference::run_budget::tests::an_api_key_call_with_no_amount_that_no_hold_counts_refuses_the_next_call
 RESTART=personal_usage_tests::after_a_restart_no_api_key_call_without_an_amount_is_read_as_zero
 SERVED=personal_usage_tests::a_served_name_with_no_price_row_is_priced_by_the_row_it_was_admitted_under
+TWIN=personal_usage_tests::only_the_admitted_models_dated_twin_is_priced_by_its_row
 
 tests=0
 reds=0
@@ -119,6 +140,7 @@ planted() {
 run_test baseline_gate throttle "$GATE" ok
 run_test baseline_restart hv-inferenced "$RESTART" ok
 run_test baseline_served hv-inferenced "$SERVED" ok
+run_test baseline_twin hv-inferenced "$TWIN" ok
 
 planted P1
 run_test P1 throttle "$GATE" FAILED
@@ -130,6 +152,11 @@ run_test P2 hv-inferenced "$SERVED" FAILED
 run_test P2b hv-inferenced "$RESTART" FAILED
 restore P2
 
-test "$tests" -eq 7
-test "$reds" -eq 4
-echo "plants=2 red_by_name=$reds"
+planted P3
+run_test P3 hv-inferenced "$TWIN" FAILED
+run_test P3_served hv-inferenced "$SERVED" ok
+restore P3
+
+test "$tests" -eq 10
+test "$reds" -eq 5
+echo "plants=3 red_by_name=$reds"
