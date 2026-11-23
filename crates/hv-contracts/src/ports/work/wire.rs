@@ -30,8 +30,8 @@ use crate::ports::execution::handoff::{
 use crate::ports::identity::NativeSessionId;
 use crate::ports::work::{
     AttemptControl, AttemptId, AttemptPayload, AttemptSpec, AttemptStatus, CandidateRef,
-    CandidateVerdict, CommissionAdmission, CommissionId, CommissionView, Lookup, Proposed,
-    RunAttemptEnding, VerificationOffer, WorkError,
+    CandidateVerdict, CommissionAdmission, CommissionId, CommissionView, Lookup, ProjectId,
+    Proposed, RunAttemptEnding, VerificationOffer, WorkError,
 };
 use crate::tools::effect::ExecutionContext;
 use crate::tools::footprint::RequestFootprint;
@@ -230,9 +230,19 @@ request!(WorkCommissionViewRequest {
 // by the service's `command.work.list` handler; no session socket method
 // carries it, so no older holder ever meets it. (The `request!` macro takes
 // no attributes, so this is a plain comment.)
-request!(WorkTasksRequest {
-    after: Option<Id>,
-});
+// `project`, when present, asks only that Work Project's tasks (S1); absent
+// is its one spelling, so a request written before it encodes unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkTasksRequest {
+    pub after: Option<Id>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub project: Option<ProjectId>,
+}
 
 /// A control for a submitted attempt. `control` is read under the
 /// crate's object-enum name: an elicitation answer is a one-member object.

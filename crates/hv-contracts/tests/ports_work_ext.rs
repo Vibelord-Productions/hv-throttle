@@ -3262,3 +3262,125 @@ fn proposal_details_match_the_scoped_registry_without_refusal_codes() {
     }
     assert!(serde_json::from_str::<UnverifiableReason>("\"unknown\"").is_err());
 }
+
+// S1, the Project in Work (contract, readers first): Work's Project id, the
+// task's one accounting Project in its TaskSpec, the list's Project member
+// and the list request's Project filter. Each member is additive: a document
+// written before it decodes unchanged and re-encodes byte for byte, absent is
+// its one spelling, and a present `null` is refused.
+
+const PROJECT: &str = "project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab";
+
+#[test]
+fn a_project_id_is_project_and_a_canonical_operation_id_and_nothing_else() {
+    use hv_contracts::ports::work::{PROJECT_ID_PREFIX, ProjectId};
+    let id = ProjectId::new(PROJECT).expect("the wire form's example");
+    assert_eq!(id.as_str(), PROJECT);
+    assert_eq!(id.as_str().len(), 44);
+    let operation = OperationId::new(&PROJECT[PROJECT_ID_PREFIX.len()..]).unwrap();
+    assert_eq!(ProjectId::of_operation(&operation), id);
+    assert_eq!(
+        serde_json::to_string(&id).unwrap(),
+        format!("\"{PROJECT}\"")
+    );
+    assert_eq!(
+        serde_json::from_str::<ProjectId>(&format!("\"{PROJECT}\"")).unwrap(),
+        id
+    );
+    for refused in [
+        "",
+        "project-",
+        "0193a1c2-7b3e-7c4d-8e5f-0123456789ab",
+        "task-0193a1c2-7b3e-7c4d-8e5f-0123456789ab",
+        "Project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab",
+        "project-0193A1C2-7b3e-7c4d-8e5f-0123456789ab",
+        "project-0193a1c2-7b3e-4c4d-8e5f-0123456789ab",
+        "project-0193a1c2-7b3e-7c4d-ce5f-0123456789ab",
+        "project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab0",
+        "project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab ",
+        "project-my-project",
+    ] {
+        assert!(ProjectId::new(refused).is_err(), "built: {refused:?}");
+        assert!(
+            serde_json::from_value::<ProjectId>(json!(refused)).is_err(),
+            "decoded: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_task_spec_names_its_project_additively() {
+    use hv_contracts::ports::work::{CommissionAdmission, ProjectId};
+    let text = include_str!("fixtures/ports/work/commission/admit_new.json").trim_end();
+    let old: CommissionAdmission = serde_json::from_str(text).unwrap();
+    assert_eq!(old.spec.project, None);
+    assert_eq!(
+        serde_json::to_value(&old).unwrap(),
+        serde_json::from_str::<serde_json::Value>(text).unwrap(),
+        "a spec written before re-encodes unchanged"
+    );
+    assert!(
+        !serde_json::to_string(&old.spec)
+            .unwrap()
+            .contains("project")
+    );
+
+    let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+    value["spec"]["project"] = json!(PROJECT);
+    let named: CommissionAdmission = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(named.spec.project, Some(ProjectId::new(PROJECT).unwrap()));
+    assert_eq!(serde_json::to_value(&named).unwrap(), value);
+
+    value["spec"]["project"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<CommissionAdmission>(value.clone()).is_err(),
+        "a present null"
+    );
+    value["spec"]["project"] = json!("project-my-project");
+    assert!(
+        serde_json::from_value::<CommissionAdmission>(value).is_err(),
+        "not a Project id"
+    );
+}
+
+#[test]
+fn a_listed_task_and_the_list_request_carry_the_project_additively() {
+    use hv_contracts::ports::work::wire::WorkTasksRequest;
+    use hv_contracts::ports::work::{ProjectId, TaskSummary};
+    let summary = json!({
+        "task": "task-1", "scope": "scope-1", "revision": 1, "stage": "backlog",
+        "outcome": "An outcome"
+    });
+    let old: TaskSummary = serde_json::from_value(summary.clone()).unwrap();
+    assert_eq!(old.project, None);
+    assert_eq!(serde_json::to_value(&old).unwrap(), summary);
+    let mut named = summary.clone();
+    named["project"] = json!(PROJECT);
+    let read: TaskSummary = serde_json::from_value(named.clone()).unwrap();
+    assert_eq!(read.project, Some(ProjectId::new(PROJECT).unwrap()));
+    assert_eq!(serde_json::to_value(&read).unwrap(), named);
+    named["project"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<TaskSummary>(named).is_err(),
+        "a present null"
+    );
+
+    for request in [
+        json!({}),
+        json!({"after": null}),
+        json!({"after": "task-1"}),
+    ] {
+        let read: WorkTasksRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(read.project, None);
+        assert!(!serde_json::to_string(&read).unwrap().contains("project"));
+    }
+    let filtered: WorkTasksRequest =
+        serde_json::from_value(json!({"after": null, "project": PROJECT})).unwrap();
+    assert_eq!(filtered.project, Some(ProjectId::new(PROJECT).unwrap()));
+    assert_eq!(
+        serde_json::to_value(&filtered).unwrap(),
+        json!({"after": null, "project": PROJECT})
+    );
+    assert!(serde_json::from_value::<WorkTasksRequest>(json!({"project": null})).is_err());
+    assert!(serde_json::from_value::<WorkTasksRequest>(json!({"project": "task-1"})).is_err());
+}

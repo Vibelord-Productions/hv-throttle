@@ -1043,6 +1043,69 @@ impl fmt::Display for CommissionId {
     }
 }
 
+/// The text every [`ProjectId`] starts with.
+pub const PROJECT_ID_PREFIX: &str = "project-";
+
+/// A Work Project, as Work names it (S1, the Project in Work): `project-`
+/// followed by the admitting operation's id, a UUIDv7 in canonical
+/// lowercase hyphenated form, 44 bytes. Only Work mints it, once, at the
+/// Project's create; a rename or an archive changes the record and never
+/// the id, and no id is reused. The grammar is narrower than [`Id`]'s
+/// token alphabet, so every Project id is also a valid token for a reader
+/// that keys by token (lanes-core's `ProjectId::parse` takes it unchanged).
+/// It is checked when it is built and when it is decoded; its wire form is
+/// the text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ProjectId(Id);
+
+impl ProjectId {
+    /// Validate and wrap `value`: exactly [`PROJECT_ID_PREFIX`] and a
+    /// canonical UUIDv7 operation id. Anything else is refused with
+    /// [`BoundError::NotAnOperationId`].
+    pub fn new(value: &str) -> Result<Self, BoundError> {
+        let operation = value
+            .strip_prefix(PROJECT_ID_PREFIX)
+            .ok_or(BoundError::NotAnOperationId)?;
+        OperationId::new(operation)?;
+        Id::new(value).map(Self)
+    }
+
+    /// The Project id Work mints for the operation that creates it.
+    pub fn of_operation(operation: &OperationId) -> Self {
+        Self(
+            Id::new(&format!("{PROJECT_ID_PREFIX}{}", operation.as_str()))
+                .expect("a prefixed operation id is a token"),
+        )
+    }
+
+    /// The validated text.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<&str> for ProjectId {
+    type Error = BoundError;
+
+    fn try_from(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
+impl fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = Id::deserialize(deserializer)?;
+        Self::new(id.as_str()).map_err(serde::de::Error::custom)
+    }
+}
+
 /// The verification of the candidate ended failed: the executor refused the
 /// hand-over or reported a failure, or Work settled it failed itself
 /// because no start was left that would be handed the check: its
@@ -1785,6 +1848,14 @@ pub struct TaskSummary {
     /// Its open commission, when one is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_commission: Option<CommissionId>,
+    /// The Work Project its TaskSpec names as its one accounting Project
+    /// (Master section 4.1), when it names one. Absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub project: Option<ProjectId>,
 }
 
 /// One page of [`WorkPort::tasks`].
