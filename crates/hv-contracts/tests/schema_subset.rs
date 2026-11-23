@@ -259,6 +259,9 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "ResultCost" => Some(ResultCost::schema()),
         "ResultCard" => Some(ResultCard::schema()),
         "ToolBody" => Some(ToolBody::schema()),
+        "ApprovalBody" => Some(ApprovalBody::schema()),
+        "ErrorBody" => Some(ErrorBody::schema()),
+        "ArtifactBody" => Some(ArtifactBody::schema()),
         "MessageBody" => Some(MessageBody::schema()),
         "TurnState" => Some(TurnState::schema()),
         _ => None,
@@ -367,8 +370,14 @@ fn every_document_stays_inside_the_subset() {
     }
     let (admitted, findings) =
         absent_only_exceptions(&documents, ABSENT_ONLY_MEMBERS, &listed_type_schema);
-    violations.retain(|line| !admitted.contains(line));
+    let (admitted5, findings5) = absent_only_exceptions(
+        &documents,
+        hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS,
+        &listed_type_schema,
+    );
+    violations.retain(|line| !admitted.contains(line) && !admitted5.contains(line));
     violations.extend(findings);
+    violations.extend(findings5);
     subset_violations(
         &hv_contracts::identity::device_grant::schema::document(),
         "device_grants",

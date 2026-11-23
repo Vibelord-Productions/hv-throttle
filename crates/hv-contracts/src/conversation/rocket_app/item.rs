@@ -785,6 +785,27 @@ pub struct EffectChange {
     pub current: Digest,
 }
 
+/// One error code's closed detail words (record word 5): the only words
+/// `ErrorBody.detail` takes on an error item with that code. A detail
+/// on a code with no row is refused, and so is a word outside its code's list.
+/// The words are rocket-ux-mockup's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorDetails {
+    /// The error item's code.
+    pub code: &'static str,
+    /// The detail words it admits.
+    pub details: &'static [&'static str],
+}
+
+/// Every code that takes a detail, with its words. A budget refusal names
+/// whose budget refused, and the holder is in the word: the person's own
+/// daily budget (`daily_own`), the team's daily budget (`daily_team`), or
+/// the commission's budget (`commission`). There is no holder member.
+pub const ERROR_DETAILS: &[ErrorDetails] = &[ErrorDetails {
+    code: "budget_refused",
+    details: &["daily_own", "daily_team", "commission"],
+}];
+
 /// An error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
