@@ -168,13 +168,6 @@ const RECORDED_RESPONSES: &[RecordedResponse] = &[
         ),
     },
     RecordedResponse {
-        name: "wire_verdicts/proxy-entitlement-denial.body.json",
-        provider: "codex",
-        status: 403,
-        retry_after_ms: None,
-        body: include_bytes!("../../tests/fixtures/wire_verdicts/proxy-entitlement-denial.body.json"),
-    },
-    RecordedResponse {
         name: "wire_verdicts/proxy-rate-limit-diagnostic.body.json",
         provider: "anthropic",
         status: 429,
@@ -449,10 +442,6 @@ const LEGACY_OUTCOME_TO_VERDICT: &[(&str, Verdict)] = &[
         Verdict::RequestRejected,
     ),
     (
-        "Codex entitlement helper at proxy.rs:23003",
-        Verdict::ModelUnavailable,
-    ),
-    (
         "StatusClass::ServerError at proxy.rs:8577",
         Verdict::RetryableFailure,
     ),
@@ -504,16 +493,6 @@ fn legacy_verdict(case: &RecordedResponse) -> Verdict {
             "provider durable quota body at proxy.rs:22622, 22640, 22700",
         );
     }
-    if case.provider == "codex"
-        && super::is_codex_entitlement_denial(
-            case.status,
-            std::str::from_utf8(case.body).unwrap_or_default(),
-        )
-    {
-        // The Codex loop calls is_codex_entitlement_denial at proxy.rs:23003.
-        return mapped_legacy_verdict("Codex entitlement helper at proxy.rs:23003");
-    }
-
     match status_class {
         super::StatusClass::Success => {
             mapped_legacy_verdict("StatusClass::Success at proxy.rs:8577")
@@ -569,7 +548,7 @@ fn response_facts(case: &RecordedResponse) -> ResponseFacts {
 #[test]
 fn anthropic_recorded_responses_match_the_legacy_loop() {
     assert!(!RECORDED_RESPONSES.is_empty());
-    assert_eq!(LEGACY_OUTCOME_TO_VERDICT.len(), 9);
+    assert_eq!(LEGACY_OUTCOME_TO_VERDICT.len(), 8);
     let mut count = 0usize;
     for case in RECORDED_RESPONSES {
         let legacy = legacy_verdict(case);

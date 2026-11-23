@@ -62,7 +62,7 @@ impl WireAdapter for AnthropicAdapter {
 
     fn classify(&self, response: &ResponseFacts, body: &[u8]) -> Result<Verdict, WireError> {
         if response.status == 429 {
-            return Ok(self.classify_429(body));
+            return Ok(classify_429(self.dialect, body));
         }
 
         if (200..=299).contains(&response.status) {
@@ -78,22 +78,6 @@ impl WireAdapter for AnthropicAdapter {
             529 => Verdict::Overloaded,
             _ => Verdict::TerminalFailure,
         })
-    }
-
-    fn classify_429(&self, body: &[u8]) -> Verdict {
-        match self.dialect {
-            AnthropicDialect::Kimi => is_kimi_quota_exhausted_body(body)
-                .then_some(Verdict::BalanceExhausted)
-                .unwrap_or(Verdict::RateLimited),
-            AnthropicDialect::Zai => zai_business_code(body)
-                .filter(|code| is_zai_durable_code(*code))
-                .map(|_| Verdict::BalanceExhausted)
-                .unwrap_or(Verdict::RateLimited),
-            AnthropicDialect::DeepSeek => is_deepseek_quota_exhausted_body(body)
-                .then_some(Verdict::BalanceExhausted)
-                .unwrap_or(Verdict::RateLimited),
-            AnthropicDialect::Claude | AnthropicDialect::MuseCode => Verdict::RateLimited,
-        }
     }
 
     fn scan(&self, frame: &[u8], facts: &mut StreamFacts) -> Result<(), WireError> {
@@ -142,6 +126,22 @@ impl WireAdapter for AnthropicAdapter {
     }
 }
 
+fn classify_429(dialect: AnthropicDialect, body: &[u8]) -> Verdict {
+    match dialect {
+        AnthropicDialect::Kimi => is_kimi_quota_exhausted_body(body)
+            .then_some(Verdict::BalanceExhausted)
+            .unwrap_or(Verdict::RateLimited),
+        AnthropicDialect::Zai => zai_business_code(body)
+            .filter(|code| is_zai_durable_code(*code))
+            .map(|_| Verdict::BalanceExhausted)
+            .unwrap_or(Verdict::RateLimited),
+        AnthropicDialect::DeepSeek => is_deepseek_quota_exhausted_body(body)
+            .then_some(Verdict::BalanceExhausted)
+            .unwrap_or(Verdict::RateLimited),
+        AnthropicDialect::Claude | AnthropicDialect::MuseCode => Verdict::RateLimited,
+    }
+}
+
 fn map_fact_error(error: hv_inference::http::facts::FactsError) -> WireError {
     match error {
         hv_inference::http::facts::FactsError::InvalidSpan => WireError::InvalidSpan,
@@ -174,10 +174,11 @@ fn stream_failure_code(body: &[u8]) -> Option<ResponseFailureCode> {
         if payload == b"[DONE]" || payload.is_empty() {
             continue;
         }
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) {
-            if let Some(code) = failure_code_from_event(&value) {
-                return Some(code);
-            }
+        if let Some(code) = serde_json::from_slice::<serde_json::Value>(payload)
+            .ok()
+            .and_then(|value| failure_code_from_event(&value))
+        {
+            return Some(code);
         }
     }
     serde_json::from_slice::<serde_json::Value>(body)
@@ -187,13 +188,11 @@ fn stream_failure_code(body: &[u8]) -> Option<ResponseFailureCode> {
 
 fn failure_code_from_event(value: &serde_json::Value) -> Option<ResponseFailureCode> {
     match value.get("type").and_then(serde_json::Value::as_str) {
-        Some("response.failed") => Some(response_failure_code(
-            value.pointer("/response/error/code"),
-        )),
+        Some("response.failed") => {
+            Some(response_failure_code(value.pointer("/response/error/code")))
+        }
         Some("error") => Some(response_failure_code(
-            value
-                .pointer("/error/code")
-                .or_else(|| value.get("code")),
+            value.pointer("/error/code").or_else(|| value.get("code")),
         )),
         _ => None,
     }
