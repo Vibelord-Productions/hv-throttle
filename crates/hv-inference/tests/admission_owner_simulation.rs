@@ -111,9 +111,7 @@ impl OwnerLedger {
     }
 
     fn waiting_contains(&self, ticket: Ticket) -> bool {
-        self.waiting
-            .iter()
-            .any(|waiting| waiting.ticket == ticket)
+        self.waiting.iter().any(|waiting| waiting.ticket == ticket)
     }
 
     fn step_grants(step: &Step) -> Vec<GrantInfo> {
@@ -156,12 +154,7 @@ impl OwnerLedger {
         );
     }
 
-    fn check_inv03_for_direct_grant(
-        &self,
-        now: Tick,
-        grant: &GrantInfo,
-        request: &AcquireRequest,
-    ) {
+    fn check_inv03_for_direct_grant(&self, now: Tick, grant: &GrantInfo, request: &AcquireRequest) {
         let older_eligible = self.waiting.iter().any(|waiting| {
             waiting.request.fairness == request.fairness
                 && request_is_eligible(&self.view, now, &waiting.request)
@@ -203,12 +196,7 @@ impl OwnerLedger {
         }
     }
 
-    fn apply_acquire(
-        &mut self,
-        now: Tick,
-        request: AcquireRequest,
-        actual: &Acquisition,
-    ) {
+    fn apply_acquire(&mut self, now: Tick, request: AcquireRequest, actual: &Acquisition) {
         self.apply_expired(&actual.step);
         let grants = Self::step_grants(&actual.step);
         self.apply_step_grants(now, &grants);
@@ -284,13 +272,7 @@ impl OwnerLedger {
         }
     }
 
-    fn apply_release(
-        &mut self,
-        now: Tick,
-        lease: LeaseId,
-        outcome: LeaseOutcome,
-        actual: &Step,
-    ) {
+    fn apply_release(&mut self, now: Tick, lease: LeaseId, outcome: LeaseOutcome, actual: &Step) {
         let grants = Self::step_grants(actual);
         self.check_release(now, lease, outcome, &grants);
         self.apply_expired(actual);
@@ -657,7 +639,6 @@ impl Model {
             .values()
             .any(|request| request_is_eligible(&self.view, now, request))
     }
-
 }
 
 struct Simulation {
@@ -815,8 +796,7 @@ fn compare_step(actual: &Step, expected: &ExpectedStep) {
         .map(|(ticket, _)| *ticket)
         .collect::<BTreeSet<_>>();
     assert_eq!(
-        actual_expired,
-        expected.expired,
+        actual_expired, expected.expired,
         "differential: owner and model diverged (deadline expiry)"
     );
 }
@@ -1006,10 +986,7 @@ fn random_event(rng: &mut Lcg, model: &Model, now: Tick) -> Event {
         0..=39 => Event::Acquire(random_request(rng, now)),
         40..=59 => {
             let leases = model.live_leases();
-            let lease = leases
-                .get(rng.high(4) as usize)
-                .copied()
-                .or_else(|| {
+            let lease = leases.get(rng.high(4) as usize).copied().or_else(|| {
                     if model.has_eligible_waiter(now) {
                         leases.first().copied()
                     } else {
@@ -1116,7 +1093,11 @@ fn inv03_guard_finds_newer_ticket_of_the_same_key() {
             .ledger
             .waiting
             .iter()
-            .all(|waiting| request_is_eligible(&simulation.ledger.view, simulation.now, &waiting.request)),
+            .all(|waiting| request_is_eligible(
+                &simulation.ledger.view,
+                simulation.now,
+                &waiting.request
+            )),
         "INV-03: guard did not leave two eligible same-key tickets waiting"
     );
     simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
@@ -1149,7 +1130,11 @@ fn inv13_guard_finds_a_lease_that_was_not_released() {
             .ledger
             .waiting
             .iter()
-            .any(|waiting| request_is_eligible(&simulation.ledger.view, simulation.now, &waiting.request)),
+            .any(|waiting| request_is_eligible(
+                &simulation.ledger.view,
+                simulation.now,
+                &waiting.request
+            )),
         "INV-13: guard did not create an eligible waiter"
     );
     simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Failed));
@@ -1183,7 +1168,11 @@ fn inv14_guard_finds_an_eligible_waiter_left_parked() {
             .ledger
             .waiting
             .iter()
-            .any(|waiting| request_is_eligible(&simulation.ledger.view, simulation.now, &waiting.request)),
+            .any(|waiting| request_is_eligible(
+                &simulation.ledger.view,
+                simulation.now,
+                &waiting.request
+            )),
         "INV-14: guard did not leave an eligible waiter"
     );
     simulation.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
