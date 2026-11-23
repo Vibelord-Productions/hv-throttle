@@ -352,14 +352,13 @@ impl AttemptMachine {
             Verdict::RateLimited
             | Verdict::Overloaded
             | Verdict::AuthenticationRejected
-            | Verdict::ModelUnavailable => self.rotate_or_settle(),
+            | Verdict::ModelUnavailable
+            | Verdict::BalanceExhausted => self.rotate_or_settle(),
             // The driver owns the replay-safe and no-unheld-spend conditions
             // for this rotation (HV-TRR-45). The machine lacks those facts, so
             // this arm does not mean an unconditional rotation.
             Verdict::RetryableFailure => self.rotate_or_settle(),
-            Verdict::RequestRejected
-            | Verdict::BalanceExhausted
-            | Verdict::TerminalFailure => {
+            Verdict::RequestRejected | Verdict::TerminalFailure => {
                 self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
             }
         }
