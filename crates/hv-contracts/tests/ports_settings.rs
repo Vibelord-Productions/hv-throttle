@@ -75,7 +75,8 @@ const DOCUMENT: &str = r#"{
       "unit": "count",
       "default": 8,
       "scopes": ["product", "account"],
-      "merge": "replace"
+      "merge": "replace",
+      "guard": "none"
     }
   ]
 }"#;
