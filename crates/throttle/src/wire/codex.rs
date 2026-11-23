@@ -300,7 +300,9 @@ fn marked_payload(bytes: &[u8]) -> bool {
         b"response.failed",
         br#""error""#,
         br#""usage""#,
-        br"\u",
+        // The two bytes `\u`, written as a plain byte string: the repository's
+        // Rust-text scanner (build/served-actions.mjs) reads a `br"..."` as cooked.
+        b"\\u",
     ];
     MARKERS
         .iter()
