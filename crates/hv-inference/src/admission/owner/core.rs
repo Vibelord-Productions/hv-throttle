@@ -320,11 +320,7 @@ impl AdmissionCore {
     #[must_use]
     pub fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> Step {
         self.leases.remove(&lease);
-        Step {
-            grants: Vec::new(),
-            expired: Vec::new(),
-            next_wake: self.next_wake(now),
-        }
+        self.tick(now)
     }
 
     /// Replace routing facts and drain all newly feasible grants in the same call.
