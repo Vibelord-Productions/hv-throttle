@@ -762,6 +762,57 @@ pub enum Reload {
     Restart,
     /// At the next stage boundary of a run.
     StageBoundary,
+    /// In an open session, a narrowing applies at the next act boundary; a
+    /// widening waits for the next session start. No descriptor carries it
+    /// until the engine reads the key per act.
+    ActBoundary,
+}
+
+crate::model::wire_enum! {
+    /// Which stored layers may set a key: `none`, or the family of a guarded
+    /// key (settings-store design D4, rocket-review's condition C1). Every
+    /// descriptor declares it; a key in a [`GUARDED_NAMESPACES`] namespace
+    /// declares that namespace's family. It differs from `protected`
+    /// (Rocket! RKT-CF-7), which says that loosening the value needs a
+    /// separate human confirmation: the guard says which LAYERS may set the
+    /// key at all, and is read when a stored layer is loaded.
+    pub enum Guard {
+        /// Any layer the key's scopes allow may set it.
+        Unguarded = "none",
+        /// What a run may do: modes, rules and protected paths.
+        Permission = "permission",
+        /// What a run or a team may spend.
+        Budget = "budget",
+        /// A secret or the place one is read from.
+        Credential = "credential",
+        /// Which account serves or pays.
+        Account = "account",
+        /// What a person must answer and for how long an answer holds.
+        Approval = "approval",
+        /// Which model serves and at what effort.
+        Model = "model",
+    }
+}
+
+/// The guarded namespaces: key prefixes, matched by whole segments, and the
+/// family each one's keys declare. A key outside them may still be guarded
+/// by its owner's choice. The rule names namespaces, never single keys.
+pub const GUARDED_NAMESPACES: &[(&str, Guard)] = &[
+    ("approval", Guard::Approval),
+    ("commission.budget", Guard::Budget),
+    ("inference.account", Guard::Account),
+    ("inference.effort", Guard::Model),
+    ("inference.model", Guard::Model),
+    ("policy", Guard::Permission),
+];
+
+/// The guarded namespace `key` lies in, with its family, by whole segments.
+pub fn guarded_namespace(key: &SettingKey) -> Option<(&'static str, Guard)> {
+    let key = key.as_str();
+    GUARDED_NAMESPACES.iter().copied().find(|(namespace, _)| {
+        key.strip_prefix(namespace)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
 }
 
 /// Whether a key's range is qualified.
@@ -1073,9 +1124,9 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// One registry entry. Every field after `merge` has a default, which is
+/// One registry entry. Every field after `guard` has a default, which is
 /// not serialized, so a descriptor written before those fields existed
-/// reads and writes unchanged.
+/// reads and writes unchanged; `guard`, like `merge`, is required (C1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingDescriptor {
@@ -1103,6 +1154,9 @@ pub struct SettingDescriptor {
     pub scopes: Vec<Scope>,
     /// How a preference combines with the value below it.
     pub merge: Merge,
+    /// Which stored layers may set the key (C1). Required: a descriptor
+    /// written without it is refused whole.
+    pub guard: Guard,
     /// How the layers combine: a preference, or a bound that only tightens.
     #[serde(default, skip_serializing_if = "is_default")]
     pub kind: Kind,
@@ -2050,6 +2104,18 @@ pub enum RegistryError {
     /// Cross-key bounds reference each other in a cycle: each key names the
     /// next, and the last names the first.
     BoundCycle(Vec<SettingKey>),
+    /// A key in a guarded namespace declares another guard than the
+    /// namespace's family (C1).
+    Guard {
+        /// The key.
+        key: SettingKey,
+        /// The guarded namespace it lies in.
+        namespace: &'static str,
+        /// The namespace's family.
+        family: Guard,
+        /// The guard the descriptor declares.
+        declared: Guard,
+    },
 }
 
 impl fmt::Display for RegistryError {
@@ -2068,6 +2134,15 @@ impl fmt::Display for RegistryError {
                 let names: Vec<&str> = keys.iter().map(SettingKey::as_str).collect();
                 write!(f, "cross-key bounds form a cycle: {}", names.join(" -> "))
             }
+            Self::Guard {
+                key,
+                namespace,
+                family,
+                declared,
+            } => write!(
+                f,
+                "{key} is in the guarded namespace {namespace}, whose keys declare guard {family}, but it declares {declared}"
+            ),
         }
     }
 }
@@ -2343,6 +2418,18 @@ fn check_joined(
     descriptors: &BTreeMap<SettingKey, SettingDescriptor>,
     whole: bool,
 ) -> Result<(), RegistryError> {
+    for descriptor in descriptors.values() {
+        if let Some((namespace, family)) = guarded_namespace(&descriptor.key)
+            && descriptor.guard != family
+        {
+            return Err(RegistryError::Guard {
+                key: descriptor.key.clone(),
+                namespace,
+                family,
+                declared: descriptor.guard,
+            });
+        }
+    }
     let templates: Vec<&SettingDescriptor> = descriptors
         .values()
         .filter(|d| d.key.is_template())
