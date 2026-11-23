@@ -675,11 +675,12 @@ async fn legacy_stream_evidence(body: Vec<u8>) -> UsageEvidence {
     axum::body::to_bytes(wrapped, usize::MAX)
         .await
         .expect("drain the legacy Anthropic stream");
-    evidence
+    let result = evidence
         .lock()
         .expect("stream evidence mutex")
         .clone()
-        .expect("legacy scanner callback must fire")
+        .expect("legacy scanner callback must fire");
+    result
 }
 
 #[tokio::test]
