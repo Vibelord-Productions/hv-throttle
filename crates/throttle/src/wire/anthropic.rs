@@ -8,9 +8,7 @@
     )
 )]
 
-use hv_inference::dispatch::tap::{
-    StreamFacts, StreamScanner, TerminalEvent, UsageFacts,
-};
+use hv_inference::dispatch::tap::{StreamFacts, StreamScanner, TerminalEvent, UsageFacts};
 use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireEdit, WireError};
 use hv_inference::http::facts::{FactEdit, RequestFacts};
 
