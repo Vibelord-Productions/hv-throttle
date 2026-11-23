@@ -543,8 +543,20 @@ fn request_facts(body: &[u8]) -> RequestFacts {
     RequestFacts::from_body(body, RequestClass::Main).expect("request corpus has model facts")
 }
 
-fn adapter_for_provider(_provider: &str) -> AnthropicAdapter {
-    AnthropicAdapter::new()
+fn adapter_for_provider(provider: &str) -> AnthropicAdapter {
+    match provider {
+        "kimi" => AnthropicAdapter::for_dialect(
+            crate::wire::anthropic::AnthropicDialect::Kimi,
+        ),
+        "muse-code" => AnthropicAdapter::for_dialect(
+            crate::wire::anthropic::AnthropicDialect::MuseCode,
+        ),
+        "zai" => AnthropicAdapter::for_dialect(crate::wire::anthropic::AnthropicDialect::Zai),
+        "deepseek" => AnthropicAdapter::for_dialect(
+            crate::wire::anthropic::AnthropicDialect::DeepSeek,
+        ),
+        _ => AnthropicAdapter::new(),
+    }
 }
 
 fn response_facts(case: &RecordedResponse) -> ResponseFacts {
@@ -799,7 +811,7 @@ fn negative_control_zai_business_code_wrong_class_fails_the_corpus() {
         .iter()
         .find(|case| case.name.ends_with("429-1308-usage-limit-anthropic.body.json"))
         .expect("the 1308 recorded response is present");
-    let adapter = AnthropicAdapter::new();
+    let adapter = adapter_for_provider(case.provider);
     let actual = adapter
         .classify(
             &ResponseFacts {

@@ -12,14 +12,39 @@ use hv_inference::dispatch::tap::{StreamFacts, StreamScanner, TerminalEvent, Usa
 use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireEdit, WireError};
 use hv_inference::http::facts::{FactEdit, RequestFacts};
 
+use crate::quota::ResponseFailureCode;
+
+/// The provider-specific 429 arm used by an Anthropic Messages attempt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AnthropicDialect {
+    /// Claude subscriptions and API keys inspect only the HTTP status.
+    #[default]
+    Claude,
+    /// Kimi uses its typed balance and quota wording on HTTP 429.
+    Kimi,
+    /// Muse Code follows Claude's status-only 429 arm.
+    MuseCode,
+    /// Z.ai uses its numeric business code on HTTP 429.
+    Zai,
+    /// DeepSeek uses its narrow insufficient-balance wording on HTTP 429.
+    DeepSeek,
+}
+
 /// The Anthropic Messages adapter used by Claude, Kimi, Muse Code, and Z.ai.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct AnthropicAdapter;
+pub(crate) struct AnthropicAdapter {
+    dialect: AnthropicDialect,
+}
 
 impl AnthropicAdapter {
     /// Creates the stateless Anthropic Messages adapter.
     pub(crate) const fn new() -> Self {
-        Self
+        Self::for_dialect(AnthropicDialect::Claude)
+    }
+
+    /// Creates an adapter with the provider-specific legacy 429 arm.
+    pub(crate) const fn for_dialect(dialect: AnthropicDialect) -> Self {
+        Self { dialect }
     }
 }
 
@@ -36,75 +61,39 @@ impl WireAdapter for AnthropicAdapter {
     }
 
     fn classify(&self, response: &ResponseFacts, body: &[u8]) -> Result<Verdict, WireError> {
-        if body.is_empty() {
-            return Err(WireError::InvalidResponse);
-        }
-
-        let lower = body
-            .iter()
-            .map(|byte| byte.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        let has = |marker: &[u8]| lower.windows(marker.len()).any(|window| window == marker);
-
         if response.status == 429 {
-            if let Some(code) = zai_business_code(body) {
-                return Ok(if is_zai_durable_code(code) {
-                    Verdict::BalanceExhausted
-                } else {
-                    Verdict::RateLimited
-                });
-            }
-            if has(b"exceeded_current_quota_error")
-                || has(b"exceeded your current quota")
-                || has(b"exceeded your current token quota")
-                || has(b"check your account balance")
-                || has(b"insufficient balance")
-                || has(b"recharge your account")
-                || has(b"insufficient quota")
-                || has(b"insufficient credit")
-            {
-                return Ok(Verdict::BalanceExhausted);
-            }
-            return Ok(Verdict::RateLimited);
+            return Ok(self.classify_429(body));
         }
 
-        if has(b"model_not_found")
-            || has(b"model unavailable")
-            || has(b"not supported when using codex")
-        {
-            return Ok(Verdict::ModelUnavailable);
-        }
-        if has(b"authentication_error")
-            || has(b"invalid credential")
-            || has(b"invalid api key")
-            || has(b"invalid key")
-        {
-            return Ok(Verdict::AuthenticationRejected);
-        }
-        if has(b"server_is_overloaded")
-            || has(b"overloaded_error")
-            || has(b"overloaded")
-            || has(b"slow_down")
-        {
-            return Ok(Verdict::Overloaded);
-        }
-        if has(b"rate_limit_error") || has(b"rate_limit_reached") || has(b"rate limit") {
-            return Ok(Verdict::RateLimited);
-        }
-        if has(b"invalid_request_error") || has(b"invalid request") || has(b"bad_request") {
-            return Ok(Verdict::RequestRejected);
+        if (200..=299).contains(&response.status) {
+            return Ok(stream_failure_code(body)
+                .map(verdict_for_failure_code)
+                .unwrap_or(Verdict::Accepted));
         }
 
         Ok(match response.status {
-            200..=299 => Verdict::Accepted,
             401 => Verdict::AuthenticationRejected,
-            402 => Verdict::BalanceExhausted,
-            408 | 425 | 500..=504 => Verdict::RetryableFailure,
+            400 => Verdict::RequestRejected,
+            500 | 502 | 503 | 504 => Verdict::RetryableFailure,
             529 => Verdict::Overloaded,
-            400 | 422 => Verdict::RequestRejected,
-            403 => Verdict::TerminalFailure,
             _ => Verdict::TerminalFailure,
         })
+    }
+
+    fn classify_429(&self, body: &[u8]) -> Verdict {
+        match self.dialect {
+            AnthropicDialect::Kimi => is_kimi_quota_exhausted_body(body)
+                .then_some(Verdict::BalanceExhausted)
+                .unwrap_or(Verdict::RateLimited),
+            AnthropicDialect::Zai => zai_business_code(body)
+                .filter(|code| is_zai_durable_code(*code))
+                .map(|_| Verdict::BalanceExhausted)
+                .unwrap_or(Verdict::RateLimited),
+            AnthropicDialect::DeepSeek => is_deepseek_quota_exhausted_body(body)
+                .then_some(Verdict::BalanceExhausted)
+                .unwrap_or(Verdict::RateLimited),
+            AnthropicDialect::Claude | AnthropicDialect::MuseCode => Verdict::RateLimited,
+        }
     }
 
     fn scan(&self, frame: &[u8], facts: &mut StreamFacts) -> Result<(), WireError> {
@@ -159,6 +148,136 @@ fn map_fact_error(error: hv_inference::http::facts::FactsError) -> WireError {
         hv_inference::http::facts::FactsError::UnregisteredEdit => WireError::UnsupportedEdit,
         _ => WireError::InvalidRequest,
     }
+}
+
+fn verdict_for_failure_code(code: ResponseFailureCode) -> Verdict {
+    match code {
+        ResponseFailureCode::ServerIsOverloaded | ResponseFailureCode::SlowDown => {
+            Verdict::Overloaded
+        }
+        ResponseFailureCode::RateLimitExceeded => Verdict::RateLimited,
+        ResponseFailureCode::ServerError => Verdict::RetryableFailure,
+        ResponseFailureCode::PolicyCapacityUnavailable => Verdict::Overloaded,
+        ResponseFailureCode::ModelNotFound => Verdict::ModelUnavailable,
+        ResponseFailureCode::CreditBalanceExhausted => Verdict::BalanceExhausted,
+        ResponseFailureCode::FlexUnavailable => Verdict::RequestRejected,
+        ResponseFailureCode::Other => Verdict::TerminalFailure,
+    }
+}
+
+fn stream_failure_code(body: &[u8]) -> Option<ResponseFailureCode> {
+    for line in body.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(payload) = line.strip_prefix(b"data: ") else {
+            continue;
+        };
+        if payload == b"[DONE]" || payload.is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) {
+            if let Some(code) = failure_code_from_event(&value) {
+                return Some(code);
+            }
+        }
+    }
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| failure_code_from_event(&value))
+}
+
+fn failure_code_from_event(value: &serde_json::Value) -> Option<ResponseFailureCode> {
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("response.failed") => Some(response_failure_code(
+            value.pointer("/response/error/code"),
+        )),
+        Some("error") => Some(response_failure_code(
+            value
+                .pointer("/error/code")
+                .or_else(|| value.get("code")),
+        )),
+        _ => None,
+    }
+}
+
+fn response_failure_code(value: Option<&serde_json::Value>) -> ResponseFailureCode {
+    value
+        .and_then(serde_json::Value::as_str)
+        .and_then(ResponseFailureCode::from_code)
+        .unwrap_or(ResponseFailureCode::Other)
+}
+
+fn is_kimi_quota_exhausted_body(bytes: &[u8]) -> bool {
+    const CODE: &str = "exceeded_current_quota_error";
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+
+    let mut current = Some(&value);
+    let mut messages = Vec::new();
+    for _ in 0..3 {
+        let Some(object) = current.and_then(serde_json::Value::as_object) else {
+            break;
+        };
+        if ["code", "type"].iter().any(|key| {
+            object
+                .get(*key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|candidate| candidate == CODE)
+        }) {
+            return true;
+        }
+        if let Some(message) = object.get("message").and_then(serde_json::Value::as_str) {
+            messages.push(message.to_ascii_lowercase());
+        }
+        current = object.get("error");
+    }
+    messages.iter().any(|message| {
+        message.contains("exceeded your current quota")
+            || message.contains("exceeded your current token quota")
+            || message.contains("check your account balance")
+            || message.contains("insufficient balance")
+            || message.contains("recharge your account")
+            || message.contains("please recharge")
+            || (message.contains("account") && message.contains("in arrears"))
+    })
+}
+
+fn is_deepseek_quota_exhausted_body(bytes: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    let mut current = Some(&value);
+    for _ in 0..3 {
+        let Some(object) = current.and_then(serde_json::Value::as_object) else {
+            break;
+        };
+        if let Some(message) = object.get("message").and_then(serde_json::Value::as_str) {
+            let normalized = message
+                .to_ascii_lowercase()
+                .chars()
+                .map(|character| {
+                    if character == '_' || character == '-' {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .collect::<String>();
+            let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+            if [
+                "insufficient balance",
+                "insufficient quota",
+                "insufficient credit",
+            ]
+            .iter()
+            .any(|wording| normalized.contains(wording))
+            {
+                return true;
+            }
+        }
+        current = object.get("error");
+    }
+    false
 }
 
 fn validate_sse_json(frame: &[u8]) -> Result<(), WireError> {
