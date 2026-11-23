@@ -10454,6 +10454,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// VIBE-3641 follow-on (1), rocket-review's read (Q3): the refusal record's
+    /// reason is outside text a reader beside the service carries, so it is
+    /// one line and bounded to the contract's ShortText bytes, cut at a
+    /// character boundary, however long the loader's message is.
+    #[test]
+    fn a_refused_configurations_reason_is_one_bounded_line() {
+        let long = format!("{}\n{}", "\u{e9}".repeat(3000), "tail");
+        let error = anyhow::anyhow!("{long}");
+        let refusal = ConfigRefusal::of_text(Path::new("/c/config.toml"), None, &error);
+        assert!(
+            refusal.reason.len() <= hv_contracts::ident::TEXT_MAX_BYTES
+                && !refusal.reason.contains('\n')
+                && refusal.reason.starts_with('\u{e9}'),
+            "OBSERVED a reason of {} bytes (newline {}); EXPECTED one line within {} bytes",
+            refusal.reason.len(),
+            refusal.reason.contains('\n'),
+            hv_contracts::ident::TEXT_MAX_BYTES
+        );
+        assert_eq!(refusal.line, None);
+    }
+
     /// VIBE-3641 follow-on (2): at schema 2 and later `server.routing_strategy`
     /// decides nothing (each pool's own word does), so a misspelt word there
     /// is refused saying the key has no effect and can be removed, in
