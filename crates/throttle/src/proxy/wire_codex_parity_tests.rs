@@ -28,9 +28,9 @@ fn report_cases(corpus: &str, count: usize) {
     writeln!(std::io::stdout().lock(), "{corpus} cases: {count}").unwrap();
 }
 
-// quota.rs:1407 installs the same Responses scanner as proxy.rs:18121.
-// Its quota.rs:456 evidence callback runs on drain. Check the bytes and EOF
-// before reading it so a missing callback or dropped body cannot pass.
+// quota.rs:1407, wrap_streaming_body_with_codex_rates_and_usage_evidence,
+// installs the Responses scanner used at proxy.rs:18121. Drain it and check
+// its bytes before reading UsageEvidence (quota.rs:456) from the callback.
 async fn legacy_evidence(bytes: &[u8]) -> UsageEvidence {
     let captured = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&captured);
@@ -84,8 +84,9 @@ const LEGACY_ARM_VERDICTS: &[(LegacyArm, Verdict)] = {
     ]
 };
 
-// proxy.rs:8578, :8595 and :23003 are the actual legacy predicates called by
-// CodexDialect::serve at :13105 and :13465. Only its 400/403 arm reads prose.
+// proxy.rs:8578 StatusClass::of, :8595 StatusClass::is_server_error, and
+// :23003 is_codex_entitlement_denial select the arms at :13105 and :13465
+// in CodexDialect::serve. Only its 400/403 arm reads prose.
 async fn legacy_verdict(status: u16, bytes: &[u8], stream: bool) -> Verdict {
     use super::StatusClass as Status;
 
@@ -190,6 +191,8 @@ async fn guards_match_legacy_arms_and_known_helper_divergences() {
         let delta = json!({"type": "response.output_text.delta", "delta": words});
         cases.push((words, 200, true, format!("data: {delta}\n\n").into_bytes()));
     }
+    let incomplete = json!({"type":"response.incomplete"});
+    cases.push(("incomplete event", 200, true, format!("data: {incomplete}\n\n").into_bytes()));
     for (name, status, bytes) in [
         ("401 diagnostic", 401, diagnostic),
         ("429 diagnostic", 429, diagnostic),
@@ -247,10 +250,6 @@ async fn scan_reports_the_legacy_usage_and_terminal() {
         recording!("sse-response-failed-server-is-overloaded.sse"),
     ] {
         let evidence = legacy_evidence(bytes).await;
-        if bytes == recording!("sse-usage-omitted.sse") {
-            // quota.rs:1407 and :1732. A bare [DONE] has no Responses terminal.
-            assert_eq!(evidence.semantic_terminal, SseSemanticTerminal::Absent);
-        }
         let expected = evidence.definitive().map_or(UsageFacts::Unknown, |u| UsageFacts::Known {
             input_tokens: u.input,
             output_tokens: u.output,
@@ -259,6 +258,12 @@ async fn scan_reports_the_legacy_usage_and_terminal() {
         });
         let mut facts = StreamFacts::default();
         assert_eq!(CodexWireAdapter.scan(bytes, &mut facts), Ok(()));
+        if bytes == recording!("sse-usage-omitted.sse") {
+            // quota.rs:1407 and SseScanner::consume_line at :1732. A bare
+            // [DONE] ends the stream without a provider completion.
+            assert_eq!(evidence.semantic_terminal, SseSemanticTerminal::Absent);
+            assert_eq!(facts.terminal, Some(TerminalEvent::StreamEnd));
+        }
         assert_eq!(facts.usage, expected);
         assert_eq!(facts.forwarded_bytes, bytes.len() as u64);
         assert_eq!(
@@ -288,6 +293,11 @@ fn native_requests() -> Vec<Vec<u8>> {
         json!({"model":"gpt-6-astra","input":"hi","stream":true}),
         json!({"model":"gpt-5.6-sol","input":"hi","stream":true}),
         json!({"model":"gpt-6-astra","input":"next turn","stream":true}),
+        // characterization_codex.rs:340, :363, :1285, :2759-2762
+        json!({"model":"gpt-6-astra","stream":true,"input":"hi"}),
+        json!({"model":"gpt-6-astra","stream":true,"input":"next turn"}),
+        json!({"model":"gpt-5.4","stream":true,"input":"hi"}),
+        json!({"model":"gpt-6-sol","stream":true,"input":"hi"}),
         // characterization_codex.rs:221, :402, :1739, :1775, :1796, :1876
         json!({"model":"gpt-5-codex","stream":true,"input":"status"}),
         json!({"model":"gpt-6-astra","input":"hi"}),
@@ -308,7 +318,10 @@ fn native_requests() -> Vec<Vec<u8>> {
         json!({"model":"gpt-6-astra","stream":true,"input":"hi","tools":[]}),
         json!({"model":"gpt-6-astra","stream":true,"input":"hi","tools":[{"type":"web_search"}]}),
     ] {
-        requests.push(serde_json::to_vec(&value).unwrap());
+        let bytes = serde_json::to_vec(&value).unwrap();
+        if !requests.contains(&bytes) {
+            requests.push(bytes);
+        }
     }
     // characterization_codex.rs:2348-2363 and :2399
     for tools in [
@@ -322,6 +335,17 @@ fn native_requests() -> Vec<Vec<u8>> {
             {"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}
         ]});
         requests.push(serde_json::to_vec(&request).unwrap());
+    }
+    // characterization_codex.rs:3389-3393. The paid decision refuses these
+    // inputs before dispatch. Compare their bytes on the subscription route,
+    // where the same inputs have a physical upstream request.
+    for tier in [json!("ultrafast"), json!("flex"), json!("scale"), json!(2)] {
+        let body = paid_request("gpt-6-sol", Some(tier));
+        assert!(matches!(
+            super::codex_paid_tier_decision(true, &body, "gpt-6-sol"),
+            super::CodexPaidTierDecision::Refuse { .. }
+        ));
+        requests.push(body);
     }
     requests
 }

@@ -96,9 +96,11 @@ impl WireAdapter for CodexWireAdapter {
                 Event::Other => {}
                 Event::Done => observe_marker(&mut next, StreamMarker::Done, UsageFacts::Unknown),
                 Event::Failed(marker, _) => observe_marker(&mut next, marker, UsageFacts::Unknown),
-                Event::Incomplete => {
-                    observe_marker(&mut next, StreamMarker::ResponseIncomplete, UsageFacts::Unknown)
-                }
+                Event::Incomplete => observe_marker(
+                    &mut next,
+                    StreamMarker::ResponseIncomplete,
+                    UsageFacts::Unknown,
+                ),
                 Event::Complete(bytes) | Event::Buffered(bytes) => {
                     let evidence = quota::extract_responses_usage_evidence_from_json(bytes);
                     let marker = match evidence.semantic_terminal {
