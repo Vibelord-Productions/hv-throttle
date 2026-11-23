@@ -318,10 +318,8 @@ impl AdmissionCore {
     /// Release a live lease once; a duplicate or unknown ID cannot free capacity.
     /// Outcomes never authorize refunds; money settlement remains outside this core.
     #[must_use]
-    pub fn release(&mut self, now: Tick, lease: LeaseId, outcome: LeaseOutcome) -> Step {
-        if !matches!(outcome, LeaseOutcome::Failed) {
-            self.leases.remove(&lease);
-        }
+    pub fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> Step {
+        self.leases.remove(&lease);
         self.tick(now)
     }
 
