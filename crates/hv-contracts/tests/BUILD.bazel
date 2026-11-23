@@ -171,7 +171,7 @@ exports_files(
         "ports_work_offer.rs",
         "presentation.rs",
         "record_word4.rs",
-        "record_word5.rs",
+        "record_word6.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
         "relay_socket.rs",
@@ -1861,13 +1861,13 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "record_word5",
+    name = "record_word6",
     package = "crates/hv-contracts",
-    crate_name = "record_word5",
-    crate_root = "record_word5.rs",
+    crate_name = "record_word6",
+    crate_root = "record_word6.rs",
     srcs = [
         "common/mod.rs",
-        "record_word5.rs",
+        "record_word6.rs",
     ],
     compile_data = ["fixtures/workspace/enrollment.json"],
     features = [

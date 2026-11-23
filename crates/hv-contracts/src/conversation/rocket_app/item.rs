@@ -785,7 +785,7 @@ pub struct EffectChange {
     pub current: Digest,
 }
 
-/// One error code's closed detail words (record word 5): the only words
+/// One error code's closed detail words (record word 6): the only words
 /// `ErrorBody.detail` takes on an error item with that code. A detail
 /// on a code with no row is refused, and so is a word outside its code's list.
 /// The words are rocket-ux-mockup's.

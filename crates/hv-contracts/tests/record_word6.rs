@@ -1,22 +1,23 @@
-//! The conversation record's word 5 (integration's ruling on G24, G25 and
-//! word 5 of 21 November 2026, Amendment 1, and integration's answer to
-//! record-format's form of 23 November 2026): the readers, first.
+//! The conversation record's word 6: integration's ruling on G24, G25 and
+//! the next word (21 November 2026, with Amendment 1), integration's answer
+//! to record-format's form, and the coordinator's numbering (both 23 November
+//! 2026). These are the readers, first.
 //!
-//! For every rocket.app/1 row of `word5::WORD5_MEMBERS`:
-//! - the record written before word 5 decodes and re-encodes unchanged,
+//! For every rocket.app/1 row of `word6::WORD6_MEMBERS`:
+//! - the record written before word 6 decodes and re-encodes unchanged,
 //!   with no new member;
 //! - each present value decodes and re-encodes to its own bytes;
 //! - `null` is refused, and so is each refused instance listed for the row.
 //!
-//! No writer writes a word-5 member yet. The engine-record rows
+//! No writer writes a word-6 member yet. The engine-record rows
 //! (`QueuedTurn.principal` and the `RefusedBeforeSend` value) are the
 //! engine's own types, and the engine's tests read them.
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
 
-use hv_contracts::conversation::rocket_app::word5::{
-    AbsentOnlyMember, WORD5_KINDS, WORD5_MEMBERS, WORD5_VALUES,
+use hv_contracts::conversation::rocket_app::word6::{
+    self, AbsentOnlyMember, WORD6_KINDS, WORD6_MEMBERS, WORD6_VALUES,
 };
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::run_receipt::NotSentCause;
@@ -38,7 +39,7 @@ fn approval_value() -> Value {
     serde_json::to_value(approval).expect("encode the approval body")
 }
 
-/// An error item with `code`, as written before word 5.
+/// An error item with `code`, as written before word 6.
 fn error_value(code: &str) -> Value {
     let ItemBody::Error(error) = common::error_item() else {
         panic!("the error fixture is an error body")
@@ -80,20 +81,20 @@ fn refused_mentions() -> Vec<Value> {
 
 /// The table's rows the hv-contracts readers decode.
 fn rocket_app_rows() -> impl Iterator<Item = &'static AbsentOnlyMember> {
-    WORD5_MEMBERS
+    WORD6_MEMBERS
         .iter()
         .filter(|row| row.document == "rocket.app/1")
 }
 
-/// The table is the decision row's eight members, all of word 5, none listed
+/// The table is the decision row's eight members, all of word 6, none listed
 /// twice and none listed by word 4 as well. It has one value and no kind. No
 /// MentionRef member is named `source`, which keeps its one meaning.
 #[test]
-fn w5_the_table_is_the_decision_rows_bound() {
-    assert_eq!(WORD5_MEMBERS.len(), 8, "the decision row's bound");
+fn w6_the_table_is_the_decision_rows_bound() {
+    assert_eq!(WORD6_MEMBERS.len(), 8, "the decision row's bound");
     let mut seen = std::collections::BTreeSet::new();
-    for row in WORD5_MEMBERS {
-        assert_eq!(row.word, 5, "{}.{}", row.type_name, row.member);
+    for row in WORD6_MEMBERS {
+        assert_eq!(row.word, word6::WORD, "{}.{}", row.type_name, row.member);
         assert_ne!(row.type_name, "Thread", "E2: {}", row.member);
         assert_ne!(row.member, "source", "{}: Amendment 1", row.type_name);
         assert!(
@@ -111,14 +112,14 @@ fn w5_the_table_is_the_decision_rows_bound() {
             row.member
         );
     }
-    assert_eq!(WORD5_VALUES.len(), 1);
-    assert!(WORD5_VALUES.iter().all(|value| value.word == 5));
-    assert!(WORD5_KINDS.is_empty(), "word 5 adds no record kind");
+    assert_eq!(WORD6_VALUES.len(), 1);
+    assert!(WORD6_VALUES.iter().all(|value| value.word == word6::WORD));
+    assert!(WORD6_KINDS.is_empty(), "word 6 adds no record kind");
 }
 
 /// The detail table has one row: a budget refusal's three words.
 #[test]
-fn w5_error_details_is_one_row() {
+fn w6_error_details_is_one_row() {
     assert_eq!(
         ERROR_DETAILS,
         &[ErrorDetails {
@@ -131,7 +132,7 @@ fn w5_error_details_is_one_row() {
 /// The run receipt's not-sent cause reads `budget`. The receipt is no journal
 /// record, so the value is no row of the table.
 #[test]
-fn w5_not_sent_cause_budget_reads() {
+fn w6_not_sent_cause_budget_reads() {
     let cause: NotSentCause = serde_json::from_value(json!("budget")).expect("decode budget");
     assert_eq!(
         serde_json::to_value(cause).expect("encode"),
@@ -142,13 +143,13 @@ fn w5_not_sent_cause_budget_reads() {
 // ---------------------------------------------------------------------------
 // The shared fixture set, by word 4's form: for each rocket.app/1 row,
 // `<row>.absent.json`, `<row>.present.<n>.json`, `<row>.null.json` and
-// `<row>.refused.<n>.json` under `tests/fixtures/rocket.app/word5/`.
-// `HV_WORD5_FIXTURES_BLESS=1` writes them from the values below; they are
+// `<row>.refused.<n>.json` under `tests/fixtures/rocket.app/word6/`.
+// `HV_WORD6_FIXTURES_BLESS=1` writes them from the values below; they are
 // never edited by hand.
 
 /// The fixture folder.
-fn word5_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rocket.app/word5")
+fn word6_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rocket.app/word6")
 }
 
 /// A row's file stem: the type in snake case, then the member.
@@ -183,7 +184,7 @@ fn reencode(type_name: &str, text: &str) -> Result<String, String> {
     }
 }
 
-/// A row's instances: the form before word 5, the member's present values,
+/// A row's instances: the form before word 6, the member's present values,
 /// and whole instances the reader must refuse besides `null`.
 struct RowInstances {
     absent: Value,
@@ -273,7 +274,7 @@ fn row_instances(row: &AbsentOnlyMember) -> RowInstances {
 /// Every file of the fixture set, by name, with its bytes: what the bless
 /// writes and what the check reads. A present form that the reader refuses
 /// panics here, naming the row.
-fn word5_fixture_files() -> Vec<(String, String)> {
+fn word6_fixture_files() -> Vec<(String, String)> {
     let mut files = Vec::new();
     for row in rocket_app_rows() {
         let id = row_id(row);
@@ -284,7 +285,7 @@ fn word5_fixture_files() -> Vec<(String, String)> {
         } = row_instances(row);
         assert!(
             absent.get(row.member).is_none(),
-            "{id}: the form before word 5 has no {}",
+            "{id}: the form before word 6 has no {}",
             row.member
         );
         let absent_text = serde_json::to_string(&absent).expect("encode");
@@ -312,24 +313,24 @@ fn word5_fixture_files() -> Vec<(String, String)> {
     files
 }
 
-/// The bless: `HV_WORD5_FIXTURES_BLESS=1` writes the fixture set.
+/// The bless: `HV_WORD6_FIXTURES_BLESS=1` writes the fixture set.
 #[test]
-fn w5_fixtures_bless() {
-    if std::env::var_os("HV_WORD5_FIXTURES_BLESS").is_none() {
+fn w6_fixtures_bless() {
+    if std::env::var_os("HV_WORD6_FIXTURES_BLESS").is_none() {
         return;
     }
-    let dir = word5_dir();
+    let dir = word6_dir();
     std::fs::create_dir_all(&dir).expect("the fixture folder");
-    for (name, bytes) in word5_fixture_files() {
+    for (name, bytes) in word6_fixture_files() {
         std::fs::write(dir.join(&name), format!("{bytes}\n")).expect("write a fixture");
     }
 }
 
-/// Read by value, with no file: the form before word 5 is unchanged, every
+/// Read by value, with no file: the form before word 6 is unchanged, every
 /// present value decodes and re-encodes to its own bytes, and `null` and
 /// every refused instance are refused.
 #[test]
-fn w5_every_member_reads_absent_and_present_and_refuses_the_rest() {
+fn w6_every_member_reads_absent_and_present_and_refuses_the_rest() {
     let mut failures = Vec::new();
     for row in rocket_app_rows() {
         let id = row_id(row);
@@ -372,14 +373,14 @@ fn w5_every_member_reads_absent_and_present_and_refuses_the_rest() {
 /// absent and present files re-encode to their own bytes, and the null and
 /// refused files are refused. Every row has its files.
 #[test]
-fn w5_every_listed_member_reads_absent_and_present_and_refuses_null() {
-    let dir = word5_dir();
+fn w6_every_listed_member_reads_absent_and_present_and_refuses_null() {
+    let dir = word6_dir();
     let mut failures = Vec::new();
-    for (name, expected) in word5_fixture_files() {
+    for (name, expected) in word6_fixture_files() {
         let path = dir.join(&name);
         let Ok(committed) = std::fs::read_to_string(&path) else {
             failures.push(format!(
-                "{name}: missing (bless with HV_WORD5_FIXTURES_BLESS=1)"
+                "{name}: missing (bless with HV_WORD6_FIXTURES_BLESS=1)"
             ));
             continue;
         };

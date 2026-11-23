@@ -372,7 +372,7 @@ fn every_document_stays_inside_the_subset() {
         absent_only_exceptions(&documents, ABSENT_ONLY_MEMBERS, &listed_type_schema);
     let (admitted5, findings5) = absent_only_exceptions(
         &documents,
-        hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS,
+        hv_contracts::conversation::rocket_app::word6::WORD6_MEMBERS,
         &listed_type_schema,
     );
     violations.retain(|line| !admitted.contains(line) && !admitted5.contains(line));
