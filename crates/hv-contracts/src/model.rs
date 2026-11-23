@@ -129,6 +129,54 @@ macro_rules! wire_enum {
 // `ports::work`, `tools::secret`).
 pub(crate) use wire_enum;
 
+wire_enum! {
+    /// The scope of a person's standing grant in one session (VIBE-3724;
+    /// integration's form, Amendment 3): what the engine's admission writes
+    /// when it turns an attended, armed-and-confirmed answer into a grant.
+    pub enum GrantScope {
+        /// This exact request: the tool and its specifier (`allow_always`, the
+        /// shell card's "always").
+        Request = "request",
+        /// This tool, any arguments (`allow_tool`).
+        Tool = "tool",
+        /// Every built-in tool whose call is `contained` (`allow_all_tools`):
+        /// never a call that starts a process or a run, outlives the session,
+        /// or is opaque.
+        AllToolsButShell = "all_tools_but_shell",
+    }
+}
+
+wire_enum! {
+    /// What a call can reach beyond the session (VIBE-3724; integration's
+    /// form, Amendments 3 and 4). Written ONLY by the engine's admission from
+    /// the resolved call, after resolution, never taken from a model's tool
+    /// arguments, a client message or a stored request. An absent reach is
+    /// opaque, and a standing grant never matches an opaque call.
+    pub enum ToolReach {
+        /// A built-in call with no process, a known footprint, and an effect
+        /// that ends with the session.
+        Contained = "contained",
+        /// It starts a process or runs code (the shell family).
+        StartsProcess = "starts_process",
+        /// It starts a run of an agent.
+        StartsRun = "starts_run",
+        /// Its effect outlives the session (a memory write).
+        OutlivesSession = "outlives_session",
+    }
+}
+
+/// A [`ToolReach`] read so that a word this build does not know is opaque
+/// (`None`), never a refusal: a newer engine's word must not make an older
+/// policy reader refuse the request (Reactor's condition, 23 Nov 2026). A
+/// present `null` is opaque too.
+pub fn reach_or_opaque<'de, D>(deserializer: D) -> Result<Option<ToolReach>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let word: Option<String> = Option::deserialize(deserializer)?;
+    Ok(word.and_then(|w| ToolReach::ALL.iter().copied().find(|r| r.wire() == w)))
+}
+
 /// A model reference: a pool, a model and an optional effort (PRD section
 /// 5B.19, "(model, service tier, effort)"). It names a pool, never an account
 /// or a capacity class (PRD RKT-RT-6, RKT-TH-0): only Throttle selects those.

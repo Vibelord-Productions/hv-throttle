@@ -17,6 +17,7 @@ use hv_contracts::conversation::rocket_app::word4::{
     ABSENT_ONLY_MEMBERS, AbsentOnlyMember, ListedValue, WORD4_VALUES,
 };
 use hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS;
+use hv_contracts::conversation::rocket_app::word7::WORD7_MEMBERS;
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -367,11 +368,12 @@ fn every_document_stays_inside_the_subset() {
     for (name, document) in &documents {
         subset_violations(document, name, &mut violations);
     }
-    // Word 4's rows and word 5's one row: the only optional members the
-    // subset admits beyond its two older places.
+    // Word 4's rows, word 5's one row and word 7's rows (VIBE-3724/3726):
+    // the only optional members the subset admits beyond its two older places.
     let rows: Vec<AbsentOnlyMember> = ABSENT_ONLY_MEMBERS
         .iter()
         .chain(WORD5_MEMBERS)
+        .chain(WORD7_MEMBERS)
         .copied()
         .collect();
     let (admitted, findings) = absent_only_exceptions(&documents, &rows, &listed_type_schema);
