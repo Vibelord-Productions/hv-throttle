@@ -48,80 +48,110 @@ async fn legacy_evidence(bytes: &[u8]) -> UsageEvidence {
     evidence
 }
 
-// This match is the Q4 arm-to-verdict table from
-// legacy-arms-codex-loop-20261123.md. The numeric decisions come from
-// proxy.rs:8578 (StatusClass::of), :8595 (is_server_error) and :23003
-// (is_codex_entitlement_denial), as called at :13105 and :13465.
-// The 2xx rows use the typed scanner result. Each failed row cites quota.rs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegacyArm {
+    Http(super::StatusClass),
+    Entitlement,
+    Failed(ResponseFailureCode),
+}
+
+// The Q4 table in legacy-arms-codex-loop-20261123.md. HTTP citations refer to
+// proxy.rs. Typed failure citations refer to the enum documentation in quota.rs.
+const LEGACY_ARM_VERDICTS: &[(LegacyArm, Verdict)] = {
+    use super::StatusClass as Status;
+    use LegacyArm::{Entitlement, Failed, Http};
+    use ResponseFailureCode as Code;
+
+    &[
+        (Http(Status::Success), Verdict::Accepted), // :13420, including Absent and Incomplete
+        (Http(Status::Unauthorized), Verdict::AuthenticationRejected), // :13156
+        (Http(Status::RateLimited), Verdict::RateLimited), // :13229
+        (Http(Status::Overloaded), Verdict::Overloaded), // :13105
+        (Http(Status::ServerError), Verdict::RetryableFailure), // :13108, including other 5xx
+        (Entitlement, Verdict::ModelUnavailable), // :13474
+        (Http(Status::Forbidden), Verdict::AuthenticationRejected), // :13548
+        (Http(Status::BadRequest), Verdict::RequestRejected), // :13576
+        (Http(Status::Other), Verdict::TerminalFailure), // :13596
+        (Failed(Code::ServerIsOverloaded), Verdict::Overloaded), // :275-276
+        (Failed(Code::SlowDown), Verdict::Overloaded), // :277
+        (Failed(Code::RateLimitExceeded), Verdict::RateLimited), // :283-285
+        (Failed(Code::ServerError), Verdict::RetryableFailure), // :278-282
+        (Failed(Code::PolicyCapacityUnavailable), Verdict::Overloaded), // :286-289
+        (Failed(Code::ModelNotFound), Verdict::ModelUnavailable), // :290-292
+        (Failed(Code::CreditBalanceExhausted), Verdict::BalanceExhausted), // :293-295
+        (Failed(Code::FlexUnavailable), Verdict::RequestRejected), // :296-298
+        (Failed(Code::Other), Verdict::TerminalFailure), // :299
+    ]
+};
+
+// proxy.rs:8578, :8595 and :23003 are the actual legacy predicates called by
+// CodexDialect::serve at :13105 and :13465. Only its 400/403 arm reads prose.
 async fn legacy_verdict(status: u16, bytes: &[u8], stream: bool) -> Verdict {
     use super::StatusClass as Status;
-    use ResponseFailureCode as Code;
-    use SseSemanticTerminal::{Absent, Completed, Failed, Incomplete};
 
-    match Status::of(status) {
-        Status::Success => match if stream {
-            legacy_evidence(bytes).await.semantic_terminal
-        } else {
-            Absent
-        } {
-            Absent | Incomplete | Completed => Verdict::Accepted,
-            Failed(Code::ServerIsOverloaded | Code::SlowDown) => Verdict::Overloaded, // 275-277
-            Failed(Code::RateLimitExceeded) => Verdict::RateLimited, // 283-285
-            Failed(Code::ServerError) => Verdict::RetryableFailure, // 278-282
-            Failed(Code::PolicyCapacityUnavailable) => Verdict::Overloaded, // 286-289
-            Failed(Code::ModelNotFound) => Verdict::ModelUnavailable, // 290-292
-            Failed(Code::CreditBalanceExhausted) => Verdict::BalanceExhausted, // 293-295
-            Failed(Code::FlexUnavailable) => Verdict::RequestRejected, // 296-298
-            Failed(Code::Other) => Verdict::TerminalFailure, // 299
+    let arm = match Status::of(status) {
+        Status::Success if stream => match legacy_evidence(bytes).await.semantic_terminal {
+            SseSemanticTerminal::Failed(code) => LegacyArm::Failed(code),
+            SseSemanticTerminal::Absent
+            | SseSemanticTerminal::Incomplete
+            | SseSemanticTerminal::Completed => LegacyArm::Http(Status::Success),
         },
-        Status::Unauthorized => Verdict::AuthenticationRejected,
-        Status::RateLimited => Verdict::RateLimited,
-        Status::Overloaded => Verdict::Overloaded,
-        _ if Status::is_server_error(status) => Verdict::RetryableFailure,
         Status::BadRequest | Status::Forbidden
             if super::is_codex_entitlement_denial(status, &String::from_utf8_lossy(bytes)) =>
         {
-            Verdict::ModelUnavailable
+            LegacyArm::Entitlement
         }
-        Status::Forbidden => Verdict::AuthenticationRejected,
-        Status::BadRequest => Verdict::RequestRejected,
-        Status::Other => Verdict::TerminalFailure,
-        Status::ServerError => unreachable!("a legacy ServerError must take the 5xx arm"),
-    }
+        Status::Other if Status::is_server_error(status) => LegacyArm::Http(Status::ServerError),
+        class => LegacyArm::Http(class),
+    };
+    LEGACY_ARM_VERDICTS
+        .iter()
+        .find_map(|(legacy, verdict)| (*legacy == arm).then_some(*verdict))
+        .expect("each legacy arm has a ruled verdict")
 }
 
 #[tokio::test]
 async fn recorded_verdicts_match_legacy_codex_loop() {
     const HEADER_RETRY: Option<u64> = Some(1_000);
-    // Each header-only row gets its status and delay from wire_verdicts_corpus.rs.
+    macro_rules! case {
+        ($file:literal, $status:literal, $retry:expr) => {
+            (
+                $file,
+                $status,
+                $retry,
+                $file.ends_with(".sse"),
+                include_bytes!(concat!("../../tests/fixtures/", $file)).as_slice(),
+            )
+        };
+    }
+    // Each line number is the source of the HTTP status in wire_verdicts_corpus.rs.
     let recorded = [
-        ("both windows", 429, HEADER_RETRY, false, recording!("headers-both-windows.json")), // :55
-        ("far future", 429, HEADER_RETRY, false, recording!("headers-far-future-reset.json")), // :62
-        ("unsaturated", 429, HEADER_RETRY, false, recording!("headers-limited-unsaturated.json")), // :69
-        ("saturation", 429, HEADER_RETRY, false, recording!("headers-signal-saturation.json")), // :76
-        ("weekly", 429, HEADER_RETRY, false, recording!("headers-weekly-primary.json")), // :83
-        ("resource poll", 200, None, false, recording!("resource-poll-exhausted.body.json")), // :90
-        ("current", 200, None, true, recording!("sse-rate-limits-current.sse")), // :97
-        ("legacy", 200, None, true, recording!("sse-rate-limits-legacy.sse")), // :104
-        ("primary", 200, None, true, recording!("sse-rate-limits-primary-only.sse")), // :111
-        ("relative reset", 200, None, true, recording!("sse-rate-limits-relative-reset.sse")), // :118
-        ("overload", 200, None, true, recording!("sse-response-failed-server-is-overloaded.sse")), // :125
-        ("slow down", 200, None, true, recording!("sse-response-failed-slow-down.sse")), // :134
-        ("omitted usage", 200, None, true, recording!("sse-usage-omitted.sse")), // :141
-        (
-            "entitlement", 403, None, false, // wire_verdicts_corpus.rs:195
-            include_bytes!("../../tests/fixtures/wire_verdicts/proxy-entitlement-denial.body.json"),
-        ),
-        (
-            "rate diagnostic", 429, Some(5_000), false, // wire_verdicts_corpus.rs:203
-            include_bytes!("../../tests/fixtures/wire_verdicts/proxy-rate-limit-diagnostic.body.json"),
-        ),
+        case!("provider/codex/headers-both-windows.json", 429, HEADER_RETRY), // :55
+        case!("provider/codex/headers-far-future-reset.json", 429, HEADER_RETRY), // :62
+        case!("provider/codex/headers-limited-unsaturated.json", 429, HEADER_RETRY), // :69
+        case!("provider/codex/headers-signal-saturation.json", 429, HEADER_RETRY), // :76
+        case!("provider/codex/headers-weekly-primary.json", 429, HEADER_RETRY), // :83
+        case!("provider/codex/resource-poll-exhausted.body.json", 200, None), // :90
+        case!("provider/codex/sse-rate-limits-current.sse", 200, None), // :97
+        case!("provider/codex/sse-rate-limits-legacy.sse", 200, None), // :104
+        case!("provider/codex/sse-rate-limits-primary-only.sse", 200, None), // :111
+        case!("provider/codex/sse-rate-limits-relative-reset.sse", 200, None), // :118
+        case!("provider/codex/sse-response-failed-server-is-overloaded.sse", 200, None), // :125
+        case!("provider/codex/sse-response-failed-slow-down.sse", 200, None), // :134
+        case!("provider/codex/sse-usage-omitted.sse", 200, None), // :141
+        case!("wire_verdicts/proxy-entitlement-denial.body.json", 403, None), // :195
+        case!("wire_verdicts/proxy-rate-limit-diagnostic.body.json", 429, Some(5_000)), // :203
     ];
     let mut comparisons = Vec::new();
     for (name, status, retry_after_ms, stream, bytes) in recorded {
         let expected = legacy_verdict(status, bytes, stream).await;
-        assert_eq!(Verdict::from_legacy_response(status, retry_after_ms, bytes), Ok(expected), "recorded helper divergence: {name}");
-        comparisons.push((name, ResponseFacts { status, retry_after_ms }, bytes, expected));
+        assert_eq!(
+            Verdict::from_legacy_response(status, retry_after_ms, bytes),
+            Ok(expected),
+            "recorded helper divergence: {name}"
+        );
+        let head = ResponseFacts { status, retry_after_ms };
+        comparisons.push((name, head, bytes, expected));
     }
     let mut count = 0;
     for (name, head, bytes, expected) in comparisons {
@@ -231,7 +261,10 @@ async fn scan_reports_the_legacy_usage_and_terminal() {
         assert_eq!(CodexWireAdapter.scan(bytes, &mut facts), Ok(()));
         assert_eq!(facts.usage, expected);
         assert_eq!(facts.forwarded_bytes, bytes.len() as u64);
-        assert_eq!(facts.terminal == Some(TerminalEvent::Complete), evidence.semantic_terminal == SseSemanticTerminal::Completed);
+        assert_eq!(
+            facts.terminal == Some(TerminalEvent::Complete),
+            evidence.semantic_terminal == SseSemanticTerminal::Completed
+        );
         if matches!(evidence.semantic_terminal, SseSemanticTerminal::Failed(_)) {
             assert_eq!(facts.terminal, Some(TerminalEvent::UpstreamError));
         }
@@ -305,11 +338,12 @@ fn paid_request(model: &str, tier: Option<Value>) -> Vec<u8> {
     serde_json::to_vec(&request).unwrap()
 }
 
-fn legacy_state(upstream: &str, paid: bool) -> super::AppState {
+fn legacy_state(upstream: &str, paid_cap: Option<u64>) -> super::AppState {
     use crate::config::{AccountConfig, ApiOverflowConfig, Config, ServerConfig};
     use crate::credential::{Credential, RECORDED_MARKER};
     use crate::provider::Provider;
 
+    let paid = paid_cap.is_some();
     let account = AccountConfig {
         name: "codex/parity".into(),
         provider: if paid { Provider::OpenAIApi } else { Provider::OpenAI },
@@ -332,7 +366,7 @@ fn legacy_state(upstream: &str, paid: bool) -> super::AppState {
         budget_explicit: true,
         warmup_requests: 0,
         warmup_ms: 0,
-        max_output_tokens: 64,
+        max_output_tokens: paid_cap.unwrap_or(64),
         reservation_output_tokens: 32,
         ..Default::default()
     };
@@ -377,7 +411,11 @@ fn legacy_state(upstream: &str, paid: bool) -> super::AppState {
 // the model override (:11930), codex_paid_tier_decision (:8386, :12765),
 // the paid POST cap (:12860-12885), and forward_once_attributed (:13023).
 // The loopback endpoint records the physical request body after all four.
-async fn legacy_forward(state: &super::AppState, body: &[u8], captured: &Mutex<Option<Bytes>>) -> Bytes {
+async fn legacy_forward(
+    state: &super::AppState,
+    body: &[u8],
+    captured: &Mutex<Option<Bytes>>,
+) -> Bytes {
     let req = Request::builder()
         .method("POST")
         .uri("/backend-api/codex/responses")
@@ -400,7 +438,10 @@ async fn rendered_requests_match_legacy_upstream_bytes() {
         let slot = Arc::clone(&slot);
         async move {
             assert!(slot.lock().replace(bytes).is_none(), "duplicate forward");
-            ([("content-type", "text/event-stream")], recording!("sse-rate-limits-current.sse"))
+            (
+                [("content-type", "text/event-stream")],
+                recording!("sse-rate-limits-legacy.sse"),
+            )
         }
     });
     let peer = axum::Router::new()
@@ -408,10 +449,10 @@ async fn rendered_requests_match_legacy_upstream_bytes() {
         .route("/v1/responses", endpoint);
     let task = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
 
-    let native = legacy_state(&url, false);
     let mut output = vec![0xff];
     let mut count = 0;
     for body in native_requests() {
+        let native = legacy_state(&url, None);
         let expected = legacy_forward(&native, &body, &captured).await;
         let facts = RequestFacts::from_body(&body, RequestClass::Main).unwrap();
         assert_eq!(CodexWireAdapter.render(&facts, &body, &mut output), Ok(()));
@@ -420,20 +461,44 @@ async fn rendered_requests_match_legacy_upstream_bytes() {
         assert_eq!(output.as_slice(), expected.as_ref(), "empty edit list");
         count += 1;
     }
-    let paid = legacy_state(&url, true);
     for model in ["gpt-6-sol", "gpt-5.4"] {
-        for tier in [None, Some(Value::Null), Some(json!("default")), Some(json!("auto")), Some(json!("priority"))] {
+        for tier in [
+            None,
+            Some(Value::Null),
+            Some(json!("default")),
+            Some(json!("auto")),
+            Some(json!("priority")),
+        ] {
             let body = paid_request(model, tier);
             let facts = RequestFacts::from_body(&body, RequestClass::Main).unwrap();
+            let paid = legacy_state(&url, Some(64));
             let expected = legacy_forward(&paid, &body, &captured).await;
-            assert_eq!(CodexWireAdapter.edit(&facts, &body, &[WireEdit::MaxOutputTokens(64)], &mut output), Ok(()));
+            let edits = [WireEdit::MaxOutputTokens(64)];
+            assert_eq!(CodexWireAdapter.edit(&facts, &body, &edits, &mut output), Ok(()));
             assert_eq!(output.as_slice(), expected.as_ref(), "paid upstream body, case {count}");
             count += 1;
         }
     }
+    // proxy.rs:24471-24472 supplies a request with an explicit output limit.
+    let body = serde_json::to_vec(&json!({
+        "model": "gpt-5.4", "input": "hello", "max_output_tokens": 16, "service_tier": "auto"
+    }))
+    .unwrap();
+    let facts = RequestFacts::from_body(&body, RequestClass::Main).unwrap();
+    for cap in [8, 64] {
+        let paid = legacy_state(&url, Some(cap));
+        let expected = legacy_forward(&paid, &body, &captured).await;
+        assert_eq!(
+            CodexWireAdapter.edit(&facts, &body, &[WireEdit::MaxOutputTokens(cap)], &mut output),
+            Ok(())
+        );
+        assert_eq!(output.as_slice(), expected.as_ref(), "explicit paid limit {cap}");
+        count += 1;
+    }
     // characterization_codex.rs:340 uses reqwest JSON. Exercise the operator
     // model rewrite with those bytes under the same legacy dispatcher.
     let body = serde_json::to_vec(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"})).unwrap();
+    let native = legacy_state(&url, None);
     native.state.set_override(None, "model", "gpt-5.4").unwrap();
     let expected = legacy_forward(&native, &body, &captured).await;
     let facts = RequestFacts::from_body(&body, RequestClass::Main).unwrap();
@@ -462,7 +527,10 @@ fn render_preserves_affinity_and_exposes_the_legacy_carrier_and_park_cap() {
     assert_eq!(super::codex_affinity_keys(&headers, &output), expected);
     // proxy.rs:11763 opts in to authorize_attempt_carrier (:10902).
     assert!(super::Dialect::carries_execution_authority(&super::CodexDialect));
-    assert_eq!(CodexWireAdapter::EXECUTION_CARRIER_HEADER, crate::execution_grant::ATTEMPT_CARRIER_HEADER);
+    assert_eq!(
+        CodexWireAdapter::EXECUTION_CARRIER_HEADER,
+        crate::execution_grant::ATTEMPT_CARRIER_HEADER
+    );
     // proxy.rs:12500 supplies this bound to wait_or_soonest.
     assert_eq!(CodexWireAdapter::STRICT_PARK_CAP_MS, super::CODEX_STRICT_PARK_CAP_MS);
 }
@@ -470,11 +538,18 @@ fn render_preserves_affinity_and_exposes_the_legacy_carrier_and_park_cap() {
 #[test]
 fn imported_files_keep_crate_lints_and_process_custody() {
     // Split the patterns so this check can inspect its own source as well.
-    for source in [include_str!("../wire/codex.rs"), include_str!("wire_codex_parity_tests.rs")] {
+    for source in [
+        include_str!("../wire/codex.rs"),
+        include_str!("wire_codex_parity_tests.rs"),
+    ] {
         for forbidden in [
-            concat!("#[", "allow"), concat!("#![", "allow"), concat!("un", "safe"),
-            concat!("std::", "process::"), concat!("tokio::", "process::"),
-            concat!("Command", "::new"), concat!("ChildCommand", "::new"),
+            concat!("#[", "allow"),
+            concat!("#![", "allow"),
+            concat!("un", "safe"),
+            concat!("std::", "process::"),
+            concat!("tokio::", "process::"),
+            concat!("Command", "::new"),
+            concat!("ChildCommand", "::new"),
         ] {
             assert!(!source.contains(forbidden), "found {forbidden}");
         }
