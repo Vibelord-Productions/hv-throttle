@@ -484,6 +484,23 @@ pub trait SessionRegistryPort {
         after: Option<&SessionCursor>,
         limit: u32,
     ) -> Result<SessionPage, IdentityError>;
+
+    /// Record the engine's report of one thread it minted in a registered
+    /// session ([`ThreadReport`], form B). The report is create-only and
+    /// keyed by the thread, as the registry's keeper rules: the same report
+    /// replays as `Ok`, and the same thread with another creation time is
+    /// refused [`IdentityError::Invalid`]. A session at the registry's
+    /// per-session thread bound is refused [`IdentityError::Invalid`] too,
+    /// since waiting does not clear it, and a session this registry did not
+    /// register is [`IdentityError::NotFound`]. No refusal's reason names
+    /// the thread or the session. `now_unix_ms` is the registry's record
+    /// time, never the thread's creation time. The engine counts a failure
+    /// and never stops a session over one.
+    fn record_thread(
+        &mut self,
+        report: ThreadReport,
+        now_unix_ms: u64,
+    ) -> Result<(), IdentityError>;
 }
 
 /// Why a caller got no session-introspection answer at all. An answer that
