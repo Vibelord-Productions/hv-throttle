@@ -1121,7 +1121,7 @@
     },
     {
       "default": null,
-      "guard": "none",
+      "guard": "account",
       "key": "lanes.host.throttle.remote_url",
       "merge": "replace",
       "nullable": true,
@@ -1357,7 +1357,7 @@
       "edit_merge": {
         "rule": "set_algebra"
       },
-      "guard": "none",
+      "guard": "permission",
       "key": "lanes.host.enrol.domains",
       "merge": "replace",
       "owner": "lanes",
@@ -1532,7 +1532,7 @@
     },
     {
       "default": null,
-      "guard": "none",
+      "guard": "permission",
       "key": "lanes.host.relay",
       "merge": "replace",
       "nullable": true,
