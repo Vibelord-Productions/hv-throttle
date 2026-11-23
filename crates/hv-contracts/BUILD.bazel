@@ -13,6 +13,7 @@ exports_files(
     [
         "Cargo.toml",
         "conformance/client-rules/protected.json",
+        "conformance/client-rules/stretch.json",
         "conformance/client-rules/turn-commands.json",
         "conformance/lanes-workspace-id/cases.json",
         "conformance/rocket.app-rpc/cursor_of_another_thread/request.json",
@@ -152,6 +153,7 @@ exports_files(
         "src/installation_record/sabotage-installation-record.sh",
         "src/installation_record/tests.rs",
         "src/lib.rs",
+        "src/local_file.rs",
         "src/mention.rs",
         "src/model.rs",
         "src/money.rs",
