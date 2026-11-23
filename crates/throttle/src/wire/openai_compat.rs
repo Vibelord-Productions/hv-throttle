@@ -37,9 +37,11 @@ impl WireAdapter for OpenAiCompatAdapter {
         }
 
         if response.status == 429 {
-            return Ok(is_deepseek_quota_exhausted_body(body)
-                .then_some(Verdict::BalanceExhausted)
-                .unwrap_or(Verdict::RateLimited));
+            return Ok(if is_deepseek_quota_exhausted_body(body) {
+                Verdict::BalanceExhausted
+            } else {
+                Verdict::RateLimited
+            });
         }
 
         Ok(match response.status {
@@ -177,9 +179,9 @@ fn stream_failure_code(body: &[u8]) -> Option<ResponseFailureCode> {
 
 fn failure_code_from_event(value: &serde_json::Value) -> Option<ResponseFailureCode> {
     match value.get("type").and_then(serde_json::Value::as_str) {
-        Some("response.failed") => Some(response_failure_code(
-            value.pointer("/response/error/code"),
-        )),
+        Some("response.failed") => {
+            Some(response_failure_code(value.pointer("/response/error/code")))
+        }
         Some("error") => Some(response_failure_code(
             value.pointer("/error/code").or_else(|| value.get("code")),
         )),
