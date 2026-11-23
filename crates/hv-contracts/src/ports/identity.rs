@@ -391,6 +391,7 @@ pub struct SessionObservation {
 /// refused. It is never shown to a person as a time and never orders
 /// threads across sessions (rocket-review's boundary 9).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThreadReport {
     /// The session the thread belongs to; the caller must have registered it.
     pub native_session_id: NativeSessionId,
