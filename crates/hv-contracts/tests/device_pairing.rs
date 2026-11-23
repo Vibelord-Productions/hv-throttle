@@ -5,8 +5,9 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use hv_contracts::device_pairing::{
-    Liveness, NotLiveWord, PAIRED_MAX_BYTES, PAIRED_PATH, PairingReadFault, liveness, paired_line,
-    paired_path, parse_paired,
+    CLAIM_OPEN_MAX_BYTES, CLAIM_OPEN_PATH, CLAIM_WINDOW_MAX_S, ClaimOpen, Liveness, NotLiveWord,
+    NotOpenWord, PAIRED_MAX_BYTES, PAIRED_PATH, PairingReadFault, claim_open, claim_open_line,
+    claim_open_path, liveness, paired_line, paired_path, parse_claim_open, parse_paired,
 };
 
 fn read_bytes(
@@ -138,5 +139,155 @@ fn a_word_never_names_a_path() {
             revision: 1
         }
         .is_live()
+    );
+}
+
+// The claim-open fact (row sd-claim-open-fact; lanes-relay's ask 6b99024e7897cc6e; integration's five points).
+
+const NOW: u64 = 1_800_000_000;
+
+#[test]
+fn the_claim_open_fact_lives_beside_the_paired_fact_at_its_one_path() {
+    assert_eq!(
+        CLAIM_OPEN_PATH,
+        "state/hypervibe-service/devices/claim-open"
+    );
+    assert_eq!(
+        claim_open_path(Path::new("/home/p/.hyper")),
+        PathBuf::from("/home/p/.hyper/state/hypervibe-service/devices/claim-open")
+    );
+    assert_eq!(CLAIM_WINDOW_MAX_S, 300);
+    assert_eq!(
+        CLAIM_OPEN_MAX_BYTES,
+        "claim-open".len() + 1 + 20 + 1 + 20 + 1
+    );
+    let mut asked = None;
+    let _ = claim_open(Path::new("/home/p/.hyper"), NOW, |home, relative| {
+        asked = Some((home.to_path_buf(), relative.to_path_buf()));
+        Ok(None)
+    });
+    assert_eq!(
+        asked,
+        Some((
+            PathBuf::from("/home/p/.hyper"),
+            PathBuf::from("state/hypervibe-service/devices/claim-open")
+        ))
+    );
+}
+
+#[test]
+fn the_writers_claim_open_line_reads_back_open_within_the_window() {
+    let line = claim_open_line(NOW + 120, 7);
+    assert_eq!(line, format!("claim-open {} 7\n", NOW + 120));
+    assert_eq!(
+        parse_claim_open(line.as_bytes(), NOW),
+        ClaimOpen::Open {
+            expires: NOW + 120,
+            revision: 7
+        }
+    );
+}
+
+#[test]
+fn the_window_boundaries_read_expired_open_and_too_far() {
+    let at = |expires: u64| parse_claim_open(claim_open_line(expires, 1).as_bytes(), NOW);
+    assert_eq!(
+        at(NOW),
+        ClaimOpen::NotOpen(NotOpenWord::Expired),
+        "now == expires"
+    );
+    assert_eq!(
+        at(NOW - 1),
+        ClaimOpen::NotOpen(NotOpenWord::Expired),
+        "past"
+    );
+    assert_eq!(
+        at(NOW + CLAIM_WINDOW_MAX_S),
+        ClaimOpen::Open {
+            expires: NOW + CLAIM_WINDOW_MAX_S,
+            revision: 1
+        },
+        "expires - now == MAX"
+    );
+    assert_eq!(
+        at(NOW + CLAIM_WINDOW_MAX_S + 1),
+        ClaimOpen::NotOpen(NotOpenWord::TooFar),
+        "expires - now == MAX + 1"
+    );
+}
+
+#[test]
+fn every_claim_open_line_but_the_exact_form_is_form() {
+    let good = format!("claim-open {} 3\n", NOW + 10);
+    let bad = [
+        format!("claim-open 0{} 3\n", NOW + 10),
+        format!("claim-open +{} 3\n", NOW + 10),
+        format!("claim-open {} 3\nx", NOW + 10),
+        format!("claim-open {} 3", NOW + 10),
+        format!("claim-open {} 03\n", NOW + 10),
+        format!("paired {} 3\n", NOW + 10),
+        format!("claim-open {}  3\n", NOW + 10),
+        format!("claim-open {} 3 4\n", NOW + 10),
+        format!("claim-open {}\n", NOW + 10),
+        "x".repeat(CLAIM_OPEN_MAX_BYTES + 1),
+    ];
+    assert!(matches!(
+        parse_claim_open(good.as_bytes(), NOW),
+        ClaimOpen::Open { .. }
+    ));
+    for line in bad {
+        assert_eq!(
+            parse_claim_open(line.as_bytes(), NOW),
+            ClaimOpen::NotOpen(NotOpenWord::Form),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn the_claim_open_words_are_closed_and_name_no_path() {
+    let words: Vec<&str> = [
+        NotOpenWord::Absent,
+        NotOpenWord::Expired,
+        NotOpenWord::TooFar,
+        NotOpenWord::Folder,
+        NotOpenWord::UnsafeFile,
+        NotOpenWord::Form,
+    ]
+    .into_iter()
+    .map(NotOpenWord::word)
+    .collect();
+    assert_eq!(
+        words,
+        [
+            "absent",
+            "expired",
+            "too_far",
+            "folder",
+            "unsafe_file",
+            "form"
+        ]
+    );
+    assert_eq!(
+        claim_open(Path::new("/h"), NOW, |_, _| Ok(None)),
+        ClaimOpen::NotOpen(NotOpenWord::Absent)
+    );
+    assert_eq!(
+        claim_open(Path::new("/h"), NOW, |_, _| Err(PairingReadFault::Folder)),
+        ClaimOpen::NotOpen(NotOpenWord::Folder)
+    );
+    assert_eq!(
+        claim_open(Path::new("/h"), NOW, |_, _| Err(PairingReadFault::File)),
+        ClaimOpen::NotOpen(NotOpenWord::UnsafeFile)
+    );
+    let line = claim_open_line(NOW + 30, 9);
+    assert_eq!(
+        claim_open(Path::new("/h"), NOW, move |_, _| Ok(Some(
+            line.into_bytes()
+        ))),
+        ClaimOpen::Open {
+            expires: NOW + 30,
+            revision: 9
+        }
     );
 }
