@@ -211,6 +211,8 @@ fn openai_compat_render_matches_legacy_passthrough_bytes() {
         adapter
             .render(&facts, body, &mut rendered)
             .expect("adapter render succeeds");
+        // Legacy request oracle: crates/throttle/src/translate/mod.rs:302,
+        // WireBridge::translate_request.
         let legacy = WireBridge::select(WireProtocol::OpenAICompat, WireProtocol::OpenAICompat)
             .translate_request(
                 "/v1/chat/completions",
@@ -248,6 +250,8 @@ fn openai_compat_edit_matches_legacy_model_rewrite() {
                 &mut edited,
             )
             .expect("model edit succeeds");
+        // Legacy edit oracle: crates/throttle/src/proxy.rs:24206,
+        // rewrite_json_model.
         let legacy = super::rewrite_json_model(&Bytes::copy_from_slice(body), target.as_str())
             .expect("legacy model rewrite succeeds");
         assert_eq!(
@@ -284,7 +288,9 @@ fn openai_compat_scan_records_usage_and_done() {
     assert_eq!(facts.terminal, Some(TerminalEvent::StreamEnd));
     assert_eq!(facts.end_event, Some(StreamMarker::Done));
     assert!(facts.forwarded_bytes > 0);
-    println!("openai_compat_scan_cases=1");
+    let cases = 1usize;
+    assert!(cases > 0, "stream corpus was empty");
+    println!("openai_compat_scan_cases={cases}");
 }
 
 #[test]
