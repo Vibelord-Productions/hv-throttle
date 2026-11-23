@@ -17,7 +17,7 @@ use hv_contracts::conversation::rocket_app::word4::{
     ABSENT_ONLY_MEMBERS, AbsentOnlyMember, ListedValue, WORD4_VALUES,
 };
 use hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS;
-use hv_contracts::conversation::rocket_app::word7::WORD7_MEMBERS;
+use hv_contracts::conversation::rocket_app::word7::{WORD7_MEMBERS, WORD7_VALUES};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -264,6 +264,13 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "MessageBody" => Some(MessageBody::schema()),
         "ErrorBody" => Some(ErrorBody::schema()),
         "TurnState" => Some(TurnState::schema()),
+        // Word 7's rows (VIBE-3724 and VIBE-3726).
+        "ServerRequest" => Some(ServerRequest::schema()),
+        "ApprovalBody" => Some(ApprovalBody::schema()),
+        "Item" => Some(Item::schema()),
+        "ApprovalDecision" => Some(ApprovalDecision::schema()),
+        "ToolOperation" => Some(ToolOperation::schema()),
+        "ItemKind" => Some(ItemKind::schema()),
         _ => None,
     }
 }
@@ -725,6 +732,11 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             }
             let listed = WORD4_VALUES
                 .iter()
+                .chain(
+                    WORD7_VALUES
+                        .iter()
+                        .filter(|listed| listed.type_name != "ApprovalDecisionWord"),
+                )
                 .any(|listed| listed.value == value.as_str() && listed_set(listed) == now_set);
             if !listed {
                 failures.push(format!("{key}: {value} is on no list"));
