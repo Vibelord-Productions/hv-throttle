@@ -284,6 +284,13 @@ fn anthropic_recorded_responses_match_the_legacy_loop() {
                 case.body,
             )
             .unwrap_or_else(|error| panic!("{} returned no verdict: {error:?}", case.name));
+        let trait_cross_check = Verdict::from_legacy_response(
+            case.status,
+            case.retry_after_ms,
+            case.body,
+        )
+        .unwrap_or_else(|error| panic!("{} cross-check failed: {error:?}", case.name));
+        assert_eq!(actual, trait_cross_check, "{} trait cross-check", case.name);
         assert_eq!(actual, legacy, "{}", case.name);
         count += 1;
     }
