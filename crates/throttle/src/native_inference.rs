@@ -93,7 +93,7 @@ pub mod usage;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
-pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StreamLimits};
+pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StopDetails, StreamLimits};
 pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
 
 /// A test-only guard that disables the native stream's aggregate retention
@@ -1431,6 +1431,34 @@ pub fn request_shape(plan: &Plan, rendered: &Rendered) -> RequestShape {
 
 /// The provider's stop words the terminal line names as they are
 /// (VIBE-3682). Any other word is logged as `other`.
+/// VIBE-3682 part 1a: the provider's refusal categories (its refusal page,
+/// read 23 Nov 2026). An unknown category is logged as `other` and never as
+/// itself.
+const STOP_CATEGORIES: &[&str] = &[
+    "cyber",
+    "bio",
+    "frontier_llm",
+    "reasoning_extraction",
+    "general_harms",
+];
+
+/// The category of a stop as a closed word for the "native call ended"
+/// line: a provider category, `other` for an unknown one, `uncategorized`
+/// when stop_details named none, `no_details` when stop_details was null and
+/// `absent` when none was read. The explanation never reaches the line.
+fn stop_category_word(details: &StopDetails) -> &'static str {
+    match details {
+        StopDetails::Absent => "absent",
+        StopDetails::Null => "no_details",
+        StopDetails::Category(None) => "uncategorized",
+        StopDetails::Category(Some(word)) => STOP_CATEGORIES
+            .iter()
+            .copied()
+            .find(|known| *known == word)
+            .unwrap_or("other"),
+    }
+}
+
 const STOP_WORDS: &[&str] = &[
     "end_turn",
     "max_tokens",
@@ -2723,6 +2751,7 @@ pub fn stream_response(
             request_id = %context.request_id(),
             stop_reason = %stop,
             stop_raw = stop_raw.as_deref().map(tracing::field::display),
+            stop_category = %stop_category_word(decoder.stop_details()),
             thinking = seen.thinking,
             redacted = seen.redacted,
             text = seen.text,
