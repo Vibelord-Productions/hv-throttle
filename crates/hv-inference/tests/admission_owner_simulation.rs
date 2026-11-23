@@ -22,7 +22,7 @@ use hv_contracts::ident::Name;
 use hv_contracts::ports::inference::{CapacityCause, CapacityScope};
 use hv_inference::accounts::view::{AccountView, AccountsView, CredentialHandle};
 use hv_inference::admission::owner::core::{
-    AcquireRequest, AccountRef, AdmissionCore, Decision, Eligibility, FairnessKey, LeaseId,
+    AccountRef, AcquireRequest, AdmissionCore, Decision, Eligibility, FairnessKey, LeaseId,
     LeaseOutcome, ModelFamily, PoolRow, RefusalReason, RequestClass, Step, Tick, Ticket,
 };
 
@@ -118,7 +118,11 @@ impl Model {
     fn push_waiting(&mut self, waiting: Waiting) {
         let key = waiting.request.fairness;
         self.waiting.insert(waiting.ticket, waiting.request);
-        if let Some((_, tickets)) = self.keys.iter_mut().find(|(candidate, _)| *candidate == key) {
+        if let Some((_, tickets)) = self
+            .keys
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == key)
+        {
             tickets.push_back(waiting.ticket);
         } else {
             self.keys.push_back((key, VecDeque::from([waiting.ticket])));
@@ -150,7 +154,11 @@ impl Model {
         request: &AcquireRequest,
         account: &AccountView,
     ) -> bool {
-        if !account.families.iter().any(|family| family == &request.family) {
+        if !account
+            .families
+            .iter()
+            .any(|family| family == &request.family)
+        {
             return false;
         }
         if account.cooldown_until.is_some_and(|until| until > now) {
@@ -176,7 +184,10 @@ impl Model {
             .bound
             .as_ref()
             .is_none_or(|bound| bound == &account.account)
-            && view.accounts.iter().any(|candidate| candidate.account == account.account)
+            && view
+                .accounts
+                .iter()
+                .any(|candidate| candidate.account == account.account)
     }
 
     fn eligible_account(
@@ -184,7 +195,8 @@ impl Model {
         now: Tick,
         request: &AcquireRequest,
     ) -> Option<AccountRef> {
-        let eligible = |account: &AccountView| Self::account_is_eligible(view, now, request, account);
+        let eligible =
+            |account: &AccountView| Self::account_is_eligible(view, now, request, account);
         if request.eligibility.bound.is_none() {
             if let Some(preferred) = request.eligibility.prefer.as_ref() {
                 let preferred_account = view
@@ -221,23 +233,36 @@ impl Model {
 
         let mut grants = Vec::new();
         while self.live.len() < self.pool.max_in_flight() {
-            let selected = self.keys.iter().enumerate().find_map(|(key_index, (_, tickets))| {
-                tickets.iter().enumerate().find_map(|(ticket_index, ticket)| {
-                    self.waiting
-                        .get(ticket)
-                        .and_then(|request| Self::eligible_account(&self.view, now, request))
-                        .map(|_| (key_index, ticket_index, *ticket))
-                })
-            });
+            let selected = self
+                .keys
+                .iter()
+                .enumerate()
+                .find_map(|(key_index, (_, tickets))| {
+                    tickets
+                        .iter()
+                        .enumerate()
+                        .find_map(|(ticket_index, ticket)| {
+                            self.waiting
+                                .get(ticket)
+                                .and_then(|request| {
+                                    Self::eligible_account(&self.view, now, request)
+                                })
+                                .map(|_| (key_index, ticket_index, *ticket))
+                        })
+                });
             let Some((key_index, ticket_index, ticket)) = selected else {
                 break;
             };
 
-            let older_eligible = self.keys[key_index].1.iter().take(ticket_index).any(|older| {
-                self.waiting.get(older).is_some_and(|request| {
-                    Self::eligible_account(&self.view, now, request).is_some()
-                })
-            });
+            let older_eligible = self.keys[key_index]
+                .1
+                .iter()
+                .take(ticket_index)
+                .any(|older| {
+                    self.waiting.get(older).is_some_and(|request| {
+                        Self::eligible_account(&self.view, now, request).is_some()
+                    })
+                });
             assert!(
                 !older_eligible,
                 "INV-03 model selected a turn while an older eligible ticket waited"
@@ -296,7 +321,11 @@ impl Model {
         let ticket = Ticket(self.sequence);
         self.push_waiting(Waiting { ticket, request });
         let mut drained = self.drain(now);
-        if let Some(index) = drained.grants.iter().position(|grant| grant.ticket == ticket) {
+        if let Some(index) = drained
+            .grants
+            .iter()
+            .position(|grant| grant.ticket == ticket)
+        {
             let grant = drained.grants.remove(index);
             Self::merge_steps(&mut step, drained);
             (ExpectedDecision::Granted(grant), step)
@@ -308,7 +337,10 @@ impl Model {
 
     fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> ExpectedStep {
         if self.live.remove(&lease).is_some() {
-            assert!(self.consumed.insert(lease), "INV-13 lease released more than once");
+            assert!(
+                self.consumed.insert(lease),
+                "INV-13 lease released more than once"
+            );
         }
         self.drain(now)
     }
@@ -317,7 +349,10 @@ impl Model {
         self.remove_waiting(ticket);
         let lease = LeaseId(ticket.0);
         if self.live.remove(&lease).is_some() {
-            assert!(self.consumed.insert(lease), "INV-13 lease cancelled more than once");
+            assert!(
+                self.consumed.insert(lease),
+                "INV-13 lease cancelled more than once"
+            );
         }
         self.drain(now)
     }
@@ -423,7 +458,10 @@ impl Simulation {
             Event::SetPool(pool) => {
                 let (expected_accepted, expected_step) = self.model.set_pool(now, pool);
                 let (actual_accepted, actual_step) = self.owner.set_pool(now, pool);
-                assert_eq!(actual_accepted, expected_accepted, "pool acceptance diverged");
+                assert_eq!(
+                    actual_accepted, expected_accepted,
+                    "pool acceptance diverged"
+                );
                 compare_step(&actual_step, &expected_step);
             }
             Event::Tick => {
@@ -722,7 +760,10 @@ fn run_seed(seed: u64, event_count: usize) -> Counts {
             .unwrap_or_else(|| random_event(&mut rng, &simulation.model, simulation.now));
         simulation.apply(event);
     }
-    assert!(simulation.counts.events > 0, "seed {seed:#x} generated zero events");
+    assert!(
+        simulation.counts.events > 0,
+        "seed {seed:#x} generated zero events"
+    );
     assert!(
         simulation.counts.releases > 0,
         "seed {seed:#x} generated zero releases"
@@ -848,8 +889,10 @@ fn ct2_guard_finds_an_extra_release_wakeup() {
 
 #[test]
 fn starvation_bound_counts_eligible_service_opportunities() {
-    let mut blocked =
-        Simulation::new(PoolRow::new(1, 8).expect("test pool"), view_for(0, Tick(0)));
+    let mut blocked = Simulation::new(
+        PoolRow::new(1, 8).expect("test pool"),
+        view_for(0, Tick(0)),
+    );
     blocked.apply(Event::Acquire(request(
         1,
         FAMILY_A,
@@ -862,17 +905,26 @@ fn starvation_bound_counts_eligible_service_opportunities() {
     let blocked_ticket = Ticket(2);
     let mut blocked_opportunities = 0;
     for _ in 0..8 {
-        if blocked.model.waiter_is_eligible(blocked_ticket, blocked.now) {
+        if blocked
+            .model
+            .waiter_is_eligible(blocked_ticket, blocked.now)
+        {
             blocked_opportunities += 1;
         }
         blocked.apply(Event::Tick);
         blocked.advance(1);
     }
-    if blocked.model.waiter_is_eligible(blocked_ticket, blocked.now) {
+    if blocked
+        .model
+        .waiter_is_eligible(blocked_ticket, blocked.now)
+    {
         blocked_opportunities += 1;
     }
     blocked.apply(Event::Release(LeaseId(1), LeaseOutcome::Success));
-    assert_eq!(blocked_opportunities, 0, "required capacity never became free");
+    assert_eq!(
+        blocked_opportunities, 0,
+        "required capacity never became free"
+    );
     assert!(blocked.model.waiting.contains_key(&blocked_ticket));
 
     let mut eligible =
@@ -906,4 +958,3 @@ fn starvation_bound_counts_eligible_service_opportunities() {
         STARVATION_ELIGIBLE_SERVICE_OPPORTUNITY_BOUND
     );
 }
-
