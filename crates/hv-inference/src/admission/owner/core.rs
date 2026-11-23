@@ -318,13 +318,9 @@ impl AdmissionCore {
     /// Release a live lease once; a duplicate or unknown ID cannot free capacity.
     /// Outcomes never authorize refunds; money settlement remains outside this core.
     #[must_use]
-    pub fn release(&mut self, _now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> Step {
+    pub fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> Step {
         self.leases.remove(&lease);
-        Step {
-            grants: Vec::new(),
-            expired: Vec::new(),
-            next_wake: None,
-        }
+        self.tick(now)
     }
 
     /// Replace routing facts and drain all newly feasible grants in the same call.
