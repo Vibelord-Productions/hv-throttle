@@ -199,7 +199,7 @@ fn legacy_verdict(case: &RecordedResponse) -> Verdict {
     // The Anthropic serve loop dispatches its status arm at proxy.rs:15994.
     // The status classifier is StatusClass::of at proxy.rs:8577.
     let status_class = super::StatusClass::of(case.status);
-    if case.provider == "zai" {
+    if case.provider == "zai" && case.status == 429 {
         // The Z.ai 429 arm calls zai_business_code at proxy.rs:22640 and
         // is_zai_quota_exhausted_body at proxy.rs:22700.
         if let Some(code) = super::zai_business_code(case.body) {
