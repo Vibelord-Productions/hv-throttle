@@ -145,6 +145,7 @@ exports_files(
         "installation_probe_rows.rs",
         "installation_version.rs",
         "lanes_settings_bundle.rs",
+        "local_file.rs",
         "mention.rs",
         "migration.rs",
         "native_fixture/mod.rs",
@@ -1205,6 +1206,25 @@ hv_integration_test(
     crate_root = "lanes_settings_bundle.rs",
     srcs = ["lanes_settings_bundle.rs"],
     compile_data = ["fixtures/lanes.settings.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "local_file",
+    package = "crates/hv-contracts",
+    crate_name = "local_file",
+    crate_root = "local_file.rs",
+    srcs = ["local_file.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
