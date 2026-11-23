@@ -446,12 +446,7 @@
                 "type": "integer"
               },
               "standing": {
-                "enum": [
-                  "measurement",
-                  "existing_target",
-                  "proposed_target",
-                  "adopted_limit"
-                ],
+                "const": "measurement",
                 "type": "string"
               },
               "title": {
