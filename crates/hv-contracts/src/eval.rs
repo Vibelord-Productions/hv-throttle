@@ -987,6 +987,43 @@ impl TrialEnvelope {
     /// has no verdict time, and every optional member is either present or
     /// named in `missing`, never both and never twice.
     pub fn check(&self) -> Result<(), EnvelopeRefusal> {
+        if self.replaces.as_ref() == Some(&self.execution) {
+            return Err(EnvelopeRefusal::ReplacesItself);
+        }
+        if self.block == 0 {
+            return Err(EnvelopeRefusal::BlockZero);
+        }
+        if let Some(started) = self.started_at_unix_ms
+            && started < self.queued_at_unix_ms
+        {
+            return Err(EnvelopeRefusal::TimeOrder {
+                earlier: "queued_at_unix_ms",
+                later: "started_at_unix_ms",
+            });
+        }
+        match (self.started_at_unix_ms, self.verified_at_unix_ms) {
+            (None, Some(_)) => return Err(EnvelopeRefusal::VerifiedNeverStarted),
+            (Some(started), Some(verified)) if verified < started => {
+                return Err(EnvelopeRefusal::TimeOrder {
+                    earlier: "started_at_unix_ms",
+                    later: "verified_at_unix_ms",
+                });
+            }
+            _ => {}
+        }
+        for (index, field) in self.missing.iter().enumerate() {
+            if self.missing[..index].contains(field) {
+                return Err(EnvelopeRefusal::NamedTwice(*field));
+            }
+        }
+        for field in <EnvelopeField as crate::model::WireEnum>::ALL {
+            let named = self.missing.contains(field);
+            match (self.has(*field), named) {
+                (true, true) => return Err(EnvelopeRefusal::PresentNamedMissing(*field)),
+                (false, false) => return Err(EnvelopeRefusal::AbsentUnnamed(*field)),
+                _ => {}
+            }
+        }
         Ok(())
     }
 }
