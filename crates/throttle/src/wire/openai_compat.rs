@@ -149,8 +149,14 @@ fn verdict_for_failure_code(code: ResponseFailureCode) -> Verdict {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FailureEvent {
+    code: ResponseFailureCode,
+    code_absent: bool,
+}
+
 fn stream_failure_code(body: &[u8]) -> Option<ResponseFailureCode> {
-    let mut failure = None;
+    let mut selected = None;
     for line in body.split(|byte| *byte == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let Some(payload) = line.strip_prefix(b"data: ") else {
@@ -162,28 +168,52 @@ fn stream_failure_code(body: &[u8]) -> Option<ResponseFailureCode> {
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
             continue;
         };
-        if let Some(candidate) = failure_code_from_event(&value) {
-            failure = match (failure, candidate) {
-                (None, next) => Some(next),
-                (Some(ResponseFailureCode::Other), next) => Some(next),
-                (Some(previous), _) => Some(previous),
-            };
+        if let Some(event) = failure_code_from_event(&value) {
+            record_failure_event(&mut selected, event);
         }
     }
-    failure.or_else(|| {
-        serde_json::from_slice::<serde_json::Value>(body)
+    if selected.is_none() {
+        if let Some(event) = serde_json::from_slice::<serde_json::Value>(body)
             .ok()
             .and_then(|value| failure_code_from_event(&value))
-    })
+        {
+            record_failure_event(&mut selected, event);
+        }
+    }
+    selected.map(|event| event.code)
 }
 
-fn failure_code_from_event(value: &serde_json::Value) -> Option<ResponseFailureCode> {
+fn failure_code_from_event(value: &serde_json::Value) -> Option<FailureEvent> {
     match value.get("type").and_then(serde_json::Value::as_str) {
-        Some("response.failed") => {
-            Some(response_failure_code(value.pointer("/response/error/code")))
-        }
-        Some("error") => Some(crate::quota::error_event_failure_code(value)),
+        Some("response.failed") => Some(FailureEvent {
+            code: response_failure_code(value.pointer("/response/error/code")),
+            code_absent: false,
+        }),
+        Some("error") => Some(FailureEvent {
+            code: crate::quota::error_event_failure_code(value),
+            code_absent: matches!(
+                crate::quota::error_event_code(value),
+                crate::quota::ErrorEventCode::Absent
+            ),
+        }),
         _ => None,
+    }
+}
+
+fn record_failure_event(selected: &mut Option<FailureEvent>, candidate: FailureEvent) {
+    let Some(previous) = selected.as_mut() else {
+        *selected = Some(candidate);
+        return;
+    };
+
+    // Mirrors crates/throttle/src/quota.rs:1896-1915. An absent-code error
+    // defers to a later typed failure, while a present unknown code remains
+    // terminal Other.
+    let refines_absent = previous.code_absent && candidate.code != ResponseFailureCode::Other;
+    if refines_absent {
+        *previous = candidate;
+    } else if candidate.code == ResponseFailureCode::Other && !candidate.code_absent {
+        previous.code_absent = false;
     }
 }
 
