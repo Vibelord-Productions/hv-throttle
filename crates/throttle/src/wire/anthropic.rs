@@ -233,8 +233,7 @@ fn record_failure_event(selected: &mut Option<FailureEvent>, candidate: FailureE
 
     // Mirrors quota.rs:1897-1913. An absent-code error defers to a later
     // typed failure, while a present unknown code remains terminal Other.
-    let refines_absent = previous.code_absent
-        && candidate.code != ResponseFailureCode::Other;
+    let refines_absent = previous.code_absent && candidate.code != ResponseFailureCode::Other;
     if refines_absent {
         *previous = candidate;
     } else if candidate.code == ResponseFailureCode::Other && !candidate.code_absent {
