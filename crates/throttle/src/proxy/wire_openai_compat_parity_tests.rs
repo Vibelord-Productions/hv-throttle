@@ -6,7 +6,9 @@ use hv_inference::dispatch::tap::{StreamFacts, StreamMarker, TerminalEvent, Usag
 use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireEdit};
 use hv_inference::http::facts::RequestFacts;
 use axum::http::HeaderMap;
+use std::sync::{Arc, Mutex};
 
+use crate::quota::{ResponseFailureCode, SseSemanticTerminal, UsageEvidence};
 use crate::provider::WireProtocol;
 use crate::translate::WireBridge;
 
@@ -20,6 +22,47 @@ const ENTITLEMENT_BODY: &[u8] =
     include_bytes!("../../tests/fixtures/wire_verdicts/proxy-entitlement-denial.body.json");
 const RATE_LIMIT_BODY: &[u8] =
     include_bytes!("../../tests/fixtures/wire_verdicts/proxy-rate-limit-diagnostic.body.json");
+
+const STATUS_GUARDS: &[RecordedResponse] = &[
+    RecordedResponse {
+        name: "guard/status-200-insufficient-balance-word",
+        status: 200,
+        body: br#"{"error":{"message":"insufficient balance"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-400-insufficient-balance-word",
+        status: 400,
+        body: br#"{"error":{"message":"insufficient balance"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-401-rate-limit-word",
+        status: 401,
+        body: br#"{"error":{"message":"rate limit"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-500-rate-limit-word",
+        status: 500,
+        body: br#"{"error":{"message":"rate limit"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-529-insufficient-balance-word",
+        status: 529,
+        body: br#"{"error":{"message":"insufficient balance"}}"#,
+    },
+];
+
+// Verdict::from_legacy_response retains body-first precedence. These are the
+// complete recorded disagreements with the status-first DeepSeek loop in this
+// module. The 429 invalid-request case is the R1 guard called out by the lane.
+const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict)] = &[
+    ("guard/status-200-insufficient-balance-word", Verdict::BalanceExhausted),
+    ("guard/status-400-insufficient-balance-word", Verdict::BalanceExhausted),
+    ("guard/status-401-rate-limit-word", Verdict::RateLimited),
+    ("guard/status-500-rate-limit-word", Verdict::RateLimited),
+    ("guard/status-529-insufficient-balance-word", Verdict::BalanceExhausted),
+    ("entitlement-model-refusal", Verdict::ModelUnavailable),
+    ("legacy-429/deepseek/generic-invalid-request", Verdict::RequestRejected),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LegacyOutcome {
@@ -94,6 +137,73 @@ const RECORDED_RESPONSES: &[RecordedResponse] = &[
     },
 ];
 
+const DEEPSEEK_429_RESPONSES: &[RecordedResponse] = &[
+    // Body copied from proxy.rs:26067-26070.
+    RecordedResponse {
+        name: "legacy-429/deepseek/fixture-balance",
+        status: 429,
+        body: BALANCE_BODY,
+    },
+    // Bodies copied from proxy.rs:26071-26080.
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-balance",
+        status: 429,
+        body: br#"{"error":{"message":"Insufficient Balance","type":"invalid_request_error","code":"invalid_request_error"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-balance-underscore",
+        status: 429,
+        body: br#"{"error":{"message":"insufficient_balance"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-quota",
+        status: 429,
+        body: br#"{"message":"Insufficient quota for this API key"}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/insufficient-credits",
+        status: 429,
+        body: br#"{"error":{"error":{"message":"insufficient credits remaining"}}}"#,
+    },
+    // Bodies copied from proxy.rs:26087-26108.
+    RecordedResponse {
+        name: "legacy-429/deepseek/rate-limit",
+        status: 429,
+        body: br#"{"error":{"message":"Rate limit reached, please retry shortly","type":"rate_limit_error","code":"rate_limit_error"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/concurrent",
+        status: 429,
+        body: br#"{"error":{"message":"too many concurrent requests"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/generic-invalid-request",
+        status: 429,
+        body: br#"{"error":{"message":"bad parameter","type":"invalid_request_error","code":"invalid_request_error"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/generic-quota",
+        status: 429,
+        body: br#"{"error":{"message":"quota exceeded"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/out-of-credits",
+        status: 429,
+        body: br#"{"error":{"message":"out of credits"}}"#,
+    },
+    RecordedResponse {
+        name: "legacy-429/deepseek/not-json",
+        status: 429,
+        body: b"not-json",
+    },
+    // Empty body check copied from proxy.rs:26122-26132.
+    RecordedResponse {
+        name: "legacy-429/deepseek/empty",
+        status: 429,
+        body: b"",
+    },
+];
+
 fn verdict_for_legacy(outcome: LegacyOutcome) -> Verdict {
     LEGACY_TO_VERDICT
         .iter()
@@ -116,16 +226,9 @@ fn legacy_outcome(status: u16, body: &[u8]) -> LegacyOutcome {
         }
         StatusClass::Overloaded => LegacyOutcome::Overloaded,
         StatusClass::Unauthorized => LegacyOutcome::Unauthorized,
-        StatusClass::Forbidden => {
-            // Entitlement oracle: crates/throttle/src/proxy.rs:23003,
-            // is_codex_entitlement_denial.
-            let text = String::from_utf8_lossy(body);
-            if super::is_codex_entitlement_denial(status, &text) {
-                LegacyOutcome::ModelUnavailable
-            } else {
-                LegacyOutcome::RequestRejected
-            }
-        }
+        // Legacy Anthropic Forbidden arm: crates/throttle/src/proxy.rs:16742-16778.
+        // DeepSeek rotates the account and reports an authentication rejection.
+        StatusClass::Forbidden => LegacyOutcome::Unauthorized,
         StatusClass::BadRequest => LegacyOutcome::RequestRejected,
         StatusClass::ServerError => LegacyOutcome::RetryableFailure,
         StatusClass::Other => LegacyOutcome::TerminalFailure,
@@ -157,20 +260,178 @@ fn openai_compat_recorded_responses_match_legacy_loop() {
             recorded.body,
         )
         .expect("recorded body passes the shared legacy cross-check");
-        assert_eq!(
-            cross_check, expected,
-            "{}: shared precedence disagrees with the legacy loop",
-            recorded.name
-        );
-        assert_eq!(
-            actual, cross_check,
-            "{}: adapter and shared cross-check disagree",
-            recorded.name
-        );
+        if let Some((_, known)) = KNOWN_HELPER_DIVERGENCES
+            .iter()
+            .find(|(name, _)| *name == recorded.name)
+        {
+            assert_eq!(cross_check, *known, "{}: known helper divergence", recorded.name);
+            assert_eq!(actual, expected, "{}: adapter follows legacy", recorded.name);
+        } else {
+            assert_eq!(
+                cross_check, expected,
+                "{}: shared precedence disagrees with the legacy loop",
+                recorded.name
+            );
+            assert_eq!(actual, cross_check, "{}: adapter and helper disagree", recorded.name);
+        }
         cases += 1;
     }
     assert!(cases > 0, "recorded response corpus was empty");
     println!("openai_compat_recorded_response_cases={cases}");
+}
+
+#[test]
+fn openai_compat_status_guards_match_legacy_and_known_helper_divergences() {
+    let adapter = crate::wire::openai_compat::OpenAiCompatAdapter;
+    let mut helper_divergences = Vec::new();
+    let mut cases = 0usize;
+    for recorded in STATUS_GUARDS {
+        let response = ResponseFacts {
+            status: recorded.status,
+            retry_after_ms: None,
+        };
+        let expected = verdict_for_legacy(legacy_outcome(recorded.status, recorded.body));
+        let actual = adapter
+            .classify(&response, recorded.body)
+            .expect("status guard has a verdict");
+        assert_eq!(actual, expected, "{}: status arm changed", recorded.name);
+        let helper = Verdict::from_legacy_response(recorded.status, None, recorded.body)
+            .expect("status guard has a helper verdict");
+        if helper != expected {
+            helper_divergences.push((recorded.name, helper));
+        }
+        cases += 1;
+    }
+
+    let entitlement = RECORDED_RESPONSES
+        .iter()
+        .find(|recorded| recorded.name == "entitlement-model-refusal")
+        .expect("the entitlement fixture is recorded");
+    let expected = verdict_for_legacy(legacy_outcome(entitlement.status, entitlement.body));
+    let helper = Verdict::from_legacy_response(entitlement.status, None, entitlement.body)
+        .expect("entitlement fixture has a helper verdict");
+    assert_ne!(helper, expected, "the R2 helper divergence must remain visible");
+    helper_divergences.push((entitlement.name, helper));
+    cases += 1;
+
+    let bad_parameter = DEEPSEEK_429_RESPONSES
+        .iter()
+        .find(|recorded| recorded.name == "legacy-429/deepseek/generic-invalid-request")
+        .expect("the DeepSeek invalid-request body is recorded");
+    let expected = verdict_for_legacy(legacy_outcome(bad_parameter.status, bad_parameter.body));
+    let helper = Verdict::from_legacy_response(bad_parameter.status, None, bad_parameter.body)
+        .expect("the invalid-request body has a helper verdict");
+    assert_ne!(helper, expected, "the R1 429 helper divergence must remain visible");
+    helper_divergences.push((bad_parameter.name, helper));
+    cases += 1;
+
+    assert_eq!(helper_divergences, KNOWN_HELPER_DIVERGENCES);
+    assert!(cases > 0, "status guard corpus was empty");
+    println!("openai_compat_status_guard_cases={cases}");
+}
+
+#[test]
+fn openai_compat_deepseek_429_arms_match_legacy_helpers() {
+    let adapter = crate::wire::openai_compat::OpenAiCompatAdapter;
+    let mut cases = 0usize;
+    for recorded in DEEPSEEK_429_RESPONSES {
+        let response = ResponseFacts {
+            status: recorded.status,
+            retry_after_ms: None,
+        };
+        let expected = verdict_for_legacy(legacy_outcome(recorded.status, recorded.body));
+        let actual = adapter
+            .classify(&response, recorded.body)
+            .expect("DeepSeek 429 body has a verdict");
+        assert_eq!(actual, expected, "{}: DeepSeek 429 arm changed", recorded.name);
+        cases += 1;
+    }
+    assert!(cases > 0, "DeepSeek 429 corpus was empty");
+    println!("openai_compat_deepseek_429_cases={cases}");
+}
+
+const RESPONSE_FAILURE_TO_VERDICT: &[(ResponseFailureCode, Verdict)] = &[
+    (ResponseFailureCode::ServerIsOverloaded, Verdict::Overloaded),
+    (ResponseFailureCode::SlowDown, Verdict::Overloaded),
+    (ResponseFailureCode::RateLimitExceeded, Verdict::RateLimited),
+    (
+        ResponseFailureCode::ServerError,
+        Verdict::RetryableFailure,
+    ),
+    (
+        ResponseFailureCode::PolicyCapacityUnavailable,
+        Verdict::Overloaded,
+    ),
+    (ResponseFailureCode::ModelNotFound, Verdict::ModelUnavailable),
+    (
+        ResponseFailureCode::CreditBalanceExhausted,
+        Verdict::BalanceExhausted,
+    ),
+    (ResponseFailureCode::FlexUnavailable, Verdict::RequestRejected),
+    (ResponseFailureCode::Other, Verdict::TerminalFailure),
+];
+
+fn typed_failure_stream(code: ResponseFailureCode) -> Vec<u8> {
+    let code = match code {
+        ResponseFailureCode::Other => "unknown_failure",
+        typed => typed.as_str(),
+    };
+    format!(
+        "data: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"code\":\"{code}\"}}}}}}\n\n"
+    )
+    .into_bytes()
+}
+
+async fn legacy_stream_evidence(body: &[u8]) -> UsageEvidence {
+    let evidence = Arc::new(Mutex::new(None));
+    let output = Arc::clone(&evidence);
+    // Legacy scanner wrapper: crates/throttle/src/quota.rs:1168,
+    // selected for DeepSeek at crates/throttle/src/proxy.rs:18158.
+    let wrapped = crate::quota::wrap_streaming_body_with_usage_evidence(
+        axum::body::Body::from(body.to_vec()),
+        0,
+        Arc::new(move |value| {
+            *output.lock().expect("stream evidence mutex") = Some(value);
+        }),
+    );
+    let returned = axum::body::to_bytes(wrapped, usize::MAX)
+        .await
+        .expect("drain the legacy DeepSeek stream");
+    assert_eq!(returned.as_ref(), body);
+    let result = evidence
+        .lock()
+        .expect("stream evidence mutex")
+        .clone();
+    result.expect("legacy scanner callback must fire")
+}
+
+#[tokio::test]
+async fn openai_compat_200_typed_failure_matches_legacy_scanner() {
+    let adapter = crate::wire::openai_compat::OpenAiCompatAdapter;
+    let mut cases = 0usize;
+    for (code, expected) in RESPONSE_FAILURE_TO_VERDICT {
+        let body = typed_failure_stream(*code);
+        let evidence = legacy_stream_evidence(&body).await;
+        assert_eq!(
+            evidence.semantic_terminal,
+            SseSemanticTerminal::Failed(*code),
+            "legacy semantic terminal for {}",
+            code.as_str()
+        );
+        let actual = adapter
+            .classify(
+                &ResponseFacts {
+                    status: 200,
+                    retry_after_ms: None,
+                },
+                &body,
+            )
+            .expect("typed stream has a verdict");
+        assert_eq!(actual, *expected, "typed code {}", code.as_str());
+        cases += 1;
+    }
+    assert!(cases > 0, "typed stream corpus was empty");
+    println!("openai_compat_typed_stream_cases={cases}");
 }
 
 // Source request shape copied from crates/throttle/tests/serve_loop_characterization.rs:1247.
