@@ -305,10 +305,10 @@ fn aw_the_policy_port_names_the_grant_scope_and_the_call_reach() {
     assert_round_trip::<SessionGrant>("a tool-wide grant", grant);
     let exact = json!({"tool": "read", "specifier": null, "granted_at_unix_ms": 1, "expires_at_unix_ms": 2, "request": "req-1", "answered_via": null, "scope": "request"});
     assert_refused::<SessionGrant>("an exact-request grant with no specifier", exact);
-    let request = json!({"tool": "read", "specifier": "src/a.rs", "cwd": null, "risk_flags": [], "reach": "contained"});
+    let request = json!({"tool": "read", "specifier": "src/a.rs", "cwd": null, "risk_flags": [], "now_unix_ms": 1, "reach": "contained"});
     let back = round_trip::<ToolRequest>(&request).expect("a request with its reach");
     assert_eq!(back["reach"], json!("contained"), "the reach is kept");
-    let future = json!({"tool": "read", "specifier": "src/a.rs", "cwd": null, "risk_flags": [], "reach": "a_later_word"});
+    let future = json!({"tool": "read", "specifier": "src/a.rs", "cwd": null, "risk_flags": [], "now_unix_ms": 1, "reach": "a_later_word"});
     let back = round_trip::<ToolRequest>(&future)
         .expect("an unknown reach word never refuses the request");
     assert!(
