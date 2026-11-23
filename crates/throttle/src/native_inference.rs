@@ -4361,6 +4361,130 @@ mod tests {
         );
     }
 
+    /// The Completed outcome of one call whose stream ends with `delta` in
+    /// its `message_delta` and no content block, as testing's s3i-t3682
+    /// refusals did (VIBE-3682).
+    async fn completed_outcome_for(delta: &str) -> InferenceOutcome {
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from(format!(
+            "data: {{\"type\":\"message_delta\",\"delta\":{delta},\"usage\":{{\"output_tokens\":0}}}}\n\n\
+             data: {{\"type\":\"message_stop\"}}\n\n"
+        )))
+        .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let terminal = text
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str::<InferenceEvent>(line).ok());
+        let Some(InferenceEvent::Completed(outcome)) = terminal else {
+            panic!("OBSERVED the stream's last line in {text:?} for {delta}; EXPECTED a Completed outcome");
+        };
+        outcome
+    }
+
+    /// VIBE-3682 part 1b: a declined call hands the engine a typed declined
+    /// end. Beside stop `refused` the outcome carries the provider's refusal
+    /// (integration's contract member 050c66d7ef67): its category as a closed
+    /// word (an unknown word reads `other`; none named, a null stop_details or
+    /// none read reads `unstated`) and its explanation as bounded text, valid
+    /// for the contract's ShortText (no control character but newline and tab,
+    /// at most 4096 bytes), absent when the provider gave none or only
+    /// characters the contract refuses. No other stop carries a refusal.
+    #[tokio::test]
+    async fn a_declined_call_completes_with_the_providers_refusal() {
+        use hv_contracts::ports::inference::RefusalCategory;
+        let declined = |category: &str, explanation: &str| {
+            format!(
+                r#"{{"stop_reason":"refusal","stop_details":{{"type":"refusal","category":{category},"explanation":{explanation}}}}}"#
+            )
+        };
+        let long = "x".repeat(5000);
+        for (delta, category, explanation) in [
+            (
+                declined("\"bio\"", "\"This request was declined.\""),
+                RefusalCategory::Bio,
+                Some("This request was declined."),
+            ),
+            (
+                declined("\"weird_new\"", "\"Declined.\""),
+                RefusalCategory::Other,
+                Some("Declined."),
+            ),
+            (declined("null", "null"), RefusalCategory::Unstated, None),
+            (declined("\"cyber\"", "\"\""), RefusalCategory::Cyber, None),
+            (
+                r#"{"stop_reason":"refusal","stop_details":null}"#.to_owned(),
+                RefusalCategory::Unstated,
+                None,
+            ),
+            (
+                r#"{"stop_reason":"refusal"}"#.to_owned(),
+                RefusalCategory::Unstated,
+                None,
+            ),
+        ] {
+            let outcome = completed_outcome_for(&delta).await;
+            assert_eq!(
+                outcome.stop,
+                Some(StopReason::Refused),
+                "OBSERVED stop {:?} for {delta}; EXPECTED refused",
+                outcome.stop
+            );
+            let refusal = outcome.refusal.unwrap_or_else(|| {
+                panic!("OBSERVED no refusal on the outcome for {delta}; EXPECTED the provider's refusal")
+            });
+            assert_eq!(
+                (
+                    refusal.category,
+                    refusal.explanation.as_ref().map(|text| text.as_str())
+                ),
+                (category, explanation),
+                "OBSERVED the refusal for {delta}; EXPECTED its closed category and explanation"
+            );
+        }
+        let delta = declined(
+            "\"general_harms\"",
+            &serde_json::to_string(&format!("a\u{1b}[2Jb\u{7}c\nd\te {long}")).unwrap(),
+        );
+        let outcome = completed_outcome_for(&delta).await;
+        let refusal = outcome
+            .refusal
+            .expect("OBSERVED no refusal; EXPECTED one beside stop refused");
+        assert_eq!(refusal.category, RefusalCategory::GeneralHarms);
+        let shown = refusal
+            .explanation
+            .expect("OBSERVED no explanation; EXPECTED the bounded, cleaned text");
+        let shown = shown.as_str();
+        assert!(
+            shown.len() <= hv_contracts::ident::TEXT_MAX_BYTES
+                && shown.starts_with("a")
+                && shown.contains("c\nd\te ")
+                && !shown
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t'),
+            "OBSERVED the explanation {shown:?} ({} bytes); EXPECTED it within {} bytes, with no control character but newline and tab",
+            shown.len(),
+            hv_contracts::ident::TEXT_MAX_BYTES
+        );
+        let ended = completed_outcome_for(r#"{"stop_reason":"end_turn"}"#).await;
+        assert_eq!(
+            ended.refusal, None,
+            "OBSERVED a refusal beside stop {:?}; EXPECTED none beside any stop but refused",
+            ended.stop
+        );
+    }
+
     #[tokio::test]
     async fn a_stream_that_ends_with_its_own_failed_line_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());
