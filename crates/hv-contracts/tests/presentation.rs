@@ -25,7 +25,7 @@ fn every_kind_has_exactly_one_declaration_in_kind_order() {
     let declaration = presentation();
     let kinds: Vec<ItemKind> = declaration.kinds.iter().map(|kind| kind.kind).collect();
     assert_eq!(kinds, ItemKind::ALL.to_vec());
-    assert_eq!(kinds.len(), 19);
+    assert_eq!(kinds.len(), 20);
     for kind in ItemKind::ALL {
         let found = declaration
             .kinds
