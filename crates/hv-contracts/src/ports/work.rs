@@ -902,6 +902,16 @@ pub enum Lookup {
     Indeterminate,
 }
 
+/// The word that begins a [`WorkError::Refused`] reason when a page of
+/// [`WorkPort::tasks`] meets a stored member of the caller's own task that is
+/// not a contract value: the page is refused by name, never shown short. It
+/// crosses the wire inside a `WorkReply` of kind `error`. A person reads
+/// rocket-ux-mockup's ruled sentence (r2, 21 Nov 2026): "The task list could
+/// not be read: one of your tasks is stored in a form this version cannot
+/// read, so no part of the list is shown." then `code task_list_record_unfit`;
+/// the reason's member and task id go in Details, never in the sentence.
+pub const TASK_LIST_RECORD_UNFIT: &str = "task_list_record_unfit";
+
 /// Why Work refused a call.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -1698,4 +1708,75 @@ pub trait WorkPort {
         let _ = (scope, commission, begun_by, operation, ending);
         Err(WorkError::Unavailable)
     }
+
+    /// One page of the tasks the caller's record scope holds, in task id
+    /// order, after `after` (a task id of that same scope, from the last
+    /// page's [`TasksPage::next`]). The owner reads them through its
+    /// scope index and never reads another scope's record: a task of
+    /// another scope is not in the page and is never named.
+    ///
+    /// # Errors
+    ///
+    /// The default answers [`WorkError::Unavailable`], so a port that does
+    /// not serve the list fails closed; Work's owner implements it.
+    fn tasks(&mut self, scope: &WorkScope, after: Option<&Id>) -> Result<TasksPage, WorkError> {
+        let _ = (scope, after);
+        Err(WorkError::Unavailable)
+    }
+}
+
+/// The most tasks in one [`TasksPage`].
+pub const TASKS_PAGE_MAX: usize = 100;
+
+wire_enum! {
+    /// A task's stage, the closed set of Work's one stage table (hv-control
+    /// `work::stage`): a reading of Work's records, never a stored word.
+    pub enum TaskStageKey {
+        /// Nothing admitted yet.
+        Backlog = "backlog",
+        /// Admitted, with no candidate waiting for its receiver.
+        InProgress = "in_progress",
+        /// A candidate waits for its receiver's disposition.
+        InReview = "in_review",
+        /// Its receiver accepted the exact candidate.
+        Done = "done",
+    }
+}
+
+/// One task of a [`TasksPage`]: what `hyper work list` prints. A member Work
+/// does not hold for the task is left out, never `null`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSummary {
+    /// The task id.
+    pub task: Id,
+    /// Its record scope, byte for byte the key Work compares.
+    pub scope: Id,
+    /// Its TaskSpec revision.
+    pub revision: u64,
+    /// Its stage; absent when its open commission could not be read. No
+    /// stage is guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<TaskStageKey>,
+    /// Its outcome, as its TaskSpec states it (Work's admission bounds it to
+    /// a short text).
+    pub outcome: ShortText,
+    /// Its open commission, when one is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_commission: Option<CommissionId>,
+}
+
+/// One page of [`WorkPort::tasks`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TasksPage {
+    /// The page's tasks, in task id order.
+    pub tasks: crate::ident::BoundedVec<TaskSummary, TASKS_PAGE_MAX>,
+    /// The task id to ask after for the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Id>,
+    /// Whether the list is whole: true only when the owner's scope index
+    /// records that it covers every task, and this is the last page. A
+    /// short page never reads as whole on its own.
+    pub complete: bool,
 }

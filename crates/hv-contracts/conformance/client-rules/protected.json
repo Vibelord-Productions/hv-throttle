@@ -1,0 +1,861 @@
+{
+  "rule": "protected",
+  "note": "A row a person must never lose, in any style and on every host: the engine's facts on the item, read as they stand (hv-client render::protected; Rocket!'s facts, confirmed 21 Nov 2026). Each case is an item exactly as rocket.app/1 serves it, decoded by each host's own decoder; a case a reader cannot decode fails by name.",
+  "cases": [
+    {
+      "name": "tool-pending",
+      "from": "rocket.app/tool_cancelled",
+      "item": {
+        "id": "i-82",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-81",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": null,
+        "request_class": "main",
+        "usage": null,
+        "started_at_unix_ms": 1762610468200,
+        "completed_at_unix_ms": null,
+        "status": "pending",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "cargo bench -p pool",
+            "call_id": "call-82",
+            "output": null,
+            "exit_code": null,
+            "duration_ms": null,
+            "truncated": false,
+            "attempt": null,
+            "mcp_outcome": null,
+            "structured": null,
+            "attempt_owner": null
+          }
+        }
+      },
+      "protected": false
+    },
+    {
+      "name": "tool-running",
+      "from": "rocket.app/artifacts_usage",
+      "item": {
+        "id": "i-5",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-4",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": null,
+        "request_class": "main",
+        "usage": null,
+        "started_at_unix_ms": 1762610460500,
+        "completed_at_unix_ms": null,
+        "status": "running",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "cargo test -p pool select::",
+            "call_id": "call-1",
+            "output": "14 passed, 0 failed",
+            "exit_code": 0,
+            "duration_ms": 4200,
+            "truncated": false,
+            "attempt": "attempt-1",
+            "mcp_outcome": null,
+            "structured": {
+              "columns": [
+                "suite",
+                "passed",
+                "failed"
+              ],
+              "rows": [
+                [
+                  "select",
+                  "14",
+                  "0"
+                ],
+                [
+                  "window",
+                  "6",
+                  "0"
+                ]
+              ],
+              "truncated": true,
+              "rest": {
+                "kind": "table",
+                "part": "structured",
+                "bytes": 48,
+                "digest": null,
+                "inline": "monitor\t3\t0",
+                "truncated": true
+              }
+            },
+            "attempt_owner": "throttle"
+          }
+        }
+      },
+      "protected": false
+    },
+    {
+      "name": "tool-completed",
+      "from": "rocket.app/artifacts_usage",
+      "item": {
+        "id": "i-5",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-4",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "request_class": "main",
+        "usage": {
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 9800,
+            "cache_write_tokens": null,
+            "reasoning_tokens": 120
+          },
+          "request_id": "req_0193",
+          "turn_key": "tk-1"
+        },
+        "started_at_unix_ms": 1762610460500,
+        "completed_at_unix_ms": 1762610460550,
+        "status": "completed",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "cargo test -p pool select::",
+            "call_id": "call-1",
+            "output": "14 passed, 0 failed",
+            "exit_code": 0,
+            "duration_ms": 4200,
+            "truncated": false,
+            "attempt": "attempt-1",
+            "mcp_outcome": null,
+            "structured": {
+              "columns": [
+                "suite",
+                "passed",
+                "failed"
+              ],
+              "rows": [
+                [
+                  "select",
+                  "14",
+                  "0"
+                ],
+                [
+                  "window",
+                  "6",
+                  "0"
+                ]
+              ],
+              "truncated": true,
+              "rest": {
+                "kind": "table",
+                "part": "structured",
+                "bytes": 48,
+                "digest": null,
+                "inline": "monitor\t3\t0",
+                "truncated": true
+              }
+            },
+            "attempt_owner": "throttle"
+          }
+        }
+      },
+      "protected": false
+    },
+    {
+      "name": "tool-failed",
+      "from": "rocket.app/context_tree",
+      "item": {
+        "id": "i-6",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-5",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "request_class": "main",
+        "usage": {
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 9800,
+            "cache_write_tokens": null,
+            "reasoning_tokens": 120
+          },
+          "request_id": "req_0193",
+          "turn_key": "tk-1"
+        },
+        "started_at_unix_ms": 1762610460600,
+        "completed_at_unix_ms": 1762610460650,
+        "status": "failed",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "linear.search",
+            "summary": "search team:Platform",
+            "call_id": "call-2",
+            "output": null,
+            "exit_code": -1,
+            "duration_ms": null,
+            "truncated": true,
+            "attempt": null,
+            "mcp_outcome": "tool_error",
+            "structured": null,
+            "attempt_owner": null
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "tool-interrupted",
+      "from": "rocket.app/tool_interrupted",
+      "item": {
+        "id": "i-86",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-85",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "request_class": "main",
+        "usage": {
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 9800,
+            "cache_write_tokens": null,
+            "reasoning_tokens": 120
+          },
+          "request_id": "req_0193",
+          "turn_key": "tk-1"
+        },
+        "started_at_unix_ms": 1762610468600,
+        "completed_at_unix_ms": 1762610468650,
+        "status": "interrupted",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "cargo test -p pool -- --nocapture",
+            "call_id": "call-86",
+            "output": "running 14 tests\ntest select::window ... ok",
+            "exit_code": null,
+            "duration_ms": null,
+            "truncated": false,
+            "attempt": null,
+            "mcp_outcome": null,
+            "structured": null,
+            "attempt_owner": null
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "tool-cancelled",
+      "from": "rocket.app/tool_cancelled",
+      "item": {
+        "id": "i-82",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-81",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "request_class": "main",
+        "usage": {
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 9800,
+            "cache_write_tokens": null,
+            "reasoning_tokens": 120
+          },
+          "request_id": "req_0193",
+          "turn_key": "tk-1"
+        },
+        "started_at_unix_ms": 1762610468200,
+        "completed_at_unix_ms": 1762610468250,
+        "status": "cancelled",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "cargo bench -p pool",
+            "call_id": "call-82",
+            "output": "bench select/1k ... 412 ns/iter\nbench select/10k ... 4,090 ns/iter\nbench select/100k ...",
+            "exit_code": null,
+            "duration_ms": 8300,
+            "truncated": false,
+            "attempt": null,
+            "mcp_outcome": null,
+            "structured": null,
+            "attempt_owner": null
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "tool-denied",
+      "from": "rocket.app/tool_denied",
+      "item": {
+        "id": "i-7",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-6",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "request_class": "main",
+        "usage": {
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 9800,
+            "cache_write_tokens": null,
+            "reasoning_tokens": 120
+          },
+          "request_id": "req_0193",
+          "turn_key": "tk-1"
+        },
+        "started_at_unix_ms": 1762610460700,
+        "completed_at_unix_ms": 1762610460750,
+        "status": "denied",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "cargo test -p pool select::",
+            "call_id": "call-7",
+            "output": "denied by you",
+            "exit_code": null,
+            "duration_ms": null,
+            "truncated": false,
+            "attempt": null,
+            "mcp_outcome": null,
+            "structured": null,
+            "attempt_owner": null
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "tool-refused",
+      "from": "rocket.app/tool_refused",
+      "item": {
+        "id": "i-84",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-83",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "request_class": "main",
+        "usage": {
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 9800,
+            "cache_write_tokens": null,
+            "reasoning_tokens": 120
+          },
+          "request_id": "req_0193",
+          "turn_key": "tk-1"
+        },
+        "started_at_unix_ms": 1762610468400,
+        "completed_at_unix_ms": 1762610468450,
+        "status": "refused",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "rm -rf ../shared/cache",
+            "call_id": "call-84",
+            "output": "refused: ../shared/cache is outside the workspace",
+            "exit_code": null,
+            "duration_ms": null,
+            "truncated": false,
+            "attempt": null,
+            "mcp_outcome": null,
+            "structured": null,
+            "attempt_owner": null
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "tool-awaiting_approval",
+      "from": "rocket.app/tool_denied",
+      "item": {
+        "id": "i-7",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-6",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": null,
+        "request_class": "main",
+        "usage": null,
+        "started_at_unix_ms": 1762610460700,
+        "completed_at_unix_ms": null,
+        "status": "awaiting_approval",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.label",
+          "artifact.open",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "tool",
+          "body": {
+            "tool": "shell",
+            "summary": "cargo test -p pool select::",
+            "call_id": "call-7",
+            "output": null,
+            "exit_code": null,
+            "duration_ms": null,
+            "truncated": false,
+            "attempt": null,
+            "mcp_outcome": null,
+            "structured": null,
+            "attempt_owner": null
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "message-substituted",
+      "from": "rocket.app/model_substituted",
+      "item": {
+        "id": "i-85",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-84",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": {
+          "pool": "claude",
+          "model": "sonnet",
+          "effort": "high"
+        },
+        "request_class": "main",
+        "usage": {
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 9800,
+            "cache_write_tokens": null,
+            "reasoning_tokens": 120
+          },
+          "request_id": "req_0193",
+          "turn_key": "tk-1"
+        },
+        "started_at_unix_ms": 1762610468500,
+        "completed_at_unix_ms": 1762610468550,
+        "status": "substituted",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "item.edit",
+          "item.restore",
+          "item.fork_here",
+          "item.label",
+          "context.omit",
+          "context.replace",
+          "context.pin",
+          "context.restore"
+        ],
+        "body": {
+          "kind": "message",
+          "body": {
+            "controls": null,
+            "role": "assistant",
+            "text": "Select reads the 7-day window.",
+            "truncated": false
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "plan-awaiting_input",
+      "from": "rocket.app/agents_workflow",
+      "item": {
+        "id": "i-17",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-16",
+        "engine": "native",
+        "requested_model": {
+          "pool": "claude",
+          "model": "fable",
+          "effort": "high"
+        },
+        "served_model": null,
+        "request_class": "workflow",
+        "usage": null,
+        "started_at_unix_ms": 1762610461700,
+        "completed_at_unix_ms": null,
+        "status": "awaiting_input",
+        "actions": [
+          "item.expand",
+          "plan.run",
+          "plan.edit",
+          "plan.save",
+          "plan.dismiss"
+        ],
+        "body": {
+          "kind": "plan",
+          "body": {
+            "run": null,
+            "revision": 1,
+            "goal": "Make pool selection use the 7-day window",
+            "estimate_low_turns": 4,
+            "estimate_high_turns": 9,
+            "confidence": "medium",
+            "stages": [
+              {
+                "ordinal": 1,
+                "name": "Map the selector",
+                "consequence": "D1",
+                "candidate": {
+                  "pool": "claude",
+                  "model": "fable",
+                  "effort": "high"
+                },
+                "receipt_reason": "Read-only survey.",
+                "rejected": []
+              },
+              {
+                "ordinal": 2,
+                "name": "Implement the window selector",
+                "consequence": "D3",
+                "candidate": {
+                  "pool": "claude",
+                  "model": "fable",
+                  "effort": "high"
+                },
+                "receipt_reason": null,
+                "rejected": [
+                  {
+                    "pool": "codex",
+                    "model": "gpt-6",
+                    "effort": null
+                  }
+                ]
+              }
+            ],
+            "alternatives": [
+              "leaner: one stage",
+              "thorough: add a benchmark stage"
+            ],
+            "risks": [
+              "The window boundary is untested."
+            ],
+            "script_path": null
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "approval-completed",
+      "from": "rocket.app/approvals_race",
+      "item": {
+        "id": "i-8",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-7",
+        "engine": "native",
+        "requested_model": null,
+        "served_model": null,
+        "request_class": null,
+        "usage": null,
+        "started_at_unix_ms": 1762610460800,
+        "completed_at_unix_ms": 1762610460850,
+        "status": "completed",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "approval.answer"
+        ],
+        "body": {
+          "kind": "approval",
+          "body": {
+            "request": "req-1",
+            "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000021",
+            "revision": 1,
+            "generation": 1,
+            "kind": "command",
+            "summary": "cargo test -p pool select::",
+            "cwd": null,
+            "worktree": null,
+            "sandbox": null,
+            "policy": null,
+            "effect_digest": null,
+            "always": null,
+            "risk_flags": [
+              "network"
+            ],
+            "decision": "allow_once"
+          }
+        }
+      },
+      "protected": false
+    },
+    {
+      "name": "approval-awaiting-withdrawn",
+      "from": "rocket.app/approval_waiting, withdrawn set as turn.rs withdraw() does for a still-open request",
+      "item": {
+        "id": "i-90",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-89",
+        "engine": "native",
+        "requested_model": null,
+        "served_model": null,
+        "request_class": null,
+        "usage": null,
+        "started_at_unix_ms": 1762610469000,
+        "completed_at_unix_ms": null,
+        "status": "awaiting_approval",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "approval.answer"
+        ],
+        "body": {
+          "kind": "approval",
+          "body": {
+            "request": "req-1",
+            "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000021",
+            "revision": 1,
+            "generation": 1,
+            "kind": "command",
+            "summary": "cargo test -p pool select::",
+            "cwd": null,
+            "worktree": null,
+            "sandbox": null,
+            "policy": null,
+            "effect_digest": null,
+            "always": null,
+            "risk_flags": [
+              "network"
+            ],
+            "decision": null,
+            "withdrawn": "generation_ended"
+          }
+        }
+      },
+      "protected": true
+    },
+    {
+      "name": "approval-interrupted-withdrawn",
+      "from": "rocket.app/approval_waiting, status and withdrawn set as recovery's loop over the ended turn's running items does",
+      "item": {
+        "id": "i-90",
+        "thread": "t-1",
+        "turn": "turn-1",
+        "parent": "i-89",
+        "engine": "native",
+        "requested_model": null,
+        "served_model": null,
+        "request_class": null,
+        "usage": null,
+        "started_at_unix_ms": 1762610469000,
+        "completed_at_unix_ms": null,
+        "status": "interrupted",
+        "actions": [
+          "item.expand",
+          "item.copy",
+          "approval.answer"
+        ],
+        "body": {
+          "kind": "approval",
+          "body": {
+            "request": "req-1",
+            "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000021",
+            "revision": 1,
+            "generation": 1,
+            "kind": "command",
+            "summary": "cargo test -p pool select::",
+            "cwd": null,
+            "worktree": null,
+            "sandbox": null,
+            "policy": null,
+            "effect_digest": null,
+            "always": null,
+            "risk_flags": [
+              "network"
+            ],
+            "decision": null,
+            "withdrawn": "generation_ended"
+          }
+        }
+      },
+      "protected": true
+    }
+  ]
+}
