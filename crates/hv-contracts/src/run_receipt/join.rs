@@ -416,8 +416,9 @@ pub fn assemble(
 /// an orphan. A journal row with no fact for its request (by `request_id`
 /// once echoed, else by `operation_id`) is a `pending_fact` line. A listed
 /// operation with neither a fact nor a journal row is a `not_sent` line when
-/// `not_sent` names it (VIBE-3656), else a `no_usage_fact` line, and an attempt that lists no operation and that no fact names gets
-/// one stand-in `no_usage_fact` line. A job receipt joins the attempt that
+/// `not_sent` names it (VIBE-3656), else a `no_usage_fact` line, and an
+/// attempt that lists no operation and that no fact names gets one stand-in
+/// `no_usage_fact` line. A job receipt joins the attempt that
 /// admitted its job; one that no attempt names is an orphan, and a job with
 /// no receipt gets a `no_job_receipt` line. Lines are sorted, totals
 /// computed with checked sums, and the result passes [`RunReceipt::check`].
