@@ -245,7 +245,7 @@ fn merge_optional_max(current: Option<u64>, incoming: Option<u64>) -> Option<u64
 }
 
 fn is_zai_durable_code(code: u32) -> bool {
-    matches!(code, 1113 | 1308..=1311 | 1313..=1321)
+    matches!(code, 1113 | 1309..=1311 | 1313..=1321)
 }
 
 fn zai_business_code(bytes: &[u8]) -> Option<u32> {
