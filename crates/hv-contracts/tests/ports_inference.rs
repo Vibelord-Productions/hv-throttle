@@ -294,16 +294,18 @@ fn multi_part_messages_round_trip() {
 fn a_tool_result_carries_the_engines_error_flag() {
     let denied: PromptMessage = round_trip("message.denied_tool_result.json");
     assert_eq!(denied.parts().len(), 1);
-    // An explicit `false` is the absent flag: it decodes and is not written
-    // again, so the earlier golden stays byte for byte.
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
     let earlier = fixture("message.one_tool_result.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
     let spelled = mutate(
         &earlier,
         r#""content":"14 passed""#,
         r#""content":"14 passed","is_error":false"#,
     );
-    let decoded: PromptMessage = serde_json::from_str(&spelled).expect("an explicit false");
-    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
     // `null` is not a flag.
     let null = mutate(
         &earlier,
@@ -340,16 +342,18 @@ fn the_error_flag_is_typed_and_written_when_set() {
 fn a_tool_role_carries_the_engines_error_flag() {
     let denied: PromptMessage = round_trip("message.denied_tool_text.json");
     assert_eq!(denied.provenance, Provenance::Tool);
-    // An explicit `false` is the absent flag: it decodes and is not written
-    // again, so the earlier golden stays byte for byte.
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
     let earlier = fixture("message.tool_text.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
     let spelled = mutate(
         &earlier,
         r#""call_id":"toolu_01""#,
         r#""call_id":"toolu_01","is_error":false"#,
     );
-    let decoded: PromptMessage = serde_json::from_str(&spelled).expect("an explicit false");
-    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
     let null = mutate(
         &earlier,
         r#""call_id":"toolu_01""#,
@@ -506,6 +510,81 @@ fn outcomes_carry_the_controls_receipt() {
     ));
     // An outcome that reports no replay decision omits the member.
     assert!(outcome.replay.is_empty());
+}
+
+/// The provider's stop reason, normalized (VIBE-3682 item 2): the five
+/// words of `StopReason`, in the order they are declared.
+const STOP_WORDS: [&str; 5] = [
+    "end_turn",
+    "output_limit",
+    "tool_use",
+    "stop_sequence",
+    "refused",
+];
+
+/// VIBE-3682 item 2: an outcome names why the reply stopped, one golden for
+/// each word of the closed set, decoded and re-encoded byte for byte. A
+/// reply cut at its output limit says `output_limit`; no other word means
+/// "cut".
+#[test]
+fn an_outcome_names_why_the_reply_stopped() {
+    for word in STOP_WORDS {
+        let name = format!("outcome.stop.{word}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the stop reason `{word}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], word, "{name}");
+    }
+}
+
+/// VIBE-3682 item 2: the test's word list is the closed set itself, and
+/// the turn reason a person reads is the stop word of the same name, so
+/// the engine and the view key on one constant.
+#[test]
+fn the_stop_words_are_the_closed_set_and_output_limit_is_one_word() {
+    let words: Vec<&str> = StopReason::ALL.iter().map(|w| w.wire()).collect();
+    assert_eq!(words, STOP_WORDS);
+    // The turn reason lives in the engine's body protocol, behind its feature.
+    #[cfg(feature = "conv-rocket-app")]
+    assert_eq!(
+        hv_contracts::conversation::rocket_app::outcome::OUTPUT_LIMIT,
+        StopReason::OutputLimit.wire()
+    );
+}
+
+/// VIBE-3682 item 2, the mixed-version case a new decoder meets: an outcome
+/// written before the member (every golden above it) decodes with no stop
+/// reason, reads as "not reported", and re-encodes byte for byte. The other
+/// direction (an older decoder meeting `stop`) refuses, because the outcome
+/// is `deny_unknown_fields`: the engine's reader lands with or before the
+/// writer (decisions.md, the amendment row).
+#[test]
+fn an_outcome_without_a_stop_reason_reads_as_not_reported() {
+    let outcome: InferenceOutcome = round_trip("outcome.receipt.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("stop").is_none(), "{value}");
+}
+
+/// VIBE-3682 item 2: the set is closed and the member has one spelling of
+/// "not reported", its absence. A provider word outside the set and a
+/// present `null` are refused.
+#[test]
+fn a_stop_reason_outside_the_set_or_null_is_refused() {
+    let unknown = refused::<InferenceOutcome>("outcome.stop_unknown.json");
+    assert!(
+        unknown.contains("unknown variant `max_tokens`"),
+        "OBSERVED {unknown}; EXPECTED the closed set to name the refused word"
+    );
+    let null = refused::<InferenceOutcome>("outcome.stop_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
 }
 
 #[test]
@@ -1800,6 +1879,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         turn_key: None,
         controls: largest_receipt(),
         replay: Vec::new(),
+        stop: None,
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);

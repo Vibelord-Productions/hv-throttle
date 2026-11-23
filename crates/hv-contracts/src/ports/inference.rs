@@ -1204,9 +1204,13 @@ pub enum Part {
         /// model sent, so a tool cannot mark its own result an error and a
         /// model cannot clear one. A renderer writes the provider's error
         /// mark from it. Additive: written only when set; an absent member
-        /// and an explicit `false` both read as `false`, and `null` is
-        /// refused.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        /// reads as `false`, and an explicit `false` or `null` is refused
+        /// (record word 4's absent-only rule).
+        #[serde(
+            default,
+            deserialize_with = "crate::ident::only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         is_error: bool,
     },
     /// An attachment, carried inline.
@@ -1502,9 +1506,13 @@ pub enum PromptRole {
         /// mark from it. A result has exactly one carrier: this flag for a
         /// Tool-role message, [`Part::ToolResult`]'s for a result inside a
         /// User-role message. Additive: written only when set; an absent
-        /// member and an explicit `false` both read as `false`, and `null` is
-        /// refused.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        /// member reads as `false`, and an explicit `false` or `null` is
+        /// refused (record word 4's absent-only rule).
+        #[serde(
+            default,
+            deserialize_with = "crate::ident::only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         is_error: bool,
     },
 }
@@ -2135,6 +2143,40 @@ pub struct InferenceOutcome {
     /// unknown, never as sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replay: Vec<ReplayDisposition>,
+    /// Why the provider stopped the reply, normalized from the provider's
+    /// own word (VIBE-3682 item 2). Additive: absent means "not reported"
+    /// (an older writer, or a word outside the set, never guessed), and a
+    /// present `null` is refused. A reply cut at its output limit is
+    /// [`StopReason::OutputLimit`]; no other value means "cut". An older
+    /// decoder refuses an outcome that carries it (`deny_unknown_fields`),
+    /// so the reader lands with or before the writer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub stop: Option<StopReason>,
+}
+
+wire_enum! {
+    /// Why the provider stopped a reply: one closed set over every
+    /// provider's own words (VIBE-3682 item 2). The writer maps a provider
+    /// word it knows and leaves [`InferenceOutcome::stop`] absent for any
+    /// other.
+    pub enum StopReason {
+        /// The model finished its reply.
+        EndTurn = "end_turn",
+        /// The reply's output token limit cut it. The turn reason of the
+        /// same word (`rocket_app::outcome::OUTPUT_LIMIT`, behind the
+        /// `conv-rocket-app` feature) names it to a person.
+        OutputLimit = "output_limit",
+        /// The model stopped to call a tool.
+        ToolUse = "tool_use",
+        /// A requested stop sequence ended the reply.
+        StopSequence = "stop_sequence",
+        /// The provider declined to continue the reply.
+        Refused = "refused",
+    }
 }
 
 /// What Throttle did with one provider artefact a request presented (L11
@@ -2960,6 +3002,25 @@ wire_enum! {
         CommissionBudget = "commission_budget",
     }
 }
+
+/// The message a person reads on the error item of a model call that the
+/// commission's own budget refused before it was sent
+/// ([`CapacityCause::CommissionBudget`]; VIBE-3644, rocket-ux-mockup's
+/// ruling of 21 November 2026). The engine writes the item from this one
+/// constant, and a view that must tell this refusal from a daily budget's
+/// reads the same constant, never a copy of its words. The refusal's own
+/// detail stays the code's, never the message.
+pub const COMMISSION_BUDGET_REFUSED_SENTENCE: &str =
+    "The budget for this run does not cover the next model call · the call was not sent";
+
+/// The refusal detail of a [`CapacityCause::CommissionBudget`] refusal whose
+/// call would take the run past its sealed ceiling: the model service's
+/// own word on the wire (throttle `run_budget::REFUSED_DETAIL`). The same
+/// cause also carries `commission_budget_unpriced` (a route with no price)
+/// and `commission_budget_unread` (the run's spending could not be read);
+/// only this detail means the budget did not cover the call, so only it
+/// takes [`COMMISSION_BUDGET_REFUSED_SENTENCE`].
+pub const COMMISSION_BUDGET_REFUSED_DETAIL: &str = "commission_budget_refused";
 
 wire_enum! {
     /// Whose limit refused a call ([`InferenceError::Capacity`]). A Just me

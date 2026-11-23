@@ -6,7 +6,8 @@
 use serde_json::{Map, Value, json};
 
 use crate::ident::{
-    BoundedVec, DIGEST_BYTES, Digest, Limit, OPERATION_ID_BYTES, OperationId, Text, Token,
+    BoundedVec, DIGEST_BYTES, Digest, LABEL_MAX_BYTES, Limit, OPERATION_ID_BYTES, OperationId,
+    PersonLabel, Text, Token,
 };
 use crate::model::WireEnum;
 use crate::ports::checkout::GitObjectId;
@@ -214,6 +215,22 @@ impl<const MAX: usize> WireSchema for Text<MAX> {
             "minLength": 1,
             "maxLength": MAX,
             "x-lanes-max-bytes": MAX,
+            "x-lanes-alphabet": ALPHABET_TEXT
+        })
+    }
+}
+
+/// A person label's schema is a label's (`text`, at most
+/// `LABEL_MAX_BYTES`): the wire shape does not change. The nine direction
+/// controls it also refuses are the decoder's rule, named here in words.
+impl WireSchema for PersonLabel {
+    fn schema() -> Value {
+        json!({
+            "type": "string",
+            "description": "A label a person names: the text alphabet without U+202A to U+202E and U+2066 to U+2069.",
+            "minLength": 1,
+            "maxLength": LABEL_MAX_BYTES,
+            "x-lanes-max-bytes": LABEL_MAX_BYTES,
             "x-lanes-alphabet": ALPHABET_TEXT
         })
     }

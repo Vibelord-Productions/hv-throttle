@@ -1680,11 +1680,16 @@ fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
 /// nothing.
 #[test]
 fn a_release_set_without_an_installer_need_is_written_without_the_member() {
-    let (_, example) = internal_release_set();
-    assert!(
-        example.installer_needs.is_empty(),
-        "the example needs nothing of its installer"
+    // The example offers integrated-local, whose activation cuts a store over, so it names
+    // `store-cutover` (build/release-set.mjs installerNeedsFor); the set with no need is
+    // the same example with the need taken away.
+    let (_, mut example) = internal_release_set();
+    assert_eq!(
+        example.installer_needs,
+        vec![INSTALLER_NEED_STORE_CUTOVER.to_owned()],
+        "the example names the cutover's need, as the recipe derives it"
     );
+    example.installer_needs.clear();
     let written = serde_json::to_value(&example).expect("serialize");
     assert!(
         written.get("installer_needs").is_none(),

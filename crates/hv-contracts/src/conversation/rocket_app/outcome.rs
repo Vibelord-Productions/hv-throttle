@@ -89,6 +89,15 @@ wire_enum! {
 /// older reader shows the item's message and does not know the reason.
 pub const EXECUTION_HOLDER_GONE: &str = "execution_holder_gone";
 
+/// The reason of a turn whose reply the provider cut at its output limit
+/// (VIBE-3682 item 2): the engine ends the turn with execution completed,
+/// delivery partial and this reason, so [`TurnOutcome::is_success`] reads
+/// false by its five axes, and makes no second call by itself. It is the
+/// word of [`crate::ports::inference::StopReason::OutputLimit`]. Like
+/// [`EXECUTION_HOLDER_GONE`] it is a word in an open name: a client keys
+/// its row on this constant and holds no literal of its own.
+pub const OUTPUT_LIMIT: &str = "output_limit";
+
 /// A turn's terminal outcome over the five axes, with an optional reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

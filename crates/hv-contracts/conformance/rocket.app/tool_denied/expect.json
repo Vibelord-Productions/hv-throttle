@@ -23,11 +23,12 @@
       "kind": "tool",
       "must_hide": [],
       "must_show": [
-        "shell"
+        "cargo test"
       ],
       "risk_flags": [],
       "status": "denied",
-      "status_role": "muted"
+      "status_role": "muted",
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -46,8 +47,10 @@
         "network"
       ],
       "status": "denied",
-      "status_role": "muted"
+      "status_role": "muted",
+      "status_role_absent": null
     }
   ],
+  "status_row": null,
   "stream": "tool_denied"
 }

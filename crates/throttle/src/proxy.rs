@@ -15370,8 +15370,17 @@ impl Dialect for AnthropicDialect {
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
                 if let Some(context) = native.as_ref() {
+                    // The scope names the model the native route sends: the
+                    // rendered body's own `model`, which is the catalogue
+                    // entry's upstream model (else the requested model), the
+                    // same string the native route's scope check hashes
+                    // (`native_inference_route`, `scope_model`). Never the
+                    // resolver's target: native passthrough does not send
+                    // it, and for an account with no pin it is the provider's
+                    // default, so only the default model's scope could be
+                    // served again (VIBE-3642).
                     let scope = crate::native_inference::reasoning_scope_token(
-                        &target_model,
+                        &model,
                         hv_contracts::model::Engine::Native,
                         &account_name,
                     );
@@ -21591,6 +21600,15 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .extensions()
         .get::<crate::request_timing::RequestTiming>()
         .cloned();
+    // VIBE-3629 M2: a reader whose accept carries the liveness parameter
+    // takes liveness lines; any other reader (an engine of an earlier build)
+    // gets none.
+    let takes_liveness = req
+        .headers()
+        .get_all(axum::http::header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(hv_contracts::ports::inference::accept_takes_liveness);
     let body = match axum::body::to_bytes(req.into_body(), native::REQUEST_MAX_BYTES).await {
         Ok(body) => body,
         Err(_) => {
@@ -21662,6 +21680,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         request.model.pool.as_str(),
         request.model.model.as_str(),
     );
+    // The model the scope names: the catalogue entry's upstream model, else
+    // the requested model. It is the rendered body's `model` (the plan's
+    // upstream model), which the serve loop hashes when it mints the scope,
+    // so both sides take ONE string (VIBE-3642).
     let scope_model = entry.as_ref().map_or_else(
         || request.model.model.as_str(),
         |entry| entry.upstream_model.as_str(),
@@ -21747,6 +21769,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         )
         .with_api_key_accounts(native::api_key_account_names(&s.config)),
     );
+    // VIBE-3682: what the body sent to the provider held, for the call's
+    // terminal log line.
+    context.set_request_shape(native::request_shape(&plan, &rendered));
     context.set_reasoning_replay(
         request.reasoning_scope.clone(),
         native::held_reasoning(&request, &plan),
@@ -21821,7 +21846,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
         let scope = principal.organization.as_deref().unwrap_or("local");
         let pool = native::run_budget::PoolBilling::of(&context);
-        match gate.admit_for(scope, commission_id.as_str(), budget, reserve, pool) {
+        match gate.admit_for_request(
+            scope,
+            commission_id.as_str(),
+            &identity.request_id,
+            budget,
+            reserve,
+            pool,
+        ) {
             Ok(hold) => run_hold = Some(hold),
             Err(refusal) => return native::run_budget::refusal_response(&refusal),
         }
@@ -21947,6 +21979,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         native::StreamLimits {
             retained_bytes_max: s.config.inference().stream.retained_bytes_max,
             events_max: s.config.inference().stream.events_max,
+            liveness_every: takes_liveness
+                .then(|| std::time::Duration::from_millis(s.config.inference().stream.liveness_ms)),
         },
     );
     let streamed = match team_hold {

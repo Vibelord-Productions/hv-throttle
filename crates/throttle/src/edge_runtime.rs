@@ -1137,6 +1137,21 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         },
         None => None,
     };
+    // A boot that opens no TCP listener opens none for the tool gateway
+    // either (VIBE-3029 C6, VIBE-3465). The gateway's one transport is its
+    // loopback listener, so its runtime ends here, where the fence above
+    // ends it too: before the lease refresher below is decided and before
+    // the bind that follows the pidfile.
+    let tool_gateway_runtime = match tool_gateway_runtime {
+        Some(runtime) if tcp_listeners == TcpListeners::UnixSocketsOnly => {
+            tracing::warn!(
+                "tool gateway disabled (this boot opens no TCP listener; pools unaffected)"
+            );
+            runtime.shutdown().await;
+            None
+        }
+        runtime => runtime,
+    };
     // One refresher per composed source, and only when a gateway runtime
     // survived BOTH the load and the listener fence above. The refresher's
     // only consumers — the `google__*` builtin family and the `oauth:`
@@ -1282,8 +1297,15 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                         run_budget: local_usage
                             .clone()
                             .map(|usage| crate::native_inference::run_budget::RunBudgetMount(
+                                // VIBE-3660a: the gate reads this home's claim
+                                // rows, so a call cut by a stop is counted.
                                 std::sync::Arc::new(
-                                    crate::native_inference::run_budget::RunBudgetGate::new(usage),
+                                    crate::native_inference::run_budget::RunBudgetGate::with_claims(
+                                        usage,
+                                        std::sync::Arc::new(crate::state::StateClaimRows(
+                                            state.clone(),
+                                        )),
+                                    ),
                                 ),
                             )),
                         operations: base_services.operations,

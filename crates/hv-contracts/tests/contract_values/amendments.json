@@ -130,6 +130,15 @@
       "owner": "rocket",
       "tracking": "BEY-7619",
       "value": "exec.exit_reasons"
+    },
+    {
+      "add": "service_unreachable",
+      "after": "session_name_taken",
+      "authority": "Row (d), integration's admission of 22 November 2026: a commissioned run whose Work service could not be reached on this computer's own socket was not started; rocket exec reports service_unreachable at exit 69 (EX_UNAVAILABLE) on the execution axis, never config_invalid.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "row (d)",
+      "value": "exec.exit_reasons"
     }
   ],
   "rocket_app_words": [
