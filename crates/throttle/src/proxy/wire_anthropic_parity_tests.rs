@@ -212,6 +212,20 @@ const STATUS_GUARDS: &[RecordedResponse] = &[
         retry_after_ms: None,
         body: br#"{"error":{"type":"invalid_request_error","message":"invalid request"}}"#,
     },
+    RecordedResponse {
+        name: "guard/status-403-anthropic-forbidden",
+        provider: "anthropic",
+        status: 403,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"forbidden_error","message":"organization blocked"}}"#,
+    },
+    RecordedResponse {
+        name: "guard/status-403-non-anthropic-forbidden",
+        provider: "kimi",
+        status: 403,
+        retry_after_ms: None,
+        body: br#"{"error":{"type":"forbidden_error","message":"access denied"}}"#,
+    },
 ];
 
 // Verdict::from_legacy_response intentionally word-matches these bodies. The
@@ -226,6 +240,14 @@ const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict)] = &[
     ("guard/status-500-model-word", Verdict::ModelUnavailable),
     (
         "guard/status-529-invalid-request-word",
+        Verdict::RequestRejected,
+    ),
+    (
+        "guard/status-403-anthropic-forbidden",
+        Verdict::RequestRejected,
+    ),
+    (
+        "guard/status-403-non-anthropic-forbidden",
         Verdict::RequestRejected,
     ),
 ];
@@ -445,6 +467,10 @@ const LEGACY_OUTCOME_TO_VERDICT: &[(&str, Verdict)] = &[
         Verdict::RetryableFailure,
     ),
     (
+        "StatusClass::Forbidden at proxy.rs:8577",
+        Verdict::AuthenticationRejected,
+    ),
+    (
         "unmatched status arm at proxy.rs:15994",
         Verdict::TerminalFailure,
     ),
@@ -511,7 +537,10 @@ fn legacy_verdict(case: &RecordedResponse) -> Verdict {
         super::StatusClass::ServerError => {
             mapped_legacy_verdict("StatusClass::ServerError at proxy.rs:8577")
         }
-        super::StatusClass::Forbidden | super::StatusClass::Other => {
+        super::StatusClass::Forbidden => {
+            mapped_legacy_verdict("StatusClass::Forbidden at proxy.rs:8577")
+        }
+        super::StatusClass::Other => {
             mapped_legacy_verdict("unmatched status arm at proxy.rs:15994")
         }
     }
@@ -570,12 +599,11 @@ fn anthropic_recorded_responses_match_the_legacy_loop() {
 #[test]
 fn anthropic_status_guards_match_the_legacy_loop_and_name_helper_drift() {
     assert!(!STATUS_GUARDS.is_empty());
-    let adapter = adapter_for_provider("anthropic");
     let mut helper_divergences = Vec::new();
     let mut count = 0usize;
     for case in STATUS_GUARDS {
         let legacy = legacy_verdict(case);
-        let actual = adapter
+        let actual = adapter_for_provider(case.provider)
             .classify(&response_facts(case), case.body)
             .unwrap_or_else(|error| panic!("{} returned no verdict: {error:?}", case.name));
         assert_eq!(actual, legacy, "{}", case.name);
