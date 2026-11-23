@@ -1036,3 +1036,35 @@ fn a_trial_grant_is_closed() {
     );
     refused_text::<IntrospectionAnswer>("a grant without its execution", &planted);
 }
+
+/// rocket-review's fix (a1): a campaign trial carries AT MOST ONE team, the campaign's own, because team routes and
+/// team budgets read a session's teams. None is allowed; two are refused, built and decoded.
+#[test]
+fn a_campaign_trial_carries_at_most_one_team() {
+    let with = |teams: Vec<GrantSubject>| {
+        LiveSession::campaign_trial(
+            reference(PrincipalKind::Machine, CAMPAIGN),
+            reference(PrincipalKind::Machine, TRIAL_MACHINE),
+            teams,
+            TRIAL_EXPIRY,
+            grant(5_000_000),
+        )
+    };
+    assert!(with(vec![]).is_ok(), "no team");
+    assert!(with(vec![team(TEAM)]).is_ok(), "the campaign's one team");
+    assert_eq!(
+        with(vec![
+            team(TEAM),
+            team("b4e3d2c1-0f9e-4b8a-9d7c-6f5e4d3c2b1a")
+        ]),
+        Err(IntrospectionInvariant::TrialTeams),
+        "two teams"
+    );
+    let golden = fixture(TRIAL_GOLDEN);
+    let two = format!(
+        r#""teams":[{{"kind":"team","id":"{TEAM}","org":"{ORG}"}},{{"kind":"team","id":"b4e3d2c1-0f9e-4b8a-9d7c-6f5e4d3c2b1a","org":"{ORG}"}}]"#
+    );
+    let planted = mutate(&golden, r#""teams":[]"#, &two);
+    let error = refused_text::<IntrospectionAnswer>("a campaign trial with two teams", &planted);
+    assert!(error.contains("at most one team"), "{error}");
+}

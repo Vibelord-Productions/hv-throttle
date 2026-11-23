@@ -180,6 +180,9 @@ pub enum IntrospectionInvariant {
     /// A campaign trial with a role other than `member`.
     #[error("a campaign_trial session carries the role member, not {0}")]
     TrialRole(MembershipRole),
+    /// A campaign trial with more than one team: it carries at most the campaign's own.
+    #[error("a campaign trial carries at most one team, the campaign's own")]
+    TrialTeams,
     /// A campaign trial's ceiling of zero, or past a signed 64-bit column.
     #[error(
         "a campaign trial's ceiling is at least one micro-dollar and fits a signed 64-bit column"
