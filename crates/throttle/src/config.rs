@@ -6096,9 +6096,12 @@ fn known_provider_word(account: &RawAccount) -> Result<Option<Provider>> {
 
 /// VIBE-3641 follow-on (3): the one account block a writer is about to
 /// append, read by this loader's own account parse and provider resolution,
-/// so the product never writes an account its loader refuses: an unknown
-/// provider word, or a native provider outside its pool at schema 2 and
-/// later. `block` is the exact text appended; `schema_version` is the
+/// so the product never writes an account block whose shape or provider word
+/// its loader refuses: an unknown key, an unknown provider word, or a native
+/// provider outside its pool at schema 2 and later. The rest of the loader
+/// (plans, pools, routing, credentials) is not run here: a full load reads
+/// the env file, the credential store and provider CLI credentials, which a
+/// writer's check does not touch (rocket-review's read, F1). `block` is the exact text appended; `schema_version` is the
 /// file's. Only the parse and the provider are read here; the loader's later
 /// checks of an account's credential and plan are not run.
 pub(crate) fn check_written_account_block(block: &str, schema_version: u32) -> Result<()> {
@@ -6548,7 +6551,8 @@ pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
 /// record a reader beside the model service (the installation's readiness)
 /// can carry to the setup or update outcome: the file, the file's line when
 /// the refusal is about one line (a parse refusal, such as a key the loader
-/// does not know), and the loader's own reason on one line. A refusal read
+/// does not know), and the loader's own reason on one line, within the
+/// contract's ShortText bytes (`TEXT_MAX_BYTES`). A refusal read
 /// after the parse (an unknown provider or routing word) names no line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigRefusal {
@@ -6585,10 +6589,29 @@ impl ConfigRefusal {
             Some(parse) => parse.message().to_owned(),
             None => format!("{error:#}"),
         };
+        // Outside text a reader carries (rocket-review, Q3): one line, cut at
+        // a character boundary to the contract's ShortText bytes.
+        let mut bounded = String::new();
+        for word in reason.split_whitespace() {
+            for c in (!bounded.is_empty())
+                .then_some(' ')
+                .into_iter()
+                .chain(word.chars())
+            {
+                if bounded.len() + c.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+                    return Self {
+                        path: path.to_owned(),
+                        line,
+                        reason: bounded,
+                    };
+                }
+                bounded.push(c);
+            }
+        }
         Self {
             path: path.to_owned(),
             line,
-            reason: reason.split_whitespace().collect::<Vec<_>>().join(" "),
+            reason: bounded,
         }
     }
 
