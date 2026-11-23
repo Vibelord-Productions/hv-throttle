@@ -44,7 +44,8 @@
 //! refusal reaches a wire (no rocket.app/1 reply and no drop record carries it). So it is a plain closed
 //! enum with no wire words; a word that ever travels is registered with integration first, readers first.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Component, Path};
 
 /// Whether a credential place is a folder, whose whole tree is protected, or one file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +181,18 @@ impl<'a> Bounds<'a> {
     /// The forms of the person's home (none when no home is known: then no credential place is known, and
     /// none is guessed) and this process's effective user.
     pub fn new(home_forms: &'a [&'a Path], euid: u32) -> Result<Bounds<'a>, BoundsError> {
-        // RED STUB: no bound is held yet.
+        if home_forms.len() > HOME_FORMS_MAX {
+            return Err(BoundsError::TooManyHomeForms);
+        }
+        if home_forms.iter().any(|home| !home.is_absolute()) {
+            return Err(BoundsError::HomeNotAbsolute);
+        }
+        if home_forms
+            .iter()
+            .any(|home| home.as_os_str().len() > PATH_MAX_BYTES)
+        {
+            return Err(BoundsError::HomeTooLong);
+        }
         Ok(Bounds { home_forms, euid })
     }
 }
@@ -220,10 +232,75 @@ impl LocalFileRefusal {
     ];
 }
 
+/// A name with its case folded as the guard folds it (VIBE-3467): each letter's upper case, then its lower
+/// case. A name that is not UTF-8 is compared as it is.
+fn folded(name: &OsStr) -> Option<String> {
+    name.to_str().map(|text| {
+        text.chars()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect()
+    })
+}
+
+/// Whether two names are one, their case folded.
+fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    match (folded(a), folded(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Whether `path` is `place` (a file) or is `place` or lies below it (a folder), compared name by name
+/// with case folded.
+fn in_place(path: &Path, place: &Path, kind: PlaceKind) -> bool {
+    if kind == PlaceKind::File && path.components().count() != place.components().count() {
+        return false;
+    }
+    let mut names = path.components();
+    for want in place.components() {
+        let Some(have) = names.next() else {
+            return false;
+        };
+        let same = match (want, have) {
+            (Component::Normal(want), Component::Normal(have)) => same_name(want, have),
+            (want, have) => want == have,
+        };
+        if !same {
+            return false;
+        }
+    }
+    true
+}
+
 /// The recheck: the file's [`Identity`] when a mention may offer it, or the first refusal that holds.
 pub fn recheck(bounds: &Bounds<'_>, facts: &Facts<'_>) -> Result<Identity, LocalFileRefusal> {
-    // RED STUB: admits every file.
-    let _ = (bounds.home_forms, bounds.euid);
+    if !facts.physical.is_absolute() {
+        return Err(LocalFileRefusal::NotFullPath);
+    }
+    if facts.physical.as_os_str().len() > PATH_MAX_BYTES {
+        return Err(LocalFileRefusal::TooLong);
+    }
+    let credentials = bounds.home_forms.iter().any(|home| {
+        CREDENTIAL_PLACES
+            .iter()
+            .any(|place| in_place(facts.physical, &home.join(place.path), place.kind))
+    });
+    if credentials {
+        return Err(LocalFileRefusal::Credentials);
+    }
+    match facts.kind {
+        Kind::File => {}
+        Kind::Link => return Err(LocalFileRefusal::Link),
+        Kind::Folder => return Err(LocalFileRefusal::Folder),
+        Kind::Other => return Err(LocalFileRefusal::NotAFile),
+    }
+    if facts.uid != bounds.euid {
+        return Err(LocalFileRefusal::OtherUser);
+    }
+    if facts.nlink > 1 {
+        return Err(LocalFileRefusal::OtherNames);
+    }
     Ok(Identity {
         dev: facts.dev,
         ino: facts.ino,
