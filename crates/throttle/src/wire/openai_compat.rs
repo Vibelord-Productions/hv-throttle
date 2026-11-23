@@ -12,6 +12,8 @@ use hv_inference::dispatch::tap::{StreamFacts, StreamScanner, TerminalEvent, Usa
 use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireEdit, WireError};
 use hv_inference::http::facts::{FactEdit, FactsError, RequestFacts};
 
+use crate::quota::ResponseFailureCode;
+
 /// DeepSeek's OpenAI-compatible chat adapter.
 pub(crate) struct OpenAiCompatAdapter;
 
@@ -28,59 +30,24 @@ impl WireAdapter for OpenAiCompatAdapter {
     }
 
     fn classify(&self, response: &ResponseFacts, body: &[u8]) -> Result<Verdict, WireError> {
-        if body.is_empty() {
-            return Err(WireError::InvalidResponse);
+        if (200..=299).contains(&response.status) {
+            return Ok(stream_failure_code(body)
+                .map(verdict_for_failure_code)
+                .unwrap_or(Verdict::Accepted));
         }
 
-        let lower = body
-            .iter()
-            .map(|byte| byte.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        let has = |marker: &[u8]| lower.windows(marker.len()).any(|window| window == marker);
-
-        if has(b"model_not_found")
-            || has(b"model unavailable")
-            || has(b"not supported when using codex")
-        {
-            return Ok(Verdict::ModelUnavailable);
-        }
-        if deepseek_balance_exhausted(body)
-            || has(b"insufficient_balance")
-            || has(b"insufficient_quota")
-            || has(b"insufficient balance")
-            || has(b"quota exhausted")
-            || has(b"recharge your account")
-            || has(b"\"1113\"")
-            || has(b"\"1308\"")
-            || has(b"[1310]")
-        {
-            return Ok(Verdict::BalanceExhausted);
-        }
-        if has(b"authentication_error")
-            || has(b"invalid credential")
-            || has(b"invalid api key")
-            || has(b"invalid key")
-        {
-            return Ok(Verdict::AuthenticationRejected);
-        }
-        if has(b"server_is_overloaded") || has(b"overloaded_error") || has(b"slow_down") {
-            return Ok(Verdict::Overloaded);
-        }
-        if has(b"rate_limit_error") || has(b"rate_limit_reached") || has(b"rate limit") {
-            return Ok(Verdict::RateLimited);
-        }
-        if has(b"invalid_request_error") || has(b"invalid request") || has(b"bad_request") {
-            return Ok(Verdict::RequestRejected);
+        if response.status == 429 {
+            return Ok(is_deepseek_quota_exhausted_body(body)
+                .then_some(Verdict::BalanceExhausted)
+                .unwrap_or(Verdict::RateLimited));
         }
 
         Ok(match response.status {
-            200..=299 => Verdict::Accepted,
             401 => Verdict::AuthenticationRejected,
-            402 => Verdict::BalanceExhausted,
-            408 | 425 | 500..=504 => Verdict::RetryableFailure,
-            429 => Verdict::RateLimited,
             529 => Verdict::Overloaded,
-            400 | 403 | 422 => Verdict::RequestRejected,
+            400 => Verdict::RequestRejected,
+            500 | 502 | 503 | 504 => Verdict::RetryableFailure,
+            403 => Verdict::AuthenticationRejected,
             _ => Verdict::TerminalFailure,
         })
     }
@@ -127,7 +94,7 @@ impl WireAdapter for OpenAiCompatAdapter {
     }
 }
 
-fn deepseek_balance_exhausted(body: &[u8]) -> bool {
+fn is_deepseek_quota_exhausted_body(body: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return false;
     };
@@ -163,6 +130,68 @@ fn deepseek_balance_exhausted(body: &[u8]) -> bool {
         current = object.get("error");
     }
     false
+}
+
+fn verdict_for_failure_code(code: ResponseFailureCode) -> Verdict {
+    match code {
+        ResponseFailureCode::ServerIsOverloaded | ResponseFailureCode::SlowDown => {
+            Verdict::Overloaded
+        }
+        ResponseFailureCode::RateLimitExceeded => Verdict::RateLimited,
+        ResponseFailureCode::ServerError => Verdict::RetryableFailure,
+        ResponseFailureCode::PolicyCapacityUnavailable => Verdict::Overloaded,
+        ResponseFailureCode::ModelNotFound => Verdict::ModelUnavailable,
+        ResponseFailureCode::CreditBalanceExhausted => Verdict::BalanceExhausted,
+        ResponseFailureCode::FlexUnavailable => Verdict::RequestRejected,
+        ResponseFailureCode::Other => Verdict::TerminalFailure,
+    }
+}
+
+fn stream_failure_code(body: &[u8]) -> Option<ResponseFailureCode> {
+    let mut failure = None;
+    for line in body.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(payload) = line.strip_prefix(b"data: ") else {
+            continue;
+        };
+        if payload == b"[DONE]" || payload.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
+            continue;
+        };
+        if let Some(candidate) = failure_code_from_event(&value) {
+            failure = match (failure, candidate) {
+                (None, next) => Some(next),
+                (Some(ResponseFailureCode::Other), next) => Some(next),
+                (Some(previous), _) => Some(previous),
+            };
+        }
+    }
+    failure.or_else(|| {
+        serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|value| failure_code_from_event(&value))
+    })
+}
+
+fn failure_code_from_event(value: &serde_json::Value) -> Option<ResponseFailureCode> {
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("response.failed") => Some(response_failure_code(
+            value.pointer("/response/error/code"),
+        )),
+        Some("error") => Some(response_failure_code(
+            value.pointer("/error/code").or_else(|| value.get("code")),
+        )),
+        _ => None,
+    }
+}
+
+fn response_failure_code(value: Option<&serde_json::Value>) -> ResponseFailureCode {
+    value
+        .and_then(serde_json::Value::as_str)
+        .and_then(ResponseFailureCode::from_code)
+        .unwrap_or(ResponseFailureCode::Other)
 }
 
 fn map_facts_error(error: FactsError) -> WireError {
@@ -211,11 +240,11 @@ fn merge_stream_facts(target: &mut StreamFacts, observed: &StreamFacts) {
 
 #[cfg(test)]
 mod tests {
-    use super::deepseek_balance_exhausted;
+    use super::is_deepseek_quota_exhausted_body;
 
     #[test]
     fn nested_balance_wording_is_detected() {
-        assert!(deepseek_balance_exhausted(
+        assert!(is_deepseek_quota_exhausted_body(
             br#"{"error":{"message":"Insufficient Balance"}}"#
         ));
     }
