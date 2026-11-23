@@ -483,6 +483,72 @@ mod parity {
         println!("openai_compat_error_event_guard_cases={cases}");
     }
 
+    const STREAM_PRECEDENCE_GUARDS: &[(&str, &[u8])] = &[
+        (
+            "stream/absent-error-then-typed-failure",
+            br#"event: error
+data: {"type":"error","error":{"type":"overloaded_error"}}
+
+event: response.failed
+data: {"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}
+
+"#,
+        ),
+        (
+            "stream/unknown-error-then-typed-failure",
+            br#"event: error
+data: {"type":"error","error":{"code":"unknown_failure"}}
+
+event: response.failed
+data: {"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}
+
+"#,
+        ),
+        (
+            "stream/typed-failure-then-absent-error",
+            br#"event: response.failed
+data: {"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}
+
+event: error
+data: {"type":"error","error":{"type":"overloaded_error"}}
+
+"#,
+        ),
+    ];
+
+    #[tokio::test]
+    async fn openai_compat_200_stream_failure_precedence_matches_the_legacy_scanner() {
+        assert!(!STREAM_PRECEDENCE_GUARDS.is_empty());
+        let adapter = crate::wire::openai_compat::OpenAiCompatAdapter;
+        let mut cases = 0usize;
+        for (name, body) in STREAM_PRECEDENCE_GUARDS {
+            // The legacy precedence is crates/throttle/src/quota.rs:1896-1915,
+            // in SseScanner::record_semantic_terminal.
+            let evidence = legacy_stream_evidence(body).await;
+            let legacy_code = match evidence.semantic_terminal {
+                SseSemanticTerminal::Failed(code) => code,
+                terminal => panic!("{name} legacy terminal was {terminal:?}"),
+            };
+            let expected = RESPONSE_FAILURE_TO_VERDICT
+                .iter()
+                .find_map(|(code, verdict)| (*code == legacy_code).then_some(*verdict))
+                .unwrap_or_else(|| panic!("{name} has no verdict mapping"));
+            let actual = adapter
+                .classify(
+                    &ResponseFacts {
+                        status: 200,
+                        retry_after_ms: None,
+                    },
+                    body,
+                )
+                .unwrap_or_else(|error| panic!("{name} returned no verdict: {error:?}"));
+            assert_eq!(actual, expected, "{name}");
+            cases += 1;
+        }
+        assert!(cases > 0, "stream precedence guard corpus was empty");
+        println!("openai_compat_stream_precedence_guard_cases={cases}");
+    }
+
     // Source request shape copied from crates/throttle/tests/serve_loop_characterization.rs:1247.
     const SERVE_LOOP_REQUEST: &[u8] =
         br#"{"model":"claude-fable-5","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#;
