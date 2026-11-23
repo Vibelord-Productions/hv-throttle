@@ -6552,7 +6552,8 @@ pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
 /// can carry to the setup or update outcome: the file, the file's line when
 /// the refusal is about one line (a parse refusal, such as a key the loader
 /// does not know), and the loader's own reason on one line, within the
-/// contract's ShortText bytes (`TEXT_MAX_BYTES`). A refusal read
+/// contract's ShortText bytes (`TEXT_MAX_BYTES`), ending with `…` where it
+/// was cut. A refusal read
 /// after the parse (an unknown provider or routing word) names no line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigRefusal {
@@ -6590,7 +6591,10 @@ impl ConfigRefusal {
             None => format!("{error:#}"),
         };
         // Outside text a reader carries (rocket-review, Q3): one line, cut at
-        // a character boundary to the contract's ShortText bytes.
+        // a character boundary to the contract's ShortText bytes. A cut ends
+        // with the registry's truncation mark, counted inside the bound, so
+        // it never reads as whole (rocket-ux-mockup).
+        const MARK: char = '\u{2026}';
         let mut bounded = String::new();
         for word in reason.split_whitespace() {
             for c in (!bounded.is_empty())
@@ -6599,6 +6603,10 @@ impl ConfigRefusal {
                 .chain(word.chars())
             {
                 if bounded.len() + c.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+                    while bounded.len() + MARK.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+                        bounded.pop();
+                    }
+                    bounded.push(MARK);
                     return Self {
                         path: path.to_owned(),
                         line,
