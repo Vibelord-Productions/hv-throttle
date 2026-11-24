@@ -21795,10 +21795,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         &s.config,
         &request,
         principal.organization.as_deref(),
+        &identity.request_id,
         || native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body),
     ) {
         Ok(hold) => hold,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let mut team_hold = None;
     if let Some(organization) = principal.organization.as_deref() {

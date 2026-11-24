@@ -447,6 +447,16 @@ impl TeamHold {
         self
     }
 
+    /// A trial's fact carries the call's request id even when the serve
+    /// loop recorded no attempt (the caller went away before any): the
+    /// trial's gate reads a served record with no fact of its id as a call
+    /// a stop cut.
+    fn trial_request_id(&self) -> Option<String> {
+        self.trial
+            .as_ref()
+            .map(|_| self.context.identity.request_id.clone())
+    }
+
     /// The hold.
     pub fn hold(&self) -> Option<&Hold> {
         self.hold.as_ref()
@@ -501,7 +511,7 @@ impl TeamHold {
             cost = super::trial_budget::cost(cost, &self.context.attempts.lock());
         }
         let mut call = std::mem::take(&mut self.call);
-        call.request_id = recorded.request_id;
+        call.request_id = recorded.request_id.or_else(|| self.trial_request_id());
         call.attempts = recorded.records;
         self.gate.settle(hold, cost, call).await;
         // The fact is written: the trial's reservation goes back.
@@ -532,7 +542,7 @@ impl Drop for TeamHold {
             }
         };
         let mut call = std::mem::take(&mut self.call);
-        call.request_id = recorded.request_id;
+        call.request_id = recorded.request_id.or_else(|| self.trial_request_id());
         call.attempts = recorded.records;
         let gate = self.gate.clone();
         // A trial's reservation is kept until the settlement has written.

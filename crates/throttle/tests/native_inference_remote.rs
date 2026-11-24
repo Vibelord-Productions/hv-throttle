@@ -359,8 +359,24 @@ impl TrialLedger for Double {
             + self.fact_sum(|commission| commission.starts_with(prefix)))
     }
 
-    fn unsettled(&self, _organization: &str, _key: &str) -> Result<u64, String> {
-        Ok(0)
+    fn with_fact(
+        &self,
+        _organization: &str,
+        key: &str,
+        request_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        let with_fact: Vec<String> = self
+            .settled()
+            .iter()
+            .filter(|(_, _, call)| call.commission_id.as_deref() == Some(key))
+            .filter_map(|(hold, cost, call)| call.fact(hold, cost, DEPLOYMENT, 0))
+            .filter_map(|fact| fact.request_id)
+            .collect();
+        Ok(request_ids
+            .iter()
+            .filter(|id| with_fact.contains(*id))
+            .cloned()
+            .collect())
     }
 }
 
@@ -703,7 +719,8 @@ async fn start_daemon_with(forwarder: Forwarder, budget: Option<&Budgeted>) -> D
 
 /// A daemon for a campaign's trials: its pool is `accounts`, and the trial
 /// gate is mounted, with the cap [`CAMPAIGN_CAP`] over the facts the
-/// double's settlements write, where `trial_gate` says so.
+/// double's settlements write and the daemon's own claim rows, where
+/// `trial_gate` says so.
 async fn start_campaign_daemon(accounts: Vec<AccountConfig>, trial_gate: bool) -> Daemon {
     start_daemon_on(caddy(), None, accounts, trial_gate).await
 }
@@ -733,9 +750,10 @@ async fn start_daemon_on(
         .map(|root| PathBuf::from(root).join("state.json"))
         .unwrap_or(state_path);
     let runtime = Arc::new(throttle::proxy::Runtime::new());
+    let state = StateStore::load(&state_path);
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
         config(url, accounts),
-        StateStore::load(&state_path),
+        state.clone(),
         None,
         None,
         None,
@@ -758,8 +776,14 @@ async fn start_daemon_on(
         double.clone(),
         Arc::new(NativeServices {
             team_budget: Some(TeamBudgetMount(double.clone())),
+            // The trial gate as the daemon builds it: over this daemon's own
+            // claim rows.
             trial_budget: trial_gate.then(|| {
-                TrialBudgetMount(TrialBudgetGate::new(double.clone(), Some(CAMPAIGN_CAP)))
+                TrialBudgetMount(TrialBudgetGate::new(
+                    double.clone(),
+                    Arc::new(throttle::state::StateClaimRows(state.clone())),
+                    Some(CAMPAIGN_CAP),
+                ))
             }),
             run_budget: budget.map(|budget| RunBudgetMount(budget.gate.clone())),
             usage: budget.map(|budget| budget.ledger.clone() as Arc<dyn PersonalUsageSink>),
@@ -1700,7 +1724,9 @@ async fn a_campaign_trials_ceiling_counts_its_open_hold_and_then_its_settled_wor
 
     // 5. The trial's next call is still refused, now by the settled fact:
     //    the sum is the one worst case, and once the hold is given back it is
-    //    never counted beside its own fact.
+    //    never counted beside its own fact. The refusal is the ceiling's and
+    //    never `trial_call_unsettled`: the cut call's fact carries its
+    //    request id, so its claim row is a settled call's.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut number = 0xd4;
     loop {

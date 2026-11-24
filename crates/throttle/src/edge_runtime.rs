@@ -1366,7 +1366,20 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             crate::native_inference::NativeServices {
                                 custody: services.custody.clone(),
                                 team_budget,
-                                trial_budget,
+                                // VIBE-3730: the trial gate reads this home's
+                                // claim rows, so a call cut by a stop refuses
+                                // its trial's next call.
+                                trial_budget: trial_budget.map(|parts| {
+                                    crate::native_inference::trial_budget::TrialBudgetMount(
+                                        crate::native_inference::trial_budget::TrialBudgetGate::new(
+                                            parts.ledger,
+                                            std::sync::Arc::new(crate::state::StateClaimRows(
+                                                state.clone(),
+                                            )),
+                                            parts.cap_micros,
+                                        ),
+                                    )
+                                }),
                                 run_budget: services.run_budget.clone(),
                                 operations: services.operations.clone(),
                                 usage: services.usage.clone(),

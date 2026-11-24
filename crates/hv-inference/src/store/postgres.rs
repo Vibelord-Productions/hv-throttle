@@ -320,6 +320,23 @@ impl PgStore {
         RunLedger::from_sums(sums)
     }
 
+    /// Fold the facts of every commission whose id begins with `prefix` in
+    /// one organization scope: the seven sums of [`Self::commission_ledger`]
+    /// over the range from `prefix` up to its successor, with no day bound
+    /// (VIBE-3730: the trials of one benchmark campaign share the prefix
+    /// `ct/<campaign>/`). The range is compared in the `C` collation, so it
+    /// is the byte range SQLite reads whatever the database's locale.
+    /// `prefix` is refused before the statement as on SQLite.
+    pub async fn commission_prefix_ledger(
+        &mut self,
+        organization_id: &str,
+        prefix: &str,
+    ) -> Result<RunLedger, StoreError> {
+        // RED: the range is not read; the prefix is matched as one id.
+        super::fact::commission_prefix_end(prefix)?;
+        self.commission_ledger(organization_id, prefix).await
+    }
+
     /// Fold the facts of one session in one organization scope: the seven
     /// sums of [`Self::commission_ledger`] over every fact that carries the
     /// session, a commission's facts inside it included (VIBE-3289).

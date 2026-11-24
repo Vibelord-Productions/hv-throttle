@@ -3394,6 +3394,7 @@ mod tests {
             "inference.recorded.max_account_record_bytes",
             "inference.recorded.max_bytes",
             "inference.recorded.recordings_directory",
+            "inference.remote.campaign_cap_micro_usd",
             "inference.remote.enabled",
             "inference.remote.forward_peer_uid",
             "inference.remote.introspection_socket",
@@ -3608,9 +3609,22 @@ mod tests {
             "inference.remote.public_base_url",
             "inference.remote.introspection_socket",
             "inference.remote.service_socket",
+            "inference.remote.campaign_cap_micro_usd",
         ] {
             assert!(descriptor(key).default.is_null(), "{key}");
         }
+        // VIBE-3730: the campaign cap is this machine's setting only (no
+        // team document carries it), with no default and the code's range.
+        assert_eq!(remote.campaign_cap_micro_usd, None);
+        assert_eq!(
+            integer("inference.remote.campaign_cap_micro_usd"),
+            widen(crate::config::RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE)
+        );
+        assert_eq!(
+            descriptor("inference.remote.campaign_cap_micro_usd").scopes,
+            vec![hv_contracts::settings::Scope::Machine],
+            "the campaign cap is settable on the team server's machine only"
+        );
         for (key, default, range) in [
             (
                 "inference.remote.introspection_timeout",

@@ -481,6 +481,24 @@ impl SqliteStore {
         commission_ledger_on(&self.conn, scope, commission_id)
     }
 
+    /// Fold the facts of every commission whose id begins with `prefix` in
+    /// one counting scope: the seven sums of [`Self::commission_ledger`] over
+    /// the range from `prefix` up to its successor, a range of the index
+    /// `facts_scope_commission_key`, with no day bound (VIBE-3730: the trials
+    /// of one benchmark campaign share the prefix `ct/<campaign>/`, and the
+    /// campaign's cap sums them all). `prefix` is 1 to 128 bytes of visible
+    /// ASCII, as a commission id is; anything else is refused before the
+    /// statement, so no prefix folds the whole scope.
+    pub fn commission_prefix_ledger(
+        &self,
+        scope: &str,
+        prefix: &str,
+    ) -> Result<RunLedger, StoreError> {
+        // RED: the range is not read; the prefix is matched as one id.
+        super::fact::commission_prefix_end(prefix)?;
+        commission_ledger_on(&self.conn, scope, prefix)
+    }
+
     /// The request ids of `commission_id`'s served calls whose outcome is not
     /// recorded (VIBE-3660a): claim rows of `organization` (none: this
     /// computer's own) with route `served`, outcome NULL and a payload digest,

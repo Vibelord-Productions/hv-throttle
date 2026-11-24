@@ -24,7 +24,12 @@
 //! reservation is held until the team budget has settled the call and
 //! written its fact. A call that was admitted and never settled (the daemon
 //! stopped in between) refuses the trial's next call until an operator act:
-//! nothing is refunded silently.
+//! nothing is refunded silently. Such a call is a claim row of this daemon
+//! under the trial's key with no outcome ([`ClaimRows`], the rows the run
+//! budget reads, VIBE-3660a), no fact, and no open reservation here. The
+//! route writes a call's claim row after the gate holds its reservation and
+//! the reservation is kept by request id, so a call in flight is never taken
+//! for a cut one.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -42,6 +47,7 @@ use hv_contracts::ports::work::CommissionId;
 use hv_inference::team_budget::Cost;
 
 use super::remote::TrialTicket;
+use super::run_budget::ClaimRows;
 use super::{NativeAttempt, NativeRefusal};
 use crate::provider::Provider;
 
@@ -82,19 +88,61 @@ pub trait TrialLedger: Send + Sync + 'static {
     /// `commission_id` begins with `prefix`, in `organization`'s scope.
     fn campaign_spent(&self, organization: &str, prefix: &str) -> Result<u64, String>;
 
-    /// How many admitted calls of `key` have no settlement and no fact (a
-    /// call the daemon stopped under).
-    fn unsettled(&self, organization: &str, key: &str) -> Result<u64, String>;
+    /// Which of `request_ids` have a usage fact under `key`, in
+    /// `organization`'s scope: those calls are settled.
+    fn with_fact(
+        &self,
+        organization: &str,
+        key: &str,
+        request_ids: &[String],
+    ) -> Result<Vec<String>, String>;
+}
+
+/// The open reservations: ledger key, then request id, micro-dollars.
+#[derive(Default)]
+struct Calls {
+    open: HashMap<String, HashMap<String, u64>>,
+}
+
+impl Calls {
+    fn holds(&self, key: &str, request_id: &str) -> bool {
+        self.open
+            .get(key)
+            .is_some_and(|calls| calls.contains_key(request_id))
+    }
+
+    /// The open reservations of the keys `of` selects, summed.
+    fn open_sum(&self, of: impl Fn(&str) -> bool) -> u64 {
+        self.open
+            .iter()
+            .filter(|(key, _)| of(key))
+            .flat_map(|(_, calls)| calls.values())
+            .fold(0, |sum, held| sum.saturating_add(*held))
+    }
+}
+
+/// What a composition hands the daemon to build the gate from: the ledger
+/// over its store and its cap. The daemon adds its own claim rows.
+#[derive(Clone)]
+pub struct TrialBudgetParts {
+    /// The durable sums.
+    pub ledger: Arc<dyn TrialLedger>,
+    /// The campaign's cumulative cap, micro-dollars; `None` refuses every
+    /// trial call.
+    pub cap_micros: Option<u64>,
 }
 
 /// The gate: the ledger, the campaign cap and the open reservations.
 pub struct TrialBudgetGate {
     ledger: Arc<dyn TrialLedger>,
+    /// This daemon's claim rows: the calls it dispatched whose end it never
+    /// recorded.
+    claims: Arc<dyn ClaimRows>,
     /// The campaign's cumulative cap, micro-dollars: this team server's
     /// setting. `None` or zero refuses every trial call.
     cap_micros: Option<u64>,
-    /// Open reservations by ledger key.
-    open: Mutex<HashMap<String, u64>>,
+    /// The calls in flight.
+    calls: Mutex<Calls>,
 }
 
 /// The gate as the route's services hold it.
@@ -122,6 +170,8 @@ pub struct TrialCall<'a> {
     pub subscription_can_serve: bool,
     /// The call's worst case, micro-dollars; zero when it has no price.
     pub reserve_micros: u64,
+    /// The call's request id: its claim row's, and its fact's.
+    pub request_id: &'a str,
 }
 
 /// An admitted trial call's reservation. Dropping it gives the reservation
@@ -129,6 +179,7 @@ pub struct TrialCall<'a> {
 pub struct TrialHold {
     gate: Arc<TrialBudgetGate>,
     key: String,
+    request_id: String,
     reserve_micros: u64,
 }
 
@@ -147,30 +198,50 @@ impl TrialHold {
 
 impl Drop for TrialHold {
     fn drop(&mut self) {
-        let mut open = self.gate.open();
-        if let Some(held) = open.get_mut(&self.key) {
-            *held = held.saturating_sub(self.reserve_micros);
-            if *held == 0 {
-                open.remove(&self.key);
+        let mut calls = self.gate.calls();
+        if let Some(open) = calls.open.get_mut(&self.key) {
+            if let Some(held) = open.get_mut(&self.request_id) {
+                *held = held.saturating_sub(self.reserve_micros);
+                if *held == 0 {
+                    open.remove(&self.request_id);
+                }
+            }
+            if open.is_empty() {
+                calls.open.remove(&self.key);
             }
         }
     }
 }
 
 impl TrialBudgetGate {
-    /// A gate over `ledger` with the campaign cap `cap_micros`.
-    pub fn new(ledger: Arc<dyn TrialLedger>, cap_micros: Option<u64>) -> Arc<Self> {
+    /// A gate over `ledger` and this daemon's `claims`, with the campaign
+    /// cap `cap_micros`.
+    pub fn new(
+        ledger: Arc<dyn TrialLedger>,
+        claims: Arc<dyn ClaimRows>,
+        cap_micros: Option<u64>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             ledger,
+            claims,
             cap_micros,
-            open: Mutex::new(HashMap::new()),
+            calls: Mutex::new(Calls::default()),
         })
     }
 
-    fn open(&self) -> MutexGuard<'_, HashMap<String, u64>> {
-        self.open
+    fn calls(&self) -> MutexGuard<'_, Calls> {
+        self.calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How many calls of `key` a stop cut: claim rows with no outcome that
+    /// have no fact and no open reservation here. A call that settled
+    /// between the reads and the look has its fact by a second read, so only
+    /// a call still without one there counts.
+    fn cut_calls(&self, organization: &str, key: &str) -> Result<usize, String> {
+        // RED: the claim rows are read and no call is ever counted as cut.
+        self.claims.unsettled_served(organization, key).map(|_| 0)
     }
 }
 
@@ -239,12 +310,7 @@ pub fn admit(
         ));
     };
     let unread = |why: String| not_admitted(UNREAD, &why);
-    if gate
-        .ledger
-        .unsettled(organization, &ticket.key)
-        .map_err(unread)?
-        > 0
-    {
+    if gate.cut_calls(organization, &ticket.key).map_err(unread)? > 0 {
         return Err(not_admitted(
             CALL_UNSETTLED,
             "an admitted call of this trial was never settled; an operator settles it with \
@@ -264,8 +330,8 @@ pub fn admit(
         .ledger
         .campaign_spent(organization, prefix)
         .map_err(unread)?;
-    let mut open = gate.open();
-    let trial_sum = trial_spent.saturating_add(open.get(&ticket.key).copied().unwrap_or(0));
+    let mut calls = gate.calls();
+    let trial_sum = trial_spent.saturating_add(calls.open_sum(|key| key == ticket.key));
     if trial_sum.saturating_add(call.reserve_micros) > ticket.ceiling_micros {
         return Err(spent(
             CEILING,
@@ -274,20 +340,22 @@ pub fn admit(
             ticket.ceiling_micros,
         ));
     }
-    let campaign_open: u64 = open
-        .iter()
-        .filter(|(key, _)| key.starts_with(prefix))
-        .fold(0, |sum, (_, held)| sum.saturating_add(*held));
-    let campaign_sum = campaign_spent.saturating_add(campaign_open);
+    let campaign_sum = campaign_spent.saturating_add(calls.open_sum(|key| key.starts_with(prefix)));
     if campaign_sum.saturating_add(call.reserve_micros) > cap_micros {
         return Err(spent(CAP, CapacityScope::Team, campaign_sum, cap_micros));
     }
-    let held = open.entry(ticket.key.clone()).or_default();
+    let held = calls
+        .open
+        .entry(ticket.key.clone())
+        .or_default()
+        .entry(call.request_id.to_owned())
+        .or_default();
     *held = held.saturating_add(call.reserve_micros);
-    drop(open);
+    drop(calls);
     Ok(TrialHold {
         gate: gate.clone(),
         key: ticket.key.clone(),
+        request_id: call.request_id.to_owned(),
         reserve_micros: call.reserve_micros,
     })
 }
@@ -364,8 +432,9 @@ pub fn admit_call(
     config: &crate::config::Config,
     request: &InferenceRequest,
     organization: Option<&str>,
+    request_id: &str,
     reserve_micros: impl FnOnce() -> u64,
-) -> Result<Option<TrialHold>, Response> {
+) -> Result<Option<TrialHold>, Box<Response>> {
     let Some(ticket) = ticket else {
         return Ok(None);
     };
@@ -375,10 +444,11 @@ pub fn admit_call(
         has_run_budget: request.run_budget.is_some(),
         subscription_can_serve: subscription_can_serve(config),
         reserve_micros: reserve_micros(),
+        request_id,
     };
     admit(gate, ticket, call)
         .map(Some)
-        .map_err(|error| refusal_response(&error))
+        .map_err(|error| Box::new(refusal_response(&error)))
 }
 
 /// What a trial's call cost, from the team path's reading `base` and the
@@ -440,13 +510,22 @@ mod tests {
     const ORG: &str = "55555555-5555-4555-8555-555555555555";
     const KEY: &str = "ct/0123456789abcdef0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SIBLING: &str = "ct/0123456789abcdef0123456789abcdef/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    /// The request id of the calls [`call`] builds.
+    const REQUEST: &str = "0b9d1c2e-5a6f-4c3d-9e8f-001122334455";
+    /// The request id of an earlier call of the trial.
+    const EARLIER: &str = "0b9d1c2e-5a6f-4c3d-9e8f-00112233aaaa";
 
     /// A ledger with fixed sums by key; the campaign's sum is the sum of
     /// the keys under the prefix.
     #[derive(Default)]
     struct Ledger {
         spent: Mutex<HashMap<String, u64>>,
-        unsettled: Mutex<HashMap<String, u64>>,
+        /// The ids with a fact, by key.
+        with_fact: Mutex<HashMap<String, Vec<String>>>,
+        /// How often the facts were asked for.
+        fact_reads: Mutex<u64>,
+        /// The ids that have their fact from the second read on.
+        settles_after_first_read: Mutex<Vec<String>>,
         unreadable: bool,
     }
 
@@ -486,14 +565,25 @@ mod tests {
                 .sum())
         }
 
-        fn unsettled(&self, _organization: &str, key: &str) -> Result<u64, String> {
-            Ok(self
-                .unsettled
-                .lock()
-                .unwrap()
-                .get(key)
-                .copied()
-                .unwrap_or(0))
+        fn with_fact(
+            &self,
+            _organization: &str,
+            key: &str,
+            request_ids: &[String],
+        ) -> Result<Vec<String>, String> {
+            let mut reads = self.fact_reads.lock().unwrap();
+            *reads += 1;
+            let late = self.settles_after_first_read.lock().unwrap();
+            let with_fact = self.with_fact.lock().unwrap();
+            let settled = with_fact.get(key);
+            Ok(request_ids
+                .iter()
+                .filter(|id| {
+                    settled.is_some_and(|ids| ids.contains(*id))
+                        || (*reads >= 2 && late.contains(*id))
+                })
+                .cloned()
+                .collect())
         }
     }
 
@@ -520,11 +610,52 @@ mod tests {
             has_run_budget: false,
             subscription_can_serve: false,
             reserve_micros,
+            request_id: REQUEST,
+        }
+    }
+
+    /// This daemon's claim rows with no outcome, by key.
+    #[derive(Debug, Default)]
+    struct Claims(Mutex<HashMap<String, Vec<String>>>);
+
+    impl Claims {
+        fn of(key: &str, request_ids: &[&str]) -> Arc<Self> {
+            let claims = Self::default();
+            claims.0.lock().unwrap().insert(
+                key.to_owned(),
+                request_ids.iter().map(|id| (*id).to_owned()).collect(),
+            );
+            Arc::new(claims)
+        }
+    }
+
+    impl ClaimRows for Claims {
+        fn unsettled_served(
+            &self,
+            scope: &str,
+            commission_id: &str,
+        ) -> Result<Vec<String>, String> {
+            assert_eq!(scope, ORG);
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(commission_id)
+                .cloned()
+                .unwrap_or_default())
         }
     }
 
     fn mount(ledger: Arc<Ledger>, cap_micros: Option<u64>) -> TrialBudgetMount {
-        TrialBudgetMount(TrialBudgetGate::new(ledger, cap_micros))
+        mount_with(ledger, Arc::new(Claims::default()), cap_micros)
+    }
+
+    fn mount_with(
+        ledger: Arc<Ledger>,
+        claims: Arc<Claims>,
+        cap_micros: Option<u64>,
+    ) -> TrialBudgetMount {
+        TrialBudgetMount(TrialBudgetGate::new(ledger, claims, cap_micros))
     }
 
     /// The code of a `not_admitted` refusal, or the first word of a
@@ -577,7 +708,10 @@ mod tests {
                 "{other:?}"
             );
         }
-        assert!(gate.0.open().is_empty(), "a refused call holds nothing");
+        assert!(
+            gate.0.calls().open.is_empty(),
+            "a refused call holds nothing"
+        );
     }
 
     #[test]
@@ -601,7 +735,10 @@ mod tests {
             word(admit(Some(&gate), &ticket(KEY, 5_000), on_subscription)),
             SUBSCRIPTION_ROUTE
         );
-        assert!(gate.0.open().is_empty(), "a refused call holds nothing");
+        assert!(
+            gate.0.calls().open.is_empty(),
+            "a refused call holds nothing"
+        );
     }
 
     #[test]
@@ -687,9 +824,9 @@ mod tests {
 
     #[test]
     fn an_admitted_call_that_was_never_settled_refuses_the_trials_next_call() {
-        let ledger = Ledger::with(&[]);
-        ledger.unsettled.lock().unwrap().insert(KEY.to_owned(), 1);
-        let gate = mount(ledger, Some(10_000));
+        // A claim row of the trial with no outcome, no fact and no
+        // reservation here: a call a stop cut.
+        let gate = mount_with(Ledger::with(&[]), Claims::of(KEY, &[EARLIER]), Some(10_000));
         let pilot = model("lab", "pilot");
         assert_eq!(
             word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))),
@@ -697,6 +834,61 @@ mod tests {
         );
         admit(Some(&gate), &ticket(SIBLING, 5_000), call(&pilot, 1))
             .expect("another trial of the campaign is not held by it");
+        // With its fact, the same row is a settled call.
+        let settled = Ledger::with(&[(KEY, 7)]);
+        settled
+            .with_fact
+            .lock()
+            .unwrap()
+            .insert(KEY.to_owned(), vec![EARLIER.to_owned()]);
+        let gate = mount_with(settled, Claims::of(KEY, &[EARLIER]), Some(10_000));
+        admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))
+            .expect("a claim row whose call has its fact is settled");
+    }
+
+    #[test]
+    fn a_call_in_flight_in_this_daemon_is_not_a_cut_call() {
+        let claims = Arc::new(Claims::default());
+        let gate = mount_with(Ledger::with(&[]), claims.clone(), Some(10_000));
+        let pilot = model("lab", "pilot");
+        let held =
+            admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1)).expect("the first call");
+        // The route writes the call's claim row once the gate holds its
+        // reservation: no outcome yet, no fact yet.
+        claims
+            .0
+            .lock()
+            .unwrap()
+            .insert(KEY.to_owned(), vec![REQUEST.to_owned()]);
+        let mut next = call(&pilot, 1);
+        next.request_id = EARLIER;
+        let second = admit(Some(&gate), &ticket(KEY, 5_000), next)
+            .expect("a call in flight is not a cut call");
+        // Its reservation gone with no fact written, it is one.
+        drop(held);
+        drop(second);
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), next)),
+            CALL_UNSETTLED
+        );
+    }
+
+    #[test]
+    fn a_call_that_settles_while_the_gate_reads_is_not_a_cut_call() {
+        // The first reads list the call with no fact; its fact is written
+        // and its reservation given back before the gate looks; the second
+        // read finds the fact.
+        let ledger = Ledger::with(&[]);
+        ledger
+            .settles_after_first_read
+            .lock()
+            .unwrap()
+            .push(EARLIER.to_owned());
+        let gate = mount_with(ledger.clone(), Claims::of(KEY, &[EARLIER]), Some(10_000));
+        let pilot = model("lab", "pilot");
+        admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))
+            .expect("a call with its fact by the second read is settled");
+        assert_eq!(*ledger.fact_reads.lock().unwrap(), 2);
     }
 
     #[test]
