@@ -61,6 +61,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "standing": {
+                "enum": [
+                  "measurement",
+                  "existing_target",
+                  "proposed_target",
+                  "adopted_limit"
+                ],
+                "type": "string"
+              },
               "title": {
                 "maxLength": 256,
                 "minLength": 1,
@@ -343,6 +352,127 @@
             "required": [
               "id",
               "absent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A sum that cannot be stated whole: its counted part and how many parts were not counted, never a figure.",
+            "properties": {
+              "absent": {
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "const": "not_measured",
+                    "type": "string"
+                  },
+                  "word": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 4096
+                  }
+                },
+                "required": [
+                  "code"
+                ],
+                "type": "object"
+              },
+              "id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              },
+              "needs_person": {
+                "const": true,
+                "type": "boolean"
+              },
+              "observed_at_unix_ms": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "partial": {
+                "additionalProperties": false,
+                "properties": {
+                  "counted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "uncounted": {
+                    "maximum": 4294967295,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "counted",
+                  "uncounted"
+                ],
+                "type": "object"
+              },
+              "scope": {
+                "additionalProperties": false,
+                "properties": {
+                  "conversation": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  "node": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 128
+                  },
+                  "workspace": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 128
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              "stale_age_ms": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "standing": {
+                "const": "measurement",
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 256
+              },
+              "unit": {
+                "enum": [
+                  "count",
+                  "ms",
+                  "bytes",
+                  "micro_usd",
+                  "centi_percent",
+                  "tokens"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "absent",
+              "unit",
+              "partial"
             ],
             "type": "object"
           }

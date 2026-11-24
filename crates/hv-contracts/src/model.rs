@@ -144,6 +144,53 @@ pub struct ModelRef {
     pub effort: Option<Name>,
 }
 
+/// Where the effort a model call asks for came from ([`effective_effort`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EffortSource {
+    /// The turn's own effort.
+    Turn,
+    /// The thread's effort, for every turn that names none.
+    Thread,
+    /// A setting's default: `roles.<role>.effort`, else `inference.effort`.
+    Setting,
+}
+
+/// The effort a model call asks for, and where it came from (VIBE-3661):
+/// the turn's own effort, else the thread's, else the setting's default.
+/// `None` when none of the three names one: the call asks for no effort.
+///
+/// It is the one precedence. The engine calls it before each model call and
+/// sends what it answers as the request's `controls.effort`, with the
+/// request's model reference naming the same effort or none. A client calls
+/// it to show the effort the next turn asks for.
+///
+/// ```
+/// use hv_contracts::ident::Name;
+/// use hv_contracts::model::{effective_effort, EffortSource};
+///
+/// let thread = Name::new("low").expect("a name");
+/// let setting = Name::new("high").expect("a name");
+/// assert_eq!(
+///     effective_effort(None, Some(&thread), Some(&setting)),
+///     Some((thread.clone(), EffortSource::Thread))
+/// );
+/// assert_eq!(effective_effort(None, None, None), None);
+/// ```
+pub fn effective_effort(
+    turn: Option<&Name>,
+    thread: Option<&Name>,
+    setting: Option<&Name>,
+) -> Option<(Name, EffortSource)> {
+    let asked = [
+        (turn, EffortSource::Turn),
+        (thread, EffortSource::Thread),
+        (setting, EffortSource::Setting),
+    ];
+    asked
+        .into_iter()
+        .find_map(|(effort, source)| effort.map(|effort| (effort.clone(), source)))
+}
+
 wire_enum! {
     /// The engine that produced an item (Rocket! plan section 5 "Engines";
     /// PRD section 5B.6: every item records its engine).
@@ -227,5 +274,69 @@ wire_enum! {
         ProtectedPath = "protected_path",
         /// Destroys data.
         Destructive = "destructive",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! VIBE-3661: the one precedence of a call's effort.
+
+    use super::*;
+
+    fn name(text: &str) -> Name {
+        Name::new(text).expect("a fixture name")
+    }
+
+    #[test]
+    fn the_turns_effort_comes_before_the_threads_and_the_settings() {
+        let (turn, thread, setting) = (name("max"), name("low"), name("high"));
+        let observed = effective_effort(Some(&turn), Some(&thread), Some(&setting));
+        assert_eq!(
+            observed,
+            Some((turn, EffortSource::Turn)),
+            "OBSERVED {observed:?}; EXPECTED the turn's own effort, from the turn"
+        );
+    }
+
+    #[test]
+    fn the_threads_effort_comes_before_the_settings() {
+        let (thread, setting) = (name("low"), name("high"));
+        let observed = effective_effort(None, Some(&thread), Some(&setting));
+        assert_eq!(
+            observed,
+            Some((thread, EffortSource::Thread)),
+            "OBSERVED {observed:?}; EXPECTED the thread's effort over the setting's default"
+        );
+    }
+
+    #[test]
+    fn the_settings_default_applies_when_the_turn_and_the_thread_name_none() {
+        let setting = name("high");
+        let observed = effective_effort(None, None, Some(&setting));
+        assert_eq!(
+            observed,
+            Some((setting, EffortSource::Setting)),
+            "OBSERVED {observed:?}; EXPECTED the setting's default, from the setting"
+        );
+    }
+
+    #[test]
+    fn a_turn_effort_stands_without_a_thread_or_a_setting() {
+        let turn = name("low");
+        let observed = effective_effort(Some(&turn), None, None);
+        assert_eq!(
+            observed,
+            Some((turn, EffortSource::Turn)),
+            "OBSERVED {observed:?}; EXPECTED the turn's own effort"
+        );
+    }
+
+    #[test]
+    fn nothing_named_asks_for_no_effort() {
+        let observed = effective_effort(None, None, None);
+        assert_eq!(
+            observed, None,
+            "OBSERVED {observed:?}; EXPECTED no effort when the turn, the thread and the setting name none"
+        );
     }
 }
