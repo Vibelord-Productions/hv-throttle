@@ -787,7 +787,7 @@ pub struct EffectChange {
 
 /// An error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "ErrorBodyWire")]
 pub struct ErrorBody {
     /// A snake_case reason: a value of the contract value `exec.exit_reasons`
     /// (for example `stream_interrupted`, `throttle_unreachable`,
@@ -815,6 +815,86 @@ pub struct ErrorBody {
     /// The effects compared after a bound answer, when they differ.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub effect_change: Option<EffectChange>,
+    /// The provider's refusal, on the error that ends a declined turn
+    /// (code [`MODEL_DECLINED`](super::outcome::MODEL_DECLINED); VIBE-3682
+    /// repair item 2, record word 5): the closed category and the
+    /// provider's explanation. The explanation is outside text: a reader
+    /// draws it only after the engine's text cleaner, as text, in the turn's
+    /// facts and in no row. Absent-only (a present `null` is refused), and
+    /// present only on that code.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub declined: Option<crate::ports::inference::ProviderRefusal>,
+}
+
+/// The decoded members of an [`ErrorBody`] before the declined member's rule
+/// is checked: the same members with the same decoding.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ErrorBodyWire {
+    /// A snake_case reason: a value of the contract value `exec.exit_reasons`
+    /// (for example `stream_interrupted`, `throttle_unreachable`,
+    /// `pool_refused`), or `policy_refused`, `generation_stale`,
+    /// `effect_unknown`, `effect_settled`, `effect_digest_mismatch`,
+    /// `work_refused`, or `execution_holder_gone`
+    /// ([`EXECUTION_HOLDER_GONE`](super::outcome::EXECUTION_HOLDER_GONE)).
+    /// For `effect_settled` the item's status says what Work answered for a
+    /// call that was parked when an interrupt ended its turn (`refused`:
+    /// Work refused the operation, nothing ran; `completed`: the attempt ran
+    /// to its end; `cancelled`: stopped by a cancel, whether it had started
+    /// is not known; `failed`: Work's attempt failed, with Work's reason),
+    /// and `unresolved` is null.
+    code: Name,
+    /// What happened, for a person.
+    message: ShortText,
+    /// For an effect whose result is unknown (`effect_unknown`), who can
+    /// settle it, what stays retained until then, and the recovery the
+    /// engine supports (HV-RB-02/03); `None` for every other error.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    unresolved: Option<UnresolvedState>,
+    /// The refusal detail, without flattening its typed facts into prose.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    inference_refusal: Option<InferenceRefusalDetail>,
+    /// The effects compared after a bound answer, when they differ.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    effect_change: Option<EffectChange>,
+    /// The provider's refusal, on the error that ends a declined turn
+    /// (code [`MODEL_DECLINED`](super::outcome::MODEL_DECLINED); VIBE-3682
+    /// repair item 2, record word 5): the closed category and the
+    /// provider's explanation. The explanation is outside text: a reader
+    /// draws it only after the engine's text cleaner, as text, in the turn's
+    /// facts and in no row. Absent-only (a present `null` is refused), and
+    /// present only on that code.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    declined: Option<crate::ports::inference::ProviderRefusal>,
+}
+
+/// The sentence of an error that carries `declined` under another code.
+pub const DECLINED_OUTSIDE_ITS_END: &str = "declined is present only on the model_declined error";
+
+impl TryFrom<ErrorBodyWire> for ErrorBody {
+    type Error = &'static str;
+
+    fn try_from(wire: ErrorBodyWire) -> Result<Self, Self::Error> {
+        if wire.declined.is_some() && wire.code.as_str() != super::outcome::MODEL_DECLINED {
+            return Err(DECLINED_OUTSIDE_ITS_END);
+        }
+        Ok(Self {
+            code: wire.code,
+            message: wire.message,
+            unresolved: wire.unresolved,
+            inference_refusal: wire.inference_refusal,
+            effect_change: wire.effect_change,
+            declined: wire.declined,
+        })
+    }
 }
 
 wire_enum! {

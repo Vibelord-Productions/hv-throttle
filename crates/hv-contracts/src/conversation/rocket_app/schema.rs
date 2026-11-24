@@ -274,6 +274,7 @@ wire_enum_schemas!(
     ContextEditor,
     OmissionReason,
     crate::ports::inference::InferenceRefusal,
+    crate::ports::inference::RefusalCategory,
     crate::ports::inference::Control,
     crate::ports::inference::StripReason,
     crate::tools::effect::IsolationMechanism,
@@ -846,6 +847,16 @@ impl WireSchema for ErrorBody {
             required_nullable::<UnresolvedState>("unresolved"),
             required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
             required_nullable::<super::item::EffectChange>("effect_change"),
+            optional::<crate::ports::inference::ProviderRefusal>("declined"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::inference::ProviderRefusal {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ports::inference::RefusalCategory>("category"),
+            required_nullable::<ShortText>("explanation"),
         ])
     }
 }
