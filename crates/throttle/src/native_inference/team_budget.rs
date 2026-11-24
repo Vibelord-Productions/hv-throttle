@@ -111,6 +111,13 @@ impl std::fmt::Debug for TeamBudgetMount {
     }
 }
 
+/// The capacity class of a campaign trial's fact when nothing recorded what
+/// served the call (VIBE-3730): an API key's. A trial is admitted only
+/// where no other kind of account can serve it
+/// ([`super::trial_budget::subscription_can_serve`]), and the class does
+/// not say which key.
+pub const TRIAL_CAPACITY_CLASS: &str = "api_key";
+
 /// One provider attempt the serve loop recorded for a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptRecord {
@@ -338,6 +345,18 @@ impl SettledCall {
         let (lane, capacity_class) = match cost.basis() {
             Some(Basis::OverflowListPrice) => (Some("paid"), Some("overflow")),
             Some(Basis::Subscription) => (Some("subscription"), Some("subscription")),
+            // A trial's fact always states a capacity: the team usage read
+            // refuses a window that holds a fact without one. It is the
+            // recorded attempt's. With none recorded it is an API key's and
+            // names no lane: the trial's gate admits a call only where no
+            // other kind of account can serve it, and nothing recorded
+            // which key was asked.
+            None if self.trial => match self.capacity {
+                Some(CapacityClass::Overflow) => (Some("paid"), Some("overflow")),
+                Some(CapacityClass::Subscription) => (Some("subscription"), Some("subscription")),
+                Some(CapacityClass::Reserved) => (None, Some("reserved")),
+                Some(CapacityClass::ApiKey) | None => (None, Some(TRIAL_CAPACITY_CLASS)),
+            },
             None => (None, None),
         };
         fact.lane = lane.map(str::to_owned);
@@ -499,6 +518,9 @@ impl TeamHold {
             served: serving.is_some(),
             request_id,
             records,
+            capacity: serving
+                .or_else(|| attempts.last())
+                .map(NativeAttempt::capacity_class),
         }
     }
 
@@ -518,6 +540,7 @@ impl TeamHold {
         let mut call = std::mem::take(&mut self.call);
         call.request_id = recorded.request_id.or_else(|| self.trial_request_id());
         call.attempts = recorded.records;
+        call.capacity = recorded.capacity;
         let fact_expected = fact_owed(&cost);
         self.gate.settle(hold, cost, call).await;
         // The trial's reservation goes back once the fact is written.
@@ -544,6 +567,8 @@ struct Recorded {
     served: bool,
     request_id: Option<String>,
     records: Vec<AttemptRecord>,
+    /// The serving attempt's capacity, else the last attempt's.
+    capacity: Option<CapacityClass>,
 }
 
 impl Drop for TeamHold {
@@ -563,6 +588,7 @@ impl Drop for TeamHold {
         let mut call = std::mem::take(&mut self.call);
         call.request_id = recorded.request_id.or_else(|| self.trial_request_id());
         call.attempts = recorded.records;
+        call.capacity = recorded.capacity;
         let gate = self.gate.clone();
         // A trial's reservation is kept until the settlement has written.
         let trial = self.trial.take();
@@ -1050,6 +1076,25 @@ mod tests {
                  that attempt's class"
             );
         }
+    }
+
+    /// The same at a call's ordinary end, where the hold is settled and
+    /// not dropped.
+    #[tokio::test]
+    async fn a_call_settled_at_its_end_carries_its_attempts_capacity() {
+        let gate = Arc::new(RecordingGate::default());
+        let context = context();
+        let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+        held.dispatching();
+        header_stage(&context, 1, 429, true);
+        held.settle(true).await;
+        let (_, _, call) = gate.settled.lock()[0].clone();
+        assert_eq!(
+            call.capacity,
+            Some(CapacityClass::Overflow),
+            "OBSERVED the capacity of a call settled after one attempt on the paid lane; \
+             EXPECTED that lane's class"
+        );
     }
 
     /// A campaign trial's fact with an unknown cost states a capacity (the
