@@ -181,17 +181,95 @@ pub fn admit(
     ticket: &TrialTicket,
     call: TrialCall<'_>,
 ) -> Result<TrialHold, InferenceError> {
-    let (Some(TrialBudgetMount(gate)), Some(_organization)) = (gate, call.organization) else {
+    let (Some(TrialBudgetMount(gate)), Some(organization)) = (gate, call.organization) else {
         return Err(not_admitted(
             GATE_UNMOUNTED,
             "this service has no campaign trial gate",
         ));
     };
-    // RED STUB (VIBE-3730 b2, tests first): the gate admits every call and
-    // holds its reservation. The bounds follow in the next commit.
-    let _ = ticket;
+    if call.has_run_budget {
+        return Err(not_admitted(
+            RUN_BUDGET,
+            "a campaign trial's call carries no run budget of its own",
+        ));
+    }
+    // The grant names one model, whole: pool, model and effort. An effort
+    // the grant did not name is another model here; the worst case is taken
+    // on the rendered body in any case.
+    if call.model != &ticket.model {
+        return Err(not_admitted(MODEL, "the trial's grant names another model"));
+    }
+    if call.subscription_can_serve {
+        return Err(not_admitted(
+            SUBSCRIPTION_ROUTE,
+            "a campaign trial is served by a metered account only, and a subscription account \
+             could serve this call",
+        ));
+    }
+    if call.reserve_micros == 0 {
+        return Err(not_admitted(
+            UNPRICED,
+            "the call has no price, so its worst case cannot be held",
+        ));
+    }
+    let Some(cap_micros) = gate.cap_micros.filter(|cap| *cap > 0) else {
+        return Err(not_admitted(
+            CAP_UNSET,
+            "this team server has no campaign cap set (inference.remote.campaign_cap_micro_usd)",
+        ));
+    };
+    let Some(prefix) = campaign_prefix(&ticket.key) else {
+        return Err(not_admitted(
+            UNREAD,
+            "the trial's ledger key has no campaign part",
+        ));
+    };
+    let unread = |why: String| not_admitted(UNREAD, &why);
+    if gate
+        .ledger
+        .unsettled(organization, &ticket.key)
+        .map_err(unread)?
+        > 0
+    {
+        return Err(not_admitted(
+            CALL_UNSETTLED,
+            "an admitted call of this trial was never settled; an operator settles it with \
+             `hv-inferenced trial settle` before the trial calls again",
+        ));
+    }
+    // The durable sums are read with no lock held; the open reservations
+    // are added under the lock, where this call's own reservation joins
+    // them. A call that settles in between is counted twice for an instant
+    // (its fact and its reservation), never zero times: the fact is written
+    // before the reservation is given back.
+    let trial_spent = gate
+        .ledger
+        .trial_spent(organization, &ticket.key)
+        .map_err(unread)?;
+    let campaign_spent = gate
+        .ledger
+        .campaign_spent(organization, prefix)
+        .map_err(unread)?;
     let mut open = gate.open();
-    *open.entry(ticket.key.clone()).or_default() += call.reserve_micros;
+    let trial_sum = trial_spent.saturating_add(open.get(&ticket.key).copied().unwrap_or(0));
+    if trial_sum.saturating_add(call.reserve_micros) > ticket.ceiling_micros {
+        return Err(spent(
+            CEILING,
+            CapacityScope::Person,
+            trial_sum,
+            ticket.ceiling_micros,
+        ));
+    }
+    let campaign_open: u64 = open
+        .iter()
+        .filter(|(key, _)| key.starts_with(prefix))
+        .fold(0, |sum, (_, held)| sum.saturating_add(*held));
+    let campaign_sum = campaign_spent.saturating_add(campaign_open);
+    if campaign_sum.saturating_add(call.reserve_micros) > cap_micros {
+        return Err(spent(CAP, CapacityScope::Team, campaign_sum, cap_micros));
+    }
+    let held = open.entry(ticket.key.clone()).or_default();
+    *held = held.saturating_add(call.reserve_micros);
     drop(open);
     Ok(TrialHold {
         gate: gate.clone(),
@@ -222,7 +300,6 @@ fn not_admitted(code: &str, words: &str) -> InferenceError {
     }
 }
 
-#[allow(dead_code)]
 fn spent(code: &str, scope: CapacityScope, sum_micros: u64, bound_micros: u64) -> InferenceError {
     let detail = format!("{code}: {sum_micros} of {bound_micros} micro-dollars are spent or held");
     InferenceError::Capacity {
