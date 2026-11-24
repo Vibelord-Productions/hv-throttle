@@ -265,7 +265,6 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "ErrorBody" => Some(ErrorBody::schema()),
         "ArtifactBody" => Some(ArtifactBody::schema()),
         "MessageBody" => Some(MessageBody::schema()),
-        "ErrorBody" => Some(ErrorBody::schema()),
         "TurnState" => Some(TurnState::schema()),
         _ => None,
     }
