@@ -41,7 +41,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderValue};
 use axum::response::Response;
 use futures_util::StreamExt as _;
-use hv_contracts::ports::inference::InferenceRequest;
+use hv_contracts::ports::inference::{CapacityClass, InferenceRequest};
 use hv_inference::store::fact::FactRow;
 use hv_inference::store::is_canonical_uuid;
 use hv_inference::team_budget::{
@@ -190,6 +190,11 @@ pub struct SettledCall {
     /// as an estimate at the hold's reserved micros, the call's worst case,
     /// so the trial's ledger counts it.
     pub trial: bool,
+    /// The capacity the serve loop's record names for the call: its serving
+    /// attempt's, else its last attempt's; `None` when no attempt was
+    /// recorded. A fact whose cost has no basis takes its capacity from
+    /// here.
+    pub capacity: Option<CapacityClass>,
 }
 
 impl SettledCall {
@@ -209,6 +214,7 @@ impl SettledCall {
             model: Some(request.model.model.as_str().to_owned()),
             attempts: Vec::new(),
             trial: false,
+            capacity: None,
         }
     }
 
@@ -834,7 +840,11 @@ mod tests {
     }
 
     fn context() -> Arc<NativeRouteContext> {
-        Arc::new(NativeRouteContext::new(
+        Arc::new(bare_context())
+    }
+
+    fn bare_context() -> NativeRouteContext {
+        NativeRouteContext::new(
             ControlsReceipt::default(),
             HashMap::new(),
             None,
@@ -850,7 +860,7 @@ mod tests {
                         .to_owned(),
                 catalog_revision: String::new(),
             },
-        ))
+        )
     }
 
     /// The serve loop's record of one provider attempt that ended at the
@@ -986,6 +996,112 @@ mod tests {
             hold.reserved_micros,
             "an undispatched drop books zero: the hang-up test's assert would go red"
         );
+    }
+
+    /// The team hold hands the settlement the capacity the serve loop
+    /// recorded for the call: its attempt's class, and none when no attempt
+    /// was recorded.
+    #[tokio::test]
+    async fn a_settled_call_carries_the_capacity_its_attempt_recorded() {
+        let cases: [(&str, Option<bool>, bool, Option<CapacityClass>); 4] = [
+            (
+                "the paid lane",
+                Some(true),
+                false,
+                Some(CapacityClass::Overflow),
+            ),
+            (
+                "an API-key account",
+                Some(false),
+                true,
+                Some(CapacityClass::ApiKey),
+            ),
+            (
+                "a subscription account",
+                Some(false),
+                false,
+                Some(CapacityClass::Subscription),
+            ),
+            ("no attempt", None, false, None),
+        ];
+        for (what, attempt_paid, api_key_account, capacity) in cases {
+            let gate = Arc::new(RecordingGate::default());
+            let mut context = bare_context();
+            if api_key_account {
+                context = context
+                    .with_api_key_accounts(std::collections::HashSet::from(["acct-1".to_owned()]));
+            }
+            let context = Arc::new(context);
+            let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+            held.dispatching();
+            if let Some(paid) = attempt_paid {
+                header_stage(&context, 1, 529, paid);
+            }
+            // The caller hangs up: the cost is unknown.
+            drop(held);
+            tokio::time::timeout(Duration::from_secs(5), gate.settled_once.notified())
+                .await
+                .expect("the dropped hold settles");
+            let (_, cost, call) = gate.settled.lock()[0].clone();
+            assert_eq!(cost, Cost::Unknown);
+            assert_eq!(
+                call.capacity, capacity,
+                "OBSERVED the capacity of the settled call with {what} recorded; EXPECTED \
+                 that attempt's class"
+            );
+        }
+    }
+
+    /// A campaign trial's fact with an unknown cost states a capacity (the
+    /// team usage read needs one of every fact): the recorded attempt's,
+    /// each class by its own words, and an API key's with no lane when no
+    /// attempt was recorded, since the trial's gate admits a call only
+    /// where no other account can serve it. It states no basis: the amount
+    /// is the worst case, not a price. A call that is no trial's is
+    /// written as before.
+    #[test]
+    fn a_trials_unknown_cost_fact_states_the_capacity_that_billed_it() {
+        let cases: [(Option<CapacityClass>, Option<&str>, &str); 4] = [
+            (Some(CapacityClass::Overflow), Some("paid"), "overflow"),
+            (Some(CapacityClass::ApiKey), None, "api_key"),
+            (
+                Some(CapacityClass::Subscription),
+                Some("subscription"),
+                "subscription",
+            ),
+            (None, None, "api_key"),
+        ];
+        for (capacity, lane, class) in cases {
+            let trial = SettledCall {
+                trial: true,
+                capacity,
+                ..call()
+            };
+            let fact = trial
+                .fact(&hold(), &Cost::Unknown, DEPLOYMENT, 5)
+                .expect("a fact");
+            assert_eq!(
+                (
+                    fact.lane.as_deref(),
+                    fact.capacity_class.as_deref(),
+                    fact.basis.as_deref(),
+                    fact.list_cost_micros,
+                ),
+                (lane, Some(class), None, Some(700)),
+                "OBSERVED (lane, capacity class, basis, list micros) of a trial's unknown-cost \
+                 fact with {capacity:?} recorded; EXPECTED that capacity, no basis and the \
+                 worst case"
+            );
+            let person = SettledCall { capacity, ..call() };
+            let fact = person
+                .fact(&hold(), &Cost::Unknown, DEPLOYMENT, 5)
+                .expect("a fact");
+            assert_eq!(
+                (fact.lane, fact.capacity_class, fact.list_cost_micros),
+                (None, None, None),
+                "a call that is no trial's is written as before"
+            );
+        }
     }
 
     /// A pure admission refusal makes no provider call and records none.

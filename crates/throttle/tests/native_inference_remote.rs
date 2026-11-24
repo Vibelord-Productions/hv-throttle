@@ -1605,6 +1605,12 @@ async fn a_campaign_trial_is_served_on_a_metered_account_under_its_ledger_key_at
         "OBSERVED (commission, settled micros, list micros); EXPECTED the worst case as the \
          fact's estimate"
     );
+    assert_eq!(
+        (fact.capacity_class.as_deref(), fact.lane.as_deref()),
+        (Some("api_key"), None),
+        "OBSERVED (capacity class, lane) of the trial's fact; EXPECTED the API-key account \
+         that served it, which the team usage read needs of the fact"
+    );
 
     // The request record: the campaign's machine, and the trial's key in
     // place of the body's claim.
