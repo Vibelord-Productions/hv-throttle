@@ -343,6 +343,14 @@ impl SettledCall {
         fact.provider = Some("anthropic".to_owned());
         fact.model = self.model.clone();
         let (lane, capacity_class) = match cost.basis() {
+            // A trial's metered call that an API key served outside the
+            // paid lane: priced at list, and the fact says what served it.
+            // No lane: `paid` names the overflow lane, which did not serve.
+            Some(Basis::OverflowListPrice)
+                if self.trial && self.capacity == Some(CapacityClass::ApiKey) =>
+            {
+                (None, Some(TRIAL_CAPACITY_CLASS))
+            }
             Some(Basis::OverflowListPrice) => (Some("paid"), Some("overflow")),
             Some(Basis::Subscription) => (Some("subscription"), Some("subscription")),
             // A trial's fact always states a capacity: it states an amount
@@ -1096,6 +1104,71 @@ mod tests {
             "OBSERVED the capacity of a call settled after one attempt on the paid lane; \
              EXPECTED that lane's class"
         );
+    }
+
+    /// A trial's metered call that an API key served outside the paid lane
+    /// is a fact with a settled amount at the list basis, and it says an
+    /// API key served it: no lane. The paid lane's own call, and a call
+    /// that is no trial's, are written as the paid lane's.
+    #[test]
+    fn a_trials_metered_fact_says_an_api_key_served_it() {
+        let metered = Cost::Known {
+            micros: 420,
+            basis: Some(Basis::OverflowListPrice),
+        };
+        let shape = |call: SettledCall| {
+            let fact = call.fact(&hold(), &metered, DEPLOYMENT, 5).expect("a fact");
+            (
+                fact.lane,
+                fact.capacity_class,
+                fact.basis,
+                fact.settled_cost_micros,
+                fact.list_cost_micros,
+                fact.settlement_coverage,
+            )
+        };
+        let text = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            shape(SettledCall {
+                trial: true,
+                capacity: Some(CapacityClass::ApiKey),
+                ..call()
+            }),
+            (
+                None,
+                text("api_key"),
+                text("overflow_list_price"),
+                Some(420),
+                None,
+                text("known")
+            ),
+            "OBSERVED (lane, capacity class, basis, settled micros, list micros, coverage) of \
+             a trial's metered fact; EXPECTED an API key's, settled at the metered amount"
+        );
+        for paid_lane in [
+            SettledCall {
+                trial: true,
+                capacity: Some(CapacityClass::Overflow),
+                ..call()
+            },
+            SettledCall {
+                capacity: Some(CapacityClass::ApiKey),
+                ..call()
+            },
+        ] {
+            assert_eq!(
+                shape(paid_lane),
+                (
+                    text("paid"),
+                    text("overflow"),
+                    text("overflow_list_price"),
+                    Some(420),
+                    None,
+                    text("known")
+                ),
+                "the paid lane's call and a call that is no trial's are written as before"
+            );
+        }
     }
 
     /// A campaign trial's fact with an unknown cost states a capacity (the

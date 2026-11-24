@@ -44,7 +44,7 @@ use hv_contracts::ports::inference::{
     Attribution, CapacityCause, CapacityScope, InferenceError, InferenceRequest,
 };
 use hv_contracts::ports::work::CommissionId;
-use hv_inference::team_budget::Cost;
+use hv_inference::team_budget::{Basis, Cost};
 
 use super::remote::TrialTicket;
 use super::run_budget::ClaimRows;
@@ -547,20 +547,74 @@ pub fn admit_call(
 }
 
 /// What a trial's call cost, from the team path's reading `base` and the
-/// attempts the serve loop recorded. The team path prices the paid lane
-/// only. An attempt an API key served outside that lane is billed by the
-/// provider with no amount known here, and an attempt that was sent and
-/// never answered may be billed: either makes a trial's cost unknown, and an
-/// unknown cost burns the reservation, the call's worst case.
+/// attempts the serve loop recorded.
+///
+/// The team path prices the paid lane only. An attempt an API key served
+/// outside that lane is billed by the provider, and here it is counted at
+/// its METERED cost: the list price of the token counts the provider
+/// reported for it ([`metered_micros`]). That amount is added to what the
+/// paid lane settled.
+///
+/// The cost is unknown, and an unknown cost burns the reservation, the
+/// call's worst case, whenever the metered amount cannot be stated without
+/// the risk of counting less than the provider bills: the team path's own
+/// reading is unknown; an attempt was sent and never answered, or replaced
+/// before content; or a served attempt outside the paid lane has no whole
+/// usage, no price, or an amount of zero.
 pub fn cost(base: Cost, attempts: &[NativeAttempt]) -> Cost {
-    let served_unpriced = attempts
-        .iter()
-        .any(|attempt| !attempt.paid && attempt.serves());
-    if served_unpriced || super::run_budget::sent_and_unanswered(attempts) {
-        Cost::Unknown
-    } else {
-        base
+    let Cost::Known { micros, basis } = base else {
+        return Cost::Unknown;
+    };
+    if super::run_budget::sent_and_unanswered(attempts) {
+        return Cost::Unknown;
     }
+    let mut metered = 0_u64;
+    let mut counted = false;
+    for attempt in attempts
+        .iter()
+        .filter(|attempt| !attempt.paid && attempt.serves())
+    {
+        let Some(micros) = metered_micros(attempt) else {
+            return Cost::Unknown;
+        };
+        metered = metered.saturating_add(micros);
+        counted = true;
+    }
+    if !counted {
+        return base;
+    }
+    Cost::Known {
+        micros: micros.saturating_add(metered),
+        // The team budget's micros are valued at list price.
+        basis: Some(Basis::OverflowListPrice),
+    }
+}
+
+/// The list price of the usage the provider reported for one served
+/// attempt, in micro-dollars, or `None` where no amount can be stated that
+/// is certain not to be under the provider's bill:
+///
+/// - the counts are not whole (no provider terminal with explicit counts);
+/// - the attempt's own model has no price row, or none at the speed it was
+///   dispatched at (a fast call is priced at the fast rate);
+/// - it wrote to the prompt cache and the row has no one-hour price: the
+///   serve loop's row states one cache-write figure with no lifetime, so it
+///   is priced at the one-hour class, the dearer one;
+/// - the amount is zero or does not fit.
+pub fn metered_micros(attempt: &NativeAttempt) -> Option<u64> {
+    let usage = attempt.usage.filter(|usage| usage.whole)?;
+    let spend = hv_contracts::money::TokenSpend {
+        input: usage.input,
+        cache_read: usage.cache_read,
+        cache_creation: 0,
+        cache_creation_1h: usage.cache_creation,
+        output: usage.output,
+    };
+    crate::pricing::strict_api_cost_micros_at(&attempt.model, usage.fast, spend)
+        .ok()
+        .flatten()
+        .map(|micros| micros.0)
+        .filter(|micros| *micros > 0)
 }
 
 /// A trial refusal as a response: 503 with the capacity document for a
