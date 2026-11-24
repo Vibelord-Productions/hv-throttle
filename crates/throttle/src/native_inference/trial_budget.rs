@@ -391,11 +391,13 @@ pub fn admit(
              `hv-inferenced trial settle` before the trial calls again",
         ));
     }
-    // The durable sums are read with no lock held; the open reservations
-    // are added under the lock, where this call's own reservation joins
-    // them. A call that settles in between is counted twice for an instant
-    // (its fact and its reservation), never zero times: the fact is written
-    // before the reservation is given back.
+    // The durable sums are read UNDER the lock of the open reservations,
+    // and this call's own reservation joins them under the same hold of it.
+    // A settlement writes its fact first and gives its reservation back
+    // under this lock, so while the sums are read no reservation can go: a
+    // call that settles meanwhile is counted in its fact or in its
+    // reservation, for an instant in both, never in neither.
+    let mut calls = gate.calls();
     let trial_spent = gate
         .ledger
         .trial_spent(organization, &ticket.key)
@@ -404,7 +406,6 @@ pub fn admit(
         .ledger
         .campaign_spent(organization, prefix)
         .map_err(unread)?;
-    let mut calls = gate.calls();
     let trial_sum = trial_spent.saturating_add(calls.open_sum(|key| key == ticket.key));
     if trial_sum.saturating_add(call.reserve_micros) > ticket.ceiling_micros {
         return Err(spent(
