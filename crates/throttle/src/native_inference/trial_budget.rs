@@ -595,8 +595,9 @@ pub fn cost(base: Cost, attempts: &[NativeAttempt]) -> Cost {
 /// is certain not to be under the provider's bill:
 ///
 /// - the counts are not whole (no provider terminal with explicit counts);
-/// - the attempt's own model has no price row, or none at the speed it was
-///   dispatched at (a fast call is priced at the fast rate);
+/// - the attempt's own model has no price row (a fast call is priced at the
+///   model's fast rate; a model with no fast rate is priced at its base
+///   rate, as the pricing rows rule it);
 /// - it wrote to the prompt cache and the row has no one-hour price: the
 ///   serve loop's row states one cache-write figure with no lifetime, so it
 ///   is priced at the one-hour class, the dearer one;
@@ -1517,20 +1518,42 @@ mod tests {
         ) {
             assert!(dear >= cheap, "the one-hour class is never the cheaper one");
         }
-        // A call dispatched at the fast speed is priced at the fast rate.
-        let mut fast = attempt(false, 200);
-        fast.usage = Some(super::super::AttemptUsage {
-            fast: true,
-            ..whole_usage()
-        });
+        // A call dispatched at the fast speed is priced at the fast rate, on
+        // a model whose row has one: the fast rate is above the base rate,
+        // so a call priced at the base rate would count under the bill.
         let spend = hv_contracts::money::TokenSpend {
             input: 12,
             output: 7,
             ..Default::default()
         };
+        let fast_usage = super::super::AttemptUsage {
+            fast: true,
+            ..whole_usage()
+        };
+        let mut fast = attempt(false, 200);
+        fast.model = "claude-opus-5-5".to_owned();
+        fast.usage = Some(fast_usage);
+        let at_fast = list_price("claude-opus-5-5", true, spend).expect("a fast rate");
+        let at_base = list_price("claude-opus-5-5", false, spend).expect("a base rate");
+        assert!(
+            at_fast > at_base,
+            "OBSERVED the fast price {at_fast} and the base price {at_base} of one usage; \
+             EXPECTED the fast rate above the base rate, or this test tells nothing"
+        );
         assert_eq!(
             cost(NOTHING, &[fast]),
-            list_price("claude-sonnet-4-6", true, spend).map_or(Cost::Unknown, metered)
+            metered(at_fast),
+            "OBSERVED the cost of a fast call on a model with a fast rate; EXPECTED the fast \
+             rate's price"
+        );
+        // A model whose row has no fast rate is priced at its base rate, as
+        // the pricing rows rule it (the proxy strips the speed from such a
+        // call before it is sent).
+        let mut plain = attempt(false, 200);
+        plain.usage = Some(fast_usage);
+        assert_eq!(
+            cost(NOTHING, &[plain]),
+            list_price("claude-sonnet-4-6", false, spend).map_or(Cost::Unknown, metered)
         );
     }
 }
