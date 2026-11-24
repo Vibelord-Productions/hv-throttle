@@ -86,7 +86,8 @@ pub trait TrialLedger: Send + Sync + 'static {
 
     /// The sum of the facts of every trial of one campaign: the facts whose
     /// `commission_id` begins with `prefix`, in `organization`'s scope.
-    fn campaign_spent(&self, organization: &str, prefix: &str) -> Result<u64, String>;
+    fn campaign_spent(&self, organization: &str, prefix: CampaignPrefix<'_>)
+        -> Result<u64, String>;
 
     /// Which of `request_ids` have a usage fact under `key`, in
     /// `organization`'s scope: those calls are settled.
@@ -293,12 +294,37 @@ impl TrialBudgetGate {
     }
 }
 
-/// The campaign part of a ledger key, with its closing slash: every trial
-/// of one campaign shares it.
-pub fn campaign_prefix(key: &str) -> Option<&str> {
-    let rest = key.strip_prefix(KEY_PREFIX)?;
-    let end = rest.find('/')?;
-    Some(&key[..KEY_PREFIX.len() + end + 1])
+/// The campaign part of a trial's ledger key with its closing slash: what
+/// every trial of one campaign shares, and the prefix the campaign's sum is
+/// read over.
+///
+/// It is built in ONE place, [`CampaignPrefix::of`], from a whole ledger key
+/// (`ct/<32 hex digits>/<32 hex digits>`), and it always ends in the slash.
+/// The store's prefix read does not ask for the slash, and a prefix without
+/// it would also sum a campaign whose id merely begins the same way; no such
+/// prefix can be built, and the ledger takes this type, never a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CampaignPrefix<'a>(&'a str);
+
+impl<'a> CampaignPrefix<'a> {
+    /// The prefix of the campaign whose trial `key` names; `None` for
+    /// anything that is not a whole trial key.
+    pub fn of(key: &'a str) -> Option<Self> {
+        let (campaign, trial) = key.strip_prefix(KEY_PREFIX)?.split_once('/')?;
+        let hashed = |part: &str| {
+            part.len() == 32
+                && part
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        (hashed(campaign) && hashed(trial))
+            .then(|| Self(&key[..KEY_PREFIX.len() + campaign.len() + 1]))
+    }
+
+    /// The prefix: `ct/<32 hex digits>/`.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
 }
 
 /// Whether a request's own commission claim uses the reserved prefix.
@@ -351,7 +377,7 @@ pub fn admit(
             "this team server has no campaign cap set (inference.remote.campaign_cap_micro_usd)",
         ));
     };
-    let Some(prefix) = campaign_prefix(&ticket.key) else {
+    let Some(prefix) = CampaignPrefix::of(&ticket.key) else {
         return Err(not_admitted(
             UNREAD,
             "the trial's ledger key has no campaign part",
@@ -388,7 +414,8 @@ pub fn admit(
             ticket.ceiling_micros,
         ));
     }
-    let campaign_sum = campaign_spent.saturating_add(calls.open_sum(|key| key.starts_with(prefix)));
+    let campaign_sum =
+        campaign_spent.saturating_add(calls.open_sum(|key| key.starts_with(prefix.as_str())));
     if campaign_sum.saturating_add(call.reserve_micros) > cap_micros {
         return Err(spent(CAP, CapacityScope::Team, campaign_sum, cap_micros));
     }
@@ -600,7 +627,11 @@ mod tests {
             Ok(self.spent.lock().unwrap().get(key).copied().unwrap_or(0))
         }
 
-        fn campaign_spent(&self, _organization: &str, prefix: &str) -> Result<u64, String> {
+        fn campaign_spent(
+            &self,
+            _organization: &str,
+            prefix: CampaignPrefix<'_>,
+        ) -> Result<u64, String> {
             if self.unreadable {
                 return Err("the store is closed".to_owned());
             }
@@ -609,7 +640,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(key, _)| key.starts_with(prefix))
+                .filter(|(key, _)| key.starts_with(prefix.as_str()))
                 .map(|(_, micros)| *micros)
                 .sum())
         }
@@ -1004,12 +1035,26 @@ mod tests {
 
     #[test]
     fn the_key_prefix_is_reserved_and_names_its_campaign() {
-        assert_eq!(
-            campaign_prefix(KEY),
-            Some("ct/0123456789abcdef0123456789abcdef/")
-        );
-        assert_eq!(campaign_prefix("ct/short"), None);
-        assert_eq!(campaign_prefix("commission-7"), None);
+        let built = |key: &'static str| CampaignPrefix::of(key).map(|prefix| prefix.as_str());
+        assert_eq!(built(KEY), Some("ct/0123456789abcdef0123456789abcdef/"));
+        assert_eq!(built(SIBLING), built(KEY), "one campaign, one prefix");
+        // Only a whole trial key builds a prefix, and the prefix always ends
+        // in its slash: none can be built that a longer campaign id extends.
+        for not_a_key in [
+            "ct/0123456789abcdef0123456789abcdef",
+            "ct/0123456789abcdef0123456789abcdef/",
+            "ct/0123456789abcdef0123456789abcdef/short",
+            "ct/0123456789abcdef0123456789abcde/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ct/0123456789abcdef0123456789abcdef0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ct/0123456789ABCDEF0123456789ABCDEF/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ct/0123456789abcdef0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x",
+            "ct/short",
+            "commission-7",
+            "",
+        ] {
+            assert_eq!(built(not_a_key), None, "{not_a_key:?}");
+        }
+        assert!(built(KEY).is_some_and(|prefix| prefix.ends_with('/')));
         assert!(claims_reserved_prefix(Some("ct/anything")));
         assert!(!claims_reserved_prefix(Some("commission-7")));
         assert!(!claims_reserved_prefix(None));

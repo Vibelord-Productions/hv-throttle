@@ -351,12 +351,16 @@ impl TrialLedger for Double {
         Ok(self.fact_sum(|commission| commission == key))
     }
 
-    fn campaign_spent(&self, organization: &str, prefix: &str) -> Result<u64, String> {
+    fn campaign_spent(
+        &self,
+        organization: &str,
+        prefix: trial_budget::CampaignPrefix<'_>,
+    ) -> Result<u64, String> {
         if organization != ORG {
             return Err(format!("another organization: {organization}"));
         }
         Ok(self.campaign_before.load(Ordering::SeqCst)
-            + self.fact_sum(|commission| commission.starts_with(prefix)))
+            + self.fact_sum(|commission| commission.starts_with(prefix.as_str())))
     }
 
     fn with_fact(
