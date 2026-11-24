@@ -432,17 +432,16 @@ impl TeamHold {
         }
     }
 
-    /// This hold as a campaign trial's, when `trial` is its reservation: the
-    /// call's facts are written under the trial's ledger key, never under
-    /// the request's own commission claim; a cost the team path cannot price
-    /// is unknown ([`super::trial_budget::cost`]); and the reservation is
-    /// kept until the settlement has written the fact.
+    /// This hold as a campaign trial's, when `trial` is its reservation: a
+    /// cost the team path cannot price is unknown
+    /// ([`super::trial_budget::cost`]) and is written at the hold's reserved
+    /// micros; and the reservation is kept until the settlement has written
+    /// the fact. The fact's key is the request's commission, which the route
+    /// has already replaced by the trial's ledger key
+    /// ([`super::trial_budget::claim`]).
     #[must_use]
     pub fn for_trial(mut self, trial: Option<super::trial_budget::TrialHold>) -> Self {
-        if let Some(trial) = &trial {
-            self.call.commission_id = Some(trial.key().to_owned());
-            self.call.trial = true;
-        }
+        self.call.trial = trial.is_some();
         self.trial = trial;
         self
     }
@@ -513,10 +512,24 @@ impl TeamHold {
         let mut call = std::mem::take(&mut self.call);
         call.request_id = recorded.request_id.or_else(|| self.trial_request_id());
         call.attempts = recorded.records;
+        let fact_expected = fact_owed(&cost);
         self.gate.settle(hold, cost, call).await;
-        // The fact is written: the trial's reservation goes back.
-        drop(self.trial.take());
+        // The trial's reservation goes back once the fact is written.
+        if let Some(trial) = self.trial.take() {
+            trial.settled(fact_expected);
+        }
     }
+}
+
+/// Whether a settlement at `cost` writes the call's request fact
+/// ([`SettledCall::fact`]): every cost but the known zero of a call nothing
+/// was attempted for.
+fn fact_owed(cost: &Cost) -> bool {
+    *cost
+        != (Cost::Known {
+            micros: 0,
+            basis: None,
+        })
 }
 
 /// What [`TeamHold`] reads from the serve loop's record of a call.
@@ -550,8 +563,11 @@ impl Drop for TeamHold {
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 let _detached = runtime.spawn(async move {
+                    let fact_expected = fact_owed(&cost);
                     gate.settle(hold, cost, call).await;
-                    drop(trial);
+                    if let Some(trial) = trial {
+                        trial.settled(fact_expected);
+                    }
                 });
             }
             Err(_) => tracing::warn!(

@@ -498,6 +498,22 @@ mod tests {
         assert_eq!(principal.kind, PrincipalKind::Machine);
         assert_eq!(principal.id.as_str(), "campaign-7c1d2e9f");
         assert_eq!(role, MembershipRole::Member);
+        // The member's scope is its own rows: the campaign's machine, and
+        // neither a person who carries the same id, nor another campaign's
+        // machine, nor a person of the team.
+        let scope = hv_inference::usage::scope_for(&principal, role, org).expect("the team's");
+        let other = |kind, id: &str| PrincipalRef::new(kind, id, org).unwrap();
+        assert!(scope.sees(&principal));
+        for second in [
+            other(PrincipalKind::Person, "campaign-7c1d2e9f"),
+            other(PrincipalKind::Machine, "campaign-00000000"),
+            other(PrincipalKind::Person, "oidc-ana"),
+        ] {
+            assert!(
+                !scope.sees(&second),
+                "OBSERVED a trial reading the rows of {second:?}; EXPECTED its own alone"
+            );
+        }
         for method in [Some("browser_pkce"), Some("device_code"), None] {
             let (principal, _) =
                 stamped_reader_by_method(Some("oidc-ana"), Some(org), Some("member"), method)

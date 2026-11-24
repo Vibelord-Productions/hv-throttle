@@ -178,6 +178,7 @@ pub struct TrialCall<'a> {
 /// back; the route keeps it until the call's fact is written.
 pub struct TrialHold {
     gate: Arc<TrialBudgetGate>,
+    organization: String,
     key: String,
     request_id: String,
     reserve_micros: u64,
@@ -193,6 +194,18 @@ impl TrialHold {
     /// The ledger key the call's fact is written under.
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The call's settlement has run: give the reservation back, unless a
+    /// fact was owed (`fact_expected`: the call was dispatched, or cost
+    /// anything) and the store holds none of the call's request id under the
+    /// trial's key. A settlement the store refused wrote nothing; giving the
+    /// reservation back then would count the call as zero. It is kept
+    /// instead, for as long as this daemon runs, so the trial's ceiling and
+    /// the campaign's cap keep counting the call's worst case.
+    pub fn settled(self, fact_expected: bool) {
+        // RED: the reservation is given back whatever the store holds.
+        let _ = (fact_expected, &self.organization);
     }
 }
 
@@ -370,6 +383,7 @@ pub fn admit(
     drop(calls);
     Ok(TrialHold {
         gate: gate.clone(),
+        organization: organization.to_owned(),
         key: ticket.key.clone(),
         request_id: call.request_id.to_owned(),
         reserve_micros: call.reserve_micros,
@@ -887,6 +901,44 @@ mod tests {
             word(admit(Some(&gate), &ticket(KEY, 5_000), next)),
             CALL_UNSETTLED
         );
+    }
+
+    #[test]
+    fn a_settlement_that_wrote_no_fact_keeps_the_reservation() {
+        let ledger = Ledger::with(&[]);
+        let gate = mount(ledger.clone(), Some(10_000));
+        let pilot = model("lab", "pilot");
+        let full = |gate: &TrialBudgetMount| {
+            word(admit(Some(gate), &ticket(KEY, 5_000), call(&pilot, 2_000)))
+        };
+        // A fact was owed and the store holds none: the reservation stays,
+        // and the next call still meets it.
+        admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 4_000))
+            .expect("the first call")
+            .settled(true);
+        assert_eq!(
+            full(&gate),
+            "trial_ceiling/Person",
+            "OBSERVED the reservation given back after a settlement that wrote no fact"
+        );
+        // The fact is there: the reservation goes back (the ledger's sum now
+        // carries the call).
+        let gate = mount(ledger.clone(), Some(10_000));
+        ledger
+            .with_fact
+            .lock()
+            .unwrap()
+            .insert(KEY.to_owned(), vec![REQUEST.to_owned()]);
+        admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 4_000))
+            .expect("the first call")
+            .settled(true);
+        assert_eq!(full(&gate), "admitted");
+        // No fact was owed (the call was never dispatched and cost nothing).
+        let gate = mount(Ledger::with(&[]), Some(10_000));
+        admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 4_000))
+            .expect("the first call")
+            .settled(false);
+        assert_eq!(full(&gate), "admitted");
     }
 
     #[test]
