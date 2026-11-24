@@ -502,6 +502,11 @@ mod tests {
         // neither a person who carries the same id, nor another campaign's
         // machine, nor a person of the team.
         let scope = hv_inference::usage::scope_for(&principal, role, org).expect("the team's");
+        assert_eq!(
+            scope,
+            hv_inference::usage::ReaderScope::Alone(principal.clone()),
+            "a trial reads alone: no total, quota movement or budget of the team"
+        );
         let other = |kind, id: &str| PrincipalRef::new(kind, id, org).unwrap();
         assert!(scope.sees(&principal));
         for second in [

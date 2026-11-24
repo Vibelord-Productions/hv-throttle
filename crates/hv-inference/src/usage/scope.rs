@@ -18,6 +18,10 @@ pub enum ReaderScope {
     AllMembers,
     /// Only this principal's row: a member.
     Own(PrincipalRef),
+    /// Only this principal's row, and no figure of the team: its totals are
+    /// its own sums, and it reads no quota movement and no budget. A machine
+    /// principal's session (a benchmark campaign's trial, VIBE-3730).
+    Alone(PrincipalRef),
 }
 
 impl ReaderScope {
@@ -25,7 +29,7 @@ impl ReaderScope {
     pub fn sees(&self, principal: &PrincipalRef) -> bool {
         match self {
             ReaderScope::AllMembers => true,
-            ReaderScope::Own(own) => own == principal,
+            ReaderScope::Own(own) | ReaderScope::Alone(own) => own == principal,
         }
     }
 }

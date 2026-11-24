@@ -254,6 +254,25 @@ mod tests {
 
     const ORG: &str = "00000000-0000-4000-8000-0000000000a1";
 
+    /// VIBE-3730: a campaign trial's request record is stamped with its
+    /// campaign's machine principal (migration 0017); the usage read carries
+    /// it, so the campaign has a row of its own. A kind this contract does
+    /// not know still names no one.
+    #[test]
+    fn a_machine_stamp_names_its_machine_principal() {
+        assert_eq!(
+            principal(Some("machine"), Some("campaign-atlas"), ORG),
+            Some(PrincipalRef {
+                kind: PrincipalKind::Machine,
+                id: Id::new("campaign-atlas").unwrap(),
+                org: Id::new(ORG).unwrap(),
+            })
+        );
+        assert_eq!(principal(Some("service"), Some("x"), ORG), None);
+        assert_eq!(principal(None, Some("oidc-ana"), ORG), None);
+        assert_eq!(principal(Some("machine"), None, ORG), None);
+    }
+
     #[test]
     fn the_stamp_and_the_attribution_members_are_read_without_inventing_any() {
         assert_eq!(

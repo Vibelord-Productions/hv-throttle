@@ -493,7 +493,7 @@ pub fn assemble(
             }
         }
     }
-    if let ReaderScope::Own(own) = scope {
+    if let ReaderScope::Own(own) | ReaderScope::Alone(own) = scope {
         members.entry(own).or_default();
     }
     let lines: usize = members.values().map(Vec::len).sum();

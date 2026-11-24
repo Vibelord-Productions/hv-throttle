@@ -351,6 +351,72 @@ fn an_owner_reads_every_member_and_the_document_matches_its_golden() {
     assert_eq!(decoded, document);
 }
 
+/// A campaign's machine principal of the team.
+fn machine(id: &str) -> PrincipalRef {
+    PrincipalRef {
+        kind: PrincipalKind::Machine,
+        id: Id::new(id).unwrap(),
+        org: Id::new(ORG).unwrap(),
+    }
+}
+
+/// VIBE-3730: a machine principal's member session (a benchmark campaign's
+/// trial) reads its own row alone: its totals are its own sums, and it
+/// reads neither the team's quota movement nor the team's budget. A second
+/// principal's spend moves nothing it reads.
+#[test]
+fn a_machine_members_session_reads_its_own_row_alone_and_no_figure_of_the_team() {
+    let campaign = machine("campaign-atlas");
+    // The snapshot's calls of Ben are the campaign's here; Ana's stay hers.
+    let mut stamped = snapshot();
+    for request in &mut stamped.requests {
+        if request.principal.as_ref() == Some(&person("oidc-ben")) {
+            request.principal = Some(campaign.clone());
+        }
+    }
+    let scope = scope_for(&campaign, MembershipRole::Member, ORG).unwrap();
+    assert_eq!(
+        scope,
+        ReaderScope::Alone(campaign.clone()),
+        "a machine member reads alone"
+    );
+    let owner_view = read(&ReaderScope::AllMembers, &stamped, None);
+    let own_view = read(&scope, &stamped, None);
+    assert_eq!(own_view.members.len(), 1);
+    let row = &own_view.members[0];
+    assert_eq!(row, member(&owner_view, "campaign-atlas"));
+    assert!(
+        row.requests.served > 0,
+        "the campaign has calls in the window"
+    );
+    assert_eq!(
+        (
+            &own_view.totals.requests,
+            &own_view.totals.usage,
+            &own_view.totals.cost
+        ),
+        (&row.requests, &row.usage, &row.cost),
+        "OBSERVED the totals a machine member reads; EXPECTED its own row's sums"
+    );
+    assert_ne!(
+        own_view.totals, owner_view.totals,
+        "the team's totals hold Ana's spend too"
+    );
+    assert!(owner_view.budget.is_some() && !owner_view.quota_movement.is_empty());
+    assert!(
+        own_view.budget.is_none() && own_view.quota_movement.is_empty(),
+        "OBSERVED budget {:?} and quota movement {:?}; EXPECTED neither for a machine member",
+        own_view.budget,
+        own_view.quota_movement
+    );
+    // A person's member session reads the team's figures as before.
+    let ben = session(ORG, "oidc-ben", MembershipRole::Member);
+    assert_eq!(
+        reader_scope(&ben, ORG).unwrap(),
+        ReaderScope::Own(person("oidc-ben"))
+    );
+}
+
 #[test]
 fn a_member_reads_own_rows_and_team_totals_only() {
     let ben = session(ORG, "oidc-ben", MembershipRole::Member);
