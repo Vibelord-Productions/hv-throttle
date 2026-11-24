@@ -345,8 +345,9 @@ impl SettledCall {
         let (lane, capacity_class) = match cost.basis() {
             Some(Basis::OverflowListPrice) => (Some("paid"), Some("overflow")),
             Some(Basis::Subscription) => (Some("subscription"), Some("subscription")),
-            // A trial's fact always states a capacity: the team usage read
-            // refuses a window that holds a fact without one. It is the
+            // A trial's fact always states a capacity: it states an amount
+            // (its worst case), and the team usage read refuses a window
+            // that holds a fact with an amount and no capacity. It is the
             // recorded attempt's. With none recorded it is an API key's and
             // names no lane: the trial's gate admits a call only where no
             // other kind of account can serve it, and nothing recorded
@@ -1098,7 +1099,8 @@ mod tests {
     }
 
     /// A campaign trial's fact with an unknown cost states a capacity (the
-    /// team usage read needs one of every fact): the recorded attempt's,
+    /// team usage read needs one of a fact that states an amount): the
+    /// recorded attempt's,
     /// each class by its own words, and an API key's with no lane when no
     /// attempt was recorded, since the trial's gate admits a call only
     /// where no other account can serve it. It states no basis: the amount

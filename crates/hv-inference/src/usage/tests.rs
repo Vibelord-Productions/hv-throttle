@@ -873,3 +873,138 @@ fn incomplete_capacity_provenance_is_unavailable_never_invented() {
         assert_eq!(refusal.status(), 503);
     }
 }
+
+/// The fact a settlement writes for a call whose cost it could not know and
+/// whose capacity nothing recorded (VIBE-3752): no basis, no pool, no
+/// capacity, its settlement recorded as unknown.
+fn nothing_known(mut fact: FactRecord) -> FactRecord {
+    fact.basis = None;
+    fact.capacity_basis = None;
+    fact.pool = None;
+    fact.list_micros = None;
+    fact.settled_micros = None;
+    fact.settlement = Some(super::document::Settlement::Unknown);
+    fact
+}
+
+/// The snapshot with one more served request of Ben's, whose one fact
+/// states nothing of its cost or capacity.
+fn snapshot_with_an_unknown_call() -> UsageSnapshot {
+    let mut snap = snapshot();
+    snap.requests.push(request(
+        9,
+        Some(O3),
+        "oidc-ben",
+        RequestRoute::Served,
+        None,
+        Some("turn-9"),
+    ));
+    let mut unknown = nothing_known(fact(
+        5,
+        9,
+        4,
+        FactBasis::OverflowListPrice,
+        usage(10, 1),
+        None,
+        "turn-9",
+    ));
+    unknown.operation_id = Some(O3.to_owned());
+    snap.facts.push(unknown);
+    snap.facts_through = 5;
+    snap
+}
+
+/// VIBE-3752: a usage read does not go dark because one call's cost is
+/// unknown. It answers; that call is an unknown line (no capacity, no basis,
+/// no valuation invented), and the sums say "at least": the complete figure
+/// is absent, the known subtotal stays, and the call is counted among the
+/// unknown ones. Never a zero in place of the unknown.
+#[test]
+fn a_call_whose_cost_and_capacity_are_unknown_is_an_unknown_line_and_the_sums_are_a_lower_bound() {
+    use super::document::Valuation;
+    let before = read(&ReaderScope::AllMembers, &snapshot(), None);
+    let answered = answer(
+        &query(None),
+        &ReaderScope::AllMembers,
+        &snapshot_with_an_unknown_call(),
+        &economics(),
+        &UsageLimits::default(),
+    );
+    let document = match answered {
+        Ok(document) => document,
+        Err(refusal) => panic!(
+            "OBSERVED the refusal {refusal:?} of a read over a window that holds one call with \
+             no cost and no capacity stated; EXPECTED the document, with that call unknown"
+        ),
+    };
+    let line = member(&document, "oidc-ben")
+        .operations
+        .iter()
+        .flat_map(|operation| &operation.requests)
+        .find(|line| line.request_id.as_str() == request_id(9))
+        .expect("the call's line");
+    assert_eq!(
+        (
+            line.facts.len(),
+            line.facts[0].capacity_basis,
+            line.facts[0].basis,
+            line.facts[0].valuation
+        ),
+        (1, None, None, Valuation::Unknown),
+        "OBSERVED (facts, capacity, basis, valuation) of the call's line; EXPECTED one fact, \
+         all unknown, none invented"
+    );
+    let was = &before.totals.cost.basis.overflow_list_price;
+    let now = &document.totals.cost.basis.overflow_list_price;
+    assert_eq!(
+        (now.micros, now.known_micros, now.unknown_requests),
+        (None, was.known_micros, was.unknown_requests + 1),
+        "OBSERVED (complete micros, known micros, unknown requests) of the totals; EXPECTED no \
+         complete figure, the known subtotal as before and one more unknown request"
+    );
+    assert_eq!(
+        document.totals.requests.served,
+        before.totals.requests.served + 1,
+        "the call is counted as served"
+    );
+}
+
+/// The other side of the same rule: a fact that states any part of its cost
+/// or where it was served, or whose settlement is not recorded as unknown,
+/// still needs its capacity, each alone.
+#[test]
+fn a_fact_that_states_an_amount_a_basis_a_pool_or_a_settlement_still_needs_its_capacity() {
+    use super::document::Settlement;
+    type Case = (&'static str, fn(&mut FactRecord));
+    let cases: [Case; 7] = [
+        ("a list amount", |fact| fact.list_micros = Some(5)),
+        ("a settled amount", |fact| fact.settled_micros = Some(5)),
+        ("a basis", |fact| {
+            fact.basis = Some(FactBasis::OverflowListPrice);
+        }),
+        ("a pool", |fact| fact.pool = Some("claude".to_owned())),
+        ("a settled settlement", |fact| {
+            fact.settlement = Some(Settlement::Settled);
+        }),
+        ("a pending settlement", |fact| {
+            fact.settlement = Some(Settlement::Pending);
+        }),
+        ("no recorded settlement", |fact| fact.settlement = None),
+    ];
+    for (what, state) in cases {
+        let mut snap = snapshot_with_an_unknown_call();
+        state(snap.facts.last_mut().expect("the unknown call's fact"));
+        let answered = answer(
+            &query(None),
+            &ReaderScope::AllMembers,
+            &snap,
+            &economics(),
+            &UsageLimits::default(),
+        );
+        assert!(
+            matches!(answered, Err(UsageRefusal::Unavailable(_))),
+            "OBSERVED {:?} for a fact with {what} and no capacity; EXPECTED the read unavailable",
+            answered.map(|_| "a document")
+        );
+    }
+}
