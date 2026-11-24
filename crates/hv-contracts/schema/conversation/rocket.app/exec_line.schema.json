@@ -1635,6 +1635,42 @@
                                                   "x-lanes-alphabet": "token",
                                                   "x-lanes-max-bytes": 64
                                                 },
+                                                "declined": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "category": {
+                                                      "enum": [
+                                                        "cyber",
+                                                        "bio",
+                                                        "frontier_llm",
+                                                        "reasoning_extraction",
+                                                        "general_harms",
+                                                        "other",
+                                                        "unstated"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "explanation": {
+                                                      "oneOf": [
+                                                        {
+                                                          "maxLength": 4096,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "text",
+                                                          "x-lanes-max-bytes": 4096
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "category",
+                                                    "explanation"
+                                                  ],
+                                                  "type": "object"
+                                                },
                                                 "effect_change": {
                                                   "oneOf": [
                                                     {
@@ -6450,6 +6486,42 @@
                                                   "x-lanes-alphabet": "token",
                                                   "x-lanes-max-bytes": 64
                                                 },
+                                                "declined": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "category": {
+                                                      "enum": [
+                                                        "cyber",
+                                                        "bio",
+                                                        "frontier_llm",
+                                                        "reasoning_extraction",
+                                                        "general_harms",
+                                                        "other",
+                                                        "unstated"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "explanation": {
+                                                      "oneOf": [
+                                                        {
+                                                          "maxLength": 4096,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "text",
+                                                          "x-lanes-max-bytes": 4096
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "category",
+                                                    "explanation"
+                                                  ],
+                                                  "type": "object"
+                                                },
                                                 "effect_change": {
                                                   "oneOf": [
                                                     {
@@ -11212,6 +11284,42 @@
                                                   "type": "string",
                                                   "x-lanes-alphabet": "token",
                                                   "x-lanes-max-bytes": 64
+                                                },
+                                                "declined": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "category": {
+                                                      "enum": [
+                                                        "cyber",
+                                                        "bio",
+                                                        "frontier_llm",
+                                                        "reasoning_extraction",
+                                                        "general_harms",
+                                                        "other",
+                                                        "unstated"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "explanation": {
+                                                      "oneOf": [
+                                                        {
+                                                          "maxLength": 4096,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "text",
+                                                          "x-lanes-max-bytes": 4096
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "category",
+                                                    "explanation"
+                                                  ],
+                                                  "type": "object"
                                                 },
                                                 "effect_change": {
                                                   "oneOf": [
@@ -16557,6 +16665,7 @@
                                         "mcp/elicitation",
                                         "work/result",
                                         "work/commission",
+                                        "workspace/files",
                                         "event"
                                       ],
                                       "type": "string"

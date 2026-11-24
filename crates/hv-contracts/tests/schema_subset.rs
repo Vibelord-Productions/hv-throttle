@@ -16,6 +16,7 @@ use hv_contracts::conversation::rocket_app::schema::{self, WireSchema};
 use hv_contracts::conversation::rocket_app::word4::{
     ABSENT_ONLY_MEMBERS, AbsentOnlyMember, ListedValue, WORD4_VALUES,
 };
+use hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS;
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -260,6 +261,7 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "ResultCard" => Some(ResultCard::schema()),
         "ToolBody" => Some(ToolBody::schema()),
         "MessageBody" => Some(MessageBody::schema()),
+        "ErrorBody" => Some(ErrorBody::schema()),
         "TurnState" => Some(TurnState::schema()),
         _ => None,
     }
@@ -365,8 +367,14 @@ fn every_document_stays_inside_the_subset() {
     for (name, document) in &documents {
         subset_violations(document, name, &mut violations);
     }
-    let (admitted, findings) =
-        absent_only_exceptions(&documents, ABSENT_ONLY_MEMBERS, &listed_type_schema);
+    // Word 4's rows and word 5's one row: the only optional members the
+    // subset admits beyond its two older places.
+    let rows: Vec<AbsentOnlyMember> = ABSENT_ONLY_MEMBERS
+        .iter()
+        .chain(WORD5_MEMBERS)
+        .copied()
+        .collect();
+    let (admitted, findings) = absent_only_exceptions(&documents, &rows, &listed_type_schema);
     violations.retain(|line| !admitted.contains(line));
     violations.extend(findings);
     subset_violations(
@@ -611,6 +619,33 @@ fn the_absent_only_table_is_checked_both_ways() {
     );
 }
 
+/// Word 5 is one row, the VIBE-3682 unit's declined end on the error item
+/// (the coordinator's ruling of 23 November 2026), and no row of word 4 is
+/// listed again.
+#[test]
+fn the_word_5_table_is_the_declined_end_alone() {
+    assert_eq!(WORD5_MEMBERS.len(), 1, "the decision row's bound");
+    let row = WORD5_MEMBERS[0];
+    assert_eq!(
+        (
+            row.document,
+            row.type_name,
+            row.member,
+            row.pointer,
+            row.word
+        ),
+        ("rocket.app/1", "ErrorBody", "declined", "", 5)
+    );
+    assert!(
+        ABSENT_ONLY_MEMBERS
+            .iter()
+            .all(|old| (old.type_name, old.member) != (row.type_name, row.member)),
+        "word 5's row is not a row of word 4"
+    );
+    assert!(hv_contracts::conversation::rocket_app::word5::WORD5_VALUES.is_empty());
+    assert!(hv_contracts::conversation::rocket_app::word5::WORD5_KINDS.is_empty());
+}
+
 /// The table is word 4's eleven rows, every one of word 4, and none on Thread.
 #[test]
 fn the_absent_only_table_is_word_fours_eleven_rows() {
@@ -656,6 +691,13 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             .into_iter()
             .collect()
     };
+    let method_set: BTreeSet<String> = MethodName::schema()["enum"]
+        .as_array()
+        .expect("the method enum lists its names")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let mut failures = Vec::new();
     for (key, earlier) in &snapshot {
         let (file, pointer) = key.split_once('#').expect("file#pointer");
@@ -689,7 +731,15 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             let listed = WORD4_VALUES
                 .iter()
                 .any(|listed| listed.value == value.as_str() && listed_set(listed) == now_set);
-            if !listed {
+            // A method no record holds needs no record word (integration's
+            // ruling of 23 November 2026), and only on a set that is the
+            // whole MethodName set: every other new closed value keeps its
+            // word.
+            let unrecorded = now_set == method_set
+                && UNRECORDED_METHODS
+                    .iter()
+                    .any(|method| method.wire() == value.as_str());
+            if !listed && !unrecorded {
                 failures.push(format!("{key}: {value} is on no list"));
             }
         }
@@ -1083,15 +1133,15 @@ fn method_name_agrees() {
     }
     assert_eq!(
         MethodName::ALL.len(),
-        59,
-        "44 rocket.app/1 methods (36 client + 7 server + 1 notification) + 15 Work port methods"
+        60,
+        "45 rocket.app/1 methods (37 client + 7 server + 1 notification) + 15 Work port methods"
     );
     let exported: Vec<Value> = MethodName::ALL
         .iter()
         .filter(|method| !method.is_work_port_method())
         .map(|method| Value::from(method.wire()))
         .collect();
-    assert_eq!(exported.len(), 44);
+    assert_eq!(exported.len(), 45);
     let listed = MethodName::schema()["enum"]
         .as_array()
         .cloned()
