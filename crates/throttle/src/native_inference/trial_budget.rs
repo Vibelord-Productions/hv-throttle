@@ -562,7 +562,7 @@ pub fn admit_call(
 /// before content; or a served attempt outside the paid lane has no whole
 /// usage, no price, or an amount of zero.
 pub fn cost(base: Cost, attempts: &[NativeAttempt]) -> Cost {
-    let Cost::Known { micros, basis } = base else {
+    let Cost::Known { micros, .. } = base else {
         return Cost::Unknown;
     };
     if super::run_budget::sent_and_unanswered(attempts) {
