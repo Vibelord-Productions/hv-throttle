@@ -607,6 +607,10 @@ mod tests {
         /// was taken: what happens elsewhere while a call is being decided.
         during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         unreadable: bool,
+        /// The store's own text when the trial's sum cannot be read.
+        trial_fails: Option<&'static str>,
+        /// The same for the campaign's sum.
+        campaign_fails: Option<&'static str>,
     }
 
     impl Ledger {
@@ -628,6 +632,9 @@ mod tests {
             if self.unreadable {
                 return Err("the store is closed".to_owned());
             }
+            if let Some(text) = self.trial_fails {
+                return Err(text.to_owned());
+            }
             let sum = self.spent.lock().unwrap().get(key).copied().unwrap_or(0);
             let during = self.during_read.lock().unwrap().take();
             if let Some(during) = during {
@@ -643,6 +650,9 @@ mod tests {
         ) -> Result<u64, String> {
             if self.unreadable {
                 return Err("the store is closed".to_owned());
+            }
+            if let Some(text) = self.campaign_fails {
+                return Err(text.to_owned());
             }
             Ok(self
                 .spent
@@ -703,9 +713,10 @@ mod tests {
         }
     }
 
-    /// This daemon's claim rows with no outcome, by key.
+    /// This daemon's claim rows with no outcome, by key; with a text, the
+    /// rows cannot be read and the text is the store's own.
     #[derive(Debug, Default)]
-    struct Claims(Mutex<HashMap<String, Vec<String>>>);
+    struct Claims(Mutex<HashMap<String, Vec<String>>>, Option<&'static str>);
 
     impl Claims {
         fn of(key: &str, request_ids: &[&str]) -> Arc<Self> {
@@ -725,6 +736,9 @@ mod tests {
             commission_id: &str,
         ) -> Result<Vec<String>, String> {
             assert_eq!(scope, ORG);
+            if let Some(text) = self.1 {
+                return Err(text.to_owned());
+            }
             Ok(self
                 .0
                 .lock()
@@ -732,6 +746,21 @@ mod tests {
                 .get(commission_id)
                 .cloned()
                 .unwrap_or_default())
+        }
+    }
+
+    /// A writer the test reads: what a scoped log subscriber writes.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
 
@@ -1063,6 +1092,76 @@ mod tests {
         admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))
             .expect("a call with its fact by the second read is settled");
         assert_eq!(*ledger.fact_reads.lock().unwrap(), 2);
+    }
+
+    /// A store's own error text is the operator's to read, never the
+    /// caller's: the refused call's body is one fixed sentence with the
+    /// call's request id, and the store's text is in this service's log
+    /// beside that id. Asked of each of the three reads a refusal can come
+    /// from, with a marked text that looks like what a store prints.
+    #[tokio::test]
+    async fn a_ledger_that_cannot_be_read_refuses_by_one_sentence_and_logs_the_stores_text() {
+        const MARK: &str = "MARKED-STORE-TEXT unable to open database file: /srv/team/state.sqlite";
+        let pilot = model("lab", "pilot");
+        let cases: [(&str, Arc<Ledger>, Arc<Claims>); 3] = [
+            (
+                "the claim rows",
+                Arc::new(Ledger::default()),
+                Arc::new(Claims(Mutex::default(), Some(MARK))),
+            ),
+            (
+                "the trial's sum",
+                Arc::new(Ledger {
+                    trial_fails: Some(MARK),
+                    ..Ledger::default()
+                }),
+                Arc::new(Claims::default()),
+            ),
+            (
+                "the campaign's sum",
+                Arc::new(Ledger {
+                    campaign_fails: Some(MARK),
+                    ..Ledger::default()
+                }),
+                Arc::new(Claims::default()),
+            ),
+        ];
+        for (what, ledger, claims) in cases {
+            let captured = Captured::default();
+            let writer = captured.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::ERROR)
+                .with_writer(move || writer.clone())
+                .finish();
+            let guard = tracing::subscriber::set_default(subscriber);
+            let gate = mount_with(ledger, claims, Some(10_000));
+            let refused = admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1));
+            drop(guard);
+            let error = match refused {
+                Err(error) => error,
+                Ok(_) => panic!("a call was admitted while {what} could not be read"),
+            };
+            let body = axum::body::to_bytes(refusal_response(&error).into_body(), usize::MAX)
+                .await
+                .expect("the refusal's body");
+            let body = String::from_utf8_lossy(&body).into_owned();
+            let sentence = format!(
+                "trial_ledger_unread: the trial's ledger could not be read (request {REQUEST})"
+            );
+            assert!(
+                body.contains(&sentence) && !body.contains("MARKED-STORE-TEXT"),
+                "OBSERVED the refused call's body {body} when {what} could not be read; \
+                 EXPECTED the sentence {sentence:?} and nothing of the store's own text"
+            );
+            let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+            let line = log.lines().find(|line| line.contains(MARK));
+            assert!(
+                line.is_some_and(|line| line.contains(REQUEST)),
+                "OBSERVED the log {log:?} when {what} could not be read; EXPECTED one line with \
+                 the store's text and the request id {REQUEST}"
+            );
+        }
     }
 
     #[test]
