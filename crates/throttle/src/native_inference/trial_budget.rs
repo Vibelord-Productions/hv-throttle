@@ -602,6 +602,9 @@ mod tests {
         fact_reads: Mutex<u64>,
         /// The ids that have their fact from the second read on.
         settles_after_first_read: Mutex<Vec<String>>,
+        /// Run once, inside the next read of a trial's sum, after the sum
+        /// was taken: what happens elsewhere while a call is being decided.
+        during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         unreadable: bool,
     }
 
@@ -624,7 +627,12 @@ mod tests {
             if self.unreadable {
                 return Err("the store is closed".to_owned());
             }
-            Ok(self.spent.lock().unwrap().get(key).copied().unwrap_or(0))
+            let sum = self.spent.lock().unwrap().get(key).copied().unwrap_or(0);
+            let during = self.during_read.lock().unwrap().take();
+            if let Some(during) = during {
+                during();
+            }
+            Ok(sum)
         }
 
         fn campaign_spent(
@@ -951,6 +959,53 @@ mod tests {
             word(admit(Some(&gate), &ticket(KEY, 5_000), next)),
             CALL_UNSETTLED
         );
+    }
+
+    #[test]
+    fn a_call_that_settles_while_another_is_decided_is_counted_at_least_once() {
+        let ledger = Ledger::with(&[]);
+        let gate = mount(ledger.clone(), Some(100_000));
+        let pilot = model("lab", "pilot");
+        // The trial's first call is open: 4000 of its ceiling of 5000.
+        let mut first = call(&pilot, 4_000);
+        first.request_id = EARLIER;
+        let open = admit(Some(&gate), &ticket(KEY, 5_000), first).expect("the first call");
+        // While the second call's sums are read, the first call settles on
+        // another thread, as a settlement does: its fact is written, then
+        // its reservation is given back. The read's own answer is the sum
+        // from before that fact.
+        let (handle_out, handle_in) = std::sync::mpsc::channel();
+        let writer = ledger.clone();
+        *ledger.during_read.lock().unwrap() = Some(Box::new(move || {
+            let (done, settled) = std::sync::mpsc::channel();
+            let settlement = std::thread::spawn(move || {
+                writer.spent.lock().unwrap().insert(KEY.to_owned(), 4_000);
+                drop(open);
+                let _ = done.send(());
+            });
+            // The settlement ends at once, or waits for the decision under
+            // way; either way the decision goes on after this.
+            let _ = settled.recv_timeout(std::time::Duration::from_millis(300));
+            let _ = handle_out.send(settlement);
+        }));
+        let second = word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 2_000)));
+        handle_in
+            .recv()
+            .expect("the settlement ran")
+            .join()
+            .expect("the settlement ended");
+        assert_eq!(
+            second, "trial_ceiling/Person",
+            "OBSERVED the second call decided as {second}; EXPECTED the ceiling's refusal: the \
+             first call counts in its fact or in its reservation, never in neither"
+        );
+        // With the first call settled, its fact alone counts.
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 2_000))),
+            "trial_ceiling/Person"
+        );
+        admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1_000))
+            .expect("1000 beside the settled 4000 fits the ceiling of 5000");
     }
 
     #[test]
