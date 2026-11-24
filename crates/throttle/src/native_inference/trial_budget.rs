@@ -240,8 +240,24 @@ impl TrialBudgetGate {
     /// between the reads and the look has its fact by a second read, so only
     /// a call still without one there counts.
     fn cut_calls(&self, organization: &str, key: &str) -> Result<usize, String> {
-        // RED: the claim rows are read and no call is ever counted as cut.
-        self.claims.unsettled_served(organization, key).map(|_| 0)
+        let unknown = || -> Result<Vec<String>, String> {
+            let ids = self.claims.unsettled_served(organization, key)?;
+            if ids.is_empty() {
+                return Ok(ids);
+            }
+            let with_fact = self.ledger.with_fact(organization, key, &ids)?;
+            let calls = self.calls();
+            Ok(ids
+                .into_iter()
+                .filter(|id| !with_fact.contains(id) && !calls.holds(key, id))
+                .collect())
+        };
+        let first = unknown()?;
+        if first.is_empty() {
+            return Ok(0);
+        }
+        let second = unknown()?;
+        Ok(second.iter().filter(|id| first.contains(*id)).count())
     }
 }
 

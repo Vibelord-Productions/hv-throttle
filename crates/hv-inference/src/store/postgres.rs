@@ -332,9 +332,42 @@ impl PgStore {
         organization_id: &str,
         prefix: &str,
     ) -> Result<RunLedger, StoreError> {
-        // RED: the range is not read; the prefix is matched as one id.
-        super::fact::commission_prefix_end(prefix)?;
-        self.commission_ledger(organization_id, prefix).await
+        require_uuid("organization", organization_id)?;
+        let end = super::fact::commission_prefix_end(prefix)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let row = tx
+            .query_one(
+                "SELECT coalesce(sum(settled_cost_micros), 0)::bigint,
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0)::bigint,
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                        count(*)
+                   FROM hv_inference.usage_facts
+                  WHERE scope_key = $1
+                    AND commission_id COLLATE \"C\" >= $2
+                    AND commission_id COLLATE \"C\" < $3",
+                &[&organization_id, &prefix, &end],
+            )
+            .await
+            .map_err(map_err)?;
+        let mut sums = [0i64; 7];
+        for (index, sum) in sums.iter_mut().enumerate() {
+            *sum = row.get::<_, Option<i64>>(index).unwrap_or_default();
+        }
+        tx.commit().await.map_err(map_err)?;
+        RunLedger::from_sums(sums)
     }
 
     /// Fold the facts of one session in one organization scope: the seven

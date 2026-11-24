@@ -494,9 +494,40 @@ impl SqliteStore {
         scope: &str,
         prefix: &str,
     ) -> Result<RunLedger, StoreError> {
-        // RED: the range is not read; the prefix is matched as one id.
-        super::fact::commission_prefix_end(prefix)?;
-        commission_ledger_on(&self.conn, scope, prefix)
+        let scope = valid_scope(scope)?;
+        let end = super::fact::commission_prefix_end(prefix)?;
+        self.conn
+            .query_row(
+                "SELECT coalesce(sum(settled_cost_micros), 0),
+                    coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                       AND coalesce(basis, '') <> 'subscription'
+                                      THEN list_cost_micros END), 0),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND coalesce(basis, '') <> 'subscription'
+                              AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND basis = 'subscription' THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NOT NULL
+                               OR (coalesce(basis, '') <> 'subscription'
+                                   AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND coalesce(basis, '') <> 'subscription'
+                              AND list_cost_micros IS NULL
+                              AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                    count(*)
+               FROM hv_inference_usage_facts
+              WHERE scope_key = ?1 AND commission_id >= ?2 AND commission_id < ?3",
+                params![scope, prefix, end],
+                |row| {
+                    let mut sums = [0i64; 7];
+                    for (index, sum) in sums.iter_mut().enumerate() {
+                        *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+                    }
+                    Ok(sums)
+                },
+            )
+            .map_err(map_err)
+            .and_then(RunLedger::from_sums)
     }
 
     /// The request ids of `commission_id`'s served calls whose outcome is not
