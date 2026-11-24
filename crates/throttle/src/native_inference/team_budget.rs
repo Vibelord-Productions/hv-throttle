@@ -185,6 +185,11 @@ pub struct SettledCall {
     pub model: Option<String>,
     /// Every provider attempt the serve loop recorded, in order.
     pub attempts: Vec<AttemptRecord>,
+    /// A campaign trial's call (VIBE-3730): `commission_id` is the trial's
+    /// ledger key, assigned by the server, and an unknown cost is written
+    /// as an estimate at the hold's reserved micros, the call's worst case,
+    /// so the trial's ledger counts it.
+    pub trial: bool,
 }
 
 impl SettledCall {
@@ -203,6 +208,7 @@ impl SettledCall {
                 .map(|id| id.as_str().to_owned()),
             model: Some(request.model.model.as_str().to_owned()),
             attempts: Vec::new(),
+            trial: false,
         }
     }
 
@@ -332,6 +338,11 @@ impl SettledCall {
         fact.capacity_class = capacity_class.map(str::to_owned);
         fact.basis = cost.basis().map(|basis| basis.wire().to_owned());
         fact.settled_cost_micros = cost.fact_cost_micros();
+        // A trial's unknown cost is counted at its worst case: the ledger
+        // sums a fact with no settled cost by its list cost.
+        if self.trial && *cost == Cost::Unknown {
+            fact.list_cost_micros = Some(i64::try_from(hold.reserved_micros).unwrap_or(i64::MAX));
+        }
         fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.commission_id = self.commission_id.clone();
@@ -387,6 +398,9 @@ pub struct TeamHold {
     context: Arc<NativeRouteContext>,
     call: SettledCall,
     dispatched: bool,
+    /// A campaign trial's reservation, given back once this hold's
+    /// settlement has written the call's fact.
+    trial: Option<super::trial_budget::TrialHold>,
 }
 
 impl std::fmt::Debug for TeamHold {
@@ -414,7 +428,23 @@ impl TeamHold {
             context,
             call,
             dispatched: false,
+            trial: None,
         }
+    }
+
+    /// This hold as a campaign trial's, when `trial` is its reservation: the
+    /// call's facts are written under the trial's ledger key, never under
+    /// the request's own commission claim; a cost the team path cannot price
+    /// is unknown ([`super::trial_budget::cost`]); and the reservation is
+    /// kept until the settlement has written the fact.
+    #[must_use]
+    pub fn for_trial(mut self, trial: Option<super::trial_budget::TrialHold>) -> Self {
+        if let Some(trial) = &trial {
+            self.call.commission_id = Some(trial.key().to_owned());
+            self.call.trial = true;
+        }
+        self.trial = trial;
+        self
     }
 
     /// The hold.
@@ -466,11 +496,16 @@ impl TeamHold {
             return;
         };
         let recorded = self.recorded();
-        let cost = cost_of(&recorded.money, recorded.served || answered);
+        let mut cost = cost_of(&recorded.money, recorded.served || answered);
+        if self.trial.is_some() {
+            cost = super::trial_budget::cost(cost, &self.context.attempts.lock());
+        }
         let mut call = std::mem::take(&mut self.call);
         call.request_id = recorded.request_id;
         call.attempts = recorded.records;
         self.gate.settle(hold, cost, call).await;
+        // The fact is written: the trial's reservation goes back.
+        drop(self.trial.take());
     }
 }
 
@@ -500,9 +535,14 @@ impl Drop for TeamHold {
         call.request_id = recorded.request_id;
         call.attempts = recorded.records;
         let gate = self.gate.clone();
+        // A trial's reservation is kept until the settlement has written.
+        let trial = self.trial.take();
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                let _detached = runtime.spawn(async move { gate.settle(hold, cost, call).await });
+                let _detached = runtime.spawn(async move {
+                    gate.settle(hold, cost, call).await;
+                    drop(trial);
+                });
             }
             Err(_) => tracing::warn!(
                 organization = %hold.organization_id,

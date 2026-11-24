@@ -35,9 +35,15 @@ use axum::response::Response;
 
 use hv_contracts::ident::ShortText;
 use hv_contracts::model::ModelRef;
-use hv_contracts::ports::inference::{CapacityCause, CapacityScope, InferenceError};
+use hv_contracts::ports::inference::{
+    Attribution, CapacityCause, CapacityScope, InferenceError, InferenceRequest,
+};
+use hv_contracts::ports::work::CommissionId;
+use hv_inference::team_budget::Cost;
 
 use super::remote::TrialTicket;
+use super::{NativeAttempt, NativeRefusal};
+use crate::provider::Provider;
 
 /// The prefix of every trial ledger key. It is reserved: no request may
 /// name a commission that begins with it.
@@ -94,6 +100,14 @@ pub struct TrialBudgetGate {
 /// The gate as the route's services hold it.
 #[derive(Clone)]
 pub struct TrialBudgetMount(pub Arc<TrialBudgetGate>);
+
+impl std::fmt::Debug for TrialBudgetMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrialBudgetMount")
+            .field("cap_micros", &self.0.cap_micros)
+            .finish_non_exhaustive()
+    }
+}
 
 /// What the route knows of one trial call when it asks the gate.
 #[derive(Clone, Copy, Debug)]
@@ -276,6 +290,103 @@ pub fn admit(
         key: ticket.key.clone(),
         reserve_micros: call.reserve_micros,
     })
+}
+
+/// What the route answers a call that is not a trial's and names a
+/// commission with the reserved prefix.
+pub const RESERVED_DETAIL: &str =
+    "a commission that begins with ct/ is a campaign trial's ledger key; a request cannot name one";
+
+/// Whether an account that is not billed per call could serve a native call
+/// under `config`: an account that serves the native route and is not an
+/// Anthropic API account. Neither its pool nor its availability is asked: a
+/// trial is refused while any such account is configured, so the serve loop
+/// can never choose one for it.
+pub fn subscription_can_serve(config: &crate::config::Config) -> bool {
+    config.accounts.iter().any(|account| {
+        account.provider != Provider::AnthropicApi
+            && super::account_serves_native_route(
+                &account.provider,
+                account.credential.is_some(),
+                account.broker_lease.is_some(),
+            )
+    })
+}
+
+/// The refusal of a call that is not a trial's and claims a commission with
+/// the reserved prefix; `None` for every other call. Without it another
+/// principal of the team could write facts under a campaign's key and move
+/// its cap.
+pub fn reserved_claim(
+    ticket: Option<&TrialTicket>,
+    request: &InferenceRequest,
+) -> Option<Response> {
+    let commission = request
+        .attribution
+        .commission
+        .as_ref()
+        .map(CommissionId::as_str);
+    (ticket.is_none() && claims_reserved_prefix(commission)).then(|| {
+        super::refusal_response(NativeRefusal::RequestInvalid, None, None, RESERVED_DETAIL)
+    })
+}
+
+/// What a request record keeps of the request's commission claim: a trial's
+/// ledger key in place of whatever its body claimed, and nothing for another
+/// call's claim of the reserved prefix (the route refuses that call, and its
+/// record never names a trial).
+pub fn stamp_claim(attribution: &mut Attribution, ticket_key: Option<&str>) {
+    let reserved =
+        claims_reserved_prefix(attribution.commission.as_ref().map(CommissionId::as_str));
+    match ticket_key {
+        Some(key) => attribution.commission = CommissionId::new(key).ok(),
+        None if reserved => attribution.commission = None,
+        None => {}
+    }
+}
+
+/// Decide the route's call: `Ok(None)` for a call that is no trial's,
+/// `Ok(Some)` with the reservation for an admitted trial call, `Err` with
+/// the refusal to answer. `reserve_micros` is asked only for a trial: the
+/// call's worst case on its rendered body.
+pub fn admit_call(
+    gate: Option<&TrialBudgetMount>,
+    ticket: Option<&TrialTicket>,
+    config: &crate::config::Config,
+    request: &InferenceRequest,
+    organization: Option<&str>,
+    reserve_micros: impl FnOnce() -> u64,
+) -> Result<Option<TrialHold>, Response> {
+    let Some(ticket) = ticket else {
+        return Ok(None);
+    };
+    let call = TrialCall {
+        organization,
+        model: &request.model,
+        has_run_budget: request.run_budget.is_some(),
+        subscription_can_serve: subscription_can_serve(config),
+        reserve_micros: reserve_micros(),
+    };
+    admit(gate, ticket, call)
+        .map(Some)
+        .map_err(|error| refusal_response(&error))
+}
+
+/// What a trial's call cost, from the team path's reading `base` and the
+/// attempts the serve loop recorded. The team path prices the paid lane
+/// only. An attempt an API key served outside that lane is billed by the
+/// provider with no amount known here, and an attempt that was sent and
+/// never answered may be billed: either makes a trial's cost unknown, and an
+/// unknown cost burns the reservation, the call's worst case.
+pub fn cost(base: Cost, attempts: &[NativeAttempt]) -> Cost {
+    let served_unpriced = attempts
+        .iter()
+        .any(|attempt| !attempt.paid && attempt.serves());
+    if served_unpriced || super::run_budget::sent_and_unanswered(attempts) {
+        Cost::Unknown
+    } else {
+        base
+    }
 }
 
 /// A trial refusal as a response: 503 with the capacity document for a
@@ -614,5 +725,85 @@ mod tests {
         assert!(claims_reserved_prefix(Some("ct/anything")));
         assert!(!claims_reserved_prefix(Some("commission-7")));
         assert!(!claims_reserved_prefix(None));
+    }
+
+    #[test]
+    fn a_record_keeps_a_trials_key_and_never_another_calls_claim_of_the_prefix() {
+        let claiming = |commission: &str| Attribution {
+            commission: Some(CommissionId::new(commission).unwrap()),
+            ..Attribution::default()
+        };
+        let kept = |attribution: &Attribution| {
+            attribution
+                .commission
+                .as_ref()
+                .map(|id| id.as_str().to_owned())
+        };
+        // A trial: the server's key, whatever the body claimed.
+        let mut trial = claiming("commission-7");
+        stamp_claim(&mut trial, Some(KEY));
+        assert_eq!(kept(&trial).as_deref(), Some(KEY));
+        let mut silent = Attribution::default();
+        stamp_claim(&mut silent, Some(KEY));
+        assert_eq!(kept(&silent).as_deref(), Some(KEY));
+        // Another call: its own claim, unless it claims the reserved prefix.
+        let mut person = claiming("commission-7");
+        stamp_claim(&mut person, None);
+        assert_eq!(kept(&person).as_deref(), Some("commission-7"));
+        let mut forged = claiming(SIBLING);
+        stamp_claim(&mut forged, None);
+        assert_eq!(kept(&forged), None);
+    }
+
+    fn attempt(paid: bool, status: u16) -> NativeAttempt {
+        NativeAttempt {
+            request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
+            operation_id: "018f6b1e-7c3a-7d4e-9f00-0123456789ab".to_owned(),
+            upstream_attempt: 1,
+            account: "metered".to_owned(),
+            paid,
+            api_key: !paid,
+            model: "pilot".to_owned(),
+            status,
+            duration_ms: 40,
+            recorded_ms: 1_000,
+            settlement: crate::inference_outcome::SettlementStatus::Included,
+            settled_micros: None,
+            before: (None, None),
+            after: (None, None),
+            parked: false,
+            header_stage: None,
+        }
+    }
+
+    #[test]
+    fn a_trial_call_an_unpriced_attempt_served_or_left_unanswered_costs_the_unknown() {
+        let nothing = Cost::Known {
+            micros: 0,
+            basis: None,
+        };
+        let priced = Cost::Known {
+            micros: 420,
+            basis: Some(hv_inference::team_budget::Basis::OverflowListPrice),
+        };
+        // The team path reads an API-key attempt that served as a known
+        // zero; a trial's ledger must not.
+        assert_eq!(cost(nothing, &[attempt(false, 200)]), Cost::Unknown);
+        // The paid lane priced the call: its price stands.
+        assert_eq!(cost(priced, &[attempt(true, 200)]), priced);
+        // A provider that answered with a status generated nothing.
+        assert_eq!(cost(nothing, &[attempt(false, 529)]), nothing);
+        // An unpriced attempt served after a priced one failed.
+        assert_eq!(
+            cost(priced, &[attempt(true, 529), attempt(false, 200)]),
+            Cost::Unknown
+        );
+        // Sent, and no head came back: it may be billed.
+        let mut unanswered = attempt(false, 0);
+        unanswered.header_stage = Some("timeout".to_owned());
+        assert_eq!(cost(nothing, &[unanswered]), Cost::Unknown);
+        // The team path's unknown stays unknown.
+        assert_eq!(cost(Cost::Unknown, &[]), Cost::Unknown);
+        assert_eq!(cost(nothing, &[]), nothing);
     }
 }

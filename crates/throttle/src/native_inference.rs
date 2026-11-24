@@ -713,6 +713,9 @@ pub struct NativeServices {
     /// The team budget authority (team wave PR 6). A call of a team
     /// principal is refused, fail closed, when the composition mounted none.
     pub team_budget: Option<team_budget::TeamBudgetMount>,
+    /// The campaign trial gate (VIBE-3730). A campaign trial's call is
+    /// refused, fail closed, when the composition mounted none.
+    pub trial_budget: Option<trial_budget::TrialBudgetMount>,
     /// The per-commission run-budget authority checked before upstream bytes.
     pub run_budget: Option<run_budget::RunBudgetMount>,
     /// The operation index (L24 A02): one dispatch per operation while its
@@ -854,6 +857,7 @@ impl NativeServices {
         Self {
             custody,
             team_budget: None,
+            trial_budget: None,
             run_budget: None,
             operations: Arc::new(operations::NativeOperations::new(
                 config.operations.settled_max,

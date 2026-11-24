@@ -22,14 +22,21 @@
 //! in flight and returns when the connection drops; a call with a run budget
 //! meets the budget's gate on this route as on the local socket, with the
 //! ledger read under the admitted person's organization, its reservation
-//! open while the call is in flight and nothing kept when it is over.
+//! open while the call is in flight and nothing kept when it is over; a
+//! benchmark campaign's trial session (VIBE-3730) is served by a metered
+//! account only, under the trial's ledger key, with the call's worst case
+//! held and an unknown cost counted at that worst case; its ceiling counts
+//! an open hold and a settled call; the campaign's cap, another model, a
+//! subscription route and a missing gate refuse it before any reservation
+//! and any upstream byte; and no other call may name a commission under the
+//! trials' reserved prefix.
 
 #[cfg(feature = "test-support")]
 #[path = "support/cp17_probe.rs"]
 mod cp17_probe;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,12 +58,15 @@ use throttle::credential::Credential;
 use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
 use throttle::native_inference::remote::{
     AdmitFuture, RemoteAdmission, RemoteAdmitted, RemoteCall, RemoteRefusal, RemoteRefused,
-    RemoteStamp,
+    RemoteStamp, TrialTicket, CAMPAIGN_TRIAL_METHOD,
 };
 use throttle::native_inference::run_budget::{RunBudgetGate, RunBudgetMount, REFUSED_DETAIL};
 use throttle::native_inference::socket::NativeAdmission;
 use throttle::native_inference::team_budget::{
     GateFuture, ModelListing, SettledCall, TeamBudgetGate, TeamBudgetMount,
+};
+use throttle::native_inference::trial_budget::{
+    self, TrialBudgetGate, TrialBudgetMount, TrialLedger,
 };
 use throttle::native_inference::{
     NativeIdentity, NativePrincipal, NativeServices, PersonalUsageSink, UsageFact, MEDIA_TYPE,
@@ -164,6 +174,26 @@ const DEAD: &str = "22222222-2222-4222-8222-222222222222";
 const SILENT: &str = "33333333-3333-4333-8333-333333333333";
 /// A live person whose cap is full.
 const FULL: &str = "44444444-4444-4444-8444-444444444444";
+/// A campaign trial session whose ceiling no call of these tests reaches.
+const TRIAL: &str = "66666666-6666-4666-8666-666666666666";
+/// A trial of the same campaign whose ceiling a test sets
+/// ([`Double::one_call_ceiling`]).
+const TRIAL_ONE_CALL: &str = "77777777-7777-4777-8777-777777777777";
+/// A trial of the same campaign whose grant names another model.
+const TRIAL_OTHER_MODEL: &str = "88888888-8888-4888-8888-888888888888";
+/// The campaign's principal: a machine of [`ORG`].
+const CAMPAIGN: &str = "campaign-atlas";
+/// The ledger keys of the three trials, as the admission assigns them.
+const TRIAL_KEY: &str = "ct/0123456789abcdef0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const TRIAL_ONE_CALL_KEY: &str =
+    "ct/0123456789abcdef0123456789abcdef/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const TRIAL_OTHER_MODEL_KEY: &str =
+    "ct/0123456789abcdef0123456789abcdef/cccccccccccccccccccccccccccccccc";
+/// The campaign cap the trial gate of these tests is mounted with: 1,000
+/// dollars.
+const CAMPAIGN_CAP: u64 = 1_000_000_000;
+/// The deployment the double's facts are read under.
+const DEPLOYMENT: &str = "99999999-9999-4999-8999-999999999999";
 const ORG: &str = "55555555-5555-4555-8555-555555555555";
 const PERSON: &str = "oidc-ana";
 const THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
@@ -172,6 +202,25 @@ const FORWARDER_UID: u32 = 33;
 
 fn person() -> PrincipalRef {
     PrincipalRef::new(PrincipalKind::Person, PERSON, ORG).unwrap()
+}
+
+fn campaign() -> PrincipalRef {
+    PrincipalRef::new(PrincipalKind::Machine, CAMPAIGN, ORG).unwrap()
+}
+
+/// A campaign trial's stamp: its campaign's machine, by the session method.
+fn trial_stamp() -> RemoteStamp {
+    RemoteStamp {
+        principal_id: Some(CAMPAIGN.to_owned()),
+        organization_id: Some(ORG.to_owned()),
+        session_method: Some(CAMPAIGN_TRIAL_METHOD.to_owned()),
+        key_thumbprint: Some(THUMBPRINT.to_owned()),
+        role: Some("member".to_owned()),
+        actor: Some(LeaseActorIdentity::machine(CAMPAIGN.to_owned())),
+        settings_revision: Some(7),
+        introspection: Some(("live".to_owned(), 2)),
+        ..RemoteStamp::default()
+    }
 }
 
 fn live_stamp() -> RemoteStamp {
@@ -204,11 +253,114 @@ struct Double {
     peak: AtomicUsize,
     records: Mutex<Vec<(RequestRow, Option<IntrospectionVerdictRow>)>>,
     admissions: Mutex<Vec<AdmissionRow>>,
+    /// What the team gate was asked to reserve, call by call.
+    reserved: Mutex<Vec<u64>>,
+    /// Every settlement the team gate was handed.
+    settled: Mutex<Vec<(Hold, Cost, SettledCall)>>,
+    /// The ceiling of [`TRIAL_ONE_CALL`]'s grant, micro-dollars.
+    one_call_ceiling: AtomicU64,
+    /// What the campaign's earlier trials spent, micro-dollars.
+    campaign_before: AtomicU64,
 }
 
 impl Double {
     fn records(&self) -> Vec<(RequestRow, Option<IntrospectionVerdictRow>)> {
         self.records.lock().unwrap().clone()
+    }
+
+    fn reserved(&self) -> Vec<u64> {
+        self.reserved.lock().unwrap().clone()
+    }
+
+    fn settled(&self) -> Vec<(Hold, Cost, SettledCall)> {
+        self.settled.lock().unwrap().clone()
+    }
+
+    /// Wait until the team gate was handed `count` settlements.
+    async fn until_settled(&self, count: usize) -> Vec<(Hold, Cost, SettledCall)> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let settled = self.settled();
+            if settled.len() >= count {
+                return settled;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "OBSERVED {} settlements; EXPECTED {count}",
+                settled.len()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The grant of a campaign trial's bearer, as the admission reads it
+    /// from the live session; `None` for every other bearer.
+    fn ticket(&self, bearer: &str) -> Option<TrialTicket> {
+        let model = |model: &str| {
+            serde_json::from_value(serde_json::json!({
+                "pool": "claude", "model": model, "effort": null
+            }))
+            .unwrap()
+        };
+        let (key, model, ceiling_micros) = match bearer {
+            TRIAL => (TRIAL_KEY, model("claude-sonnet-4-6"), CAMPAIGN_CAP),
+            TRIAL_ONE_CALL => (
+                TRIAL_ONE_CALL_KEY,
+                model("claude-sonnet-4-6"),
+                self.one_call_ceiling.load(Ordering::SeqCst),
+            ),
+            TRIAL_OTHER_MODEL => (
+                TRIAL_OTHER_MODEL_KEY,
+                model("claude-haiku-4-5"),
+                CAMPAIGN_CAP,
+            ),
+            _ => return None,
+        };
+        Some(TrialTicket {
+            key: key.to_owned(),
+            model,
+            ceiling_micros,
+        })
+    }
+
+    /// What the store's ledger sums over the facts the settlements so far
+    /// write, for the commissions `of` selects: a fact's settled cost, else
+    /// its list cost unless its basis is the subscription.
+    fn fact_sum(&self, of: impl Fn(&str) -> bool) -> u64 {
+        self.settled()
+            .iter()
+            .filter(|(_, _, call)| call.commission_id.as_deref().is_some_and(&of))
+            .filter_map(|(hold, cost, call)| call.fact(hold, cost, DEPLOYMENT, 0))
+            .filter_map(|fact| match fact.settled_cost_micros {
+                Some(settled) => Some(settled),
+                None if fact.basis.as_deref() == Some("subscription") => None,
+                None => fact.list_cost_micros,
+            })
+            .map(|micros| u64::try_from(micros).unwrap_or(0))
+            .sum()
+    }
+}
+
+/// The trial gate's durable sums, read from the facts the double's
+/// settlements write.
+impl TrialLedger for Double {
+    fn trial_spent(&self, organization: &str, key: &str) -> Result<u64, String> {
+        if organization != ORG {
+            return Err(format!("another organization: {organization}"));
+        }
+        Ok(self.fact_sum(|commission| commission == key))
+    }
+
+    fn campaign_spent(&self, organization: &str, prefix: &str) -> Result<u64, String> {
+        if organization != ORG {
+            return Err(format!("another organization: {organization}"));
+        }
+        Ok(self.campaign_before.load(Ordering::SeqCst)
+            + self.fact_sum(|commission| commission.starts_with(prefix)))
+    }
+
+    fn unsettled(&self, _organization: &str, _key: &str) -> Result<u64, String> {
+        Ok(0)
     }
 }
 
@@ -242,6 +394,14 @@ impl RemoteAdmission for Double {
             // The gate hands the proof and the forwarder through unchanged.
             assert_eq!(call.proof, PROOF);
             assert_eq!(call.forwarder_uid, FORWARDER_UID);
+            if let Some(ticket) = self.ticket(call.bearer.as_str()) {
+                return Ok(RemoteAdmitted {
+                    principal: NativePrincipal::remote_person(&campaign(), call.forwarder_uid),
+                    stamp: trial_stamp(),
+                    hold: None,
+                    trial: Some(ticket),
+                });
+            }
             match call.bearer.as_str() {
                 LIVE => {
                     let hold = call.takes_permit.then(|| {
@@ -332,10 +492,12 @@ impl TeamBudgetGate for Double {
             reserved_micros: reserve_micros,
             settings_revision: 7,
         };
+        self.reserved.lock().unwrap().push(reserve_micros);
         Box::pin(async { Ok(hold) })
     }
 
-    fn settle(&self, _hold: Hold, _cost: Cost, _call: SettledCall) -> GateFuture<'_, ()> {
+    fn settle(&self, hold: Hold, cost: Cost, call: SettledCall) -> GateFuture<'_, ()> {
+        self.settled.lock().unwrap().push((hold, cost, call));
         Box::pin(async {})
     }
 
@@ -452,6 +614,18 @@ fn oauth_account(name: &str) -> AccountConfig {
     }
 }
 
+/// An account an API key serves: metered, billed by the provider per call.
+fn api_key_account(name: &str) -> AccountConfig {
+    AccountConfig {
+        provider: Provider::AnthropicApi,
+        plan_type: "api-overflow".into(),
+        credential: Some(Credential::Apikey {
+            key: "remote-route-api-key".into(),
+        }),
+        ..oauth_account(name)
+    }
+}
+
 fn claude_model(id: &str) -> ModelDeclaration {
     ModelDeclaration {
         provider_id: "anthropic".into(),
@@ -473,7 +647,7 @@ fn claude_model(id: &str) -> ModelDeclaration {
     }
 }
 
-fn config(upstream_url: String) -> Config {
+fn config(upstream_url: String, accounts: Vec<AccountConfig>) -> Config {
     let mut config = Config {
         server: ServerConfig {
             upstream_url,
@@ -482,7 +656,7 @@ fn config(upstream_url: String) -> Config {
             log_level: "error".into(),
             ..ServerConfig::default()
         },
-        accounts: vec![oauth_account("acct-1")],
+        accounts,
         config_file: PathBuf::from("/dev/null"),
         model_mapping: Default::default(),
         api_overflow: Default::default(),
@@ -524,6 +698,22 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
 /// where `budget` is given: the gate, and the stream's fact writer, over one
 /// usage sink.
 async fn start_daemon_with(forwarder: Forwarder, budget: Option<&Budgeted>) -> Daemon {
+    start_daemon_on(forwarder, budget, vec![oauth_account("acct-1")], false).await
+}
+
+/// A daemon for a campaign's trials: its pool is `accounts`, and the trial
+/// gate is mounted, with the cap [`CAMPAIGN_CAP`] over the facts the
+/// double's settlements write, where `trial_gate` says so.
+async fn start_campaign_daemon(accounts: Vec<AccountConfig>, trial_gate: bool) -> Daemon {
+    start_daemon_on(caddy(), None, accounts, trial_gate).await
+}
+
+async fn start_daemon_on(
+    forwarder: Forwarder,
+    budget: Option<&Budgeted>,
+    accounts: Vec<AccountConfig>,
+    trial_gate: bool,
+) -> Daemon {
     let scratch = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::from_roots(
         &PRODUCTION_IDENTITY,
@@ -544,7 +734,7 @@ async fn start_daemon_with(forwarder: Forwarder, budget: Option<&Budgeted>) -> D
         .unwrap_or(state_path);
     let runtime = Arc::new(throttle::proxy::Runtime::new());
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
-        config(url),
+        config(url, accounts),
         StateStore::load(&state_path),
         None,
         None,
@@ -568,6 +758,9 @@ async fn start_daemon_with(forwarder: Forwarder, budget: Option<&Budgeted>) -> D
         double.clone(),
         Arc::new(NativeServices {
             team_budget: Some(TeamBudgetMount(double.clone())),
+            trial_budget: trial_gate.then(|| {
+                TrialBudgetMount(TrialBudgetGate::new(double.clone(), Some(CAMPAIGN_CAP)))
+            }),
             run_budget: budget.map(|budget| RunBudgetMount(budget.gate.clone())),
             usage: budget.map(|budget| budget.ledger.clone() as Arc<dyn PersonalUsageSink>),
             ..NativeServices::default()
@@ -1269,6 +1462,407 @@ async fn a_budgeted_remote_call_holds_its_reservation_in_flight_and_keeps_nothin
         budget.ledger.asked(),
         vec![(ORG.to_owned(), COMMISSION.to_owned()); 3],
         "each of the three calls read the organization's ledger for the commission"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A benchmark campaign's trial session (VIBE-3730)
+// ---------------------------------------------------------------------------
+
+/// The request of [`request_struct`] as operation number `number`.
+fn numbered(revision: CatalogRevision, number: u8, text: &str) -> InferenceRequest {
+    let mut request = request_struct(revision, text);
+    request.operation_id = hv_contracts::ident::OperationId::new(&format!(
+        "018f6b1e-7c3a-7d4e-9f00-0123456789{number:02x}"
+    ))
+    .unwrap();
+    request
+}
+
+async fn infer_as(daemon: &Daemon, bearer: &str, request: &InferenceRequest) -> Reply {
+    let body = serde_json::to_vec(request).unwrap();
+    exchange(&daemon.socket, &infer_request(&credentials(bearer), &body)).await
+}
+
+/// The word of a `not_admitted` refusal: its reason's code before the colon.
+fn refused_word(reply: &Reply) -> String {
+    assert_eq!(
+        reply.status,
+        403,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    match error_of(reply) {
+        InferenceError::NotAdmitted { reason } => {
+            reason.split(':').next().unwrap_or_default().to_owned()
+        }
+        other => panic!("OBSERVED {other:?}; EXPECTED a not_admitted refusal"),
+    }
+}
+
+/// The detail of a budget refusal of `scope`.
+fn spent_detail(reply: &Reply, scope: CapacityScope) -> String {
+    assert_eq!(
+        reply.status,
+        503,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    match error_of(reply) {
+        InferenceError::Capacity {
+            cause: CapacityCause::Budget,
+            scope: refused,
+            detail,
+            ..
+        } if refused == scope => detail.as_str().to_owned(),
+        other => panic!("OBSERVED {other:?}; EXPECTED a budget refusal of {scope:?}"),
+    }
+}
+
+/// What a trial's ceiling or the campaign's cap answers: the word, the sum
+/// so far and the bound.
+fn spent_words(word: &str, sum: u64, bound: u64) -> String {
+    format!("{word}: {sum} of {bound} micro-dollars are spent or held")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_campaign_trial_is_served_on_a_metered_account_under_its_ledger_key_at_its_worst_case() {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+    // The body claims a commission of its own: it is never authority.
+    let mut call = numbered(daemon.revision, 0xc1, "list files");
+    call.attribution.commission =
+        Some(hv_contracts::ports::work::CommissionId::new("commission-own").unwrap());
+    let reply = infer_as(&daemon, TRIAL, &call).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        matches!(events(&reply).last(), Some(InferenceEvent::Completed(_))),
+        "the trial's call was not served to its end"
+    );
+    assert_eq!(daemon.upstream.len(), 1);
+
+    // The settlement: under the trial's key, and unknown, because the
+    // provider bills an API key's call with no amount known here. Its fact
+    // counts the call at the held worst case, never at zero.
+    let settled = daemon.double.until_settled(1).await;
+    let (hold, cost, settled_call) = &settled[0];
+    assert_eq!(
+        (
+            settled_call.commission_id.as_deref(),
+            settled_call.trial,
+            *cost
+        ),
+        (Some(TRIAL_KEY), true, Cost::Unknown),
+        "OBSERVED (commission, trial, cost); EXPECTED the trial's ledger key and an unknown cost"
+    );
+    assert!(hold.reserved_micros > 0, "a trial's call holds its price");
+    let fact = settled_call
+        .fact(hold, cost, DEPLOYMENT, 0)
+        .expect("a fact of the served call");
+    assert_eq!(
+        (
+            fact.commission_id.as_deref(),
+            fact.settled_cost_micros,
+            fact.list_cost_micros
+        ),
+        (
+            Some(TRIAL_KEY),
+            None,
+            Some(i64::try_from(hold.reserved_micros).unwrap())
+        ),
+        "OBSERVED (commission, settled micros, list micros); EXPECTED the worst case as the \
+         fact's estimate"
+    );
+
+    // The request record: the campaign's machine, and the trial's key in
+    // place of the body's claim.
+    let records = daemon.double.records();
+    assert_eq!(records.len(), 1, "one record per request");
+    let (row, _) = &records[0];
+    assert_eq!(row.route, "served");
+    assert_eq!(row.session_method.as_deref(), Some(CAMPAIGN_TRIAL_METHOD));
+    assert_eq!(row.principal_id.as_deref(), Some(CAMPAIGN));
+    assert_eq!(row.actor_kind.as_deref(), Some("machine"));
+    let attribution: serde_json::Value =
+        serde_json::from_str(row.attribution.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        attribution["commission"], TRIAL_KEY,
+        "OBSERVED {attribution}; EXPECTED the record to name the trial's key, never the body's \
+         claim"
+    );
+
+    // The team hold takes the call's worst case, which grows with the
+    // call's output limit (the paid lane's own smaller figure does not).
+    let mut longer = numbered(daemon.revision, 0xc2, "list files");
+    longer.controls.max_output_tokens = Some(8192);
+    let reply = infer_as(&daemon, TRIAL, &longer).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let reserved = daemon.double.reserved();
+    assert_eq!(reserved.len(), 2, "one team reservation per trial call");
+    assert!(
+        reserved[1] > reserved[0],
+        "OBSERVED the reservations {reserved:?}; EXPECTED the second, of twice the output \
+         limit, above the first"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_campaign_trials_ceiling_counts_its_open_hold_and_then_its_settled_worst_case() {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+
+    // 1. One served call of another trial measures a call's worst case.
+    let reply = infer_as(
+        &daemon,
+        TRIAL,
+        &numbered(daemon.revision, 0xd1, "list files"),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    daemon.double.until_settled(1).await;
+    let one = daemon.double.reserved()[0];
+    assert!(one > 0, "a trial's call holds its price");
+    // This trial's ceiling fits one such call and not two.
+    let ceiling = one + one / 2;
+    daemon
+        .double
+        .one_call_ceiling
+        .store(ceiling, Ordering::SeqCst);
+
+    // 2. A call of the trial that the provider holds before its head.
+    let held = serde_json::to_vec(&numbered(daemon.revision, 0xd2, HOLD_BEFORE_HEAD)).unwrap();
+    let mut stream = tokio::net::UnixStream::connect(&daemon.socket)
+        .await
+        .unwrap();
+    stream
+        .write_all(&infer_request(&credentials(TRIAL_ONE_CALL), &held))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while daemon.upstream.len() == 1 {
+        assert!(tokio::time::Instant::now() < deadline, "never dispatched");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let open = *daemon.double.reserved().last().unwrap();
+    assert!(
+        open <= ceiling && open + one > ceiling,
+        "OBSERVED the held call's worst case {open} and another's {one} under the ceiling \
+         {ceiling}; EXPECTED one to fit and two not to"
+    );
+
+    // 3. While it is in flight, the trial's next call is refused with the
+    //    open hold as the sum so far, before any reservation or upstream byte.
+    let second = numbered(daemon.revision, 0xd3, "list files");
+    let reply = infer_as(&daemon, TRIAL_ONE_CALL, &second).await;
+    assert_eq!(
+        spent_detail(&reply, CapacityScope::Person),
+        spent_words(trial_budget::CEILING, open, ceiling)
+    );
+    assert_eq!(
+        daemon.upstream.len(),
+        2,
+        "the refused call reached no provider"
+    );
+    assert_eq!(
+        daemon.double.reserved().len(),
+        2,
+        "the refused call reserved nothing on the team's budget"
+    );
+
+    // 4. The held call's caller goes away: its cost is unknown, so it is
+    //    settled at its worst case under the trial's key.
+    drop(stream);
+    let settled = daemon.double.until_settled(2).await;
+    let (hold, cost, settled_call) = &settled[1];
+    assert_eq!(
+        (
+            settled_call.commission_id.as_deref(),
+            *cost,
+            hold.reserved_micros
+        ),
+        (Some(TRIAL_ONE_CALL_KEY), Cost::Unknown, open),
+        "OBSERVED (commission, cost, reserved); EXPECTED the cut call settled unknown at its \
+         worst case"
+    );
+
+    // 5. The trial's next call is still refused, now by the settled fact:
+    //    the sum is the one worst case, and once the hold is given back it is
+    //    never counted beside its own fact.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut number = 0xd4;
+    loop {
+        let reply = infer_as(
+            &daemon,
+            TRIAL_ONE_CALL,
+            &numbered(daemon.revision, number, "list files"),
+        )
+        .await;
+        let detail = spent_detail(&reply, CapacityScope::Person);
+        if detail == spent_words(trial_budget::CEILING, open, ceiling) {
+            break;
+        }
+        assert_eq!(
+            detail,
+            spent_words(trial_budget::CEILING, open * 2, ceiling),
+            "the only other sum is the fact beside its not yet returned hold"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the settled call's hold was never given back"
+        );
+        number += 1;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        daemon.upstream.len(),
+        2,
+        "no refused call reached a provider"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_campaigns_cap_refuses_a_trial_with_the_cap_and_the_sum_so_far() {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+    // The campaign's earlier trials left one micro-dollar of its cap.
+    daemon
+        .double
+        .campaign_before
+        .store(CAMPAIGN_CAP - 1, Ordering::SeqCst);
+    let reply = infer_as(
+        &daemon,
+        TRIAL,
+        &numbered(daemon.revision, 0xe1, "list files"),
+    )
+    .await;
+    assert_eq!(
+        spent_detail(&reply, CapacityScope::Team),
+        spent_words(trial_budget::CAP, CAMPAIGN_CAP - 1, CAMPAIGN_CAP)
+    );
+    assert_eq!(daemon.upstream.len(), 0, "no upstream byte");
+    assert!(
+        daemon.double.reserved().is_empty() && daemon.double.settled().is_empty(),
+        "the refused call reserved and settled nothing on the team's budget"
+    );
+    let records = daemon.double.records();
+    assert_eq!(records.len(), 1, "one record per request");
+    assert_eq!(
+        (
+            records[0].0.route.as_str(),
+            records[0].0.refusal.as_deref(),
+            records[0].0.capacity_scope.as_deref()
+        ),
+        ("refused", Some("capacity"), Some("team"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_campaign_trial_is_refused_by_name_where_a_subscription_account_could_serve() {
+    let daemon = start_campaign_daemon(
+        vec![oauth_account("acct-1"), api_key_account("metered")],
+        true,
+    )
+    .await;
+    let reply = infer_as(
+        &daemon,
+        TRIAL,
+        &numbered(daemon.revision, 0xe2, "list files"),
+    )
+    .await;
+    assert_eq!(refused_word(&reply), trial_budget::SUBSCRIPTION_ROUTE);
+    assert_eq!(daemon.upstream.len(), 0, "no upstream byte");
+    assert!(
+        daemon.double.reserved().is_empty() && daemon.double.settled().is_empty(),
+        "nothing was reserved and no usage was written against the subscription"
+    );
+    let records = daemon.double.records();
+    assert_eq!(records.len(), 1, "one record per request");
+    assert_eq!(
+        (records[0].0.route.as_str(), records[0].0.refusal.as_deref()),
+        ("refused", Some(trial_budget::SUBSCRIPTION_ROUTE))
+    );
+    // A person's call on the same pool is served as before.
+    let reply = infer_as(
+        &daemon,
+        LIVE,
+        &numbered(daemon.revision, 0xe3, "list files"),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_campaign_trial_for_another_model_or_with_no_gate_is_refused_before_any_reservation() {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+    let reply = infer_as(
+        &daemon,
+        TRIAL_OTHER_MODEL,
+        &numbered(daemon.revision, 0xe4, "list files"),
+    )
+    .await;
+    assert_eq!(refused_word(&reply), trial_budget::MODEL);
+    assert_eq!(daemon.upstream.len(), 0, "no upstream byte");
+    assert!(daemon.double.reserved().is_empty());
+
+    // No trial gate mounted: every trial call is refused, fail closed.
+    let unmounted = start_campaign_daemon(vec![api_key_account("metered")], false).await;
+    let reply = infer_as(
+        &unmounted,
+        TRIAL,
+        &numbered(unmounted.revision, 0xe5, "list files"),
+    )
+    .await;
+    assert_eq!(refused_word(&reply), trial_budget::GATE_UNMOUNTED);
+    assert_eq!(unmounted.upstream.len(), 0, "no upstream byte");
+    assert!(unmounted.double.reserved().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_is_no_trials_cannot_name_a_commission_under_the_reserved_prefix() {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+    let mut forged = numbered(daemon.revision, 0xe6, "list files");
+    forged.attribution.commission =
+        Some(hv_contracts::ports::work::CommissionId::new(TRIAL_KEY).unwrap());
+    let reply = infer_as(&daemon, LIVE, &forged).await;
+    let answered = String::from_utf8_lossy(&reply.body).into_owned();
+    assert!(
+        (400..500).contains(&reply.status) && answered.contains(trial_budget::RESERVED_DETAIL),
+        "OBSERVED {} {answered}; EXPECTED the reserved prefix's refusal",
+        reply.status
+    );
+    assert_eq!(daemon.upstream.len(), 0, "no upstream byte");
+    assert!(
+        daemon.double.reserved().is_empty() && daemon.double.settled().is_empty(),
+        "no fact can be written under a campaign's key by another principal"
+    );
+    let records = daemon.double.records();
+    assert_eq!(records.len(), 1, "one record per request");
+    let (row, _) = &records[0];
+    assert_eq!(row.route, "refused");
+    assert!(
+        !row.attribution
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ct/"),
+        "OBSERVED the record's attribution {:?}; EXPECTED it never to name a trial's key",
+        row.attribution
     );
 }
 

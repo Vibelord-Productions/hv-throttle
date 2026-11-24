@@ -417,6 +417,8 @@ pub struct RemoteInferenceMount {
     pub admission: Arc<dyn RemoteAdmission>,
     /// The team daily budget authority (PR 6).
     pub team_budget: Option<super::team_budget::TeamBudgetMount>,
+    /// The campaign trial gate (VIBE-3730); `None` refuses every trial call.
+    pub trial_budget: Option<super::trial_budget::TrialBudgetMount>,
     /// The directory that holds `reasoning-custody.sqlite`.
     pub store_root: std::path::PathBuf,
     /// What the binder holds for the socket's lifetime.

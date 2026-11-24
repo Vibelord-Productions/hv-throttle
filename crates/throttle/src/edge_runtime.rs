@@ -1294,6 +1294,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                     let services = std::sync::Arc::new(crate::native_inference::NativeServices {
                         custody: base_services.custody,
                         team_budget: base_services.team_budget,
+                        trial_budget: base_services.trial_budget,
                         run_budget: local_usage
                             .clone()
                             .map(|usage| crate::native_inference::run_budget::RunBudgetMount(
@@ -1357,6 +1358,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             forwarder,
                             admission,
                             team_budget,
+                            trial_budget,
                             store_root: _,
                             path_lock,
                         } = mount;
@@ -1364,6 +1366,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             crate::native_inference::NativeServices {
                                 custody: services.custody.clone(),
                                 team_budget,
+                                trial_budget,
                                 run_budget: services.run_budget.clone(),
                                 operations: services.operations.clone(),
                                 usage: services.usage.clone(),
