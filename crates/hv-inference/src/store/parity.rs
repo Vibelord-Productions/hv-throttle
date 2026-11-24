@@ -840,15 +840,15 @@ fn request_cases() -> Vec<RequestCase> {
     machine.session_method = some("machine_standing");
     // 0017's one row CHECK ties a campaign trial to its machine: each wrong
     // pair is its own row, and each breaks that CHECK alone.
-    let mut person_as_machine_actor = served_request(0x511);
+    let mut person_as_machine_actor = served_request(0x521);
     person_as_machine_actor.actor_kind = some("machine");
-    let mut trial_as_person_actor = trial_request(0x512);
+    let mut trial_as_person_actor = trial_request(0x522);
     trial_as_person_actor.actor_kind = some("person");
-    let mut trial_of_a_person = trial_request(0x513);
+    let mut trial_of_a_person = trial_request(0x523);
     trial_of_a_person.principal_kind = some("person");
-    let mut person_of_a_machine = served_request(0x514);
+    let mut person_of_a_machine = served_request(0x524);
     person_of_a_machine.principal_kind = some("machine");
-    let mut trial_without_its_actor = refused_request(0x515, "not_live");
+    let mut trial_without_its_actor = refused_request(0x525, "not_live");
     trial_without_its_actor.session_method = some("campaign_trial");
     let mut half_capacity = refused_request(0x50b, "concurrency");
     half_capacity.capacity_cause = some("concurrency");
@@ -980,8 +980,8 @@ fn request_cases() -> Vec<RequestCase> {
         ),
         case(
             "a campaign trial's request, stamped with its machine",
-            trial_request(0x510),
-            Some(verdict(0x510, Some(ORG), "live")),
+            trial_request(0x520),
+            Some(verdict(0x520, Some(ORG), "live")),
             Verdict::Accepted,
         ),
         case(
