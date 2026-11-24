@@ -909,7 +909,8 @@ fn a_call_whose_cost_and_capacity_are_unknown_is_an_unknown_line_and_the_sums_ar
 #[test]
 fn a_fact_that_states_an_amount_a_basis_a_pool_or_a_settlement_still_needs_its_capacity() {
     use super::document::Settlement;
-    let cases: [(&str, fn(&mut FactRecord)); 7] = [
+    type Case = (&'static str, fn(&mut FactRecord));
+    let cases: [Case; 7] = [
         ("a list amount", |fact| fact.list_micros = Some(5)),
         ("a settled amount", |fact| fact.settled_micros = Some(5)),
         ("a basis", |fact| {
