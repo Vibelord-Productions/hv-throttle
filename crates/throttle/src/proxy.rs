@@ -21571,6 +21571,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .extensions()
         .get::<native::remote::RemoteRequestId>()
         .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
+    // A campaign trial's grant, as the remote admission read it (VIBE-3730).
+    let trial = req
+        .extensions()
+        .get::<native::remote::TrialTicket>()
+        .cloned();
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21623,7 +21628,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // The immutable payload digest (L24 A02): over the frame exactly as
     // received, once, before the request is decoded or changed.
     let digest = native::payload_digest(&body);
-    let request: hv_contracts::ports::inference::InferenceRequest =
+    let mut request: hv_contracts::ports::inference::InferenceRequest =
         match serde_json::from_slice(&body) {
             Ok(request) => request,
             Err(error) => {
@@ -21636,6 +21641,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             }
         };
     drop(body);
+    if let Some(refusal) = native::trial_budget::claim(trial.as_ref(), &mut request) {
+        return refusal;
+    }
     let now = now_ms();
     let principal = connection.principal.clone();
     let custody = connection.services.custody.clone();
@@ -21779,6 +21787,19 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
     // mounted for a team principal refuses, fail closed.
+    // A campaign trial's call passes its ceiling and its campaign's cap
+    // first, at its worst case; its team hold then reserves that amount.
+    let trial_hold = match native::trial_budget::admit_call(
+        connection.services.trial_budget.as_ref(),
+        trial.as_ref(),
+        &s.config,
+        &request,
+        principal.organization.as_deref(),
+        || native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body),
+    ) {
+        Ok(hold) => hold,
+        Err(refusal) => return refusal,
+    };
     let mut team_hold = None;
     if let Some(organization) = principal.organization.as_deref() {
         let Some(native::team_budget::TeamBudgetMount(gate)) =
@@ -21792,8 +21813,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 ),
             );
         };
-        let reserve =
-            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let reserve = trial_hold.as_ref().map_or_else(
+            || native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body),
+            native::trial_budget::TrialHold::reserve_micros,
+        );
         let lists_model: native::team_budget::ModelListing = {
             let cached = cached.clone();
             Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
@@ -21813,12 +21836,15 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             .await;
         match admitted {
             Ok(hold) => {
-                team_hold = Some(native::team_budget::TeamHold::new(
-                    gate,
-                    hold,
-                    context.clone(),
-                    native::team_budget::SettledCall::of(&request),
-                ));
+                team_hold = Some(
+                    native::team_budget::TeamHold::new(
+                        gate,
+                        hold,
+                        context.clone(),
+                        native::team_budget::SettledCall::of(&request),
+                    )
+                    .for_trial(trial_hold),
+                );
             }
             Err(refusal) => return native::team_budget::refusal_response(&refusal),
         }

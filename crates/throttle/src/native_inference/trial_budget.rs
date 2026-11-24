@@ -313,22 +313,31 @@ pub fn subscription_can_serve(config: &crate::config::Config) -> bool {
     })
 }
 
-/// The refusal of a call that is not a trial's and claims a commission with
-/// the reserved prefix; `None` for every other call. Without it another
-/// principal of the team could write facts under a campaign's key and move
-/// its cap.
-pub fn reserved_claim(
-    ticket: Option<&TrialTicket>,
-    request: &InferenceRequest,
-) -> Option<Response> {
-    let commission = request
+/// Settle the request's commission claim before anything reads it: the
+/// refusal of a call that is not a trial's and claims a commission with the
+/// reserved prefix (without it another principal of the team could write
+/// facts under a campaign's key and move its cap); for a trial, its ledger
+/// key in place of whatever the body claimed, so every row and fact of the
+/// call carries the server's key. `None` lets the call go on.
+pub fn claim(ticket: Option<&TrialTicket>, request: &mut InferenceRequest) -> Option<Response> {
+    let claimed = request
         .attribution
         .commission
         .as_ref()
         .map(CommissionId::as_str);
-    (ticket.is_none() && claims_reserved_prefix(commission)).then(|| {
-        super::refusal_response(NativeRefusal::RequestInvalid, None, None, RESERVED_DETAIL)
-    })
+    if ticket.is_none() && claims_reserved_prefix(claimed) {
+        return Some(super::refusal_response(
+            NativeRefusal::RequestInvalid,
+            None,
+            None,
+            RESERVED_DETAIL,
+        ));
+    }
+    stamp_claim(
+        &mut request.attribution,
+        ticket.map(|ticket| ticket.key.as_str()),
+    );
+    None
 }
 
 /// What a request record keeps of the request's commission claim: a trial's

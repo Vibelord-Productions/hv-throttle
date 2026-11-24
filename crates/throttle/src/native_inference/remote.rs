@@ -861,6 +861,7 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
     });
     // A campaign trial's grant goes to the route with the request, as the
     // admission read it from the live session; no header carries it.
+    let trial_key = trial.as_ref().map(|ticket| ticket.key.clone());
     if let Some(ticket) = trial {
         parts.extensions.insert(ticket);
     }
@@ -881,8 +882,12 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
                     .await;
             }
         };
-        if let Ok(claims) = serde_json::from_slice::<Claims>(&bytes) {
+        if let Ok(mut claims) = serde_json::from_slice::<Claims>(&bytes) {
             pending.operation_id = Some(claims.operation_id.as_str().to_owned());
+            // The record names a trial by its ledger key, never by its
+            // body's claim, and never by another call's claim of the
+            // trials' reserved prefix.
+            super::trial_budget::stamp_claim(&mut claims.attribution, trial_key.as_deref());
             pending.attribution = serde_json::to_string(&claims.attribution).ok();
         }
         pending.payload_digest = Some(super::payload_digest(&bytes));
