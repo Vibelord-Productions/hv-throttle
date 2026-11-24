@@ -6500,6 +6500,45 @@ pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
     Ok(only.inference.and_then(|inference| inference.socket_path))
 }
 
+/// `[inference.remote] campaign_cap_micro_usd` of the configuration at
+/// `path`, read as [`inference_socket_path_at`] reads its key: that one key,
+/// by the same bounded private read, and nothing else of the file
+/// (VIBE-3730). A caller that is not the daemon (hv-inferenced's `trial`
+/// verbs) reads the cap back with it. An absent file or key sets none; a
+/// value outside [`RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE`] is
+/// an error, as it is when the daemon loads the file.
+pub fn campaign_cap_micro_usd_at(path: &Path) -> Result<Option<u64>> {
+    #[derive(Deserialize)]
+    struct CapOnly {
+        #[serde(default)]
+        inference: Option<InferenceOnly>,
+    }
+    #[derive(Deserialize)]
+    struct InferenceOnly {
+        #[serde(default)]
+        remote: Option<RemoteOnly>,
+    }
+    #[derive(Deserialize)]
+    struct RemoteOnly {
+        #[serde(default)]
+        campaign_cap_micro_usd: Option<u64>,
+    }
+    let Some(text) = read_private_config_text_bounded(path, "configuration")? else {
+        return Ok(None);
+    };
+    let only: CapOnly = toml::from_str(&text)
+        .with_context(|| format!("Failed to parse config: {}", path.display()))?;
+    let cap = only
+        .inference
+        .and_then(|inference| inference.remote)
+        .and_then(|remote| remote.campaign_cap_micro_usd);
+    let (min, max) = RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE;
+    if let Some(cap) = cap.filter(|cap| *cap < min || *cap > max) {
+        bail!("inference.remote.campaign_cap_micro_usd = {cap} is outside [{min}, {max}]");
+    }
+    Ok(cap)
+}
+
 /// Load and resolve config, resolving `website-broker` credentials inline.
 ///
 /// This is the credential-complete loader every production entry point uses;
