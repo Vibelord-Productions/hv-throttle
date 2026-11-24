@@ -7,6 +7,7 @@ use hv_contracts::device_socket::{
     ConnectionOpened, DeviceBinding, DeviceLinkLevel, DeviceSocketFormError, DeviceSocketRefusal,
     DpopProof, DpopThumbprint, OneTimeReference, OpenConnection, PairingCheck, PairingClaim,
     PairingClaimed, PairingCode, PairingOffer, PairingQr, RelayAuthority,
+    UNPAIR_CLOSES_WITHIN_MAX_MS, UNPAIR_PATH, UnpairAnswer, UnpairOutcome, UnpairRequest,
 };
 use hv_contracts::model::WireEnum;
 use serde_json::{Value, json};
@@ -233,6 +234,7 @@ fn the_refusals_are_closed_words_in_this_order_with_their_status() {
             ("pairing_rejected", 403),
             ("pairing_unconfirmed", 410),
             ("session_unknown", 404),
+            ("store_unavailable", 503),
         ]
     );
     assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
@@ -516,10 +518,69 @@ fn the_admitted_answers_level_is_absent_only_and_present_only_as_converse() {
 fn the_device_roads_names_are_pinned_letter_for_letter() {
     use hv_contracts::device_socket::{
         CLAIM_PATH, CLAIM_STATUS_PATH, DEVICE_BODY_MAX_BYTES, DEVICE_SOCKET_PATH, OPEN_PATH,
+        UNPAIR_PATH,
     };
     assert_eq!(DEVICE_SOCKET_PATH, "run/hypervibe-service/hv-device.sock");
     assert_eq!(CLAIM_PATH, "/api/device/v1/claim");
     assert_eq!(CLAIM_STATUS_PATH, "/api/device/v1/claim-status");
     assert_eq!(OPEN_PATH, "/api/device/v1/open");
+    assert_eq!(UNPAIR_PATH, "/api/device/v1/unpair");
     assert_eq!(DEVICE_BODY_MAX_BYTES, 65_536);
+}
+
+// DS-1 amend 3 (row sd-self-revoke-route; integration's admission of 22 November 2026): a phone's own unpair.
+
+#[test]
+fn an_unpair_names_its_path_and_its_request_has_no_member() {
+    assert_eq!(UNPAIR_PATH, "/api/device/v1/unpair");
+    assert_eq!(
+        serde_json::from_value::<UnpairRequest>(json!({})).ok(),
+        Some(UnpairRequest {})
+    );
+    for not_an_object in [json!([]), json!(null), json!("x"), json!(1)] {
+        assert!(
+            serde_json::from_value::<UnpairRequest>(not_an_object.clone()).is_err(),
+            "an unpair request is an empty object, not {not_an_object}"
+        );
+    }
+    for member in ["device", "session", "key", "thumbprint"] {
+        assert!(
+            serde_json::from_value::<UnpairRequest>(json!({ member: "x" })).is_err(),
+            "an unpair request takes no {member}"
+        );
+    }
+}
+
+#[test]
+fn an_unpair_answer_says_removed_within_its_bound_and_refuses_past_it() {
+    assert_eq!(UNPAIR_CLOSES_WITHIN_MAX_MS, 60_000);
+    let answer = UnpairAnswer::removed(30_000).expect("within the bound");
+    assert_eq!(answer.outcome(), UnpairOutcome::Removed);
+    assert_eq!(answer.closes_within_ms(), 30_000);
+    assert!(
+        UnpairAnswer::removed(60_001).is_err(),
+        "the constructor refuses past the bound"
+    );
+    assert!(UnpairAnswer::removed(60_000).is_ok());
+    assert_eq!(
+        serde_json::to_value(answer).ok(),
+        Some(json!({"outcome": "removed", "closes_within_ms": 30_000}))
+    );
+    assert!(
+        serde_json::from_value::<UnpairAnswer>(
+            json!({"outcome": "removed", "closes_within_ms": 60_000})
+        )
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<UnpairAnswer>(
+            json!({"outcome": "removed", "closes_within_ms": 60_001})
+        )
+        .is_err(),
+        "past the bound is refused"
+    );
+    assert!(
+        serde_json::from_value::<UnpairAnswer>(json!({"outcome": "kept", "closes_within_ms": 1}))
+            .is_err()
+    );
 }
