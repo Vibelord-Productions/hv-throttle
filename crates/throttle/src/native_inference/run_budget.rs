@@ -984,6 +984,7 @@ mod tests {
             after: (None, None),
             parked,
             header_stage: header_stage.map(str::to_owned),
+            usage: None,
         }
     }
 

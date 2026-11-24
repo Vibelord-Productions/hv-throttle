@@ -25,8 +25,10 @@
 //! open while the call is in flight and nothing kept when it is over; a
 //! benchmark campaign's trial session (VIBE-3730) is served by a metered
 //! account only, under the trial's ledger key, with the call's worst case
-//! held and an unknown cost counted at that worst case; its ceiling counts
-//! an open hold and a settled call; the campaign's cap, another model, a
+//! held while it runs and its metered cost (the list price of the usage the
+//! provider reported) settled, an unknown cost counted at the worst case;
+//! its ceiling counts an open hold and a settled call; the campaign's cap,
+//! another model, a
 //! subscription route and a missing gate refuse it before any reservation
 //! and any upstream byte; and no other call may name a commission under the
 //! trials' reserved prefix.
@@ -1554,7 +1556,8 @@ fn spent_words(word: &str, sum: u64, bound: u64) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_campaign_trial_is_served_on_a_metered_account_under_its_ledger_key_at_its_worst_case() {
+async fn a_campaign_trial_is_served_on_a_metered_account_held_at_its_worst_case_and_settled_at_its_metered_cost(
+) {
     let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
     // The body claims a commission of its own: it is never authority.
     let mut call = numbered(daemon.revision, 0xc1, "list files");
@@ -1573,9 +1576,23 @@ async fn a_campaign_trial_is_served_on_a_metered_account_under_its_ledger_key_at
     );
     assert_eq!(daemon.upstream.len(), 1);
 
-    // The settlement: under the trial's key, and unknown, because the
-    // provider bills an API key's call with no amount known here. Its fact
-    // counts the call at the held worst case, never at zero.
+    // The settlement: under the trial's key, at the metered cost: the list
+    // price of the usage the provider reported (the mock exchange states 12
+    // input and 7 output tokens, whole). The worst case was held while the
+    // call ran; the fact carries the metered amount and says an API key
+    // served the call.
+    let metered = throttle::pricing::strict_api_cost_micros_at(
+        "claude-sonnet-4-6",
+        false,
+        hv_contracts::money::TokenSpend {
+            input: 12,
+            output: 7,
+            ..Default::default()
+        },
+    )
+    .expect("no overflow")
+    .expect("a priced model")
+    .0;
     let settled = daemon.double.until_settled(1).await;
     let (hold, cost, settled_call) = &settled[0];
     assert_eq!(
@@ -1584,10 +1601,23 @@ async fn a_campaign_trial_is_served_on_a_metered_account_under_its_ledger_key_at
             settled_call.trial,
             *cost
         ),
-        (Some(TRIAL_KEY), true, Cost::Unknown),
-        "OBSERVED (commission, trial, cost); EXPECTED the trial's ledger key and an unknown cost"
+        (
+            Some(TRIAL_KEY),
+            true,
+            Cost::Known {
+                micros: metered,
+                basis: Some(hv_inference::team_budget::Basis::OverflowListPrice),
+            }
+        ),
+        "OBSERVED (commission, trial, cost); EXPECTED the trial's ledger key and the list price \
+         of the reported usage"
     );
-    assert!(hold.reserved_micros > 0, "a trial's call holds its price");
+    assert!(
+        hold.reserved_micros > metered,
+        "OBSERVED a hold of {} for a call that cost {metered}; EXPECTED the worst case held, \
+         above the metered cost",
+        hold.reserved_micros
+    );
     let fact = settled_call
         .fact(hold, cost, DEPLOYMENT, 0)
         .expect("a fact of the served call");
@@ -1595,15 +1625,17 @@ async fn a_campaign_trial_is_served_on_a_metered_account_under_its_ledger_key_at
         (
             fact.commission_id.as_deref(),
             fact.settled_cost_micros,
-            fact.list_cost_micros
+            fact.list_cost_micros,
+            fact.capacity_class.as_deref(),
         ),
         (
             Some(TRIAL_KEY),
+            Some(i64::try_from(metered).unwrap()),
             None,
-            Some(i64::try_from(hold.reserved_micros).unwrap())
+            Some("api_key"),
         ),
-        "OBSERVED (commission, settled micros, list micros); EXPECTED the worst case as the \
-         fact's estimate"
+        "OBSERVED (commission, settled micros, list micros, capacity class); EXPECTED the \
+         metered cost as the fact's settled amount, served by an API key"
     );
     assert_eq!(
         (fact.capacity_class.as_deref(), fact.lane.as_deref()),
@@ -1646,6 +1678,15 @@ async fn a_campaign_trial_is_served_on_a_metered_account_under_its_ledger_key_at
         reserved[1] > reserved[0],
         "OBSERVED the reservations {reserved:?}; EXPECTED the second, of twice the output \
          limit, above the first"
+    );
+    // The trial's ledger now holds the two calls at their metered cost (the
+    // same usage twice), far below either reservation.
+    daemon.double.until_settled(2).await;
+    assert_eq!(
+        daemon.double.fact_sum(|commission| commission == TRIAL_KEY),
+        metered * 2,
+        "OBSERVED the sum of the trial's facts; EXPECTED twice the metered cost, never a \
+         worst case"
     );
 }
 

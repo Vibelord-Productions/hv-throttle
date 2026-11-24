@@ -907,6 +907,29 @@ impl std::fmt::Debug for NativeInferenceMount {
     }
 }
 
+/// The provider's token counts for one attempt, as the serve loop's row
+/// states them (VIBE-3730, the metered settlement of a campaign trial).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttemptUsage {
+    /// Uncached prompt tokens.
+    pub input: u64,
+    /// Output tokens the provider generated.
+    pub output: u64,
+    /// Cache-read prompt tokens.
+    pub cache_read: u64,
+    /// Cache-write prompt tokens: one figure, with no five-minute or
+    /// one-hour split.
+    pub cache_creation: u64,
+    /// The attempt was dispatched at the fast speed, which bills at the fast
+    /// rate.
+    pub fast: bool,
+    /// The counts are whole: a provider terminal was observed with explicit
+    /// input and output counts. Counts that are not whole (a stream cut
+    /// before its end, no usage stated, a malformed usage) understate what
+    /// the provider bills, and are never priced.
+    pub whole: bool,
+}
+
 /// One attempt the serve loop recorded for a native-route request. Its
 /// utilisation readings are floats, so it is `PartialEq` only.
 #[derive(Clone, Debug, PartialEq)]
@@ -952,6 +975,9 @@ pub struct NativeAttempt {
     /// `transport`). The body tap never measured it, so its cost basis is
     /// `unknown`.
     pub header_stage: Option<String>,
+    /// The provider's token counts, when the serve loop's row carries them;
+    /// `None` for an attempt that ended at the header stage.
+    pub usage: Option<AttemptUsage>,
 }
 
 impl NativeAttempt {
@@ -1782,6 +1808,16 @@ impl NativeRouteContext {
             after,
             parked: lineage.parked,
             header_stage: None,
+            usage: Some(AttemptUsage {
+                input: log.input_tokens,
+                output: log.output_tokens,
+                cache_read: log.cache_read_tokens,
+                cache_creation: log.cache_creation_tokens,
+                fast: log.fast,
+                whole: log.outcome.as_ref().is_some_and(|outcome| {
+                    outcome.usage_completeness == crate::quota::UsageCompleteness::Definitive
+                }),
+            }),
         };
         self.push(attempt);
     }
@@ -1813,6 +1849,7 @@ impl NativeRouteContext {
             after: (None, None),
             parked: false,
             header_stage: Some(reason),
+            usage: None,
         });
     }
 
@@ -2904,6 +2941,7 @@ mod tests {
             after: (Some(0.12), None),
             parked: false,
             header_stage: None,
+            usage: None,
         }
     }
 

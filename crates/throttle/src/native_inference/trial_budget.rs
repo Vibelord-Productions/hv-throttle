@@ -1311,6 +1311,21 @@ mod tests {
         assert_eq!(kept(&forged), None);
     }
 
+    /// The usage the mock exchange states: 12 input and 7 output tokens,
+    /// whole.
+    fn whole_usage() -> super::super::AttemptUsage {
+        super::super::AttemptUsage {
+            input: 12,
+            output: 7,
+            cache_read: 0,
+            cache_creation: 0,
+            fast: false,
+            whole: true,
+        }
+    }
+
+    /// An attempt on a priced model: on the paid lane, or on an API key
+    /// outside it, with the mock exchange's whole usage.
     fn attempt(paid: bool, status: u16) -> NativeAttempt {
         NativeAttempt {
             request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
@@ -1319,7 +1334,7 @@ mod tests {
             account: "metered".to_owned(),
             paid,
             api_key: !paid,
-            model: "pilot".to_owned(),
+            model: "claude-sonnet-4-6".to_owned(),
             status,
             duration_ms: 40,
             recorded_ms: 1_000,
@@ -1329,37 +1344,139 @@ mod tests {
             after: (None, None),
             parked: false,
             header_stage: None,
+            usage: Some(whole_usage()),
+        }
+    }
+
+    /// The list price of `usage` on `model`, as the pricing rows state it.
+    fn list_price(model: &str, fast: bool, spend: hv_contracts::money::TokenSpend) -> Option<u64> {
+        crate::pricing::strict_api_cost_micros_at(model, fast, spend)
+            .expect("no overflow")
+            .map(|micros| micros.0)
+    }
+
+    const NOTHING: Cost = Cost::Known {
+        micros: 0,
+        basis: None,
+    };
+
+    fn metered(micros: u64) -> Cost {
+        Cost::Known {
+            micros,
+            basis: Some(hv_inference::team_budget::Basis::OverflowListPrice),
         }
     }
 
     #[test]
-    fn a_trial_call_an_unpriced_attempt_served_or_left_unanswered_costs_the_unknown() {
-        let nothing = Cost::Known {
-            micros: 0,
-            basis: None,
+    fn a_trial_call_an_api_key_served_costs_the_list_price_of_its_whole_usage() {
+        let spend = hv_contracts::money::TokenSpend {
+            input: 12,
+            output: 7,
+            ..Default::default()
         };
-        let priced = Cost::Known {
-            micros: 420,
-            basis: Some(hv_inference::team_budget::Basis::OverflowListPrice),
-        };
-        // The team path reads an API-key attempt that served as a known
-        // zero; a trial's ledger must not.
-        assert_eq!(cost(nothing, &[attempt(false, 200)]), Cost::Unknown);
-        // The paid lane priced the call: its price stands.
-        assert_eq!(cost(priced, &[attempt(true, 200)]), priced);
-        // A provider that answered with a status generated nothing.
-        assert_eq!(cost(nothing, &[attempt(false, 529)]), nothing);
-        // An unpriced attempt served after a priced one failed.
+        let price = list_price("claude-sonnet-4-6", false, spend).expect("a priced model");
+        assert!(price > 0, "the mock exchange's usage has a price");
+        // The team path reads the call as a known zero; a trial's ledger
+        // counts it at the list price of what the provider reported.
+        assert_eq!(cost(NOTHING, &[attempt(false, 200)]), metered(price));
+        // A paid attempt that did not serve and settled an amount is added.
+        let priced = metered(420);
         assert_eq!(
             cost(priced, &[attempt(true, 529), attempt(false, 200)]),
-            Cost::Unknown
+            metered(420 + price)
         );
+        // The paid lane priced the serving attempt: its price stands.
+        assert_eq!(cost(priced, &[attempt(true, 200)]), priced);
+        // A provider that answered with a status generated nothing.
+        assert_eq!(cost(NOTHING, &[attempt(false, 529)]), NOTHING);
+        assert_eq!(cost(NOTHING, &[]), NOTHING);
+    }
+
+    #[test]
+    fn a_trial_call_whose_metered_cost_cannot_be_stated_costs_the_unknown() {
+        // Each of these burns the reservation, the call's worst case.
+        let mut partial = attempt(false, 200);
+        partial.usage = Some(super::super::AttemptUsage {
+            whole: false,
+            ..whole_usage()
+        });
+        assert_eq!(cost(NOTHING, &[partial]), Cost::Unknown, "usage not whole");
+        let mut silent = attempt(false, 200);
+        silent.usage = None;
+        assert_eq!(cost(NOTHING, &[silent]), Cost::Unknown, "no usage");
+        let mut unlisted = attempt(false, 200);
+        unlisted.model = "a-model-with-no-price-row".to_owned();
+        assert_eq!(cost(NOTHING, &[unlisted]), Cost::Unknown, "no price row");
+        let mut empty = attempt(false, 200);
+        empty.usage = Some(super::super::AttemptUsage {
+            input: 0,
+            output: 0,
+            ..whole_usage()
+        });
+        assert_eq!(cost(NOTHING, &[empty]), Cost::Unknown, "an amount of zero");
         // Sent, and no head came back: it may be billed.
         let mut unanswered = attempt(false, 0);
         unanswered.header_stage = Some("timeout".to_owned());
-        assert_eq!(cost(nothing, &[unanswered]), Cost::Unknown);
+        unanswered.usage = None;
+        assert_eq!(cost(NOTHING, &[unanswered]), Cost::Unknown);
+        // Replaced before any content reached the route, beside a served one.
+        let mut parked = attempt(false, 200);
+        parked.parked = true;
+        assert_eq!(cost(NOTHING, &[parked, attempt(false, 200)]), Cost::Unknown);
         // The team path's unknown stays unknown.
+        assert_eq!(cost(Cost::Unknown, &[attempt(false, 200)]), Cost::Unknown);
         assert_eq!(cost(Cost::Unknown, &[]), Cost::Unknown);
-        assert_eq!(cost(nothing, &[]), nothing);
+    }
+
+    #[test]
+    fn a_trial_calls_metered_cost_is_never_under_the_cache_write_and_speed_classes() {
+        // The row states one cache-write figure with no lifetime: it is
+        // priced at the one-hour class, the dearer one, or not at all.
+        let mut cached = attempt(false, 200);
+        cached.usage = Some(super::super::AttemptUsage {
+            cache_read: 400,
+            cache_creation: 1_000,
+            ..whole_usage()
+        });
+        let one_hour = hv_contracts::money::TokenSpend {
+            input: 12,
+            output: 7,
+            cache_read: 400,
+            cache_creation: 0,
+            cache_creation_1h: 1_000,
+        };
+        let five_minute = hv_contracts::money::TokenSpend {
+            cache_creation: 1_000,
+            cache_creation_1h: 0,
+            ..one_hour
+        };
+        let expected = list_price("claude-sonnet-4-6", false, one_hour);
+        assert_eq!(
+            cost(NOTHING, &[cached]),
+            expected.map_or(Cost::Unknown, metered),
+            "OBSERVED the cost of a call with a cache write; EXPECTED the one-hour class's price, \
+             or the unknown where the row has none"
+        );
+        if let (Some(dear), Some(cheap)) = (
+            expected,
+            list_price("claude-sonnet-4-6", false, five_minute),
+        ) {
+            assert!(dear >= cheap, "the one-hour class is never the cheaper one");
+        }
+        // A call dispatched at the fast speed is priced at the fast rate.
+        let mut fast = attempt(false, 200);
+        fast.usage = Some(super::super::AttemptUsage {
+            fast: true,
+            ..whole_usage()
+        });
+        let spend = hv_contracts::money::TokenSpend {
+            input: 12,
+            output: 7,
+            ..Default::default()
+        };
+        assert_eq!(
+            cost(NOTHING, &[fast]),
+            list_price("claude-sonnet-4-6", true, spend).map_or(Cost::Unknown, metered)
+        );
     }
 }
