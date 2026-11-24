@@ -254,6 +254,7 @@ impl RemoteAdmission for Double {
                         principal: NativePrincipal::remote_person(&person(), call.forwarder_uid),
                         stamp: live_stamp(),
                         hold,
+                        trial: None,
                     })
                 }
                 DEAD => Err(RemoteRefused {

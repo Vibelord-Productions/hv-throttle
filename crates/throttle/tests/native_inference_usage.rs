@@ -125,6 +125,7 @@ impl RemoteAdmission for Double {
                 principal: NativePrincipal::remote_person(&principal, call.forwarder_uid),
                 stamp: stamp(person, org, role),
                 hold: None,
+                trial: None,
             })
         })
     }
