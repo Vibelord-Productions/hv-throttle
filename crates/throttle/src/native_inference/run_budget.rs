@@ -189,7 +189,13 @@ pub enum BudgetKey {
     /// A commission id.
     Commission(String),
     /// A native session id's 128 bits in canonical UUID text, the form the
-    /// fact writer stores and the session's ledger is asked with.
+    /// fact writer stores and the session's ledger is asked with. TEST-ONLY
+    /// (VIBE-3690 member 3, rocket-review's S2): the fact's session is the
+    /// caller's unsigned word, so no production budget is keyed by it until
+    /// a later member binds the session to something the service knows; a
+    /// session budget on an unsigned word could be stepped around by naming
+    /// another session.
+    #[cfg(test)]
     Session(String),
 }
 
@@ -574,6 +580,7 @@ impl RunBudgetGate {
             BudgetKey::Commission(commission_id) => {
                 self.usage.commission_ledger(scope, commission_id)
             }
+            #[cfg(test)]
             BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
         })
     }

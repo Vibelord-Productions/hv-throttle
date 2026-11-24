@@ -403,6 +403,7 @@ pub fn error_item() -> ItemBody {
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
     })
@@ -1267,6 +1268,12 @@ pub fn added_requests() -> Vec<Params> {
         Params::HooksList(ThreadScopeParams {
             thread: thread_id(),
         }),
+        Params::WorkspaceFiles(WorkspaceFilesParams {
+            query_id: id("q-7"),
+            query: Some(Text::new("note").expect("a query")),
+            limit: PageLimit::new(20).expect("limit"),
+            cursor: Some(Cursor::new("files:20").expect("a cursor")),
+        }),
     ];
     requests
 }
@@ -1566,6 +1573,16 @@ pub fn added_results() -> Vec<ResultBody> {
         }),
         ResultBody::ModelCapabilities(model_capabilities()),
         ResultBody::UsageRead(usage_report()),
+        ResultBody::WorkspaceFiles(WorkspaceFilesResult {
+            query_id: id("q-7"),
+            rows: BoundedVec::new(vec![
+                WorkspacePath::new("note.txt").expect("a path"),
+                WorkspacePath::new("docs/notes/old-note.txt").expect("a path"),
+            ])
+            .expect("rows"),
+            next: None,
+            partial: false,
+        }),
         ResultBody::SkillsList(SkillsListResult {
             skills: BoundedVec::new(vec![SkillEntry {
                 name: name("rust-review"),

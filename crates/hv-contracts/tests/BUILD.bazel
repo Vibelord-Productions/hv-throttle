@@ -145,6 +145,7 @@ exports_files(
         "installation_probe_rows.rs",
         "installation_version.rs",
         "lanes_settings_bundle.rs",
+        "local_file.rs",
         "mention.rs",
         "migration.rs",
         "native_fixture/mod.rs",
@@ -171,6 +172,7 @@ exports_files(
         "ports_work_offer.rs",
         "presentation.rs",
         "record_word4.rs",
+        "record_word5.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
         "relay_documents.rs",
@@ -1220,6 +1222,25 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "local_file",
+    package = "crates/hv-contracts",
+    crate_name = "local_file",
+    crate_root = "local_file.rs",
+    srcs = ["local_file.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "mention",
     package = "crates/hv-contracts",
     crate_name = "mention",
@@ -1847,6 +1868,25 @@ hv_integration_test(
         "record_word4.rs",
     ],
     compile_data = ["fixtures/workspace/enrollment.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "record_word5",
+    package = "crates/hv-contracts",
+    crate_name = "record_word5",
+    crate_root = "record_word5.rs",
+    srcs = ["record_word5.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
