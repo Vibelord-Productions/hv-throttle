@@ -139,18 +139,21 @@ pub(crate) fn count(value: Option<i64>) -> Option<u64> {
     value.and_then(|value| u64::try_from(value).ok())
 }
 
-/// The request record's stamped person, when it names one this contract
-/// can carry.
+/// The request record's stamped principal, when it names one this contract
+/// can carry: a person, or a machine (a benchmark campaign's trial is
+/// stamped with its campaign's machine, migration 0017).
 pub(crate) fn principal(
     kind: Option<&str>,
     id: Option<&str>,
     organization_id: &str,
 ) -> Option<PrincipalRef> {
-    if kind != Some("person") {
-        return None;
-    }
+    let kind = match kind? {
+        "person" => PrincipalKind::Person,
+        "machine" => PrincipalKind::Machine,
+        _ => return None,
+    };
     Some(PrincipalRef {
-        kind: PrincipalKind::Person,
+        kind,
         id: Id::new(id?).ok()?,
         org: Id::new(organization_id).ok()?,
     })
@@ -280,7 +283,7 @@ mod tests {
             Some("oidc-ana".to_owned())
         );
         assert_eq!(principal(None, Some("oidc-ana"), ORG), None);
-        assert_eq!(principal(Some("machine"), Some("m"), ORG), None);
+        assert_eq!(principal(Some("device"), Some("m"), ORG), None);
         assert_eq!(
             attribution_members(Some(
                 r#"{"commission":"run-1","turn_key":"t-1","agent":null}"#
