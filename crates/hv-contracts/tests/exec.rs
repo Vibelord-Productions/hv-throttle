@@ -54,6 +54,7 @@ const TABLE: &[Row] = &[
     (ExitReason::ToolSpecTooLarge, 1, Axis::Execution),
     (ExitReason::EventTooLarge, 1, Axis::Execution),
     (ExitReason::ToolCallTooLarge, 1, Axis::Execution),
+    (ExitReason::ModelDeclined, 77, Axis::Execution),
 ];
 
 /// The reasons whose code is proposed, not registered.
@@ -446,7 +447,7 @@ fn every_registry_reason_and_code_has_a_variant() {
         .copied()
         .filter(|word| *word != "cancelled")
         .collect();
-    assert_eq!(reasons.len(), 18, "the registry has eighteen reasons");
+    assert_eq!(reasons.len(), 19, "the registry has nineteen reasons");
     assert_eq!(
         outcome_exits.len(),
         8,

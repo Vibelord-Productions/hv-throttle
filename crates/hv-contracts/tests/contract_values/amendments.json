@@ -130,6 +130,15 @@
       "owner": "rocket",
       "tracking": "BEY-7619",
       "value": "exec.exit_reasons"
+    },
+    {
+      "add": "model_declined",
+      "after": "event_too_large",
+      "authority": "Coordinator d2 ruling, 24 November 2026: a journalled ExecOutcome reason is a new closed execution value, and record-format's word-8 readers land before the writer.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "VIBE-3682 repair item 2",
+      "value": "exec.exit_reasons"
     }
   ],
   "rocket_app_words": [
