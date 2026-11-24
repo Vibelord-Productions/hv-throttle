@@ -149,6 +149,47 @@ pub struct SeenBlocks {
     pub skipped: u64,
 }
 
+/// What the provider said of a stop beyond its stop reason, read from
+/// `message_delta.delta.stop_details` (VIBE-3682 part 1a; the provider's
+/// refusal page and its SDK's RawMessageDeltaEvent Delta). Only the
+/// category is kept, bounded; the explanation is outside text and is not
+/// read here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum StopDetails {
+    /// No `stop_details` key was read.
+    #[default]
+    Absent,
+    /// `stop_details` was null.
+    Null,
+    /// `stop_details` was an object: its category, or none when the
+    /// category is null or not a string.
+    Category(Option<String>),
+}
+
+/// The most characters of a stop category kept.
+const STOP_CATEGORY_MAX_CHARS: usize = 64;
+
+/// A refusal's explanation as the outcome may carry it (VIBE-3682 part 1b):
+/// each control character but newline and tab replaced by U+FFFD, cut at a
+/// character boundary to the contract's ShortText bound, and absent when
+/// nothing is left. It is outside text: it reaches the outcome only, never
+/// a log line, and the engine cleans it again where it is drawn.
+fn bounded_explanation(raw: &str) -> Option<String> {
+    let mut shown = String::new();
+    for c in raw.chars() {
+        let c = if c.is_control() && c != '\n' && c != '\t' {
+            '\u{fffd}'
+        } else {
+            c
+        };
+        if shown.len() + c.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+            break;
+        }
+        shown.push(c);
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
 /// The decoder of one stream.
 #[derive(Debug)]
 pub struct SseDecoder {
@@ -160,6 +201,8 @@ pub struct SseDecoder {
     message_id: Option<String>,
     usage: Usage,
     stop_reason: Option<String>,
+    stop_details: StopDetails,
+    refusal_explanation: Option<String>,
     stopped: bool,
     failed: bool,
     retained_bytes: usize,
@@ -182,6 +225,8 @@ impl SseDecoder {
             message_id: None,
             usage: Usage::default(),
             stop_reason: None,
+            stop_details: StopDetails::Absent,
+            refusal_explanation: None,
             stopped: false,
             failed: false,
             retained_bytes: 0,
@@ -341,6 +386,17 @@ impl SseDecoder {
     /// Why the provider stopped.
     pub fn stop_reason(&self) -> Option<&str> {
         self.stop_reason.as_deref()
+    }
+
+    /// What the provider said of the stop beyond its reason (VIBE-3682).
+    pub fn stop_details(&self) -> &StopDetails {
+        &self.stop_details
+    }
+
+    /// A refusal's explanation, cleaned and bounded (VIBE-3682 part 1b): for
+    /// the outcome only, never for a log line.
+    pub fn refusal_explanation(&self) -> Option<&str> {
+        self.refusal_explanation.as_deref()
     }
 
     /// What the stream held, by kind (VIBE-3682).
@@ -536,6 +592,27 @@ impl SseDecoder {
                 }
                 if let Some(reason) = value["delta"].get("stop_reason").and_then(Value::as_str) {
                     self.stop_reason = Some(reason.to_owned());
+                }
+                match value["delta"].get("stop_details") {
+                    None => {}
+                    Some(Value::Null) => {
+                        self.stop_details = StopDetails::Null;
+                        self.refusal_explanation = None;
+                    }
+                    Some(details) => {
+                        self.refusal_explanation = details
+                            .get("explanation")
+                            .and_then(Value::as_str)
+                            .and_then(bounded_explanation);
+                        self.stop_details = StopDetails::Category(
+                            details
+                                .get("category")
+                                .and_then(Value::as_str)
+                                .map(|category| {
+                                    category.chars().take(STOP_CATEGORY_MAX_CHARS).collect()
+                                }),
+                        );
+                    }
                 }
             }
             "message_stop" => {

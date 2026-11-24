@@ -39,6 +39,54 @@ filegroup(
 )
 
 hv_integration_test(
+    name = "admission_owner_simulation",
+    package = "crates/hv-inference",
+    crate_name = "admission_owner_simulation",
+    crate_root = "admission_owner_simulation.rs",
+    srcs = ["admission_owner_simulation.rs"],
+    features = [
+        "default",
+        "pg",
+        "sqlite",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv",
+        "//crates/hv-sys:hv-sys",
+    ],
+    data = [
+        "//crates/hv-inference:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "admission_owner_simulation__hv_all",
+    package = "crates/hv-inference",
+    crate_name = "admission_owner_simulation",
+    crate_root = "admission_owner_simulation.rs",
+    srcs = ["admission_owner_simulation.rs"],
+    features = [
+        "default",
+        "pg",
+        "pg-tests",
+        "sqlite",
+        "test-support",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv_all",
+        "//crates/hv-sys:hv-sys_hv_all",
+    ],
+    data = [
+        "//crates/hv-inference:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "invariant_register",
     package = "crates/hv-inference",
     crate_name = "invariant_register",
@@ -758,6 +806,7 @@ hv_integration_test(
         "//crates/hv-contracts/tests:ports_work_offer.rs",
         "//crates/hv-contracts/tests:presentation.rs",
         "//crates/hv-contracts/tests:record_word4.rs",
+        "//crates/hv-contracts/tests:record_word5.rs",
         "//crates/hv-contracts/tests:refusal.rs",
         "//crates/hv-contracts/tests:registry_schema_drift.rs",
         "//crates/hv-contracts/tests:relay_documents.rs",
@@ -955,6 +1004,7 @@ hv_integration_test(
         "//crates/hv-work/tests:release_property.rs",
         "//crates/hv-work:Cargo.toml",
         "//crates/lanes-client/tests:bridge_interop.rs",
+        "//crates/lanes-client/tests:replaced_moves_rows.rs",
         "//crates/lanes-client:Cargo.toml",
         "//crates/lanes-core/tests:support/module_tree.rs",
         "//crates/lanes-core:Cargo.toml",
@@ -1235,6 +1285,7 @@ hv_integration_test(
         "//crates/throttle/tests:wire_verdicts_corpus.rs",
         "//crates/throttle:Cargo.toml",
         ":all_files",
+        "admission_owner_simulation.rs",
         "invariant_register.rs",
     ],
     size = "medium",
@@ -1962,6 +2013,7 @@ hv_integration_test(
         "//crates/hv-contracts/tests:ports_work_offer.rs",
         "//crates/hv-contracts/tests:presentation.rs",
         "//crates/hv-contracts/tests:record_word4.rs",
+        "//crates/hv-contracts/tests:record_word5.rs",
         "//crates/hv-contracts/tests:refusal.rs",
         "//crates/hv-contracts/tests:registry_schema_drift.rs",
         "//crates/hv-contracts/tests:relay_documents.rs",
@@ -2159,6 +2211,7 @@ hv_integration_test(
         "//crates/hv-work/tests:release_property.rs",
         "//crates/hv-work:Cargo.toml",
         "//crates/lanes-client/tests:bridge_interop.rs",
+        "//crates/lanes-client/tests:replaced_moves_rows.rs",
         "//crates/lanes-client:Cargo.toml",
         "//crates/lanes-core/tests:support/module_tree.rs",
         "//crates/lanes-core:Cargo.toml",
@@ -2439,6 +2492,7 @@ hv_integration_test(
         "//crates/throttle/tests:wire_verdicts_corpus.rs",
         "//crates/throttle:Cargo.toml",
         ":all_files",
+        "admission_owner_simulation.rs",
         "invariant_register.rs",
     ],
     size = "medium",
