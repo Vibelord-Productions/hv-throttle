@@ -1550,7 +1550,7 @@ fn spent_detail(reply: &Reply, scope: CapacityScope) -> String {
 /// What a trial's ceiling or the campaign's cap answers: the word, the sum
 /// so far and the bound.
 fn spent_words(word: &str, sum: u64, bound: u64) -> String {
-    format!("{word}: {sum} of {bound} micro-dollars are spent or held")
+    format!("{word}: {sum} of {bound} micro-dollars are settled or held")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

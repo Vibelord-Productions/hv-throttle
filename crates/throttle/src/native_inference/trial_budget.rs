@@ -66,10 +66,13 @@ pub const MODEL: &str = "trial_model";
 pub const SUBSCRIPTION_ROUTE: &str = "trial_subscription_route";
 /// The call has no price: its worst case is zero.
 pub const UNPRICED: &str = "trial_unpriced";
-/// The team server has no campaign cap set.
+/// The team server has no campaign limit set.
 pub const CAP_UNSET: &str = "campaign_cap_unset";
 /// The sums could not be read.
 pub const UNREAD: &str = "trial_ledger_unread";
+/// What the caller is told when the sums could not be read, before its
+/// request id. The store's own text is never part of it.
+pub const UNREAD_SENTENCE: &str = "the trial's ledger could not be read";
 /// An admitted call of the trial was never settled.
 pub const CALL_UNSETTLED: &str = "trial_call_unsettled";
 /// The trial's ceiling would be exceeded.
@@ -343,13 +346,13 @@ pub fn admit(
     let (Some(TrialBudgetMount(gate)), Some(organization)) = (gate, call.organization) else {
         return Err(not_admitted(
             GATE_UNMOUNTED,
-            "this service has no campaign trial gate",
+            "this service does not serve campaign trials",
         ));
     };
     if call.has_run_budget {
         return Err(not_admitted(
             RUN_BUDGET,
-            "a campaign trial's call carries no run budget of its own",
+            "a campaign trial's call carries no commission budget of its own",
         ));
     }
     // The grant names one model, whole: pool, model and effort. An effort
@@ -368,13 +371,13 @@ pub fn admit(
     if call.reserve_micros == 0 {
         return Err(not_admitted(
             UNPRICED,
-            "the call has no price, so its worst case cannot be held",
+            "the call has no price, so no hold can be placed for it",
         ));
     }
     let Some(cap_micros) = gate.cap_micros.filter(|cap| *cap > 0) else {
         return Err(not_admitted(
             CAP_UNSET,
-            "this team server has no campaign cap set (inference.remote.campaign_cap_micro_usd)",
+            "this team server has no campaign limit set (inference.remote.campaign_cap_micro_usd)",
         ));
     };
     let Some(prefix) = CampaignPrefix::of(&ticket.key) else {
@@ -383,7 +386,22 @@ pub fn admit(
             "the trial's ledger key has no campaign part",
         ));
     };
-    let unread = |why: String| not_admitted(UNREAD, &why);
+    // A store's own error text is the operator's to read, never the
+    // caller's: it can name the server's files. The caller is told one
+    // sentence with its request id, and the text goes to this service's log
+    // beside that id.
+    let unread = |why: String| {
+        tracing::error!(
+            request_id = call.request_id,
+            organization,
+            error = %why,
+            "a campaign trial's ledger could not be read; the call is refused"
+        );
+        not_admitted(
+            UNREAD,
+            &format!("{UNREAD_SENTENCE} (request {})", call.request_id),
+        )
+    };
     if gate.cut_calls(organization, &ticket.key).map_err(unread)? > 0 {
         return Err(not_admitted(
             CALL_UNSETTLED,
@@ -568,7 +586,8 @@ fn not_admitted(code: &str, words: &str) -> InferenceError {
 }
 
 fn spent(code: &str, scope: CapacityScope, sum_micros: u64, bound_micros: u64) -> InferenceError {
-    let detail = format!("{code}: {sum_micros} of {bound_micros} micro-dollars are spent or held");
+    let detail =
+        format!("{code}: {sum_micros} of {bound_micros} micro-dollars are settled or held");
     InferenceError::Capacity {
         cause: CapacityCause::Budget,
         scope,
@@ -936,7 +955,7 @@ mod tests {
         };
         assert_eq!(
             detail.as_str(),
-            "trial_ceiling: 4500 of 5000 micro-dollars are spent or held"
+            "trial_ceiling: 4500 of 5000 micro-dollars are settled or held"
         );
     }
 
@@ -1185,6 +1204,55 @@ mod tests {
         assert_eq!(
             word(admit(Some(&gate), &ticket(KEY, 5_000), teamless)),
             GATE_UNMOUNTED
+        );
+    }
+
+    /// The sentences a refused trial reads, as the design board ruled them
+    /// (24 November 2026): each whole, behind its code word. A sentence
+    /// outside this table is a change of words and wants a ruling.
+    #[test]
+    fn each_refusal_reads_as_its_ruled_sentence() {
+        let pilot = model("lab", "pilot");
+        let reason = |refused: Result<TrialHold, InferenceError>| match refused {
+            Err(InferenceError::NotAdmitted { reason }) => reason,
+            Err(InferenceError::Capacity { detail, .. }) => detail.as_str().to_owned(),
+            other => panic!("{:?}", other.map(|_| "admitted")),
+        };
+        let gate = || mount(Ledger::with(&[(KEY, 4_500)]), Some(10_000));
+        assert_eq!(
+            reason(admit(None, &ticket(KEY, 5_000), call(&pilot, 1))),
+            "trial_gate_unmounted: this service does not serve campaign trials"
+        );
+        let mut budgeted = call(&pilot, 1);
+        budgeted.has_run_budget = true;
+        assert_eq!(
+            reason(admit(Some(&gate()), &ticket(KEY, 5_000), budgeted)),
+            "trial_run_budget: a campaign trial's call carries no commission budget of its own"
+        );
+        assert_eq!(
+            reason(admit(Some(&gate()), &ticket(KEY, 5_000), call(&pilot, 0))),
+            "trial_unpriced: the call has no price, so no hold can be placed for it"
+        );
+        assert_eq!(
+            reason(admit(
+                Some(&mount(Ledger::with(&[]), None)),
+                &ticket(KEY, 5_000),
+                call(&pilot, 1)
+            )),
+            "campaign_cap_unset: this team server has no campaign limit set \
+             (inference.remote.campaign_cap_micro_usd)"
+        );
+        assert_eq!(
+            reason(admit(Some(&gate()), &ticket(KEY, 5_000), call(&pilot, 501))),
+            "trial_ceiling: 4500 of 5000 micro-dollars are settled or held"
+        );
+        assert_eq!(
+            reason(admit(
+                Some(&mount(Ledger::with(&[(SIBLING, 9_900)]), Some(10_000))),
+                &ticket(KEY, 5_000),
+                call(&pilot, 101)
+            )),
+            "campaign_cap: 9900 of 10000 micro-dollars are settled or held"
         );
     }
 
