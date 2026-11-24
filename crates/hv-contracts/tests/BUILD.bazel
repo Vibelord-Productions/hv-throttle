@@ -173,6 +173,7 @@ exports_files(
         "record_word4.rs",
         "record_word5.rs",
         "record_word6.rs",
+        "record_word8.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
         "relay_socket.rs",
@@ -1890,6 +1891,25 @@ hv_integration_test(
         "record_word6.rs",
     ],
     compile_data = ["fixtures/workspace/enrollment.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "record_word8",
+    package = "crates/hv-contracts",
+    crate_name = "record_word8",
+    crate_root = "record_word8.rs",
+    srcs = ["record_word8.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
