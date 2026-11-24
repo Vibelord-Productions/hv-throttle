@@ -1,0 +1,541 @@
+//! The spend bounds of a benchmark campaign's trial session (VIBE-3730,
+//! member (b)).
+//!
+//! A campaign trial session (the session method `campaign_trial`) carries a
+//! grant: one model and a spend ceiling for one execution. The remote
+//! admission hands the route that grant as a [`TrialTicket`]; this gate
+//! decides, before any upstream byte, whether the call may be dispatched:
+//!
+//! 1. the request names the grant's model and no run budget of its own;
+//! 2. no subscription account can serve it: a campaign's machine never
+//!    spends a person's subscription allowance, so its call is served by a
+//!    priced, metered account or not at all;
+//! 3. the call has a price: its worst case (the route's reservation, taken
+//!    on the rendered body) is above zero;
+//! 4. the worst case fits what is left of the trial's ceiling;
+//! 5. the worst case fits what is left of the campaign's cumulative cap,
+//!    which never resets and is this team server's own setting. No cap set
+//!    refuses every trial call.
+//!
+//! The sums are read from the usage facts of the team's store, where a
+//! trial's facts carry the ticket's key as their `commission_id`
+//! (server-assigned; the request's own commission claim is not written for a
+//! trial). The gate adds its open reservations, kept in memory by key, and a
+//! reservation is held until the team budget has settled the call and
+//! written its fact. A call that was admitted and never settled (the daemon
+//! stopped in between) refuses the trial's next call until an operator act:
+//! nothing is refunded silently.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::body::Body;
+use axum::http::{header, StatusCode};
+use axum::response::Response;
+
+use hv_contracts::ident::ShortText;
+use hv_contracts::model::ModelRef;
+use hv_contracts::ports::inference::{CapacityCause, CapacityScope, InferenceError};
+
+use super::remote::TrialTicket;
+
+/// The prefix of every trial ledger key. It is reserved: no request may
+/// name a commission that begins with it.
+pub const KEY_PREFIX: &str = "ct/";
+
+/// The refusal words, each the code of a `not_admitted` reason or the first
+/// word of a capacity refusal's detail.
+pub const GATE_UNMOUNTED: &str = "trial_gate_unmounted";
+/// A trial request that carries a run budget of its own.
+pub const RUN_BUDGET: &str = "trial_run_budget";
+/// A request for another model than the grant's.
+pub const MODEL: &str = "trial_model";
+/// A subscription account could serve the call.
+pub const SUBSCRIPTION_ROUTE: &str = "trial_subscription_route";
+/// The call has no price: its worst case is zero.
+pub const UNPRICED: &str = "trial_unpriced";
+/// The team server has no campaign cap set.
+pub const CAP_UNSET: &str = "campaign_cap_unset";
+/// The sums could not be read.
+pub const UNREAD: &str = "trial_ledger_unread";
+/// An admitted call of the trial was never settled.
+pub const CALL_UNSETTLED: &str = "trial_call_unsettled";
+/// The trial's ceiling would be exceeded.
+pub const CEILING: &str = "trial_ceiling";
+/// The campaign's cumulative cap would be exceeded.
+pub const CAP: &str = "campaign_cap";
+
+/// The durable sums the gate reads, in micro-dollars: settled cost and
+/// estimated cost of written facts, with no day bound.
+pub trait TrialLedger: Send + Sync + 'static {
+    /// The sum of the facts of one trial: the facts whose `commission_id`
+    /// is `key`, in `organization`'s scope.
+    fn trial_spent(&self, organization: &str, key: &str) -> Result<u64, String>;
+
+    /// The sum of the facts of every trial of one campaign: the facts whose
+    /// `commission_id` begins with `prefix`, in `organization`'s scope.
+    fn campaign_spent(&self, organization: &str, prefix: &str) -> Result<u64, String>;
+
+    /// How many admitted calls of `key` have no settlement and no fact (a
+    /// call the daemon stopped under).
+    fn unsettled(&self, organization: &str, key: &str) -> Result<u64, String>;
+}
+
+/// The gate: the ledger, the campaign cap and the open reservations.
+pub struct TrialBudgetGate {
+    ledger: Arc<dyn TrialLedger>,
+    /// The campaign's cumulative cap, micro-dollars: this team server's
+    /// setting. `None` or zero refuses every trial call.
+    cap_micros: Option<u64>,
+    /// Open reservations by ledger key.
+    open: Mutex<HashMap<String, u64>>,
+}
+
+/// The gate as the route's services hold it.
+#[derive(Clone)]
+pub struct TrialBudgetMount(pub Arc<TrialBudgetGate>);
+
+/// What the route knows of one trial call when it asks the gate.
+#[derive(Clone, Copy, Debug)]
+pub struct TrialCall<'a> {
+    /// The team of the admitted principal.
+    pub organization: Option<&'a str>,
+    /// The model the request names.
+    pub model: &'a ModelRef,
+    /// Whether the request carries a run budget of its own.
+    pub has_run_budget: bool,
+    /// Whether an account that is not billed per call could serve it.
+    pub subscription_can_serve: bool,
+    /// The call's worst case, micro-dollars; zero when it has no price.
+    pub reserve_micros: u64,
+}
+
+/// An admitted trial call's reservation. Dropping it gives the reservation
+/// back; the route keeps it until the call's fact is written.
+pub struct TrialHold {
+    gate: Arc<TrialBudgetGate>,
+    key: String,
+    reserve_micros: u64,
+}
+
+impl TrialHold {
+    /// The reserved worst case: what the team hold reserves for this call,
+    /// so an unknown final cost burns exactly this amount.
+    pub fn reserve_micros(&self) -> u64 {
+        self.reserve_micros
+    }
+
+    /// The ledger key the call's fact is written under.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+impl Drop for TrialHold {
+    fn drop(&mut self) {
+        let mut open = self.gate.open();
+        if let Some(held) = open.get_mut(&self.key) {
+            *held = held.saturating_sub(self.reserve_micros);
+            if *held == 0 {
+                open.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl TrialBudgetGate {
+    /// A gate over `ledger` with the campaign cap `cap_micros`.
+    pub fn new(ledger: Arc<dyn TrialLedger>, cap_micros: Option<u64>) -> Arc<Self> {
+        Arc::new(Self {
+            ledger,
+            cap_micros,
+            open: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn open(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+        self.open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The campaign part of a ledger key, with its closing slash: every trial
+/// of one campaign shares it.
+pub fn campaign_prefix(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix(KEY_PREFIX)?;
+    let end = rest.find('/')?;
+    Some(&key[..KEY_PREFIX.len() + end + 1])
+}
+
+/// Whether a request's own commission claim uses the reserved prefix.
+pub fn claims_reserved_prefix(commission: Option<&str>) -> bool {
+    commission.is_some_and(|commission| commission.starts_with(KEY_PREFIX))
+}
+
+/// Decide one trial call. `Ok` is the reservation to keep until the call's
+/// fact is written; `Err` is the refusal to answer, with nothing dispatched
+/// and nothing written.
+pub fn admit(
+    gate: Option<&TrialBudgetMount>,
+    ticket: &TrialTicket,
+    call: TrialCall<'_>,
+) -> Result<TrialHold, InferenceError> {
+    let (Some(TrialBudgetMount(gate)), Some(_organization)) = (gate, call.organization) else {
+        return Err(not_admitted(
+            GATE_UNMOUNTED,
+            "this service has no campaign trial gate",
+        ));
+    };
+    // RED STUB (VIBE-3730 b2, tests first): the gate admits every call and
+    // holds its reservation. The bounds follow in the next commit.
+    let _ = ticket;
+    let mut open = gate.open();
+    *open.entry(ticket.key.clone()).or_default() += call.reserve_micros;
+    drop(open);
+    Ok(TrialHold {
+        gate: gate.clone(),
+        key: ticket.key.clone(),
+        reserve_micros: call.reserve_micros,
+    })
+}
+
+/// A trial refusal as a response: 503 with the capacity document for a
+/// spent ceiling or cap, 403 with the `not_admitted` document otherwise.
+pub fn refusal_response(error: &InferenceError) -> Response {
+    let body = serde_json::to_vec(error).unwrap_or_default();
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = match error {
+        InferenceError::Capacity { .. } => super::CAPACITY_STATUS,
+        _ => StatusCode::FORBIDDEN,
+    };
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+fn not_admitted(code: &str, words: &str) -> InferenceError {
+    InferenceError::NotAdmitted {
+        reason: format!("{code}: {words}"),
+    }
+}
+
+#[allow(dead_code)]
+fn spent(code: &str, scope: CapacityScope, sum_micros: u64, bound_micros: u64) -> InferenceError {
+    let detail = format!("{code}: {sum_micros} of {bound_micros} micro-dollars are spent or held");
+    InferenceError::Capacity {
+        cause: CapacityCause::Budget,
+        scope,
+        retry_after_ms: None,
+        detail: ShortText::new(&detail)
+            .unwrap_or_else(|_| ShortText::new(code).expect("a static word")),
+        run_budget: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hv_contracts::ident::Name;
+
+    const ORG: &str = "55555555-5555-4555-8555-555555555555";
+    const KEY: &str = "ct/0123456789abcdef0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SIBLING: &str = "ct/0123456789abcdef0123456789abcdef/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// A ledger with fixed sums by key; the campaign's sum is the sum of
+    /// the keys under the prefix.
+    #[derive(Default)]
+    struct Ledger {
+        spent: Mutex<HashMap<String, u64>>,
+        unsettled: Mutex<HashMap<String, u64>>,
+        unreadable: bool,
+    }
+
+    impl Ledger {
+        fn with(spent: &[(&str, u64)]) -> Arc<Self> {
+            Arc::new(Self {
+                spent: Mutex::new(
+                    spent
+                        .iter()
+                        .map(|(key, micros)| ((*key).to_owned(), *micros))
+                        .collect(),
+                ),
+                ..Self::default()
+            })
+        }
+    }
+
+    impl TrialLedger for Ledger {
+        fn trial_spent(&self, _organization: &str, key: &str) -> Result<u64, String> {
+            if self.unreadable {
+                return Err("the store is closed".to_owned());
+            }
+            Ok(self.spent.lock().unwrap().get(key).copied().unwrap_or(0))
+        }
+
+        fn campaign_spent(&self, _organization: &str, prefix: &str) -> Result<u64, String> {
+            if self.unreadable {
+                return Err("the store is closed".to_owned());
+            }
+            Ok(self
+                .spent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+                .map(|(_, micros)| *micros)
+                .sum())
+        }
+
+        fn unsettled(&self, _organization: &str, key: &str) -> Result<u64, String> {
+            Ok(self
+                .unsettled
+                .lock()
+                .unwrap()
+                .get(key)
+                .copied()
+                .unwrap_or(0))
+        }
+    }
+
+    fn model(pool: &str, model: &str) -> ModelRef {
+        ModelRef {
+            pool: Name::new(pool).unwrap(),
+            model: Name::new(model).unwrap(),
+            effort: None,
+        }
+    }
+
+    fn ticket(key: &str, ceiling_micros: u64) -> TrialTicket {
+        TrialTicket {
+            key: key.to_owned(),
+            model: model("lab", "pilot"),
+            ceiling_micros,
+        }
+    }
+
+    fn call(model: &ModelRef, reserve_micros: u64) -> TrialCall<'_> {
+        TrialCall {
+            organization: Some(ORG),
+            model,
+            has_run_budget: false,
+            subscription_can_serve: false,
+            reserve_micros,
+        }
+    }
+
+    fn mount(ledger: Arc<Ledger>, cap_micros: Option<u64>) -> TrialBudgetMount {
+        TrialBudgetMount(TrialBudgetGate::new(ledger, cap_micros))
+    }
+
+    /// The code of a `not_admitted` refusal, or the first word of a
+    /// capacity refusal's detail with its scope.
+    fn word(refused: Result<TrialHold, InferenceError>) -> String {
+        match refused {
+            Ok(_) => "admitted".to_owned(),
+            Err(InferenceError::NotAdmitted { reason }) => {
+                reason.split(':').next().unwrap_or_default().to_owned()
+            }
+            Err(InferenceError::Capacity {
+                cause: CapacityCause::Budget,
+                scope,
+                detail,
+                ..
+            }) => format!(
+                "{}/{scope:?}",
+                detail.as_str().split(':').next().unwrap_or_default()
+            ),
+            Err(other) => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_call_within_the_ceiling_and_the_cap_is_admitted_and_holds_its_reserve() {
+        let gate = mount(Ledger::with(&[(KEY, 1_000)]), Some(10_000));
+        let pilot = model("lab", "pilot");
+        let hold = admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 4_000))
+            .expect("1000 spent and 4000 reserved fit a ceiling of 5000");
+        assert_eq!(hold.reserve_micros(), 4_000);
+        assert_eq!(hold.key(), KEY);
+        // The open reservation counts: one more micro-dollar does not fit.
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))),
+            "trial_ceiling/Person",
+            "OBSERVED a second call admitted beside an open reservation that fills the ceiling"
+        );
+        drop(hold);
+        admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))
+            .expect("the reservation given back makes room again");
+    }
+
+    #[test]
+    fn another_model_than_the_grants_is_refused_before_any_reservation() {
+        let gate = mount(Ledger::with(&[]), Some(10_000));
+        for other in [model("lab", "other"), model("main", "pilot")] {
+            assert_eq!(
+                word(admit(Some(&gate), &ticket(KEY, 5_000), call(&other, 1))),
+                MODEL,
+                "{other:?}"
+            );
+        }
+        assert!(gate.0.open().is_empty(), "a refused call holds nothing");
+    }
+
+    #[test]
+    fn an_effort_the_grant_did_not_name_is_refused() {
+        let gate = mount(Ledger::with(&[]), Some(10_000));
+        let mut effortful = model("lab", "pilot");
+        effortful.effort = Some(Name::new("max").unwrap());
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), call(&effortful, 1))),
+            MODEL
+        );
+    }
+
+    #[test]
+    fn a_call_a_subscription_account_could_serve_is_refused_by_name() {
+        let gate = mount(Ledger::with(&[]), Some(10_000));
+        let pilot = model("lab", "pilot");
+        let mut on_subscription = call(&pilot, 1);
+        on_subscription.subscription_can_serve = true;
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), on_subscription)),
+            SUBSCRIPTION_ROUTE
+        );
+        assert!(gate.0.open().is_empty(), "a refused call holds nothing");
+    }
+
+    #[test]
+    fn a_call_with_no_price_is_refused() {
+        let gate = mount(Ledger::with(&[]), Some(10_000));
+        let pilot = model("lab", "pilot");
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 0))),
+            UNPRICED
+        );
+    }
+
+    #[test]
+    fn a_trial_request_with_a_run_budget_of_its_own_is_refused() {
+        let gate = mount(Ledger::with(&[]), Some(10_000));
+        let pilot = model("lab", "pilot");
+        let mut budgeted = call(&pilot, 1);
+        budgeted.has_run_budget = true;
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), budgeted)),
+            RUN_BUDGET
+        );
+    }
+
+    #[test]
+    fn no_campaign_cap_set_refuses_every_trial_call() {
+        let pilot = model("lab", "pilot");
+        for cap in [None, Some(0)] {
+            let gate = mount(Ledger::with(&[]), cap);
+            assert_eq!(
+                word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))),
+                CAP_UNSET,
+                "{cap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_campaign_cap_sums_every_trial_of_the_campaign_and_their_open_reservations() {
+        let gate = mount(
+            Ledger::with(&[(KEY, 3_000), (SIBLING, 4_000)]),
+            Some(10_000),
+        );
+        let pilot = model("lab", "pilot");
+        // 7000 spent by two trials; this trial's own ceiling has room for
+        // 5000 more, the campaign for 3000.
+        assert_eq!(
+            word(admit(
+                Some(&gate),
+                &ticket(KEY, 50_000),
+                call(&pilot, 3_001)
+            )),
+            "campaign_cap/Team"
+        );
+        let hold = admit(Some(&gate), &ticket(KEY, 50_000), call(&pilot, 2_000))
+            .expect("9000 of 10000 fits");
+        // The sibling trial sees the first trial's open reservation.
+        assert_eq!(
+            word(admit(
+                Some(&gate),
+                &ticket(SIBLING, 50_000),
+                call(&pilot, 1_001)
+            )),
+            "campaign_cap/Team",
+            "OBSERVED a sibling trial admitted past the cap beside an open reservation"
+        );
+        drop(hold);
+    }
+
+    #[test]
+    fn a_refusal_for_money_says_the_sum_so_far_and_the_bound() {
+        let gate = mount(Ledger::with(&[(KEY, 4_500)]), Some(10_000));
+        let pilot = model("lab", "pilot");
+        let refused = admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 600));
+        let Err(InferenceError::Capacity { detail, .. }) = refused else {
+            panic!("OBSERVED no capacity refusal; EXPECTED the trial's ceiling");
+        };
+        assert_eq!(
+            detail.as_str(),
+            "trial_ceiling: 4500 of 5000 micro-dollars are spent or held"
+        );
+    }
+
+    #[test]
+    fn an_admitted_call_that_was_never_settled_refuses_the_trials_next_call() {
+        let ledger = Ledger::with(&[]);
+        ledger.unsettled.lock().unwrap().insert(KEY.to_owned(), 1);
+        let gate = mount(ledger, Some(10_000));
+        let pilot = model("lab", "pilot");
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))),
+            CALL_UNSETTLED
+        );
+        admit(Some(&gate), &ticket(SIBLING, 5_000), call(&pilot, 1))
+            .expect("another trial of the campaign is not held by it");
+    }
+
+    #[test]
+    fn sums_that_cannot_be_read_refuse_and_no_gate_refuses() {
+        let pilot = model("lab", "pilot");
+        let unreadable = Arc::new(Ledger {
+            unreadable: true,
+            ..Ledger::default()
+        });
+        let gate = mount(unreadable, Some(10_000));
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))),
+            UNREAD
+        );
+        assert_eq!(
+            word(admit(None, &ticket(KEY, 5_000), call(&pilot, 1))),
+            GATE_UNMOUNTED
+        );
+        let mut teamless = call(&pilot, 1);
+        teamless.organization = None;
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 5_000), teamless)),
+            GATE_UNMOUNTED
+        );
+    }
+
+    #[test]
+    fn the_key_prefix_is_reserved_and_names_its_campaign() {
+        assert_eq!(
+            campaign_prefix(KEY),
+            Some("ct/0123456789abcdef0123456789abcdef/")
+        );
+        assert_eq!(campaign_prefix("ct/short"), None);
+        assert_eq!(campaign_prefix("commission-7"), None);
+        assert!(claims_reserved_prefix(Some("ct/anything")));
+        assert!(!claims_reserved_prefix(Some("commission-7")));
+        assert!(!claims_reserved_prefix(None));
+    }
+}

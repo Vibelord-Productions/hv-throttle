@@ -89,6 +89,7 @@ pub mod run_budget;
 pub mod socket;
 mod stream;
 pub mod team_budget;
+pub mod trial_budget;
 pub mod usage;
 mod validate;
 
