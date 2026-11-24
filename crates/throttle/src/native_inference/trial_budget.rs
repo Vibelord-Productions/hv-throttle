@@ -204,8 +204,27 @@ impl TrialHold {
     /// instead, for as long as this daemon runs, so the trial's ceiling and
     /// the campaign's cap keep counting the call's worst case.
     pub fn settled(self, fact_expected: bool) {
-        // RED: the reservation is given back whatever the store holds.
-        let _ = (fact_expected, &self.organization);
+        if !fact_expected {
+            return;
+        }
+        let written = self.gate.ledger.with_fact(
+            &self.organization,
+            &self.key,
+            std::slice::from_ref(&self.request_id),
+        );
+        if matches!(&written, Ok(ids) if ids.contains(&self.request_id)) {
+            return;
+        }
+        tracing::error!(
+            key = %self.key,
+            request_id = %self.request_id,
+            reserve_micros = self.reserve_micros,
+            read = ?written.as_ref().map(Vec::len),
+            "a campaign trial's call was settled and the store holds no fact of it; its \
+             reservation is kept and counts against the trial and the campaign until this \
+             daemon stops"
+        );
+        std::mem::forget(self);
     }
 }
 
