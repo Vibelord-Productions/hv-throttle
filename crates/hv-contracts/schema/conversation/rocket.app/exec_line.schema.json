@@ -17481,6 +17481,7 @@
                                         "mcp/elicitation",
                                         "work/result",
                                         "work/commission",
+                                        "workspace/files",
                                         "event"
                                       ],
                                       "type": "string"
