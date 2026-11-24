@@ -1516,6 +1516,74 @@ mod tests {
     }
 
     #[test]
+    fn signal_group_found_refuses_this_group_init_and_out_of_range_ids() {
+        // The probe is asked first for every id. It sends nothing, so a
+        // refusal that was lost fails this test before a real signal is
+        // asked of this process's own group or of init's.
+        for signal in [
+            GroupSignal::Probe,
+            GroupSignal::Terminate,
+            GroupSignal::Kill,
+        ] {
+            // 1 << 31 is the first pgid outside pid_t; u32::MAX the last.
+            for pgid in [0, 1, 1 << 31, u32::MAX] {
+                let error = signal_group_found(pgid, signal).expect_err("never signalled");
+                #[cfg(unix)]
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "{pgid} {signal:?}"
+                );
+                #[cfg(not(unix))]
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::Unsupported,
+                    "{pgid} {signal:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_group_found_says_whether_the_group_had_a_member() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+        let mut child = crate::command::child_command("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .expect("sleep spawns in its own process group");
+        let group = child.id();
+        assert!(
+            signal_group_found(group, GroupSignal::Probe).expect("probe a group that runs"),
+            "a group that runs has a member"
+        );
+        assert!(
+            signal_group_found(group, GroupSignal::Kill).expect("kill a group that runs"),
+            "the kill had a member to reach"
+        );
+        let status = child.wait().expect("reap the child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+        // Reaped, the group has no member. That is an answer, not an error.
+        // Only the probe is asked of an id this test no longer holds.
+        assert!(
+            !signal_group_found(group, GroupSignal::Probe)
+                .expect("a group that is gone is no error"),
+            "a group that is gone has no member"
+        );
+    }
+
+    /// The module's note says its group signals share one `killpg(2)`, so a
+    /// refused group and a group that is gone are read in one place. A second
+    /// call would carry its own copy of both.
+    #[test]
+    fn every_group_signal_goes_through_the_one_killpg_call() {
+        let call = concat!("libc::", "killpg(");
+        let calls = include_str!("process.rs").matches(call).count();
+        assert_eq!(calls, 1, "{call} is written {calls} times in process.rs");
+    }
+
+    #[test]
     fn terminate_group_refuses_this_group_init_and_out_of_range_ids() {
         // 1 << 31 is the first pgid outside pid_t; u32::MAX the last.
         for pgid in [0, 1, 1 << 31, u32::MAX] {
