@@ -72,6 +72,7 @@ pub mod turn_instructions;
 pub mod word4;
 pub mod word5;
 pub mod word6;
+pub mod word8;
 pub mod work;
 pub mod workflow;
 
