@@ -84,6 +84,7 @@ use crate::ports::inference::Usage;
 use crate::ports::work::{AttemptStatus, RunAttemptId};
 
 pub mod join;
+pub mod record;
 pub mod schema;
 
 /// The receipt's encoding of [`RunReceipt::disposition`]: the one

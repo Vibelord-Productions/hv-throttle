@@ -6,6 +6,7 @@
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
+mod contract_values;
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -703,6 +704,107 @@ fn the_absent_only_table_is_word_fours_eleven_rows() {
 /// readers do not know is red unless word 4's values list names it, on a
 /// value set that is that enum's whole set. A path the snapshot holds must
 /// still hold a value set.
+/// `rocket exec`'s wire documents. Their result type is also journalled
+/// (hv-engine's `EngineRecord::ExecOutcome` holds an `ExecResult`), so a new
+/// value of an exec value set is a stored-record change unless the engine can
+/// never journal it. Such a value is admitted here only when BOTH hold: the
+/// contract values' amendments overlay has an `add` row for exactly that value
+/// on that exec list, AND the value stands on [`REFUSAL_LINE_WORDS`], whose
+/// entry names the engine test that proves the engine cannot journal it. Any
+/// other new exec value takes its own record word and decision row (the
+/// coordinator's ruling on rowdstack-4, 22 November 2026).
+const EXEC_DOCUMENTS: [&str; 2] = ["exec_line.schema.json", "exec_result.schema.json"];
+
+/// One word of an exec value set that is a refusal line's word only, never
+/// stored: printed before any admission is sent, and kept out of every
+/// journalled `ExecResult` by the engine test it names.
+struct RefusalLineWord {
+    /// The contract value list it joins, such as `exec.exit_reasons`.
+    list: &'static str,
+    /// The word's wire spelling.
+    value: &'static str,
+    /// The engine test that proves the engine cannot journal it.
+    proved_by: &'static str,
+}
+
+/// The refusal-line words: a short, named list.
+const REFUSAL_LINE_WORDS: &[RefusalLineWord] = &[RefusalLineWord {
+    list: "exec.exit_reasons",
+    value: "service_unreachable",
+    proved_by: "hv-engine tests/exec.rs a_refusal_line_word_is_never_the_exit_reason_of_a_run",
+}];
+
+/// The exec value list a set at `pointer` of an exec document holds, if the
+/// contract values name one: the exit reason, wherever it sits.
+fn exec_value_list(file: &str, pointer: &str) -> Option<&'static str> {
+    (EXEC_DOCUMENTS.contains(&file) && pointer.ends_with("/properties/reason/oneOf/0"))
+        .then_some("exec.exit_reasons")
+}
+
+/// Whether `value` is admitted on the exec set at `file#pointer`: a refusal
+/// line word of that set's list, with an amendments `add` row for exactly
+/// that value on that list. Never for a document that is not an exec
+/// document.
+fn exec_value_amended(file: &str, pointer: &str, value: &str) -> bool {
+    let Some(list) = exec_value_list(file, pointer) else {
+        return false;
+    };
+    REFUSAL_LINE_WORDS
+        .iter()
+        .any(|word| word.list == list && word.value == value)
+        && contract_values::amendments().iter().any(|amendment| {
+            amendment.add == value && amendment.value == list && amendment.member == "values"
+        })
+}
+
+#[test]
+fn an_exec_value_is_admitted_only_as_an_amended_refusal_line_word() {
+    let result_reason = "/properties/reason/oneOf/0";
+    let line_reason =
+        "/properties/payload/oneOf/4/properties/body/properties/result/properties/reason/oneOf/0";
+    for (file, pointer) in [
+        ("exec_result.schema.json", result_reason),
+        ("exec_line.schema.json", line_reason),
+    ] {
+        assert!(
+            exec_value_amended(file, pointer, "service_unreachable"),
+            "EXPECTED row (d)'s exit reason admitted in {file}: amended and a refusal-line word"
+        );
+    }
+    assert!(
+        !exec_value_amended("exec_result.schema.json", result_reason, "no_such_reason"),
+        "EXPECTED an exec value with no amendments row refused"
+    );
+    assert!(
+        !exec_value_amended(
+            "exec_result.schema.json",
+            result_reason,
+            "tool_call_too_large"
+        ),
+        "EXPECTED an amended exec value that is no refusal-line word refused: it may be journalled"
+    );
+    assert!(
+        !exec_value_amended(
+            "exec_result.schema.json",
+            "/properties/outcome/properties/delivery",
+            "service_unreachable"
+        ),
+        "EXPECTED a value on another exec set refused: its row names the exit reasons"
+    );
+    assert!(
+        !exec_value_amended("event.schema.json", result_reason, "service_unreachable"),
+        "EXPECTED a document that is not an exec document never admitted"
+    );
+    for word in REFUSAL_LINE_WORDS {
+        assert!(
+            word.proved_by.starts_with("hv-engine ") && !word.proved_by.contains("PENDING"),
+            "OBSERVED {} names no engine test ({}); EXPECTED the test that proves it is never journalled",
+            word.value,
+            word.proved_by
+        );
+    }
+}
+
 #[test]
 fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
     let text = fs::read_to_string(
@@ -776,7 +878,7 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
                 && UNRECORDED_METHODS
                     .iter()
                     .any(|method| method.wire() == value.as_str());
-            if !listed && !unrecorded {
+            if !listed && !unrecorded && !exec_value_amended(file, pointer, value) {
                 failures.push(format!("{key}: {value} is on no list"));
             }
         }

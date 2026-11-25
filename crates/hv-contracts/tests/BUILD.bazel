@@ -2189,6 +2189,7 @@ hv_integration_test(
     crate_root = "schema_subset.rs",
     srcs = [
         "common/mod.rs",
+        "contract_values/mod.rs",
         "schema_subset.rs",
     ],
     compile_data = [
@@ -2209,6 +2210,9 @@ hv_integration_test(
         "//crates/hv-contracts:package_files",
         "//crates/hv-contracts:schema/device-grants/device_grants.schema.json",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
