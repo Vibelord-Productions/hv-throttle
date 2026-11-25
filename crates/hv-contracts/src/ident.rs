@@ -112,6 +112,21 @@ pub fn is_text_char(c: char) -> bool {
     !c.is_control() || c == '\n' || c == '\t'
 }
 
+/// Whether `c` may stand in one line a host draws as text: no control
+/// character and no bidirectional formatting character (rocket-review's C
+/// note on the readiness glance, closed at the source), and no line or
+/// paragraph separator, which would break a one-line row (integration's
+/// addition). The one shared rule for outside text drawn on one line: the
+/// readiness document's person name and the model service's configuration
+/// refusal reason both read it from here (coordinator's ruling, 23 Nov).
+pub fn is_drawable_char(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{061C}' | '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 /// Whether `text` is a payload digest: `sha256:` and exactly 64 lowercase hex
 /// digits (the lanes2 `payload-digest` alphabet).
 pub fn is_payload_digest(text: &str) -> bool {
