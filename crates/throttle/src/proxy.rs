@@ -13758,25 +13758,21 @@ impl Dialect for CodexDialect {
                     // uses request-specific jitter and a bounded absolute timer.
                     let can_rotate = strict_key.is_none()
                         && codex_retry_has_sibling(&s, &account_name, &model, &tried);
-                    // FLE-438: only an account-scoped rate refusal (`slow_down`,
-                    // `rate_limit_exceeded`) benches the physical account. An
-                    // in-stream `server_is_overloaded`, like a backend-wide
-                    // `server_error`, is the provider's model-level condition:
-                    // every account of the pool meets it at once, so benching
-                    // the one that carried the request drains the whole pool
-                    // into all-cooling and avoids nothing. It is replayed
-                    // without an account cooldown (on a sibling, or on the same
-                    // strict or sole account after backoff); the provider's own
-                    // hint and `backoff_ms` still space this request's attempts.
-                    let benches_account = code.benches_account();
-                    let cooldown_ms = if benches_account {
+                    // Overload is an account-capacity signal, so it benches the
+                    // physical account. A backend-wide `server_error` is not
+                    // account-specific: benching an account 30s for every one
+                    // would drain the whole pool into all-cooling during a
+                    // provider incident. Retry it without a punitive account
+                    // cooldown (rotating to a sibling, or the same strict account
+                    // after backoff); `backoff_ms` still spaces the attempts.
+                    let cooldown_ms = if code.is_overload() {
                         capacity_retry_after_ms.max(CODEX_SSE_OVERLOAD_COOLDOWN_MS)
                     } else {
-                        0
+                        capacity_retry_after_ms
                     };
                     let earliest = checked_wall_deadline_ms(
                         now_ms,
-                        if can_rotate || !benches_account {
+                        if can_rotate {
                             capacity_retry_after_ms
                         } else {
                             cooldown_ms
@@ -13801,15 +13797,8 @@ impl Dialect for CodexDialect {
                             // it must still be counted, not silently swallowed.
                             s.state.record_throughput_5xx(&s.pool_name);
                             let used_7d_pct = s.state.util_7d_pct(&account_name).unwrap_or(-1.0);
-                            // A model-level failure is an attempt of this
-                            // account and no refusal by it: it must not fill
-                            // the record the capacity flag reads.
-                            let capacity_flagged = if benches_account {
-                                s.state.note_codex_refusal(&account_name, now_ms)
-                            } else {
-                                s.state.record_codex_request(&account_name);
-                                false
-                            };
+                            let capacity_flagged =
+                                s.state.note_codex_refusal(&account_name, now_ms);
                             warn!(account = %account_name, model = %model,
                                 request_id = %request_id, error_code = code.as_str(),
                                 retry = capacity_retries + 1, wait_ms = wake_ms.saturating_sub(now_ms),
@@ -17522,21 +17511,14 @@ fn record_codex_sse_failure(
             settlement,
         );
     }
-    // FLE-438: only an account-scoped rate refusal benches the physical
-    // account. `server_is_overloaded` and `server_error` are the provider's
-    // model-level condition and cool nothing.
-    let benches_account = code.benches_account();
-    if benches_account {
+    if code.is_overload() {
         state.set_cooldown_staggered(&meta.account, CODEX_SSE_OVERLOAD_COOLDOWN_MS);
     }
-    // Feed the capacity-flag detector. Only an account-scoped rate refusal is
-    // a refusal by this account, and only it may quarantine it. A model-level
-    // capacity code (overload / server_error) is no evidence about the account
-    // and, like a non-capacity `Other`, is just an attempt: recorded as a
-    // refusal it would prime the flag for the next account-scoped refusal.
+    // Feed the capacity-flag detector. A capacity code (overload / server_error)
+    // is a refusal for this account; a non-capacity `Other` is just an attempt.
     let flag_now_ms = now_ms();
     let used_7d_pct = state.util_7d_pct(&meta.account).unwrap_or(-1.0);
-    let capacity_flagged = if benches_account {
+    let capacity_flagged = if code.is_capacity() {
         state.note_codex_refusal(&meta.account, flag_now_ms)
     } else {
         state.record_codex_request(&meta.account);
@@ -17550,7 +17532,7 @@ fn record_codex_sse_failure(
         error_code = code.as_str(),
         used_7d_pct = used_7d_pct,
         capacity_flagged = capacity_flagged,
-        cooldown_ms = if benches_account {
+        cooldown_ms = if code.is_overload() {
             CODEX_SSE_OVERLOAD_COOLDOWN_MS
         } else {
             0
@@ -23026,12 +23008,10 @@ const CODEX_MODEL_REFUSED_COOLDOWN_MS: u64 = 30 * 60_000;
 const _: () = assert!(CODEX_MODEL_REFUSED_COOLDOWN_MS >= 60_000);
 const _: () = assert!(CODEX_MODEL_REFUSED_COOLDOWN_MS < CODEX_ENTITLEMENT_COOLDOWN_MS);
 
-/// ChatGPT can commit HTTP 200 and only then report an account-scoped rate
-/// refusal (`slow_down`, `rate_limit_exceeded`) in a Responses SSE terminal.
-/// Hold that physical account out for the same short interval as the existing
-/// provider-overload path; staggering prevents a fleet-wide retry cohort from
-/// waking together. `server_is_overloaded` and `server_error` are model-level
-/// and never use it (FLE-438).
+/// ChatGPT can commit HTTP 200 and only then report account-scoped overload in
+/// a Responses SSE terminal. Hold that physical account out for the same short
+/// interval as the existing provider-overload path; staggering prevents a
+/// fleet-wide retry cohort from waking together.
 const CODEX_SSE_OVERLOAD_COOLDOWN_MS: u64 = 30_000;
 
 // A plan downgrade persists until a human changes the subscription, so the
