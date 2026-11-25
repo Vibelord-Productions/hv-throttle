@@ -1936,6 +1936,24 @@ mod tests {
                 }
             }
         }
+        // The same page's fast mode table: Fable 5.2 and Mythos 5.2 at 16 and
+        // 80 dollars, "Prompt caching multipliers apply on top of fast mode
+        // pricing", so every class is twice the standard one.
+        for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            let expected = ApiPriceRates {
+                input: 16_000_000,
+                cache_read: 400_000,
+                cache_creation: 20_000_000,
+                cache_creation_1h: Some(32_000_000),
+                output: 80_000_000,
+            };
+            let row = strict_api_price_rates_at(model, true);
+            if row != Some(expected) {
+                problems.push(format!(
+                    "{model} at speed fast: OBSERVED the row {row:?}; EXPECTED {expected:?}"
+                ));
+            }
+        }
         assert!(
             problems.is_empty(),
             "{} price(s) are not the provider's:\n{}",
