@@ -107,8 +107,10 @@ pub fn entry(snapshot: &ModelCatalogSnapshot, pool: &str, model: &str) -> Option
         controls,
         upstream_model: row.request_model.clone(),
         row: model_caps::caps_row(&row.request_model),
-        // Not stated yet.
-        cache_mechanism: None,
+        // A row with controls is a row of the Claude table: its provider
+        // takes cache marks in the request (the same value the served
+        // document states, `model_catalog::catalog_document`).
+        cache_mechanism: Some(super::cache_marks::mechanism()),
     })
 }
 

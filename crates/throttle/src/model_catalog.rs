@@ -1030,7 +1030,9 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
                 controls,
                 replay_rule: None,
                 binding_scope: None,
-                cache_mechanism: None,
+                // Every listed row is a row of the Claude table (it has
+                // controls): its provider takes cache marks in the request.
+                cache_mechanism: Some(crate::native_inference::cache_marks::mechanism()),
                 thinking_modes: None,
                 tool_choice_under_thinking: None,
                 tariff: None,

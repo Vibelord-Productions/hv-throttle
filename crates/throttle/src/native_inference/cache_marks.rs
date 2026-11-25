@@ -11,8 +11,9 @@
 //! 1. it carries a cache intent whose `reuse_horizon` is not `none`: with no
 //!    intent, or an intent that expects no reuse, a cache write would be paid
 //!    for and never read;
-//! 2. the catalogue serves the model: the route marks nothing for a model it
-//!    cannot cite;
+//! 2. the catalogue serves the model and its row states the mechanism
+//!    "marks in the request": the route marks nothing for a model it cannot
+//!    cite, and never more marks than the row allows;
 //! 3. the price table has a cache-write rate for the model the provider is
 //!    called with: the run budget reserves a call's prompt at that rate, so a
 //!    model with no write price is never marked.
@@ -53,10 +54,15 @@ pub fn decide(request: &InferenceRequest, entry: Option<&Entry>) -> Option<u32> 
         return None;
     }
     let entry = entry?;
+    // Only a row that states marks in the request is marked, and with no
+    // more marks than it allows.
+    let Some(CacheMechanism::ExplicitBreakpoints { max, .. }) = &entry.cache_mechanism else {
+        return None;
+    };
     // The run budget reserves a call's prompt at this rate before the call
     // is sent; a model the price table cannot price a write for is not marked.
     crate::pricing::strict_api_price_rates_at(&entry.upstream_model, false)?;
-    Some(MAX_MARKS)
+    Some((*max).min(MAX_MARKS))
 }
 
 #[cfg(test)]
