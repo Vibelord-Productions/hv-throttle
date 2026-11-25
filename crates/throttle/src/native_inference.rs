@@ -3898,7 +3898,7 @@ mod tests {
             betas: Vec::new(),
             user_messages: 2,
             assistant_messages: 1,
-            unmarked_body: None,
+            marked_body: None,
         };
         assert_eq!(
             request_shape(&plan, &rendered),

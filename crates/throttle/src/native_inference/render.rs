@@ -44,11 +44,13 @@ pub struct Rendered {
     pub user_messages: u64,
     /// The body's `assistant` messages, as sent.
     pub assistant_messages: u64,
-    /// The same body with no cache mark, when `body` carries marks; `None`
-    /// when `body` carries none. The serve loop sends it on an attempt
-    /// replayed to another account than the call's first: a cache written
-    /// there is one the conversation's next call does not read.
-    pub unmarked_body: Option<Vec<u8>>,
+    /// The same body with the provider's cache marks, when the plan decides
+    /// marks and a block may carry one; `None` otherwise. `body` itself never
+    /// carries a mark: the serve loop sends this twin only on an attempt to
+    /// the call's first account whose bytes are still `body`'s own, so a
+    /// replay to another account, or a body the loop rewrote, writes no
+    /// cache the conversation's next call cannot read.
+    pub marked_body: Option<Vec<u8>>,
 }
 
 /// Why a request cannot be written as an Anthropic body.
@@ -380,17 +382,13 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
             marks += 1;
         }
     }
-    let (body, unmarked_body) = if marks == 0 {
-        (unmarked, None)
-    } else {
-        (object(&marked_members), Some(unmarked))
-    };
+    let marked_body = (marks > 0).then(|| object(&marked_members));
     Ok(Rendered {
-        body,
+        body: unmarked,
         betas,
         user_messages: count("user"),
         assistant_messages: count("assistant"),
-        unmarked_body,
+        marked_body,
     })
 }
 
@@ -1228,7 +1226,8 @@ mod tests {
     #[test]
     fn the_marks_stand_on_the_last_tool_the_last_system_block_and_the_conversations_last_block() {
         let rendered = render(&conversation(), &marking(4)).unwrap();
-        let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+        let marked = rendered.marked_body.expect("a marked twin");
+        let body: Value = serde_json::from_slice(&marked).unwrap();
         assert_eq!(
             body["tools"][1]["cache_control"],
             mark(),
@@ -1256,10 +1255,15 @@ mod tests {
             "OBSERVED the conversation's last block {last}; EXPECTED it marked"
         );
         assert_eq!(
-            marks_in(&rendered.body),
+            marks_in(&marked),
             3,
-            "OBSERVED {} marks in the body; EXPECTED 3 (one tool, one system block, one conversation block)",
-            marks_in(&rendered.body)
+            "OBSERVED {} marks in the marked twin; EXPECTED 3 (one tool, one system block, one conversation block)",
+            marks_in(&marked)
+        );
+        assert_eq!(
+            marks_in(&rendered.body),
+            0,
+            "the body itself carries a mark"
         );
     }
 
@@ -1281,7 +1285,7 @@ mod tests {
             BEFORE,
             "the unmarked body is not the body sent before marks existed"
         );
-        assert_eq!(plain.unmarked_body, None, "an unmarked body has no twin");
+        assert_eq!(plain.marked_body, None, "no mark decision, and yet a twin");
         let mut with_intent = request();
         with_intent.cache_intent = Some(intent());
         let rendered = render(&with_intent, &Plan::default()).unwrap();
@@ -1290,29 +1294,44 @@ mod tests {
             BEFORE,
             "an intent alone changed the body"
         );
-        assert_eq!(rendered.unmarked_body, None);
+        assert_eq!(rendered.marked_body, None);
+        // And when marks ARE decided, the body is still those bytes: the
+        // marks are in the twin alone.
+        let decided = render(&request(), &marking(4)).unwrap();
+        assert_eq!(
+            String::from_utf8(decided.body).unwrap(),
+            BEFORE,
+            "a mark decision changed the body itself"
+        );
+        assert!(decided.marked_body.is_some());
     }
 
-    /// m3: a marked body carries its unmarked twin for an attempt replayed to
-    /// another account, and the twin is the body the same request renders to
-    /// with no mark decision, byte for byte.
+    /// m3: the marks ride in a twin beside the body. The body is byte for
+    /// byte the body the same request renders to with no mark decision, and
+    /// the twin with its marks taken out is that body too: a mark adds one
+    /// member to a block and changes nothing else.
     #[test]
-    fn a_marked_body_carries_its_unmarked_twin_byte_for_byte() {
+    fn the_marked_twin_rides_beside_a_body_that_never_carries_a_mark() {
         let request = conversation();
         let plain = render(&request, &Plan::default()).unwrap();
-        let marked = render(&request, &marking(4)).unwrap();
-        assert_ne!(
-            marked.body, plain.body,
-            "the marked body carries no mark: it is the plain body"
-        );
+        let decided = render(&request, &marking(4)).unwrap();
         assert_eq!(
-            marked.unmarked_body.as_deref(),
-            Some(plain.body.as_slice()),
-            "the twin of a marked body is not the plain body byte for byte"
+            decided.body, plain.body,
+            "a mark decision changed the body itself"
         );
+        let marked = decided.marked_body.expect("a marked twin");
+        assert_ne!(marked, plain.body, "the twin carries no mark");
+        let with_comma: Vec<u8> = [b",".as_slice(), MARK].concat();
+        let mut stripped = marked.clone();
+        while let Some(at) = stripped
+            .windows(with_comma.len())
+            .position(|window| window == with_comma.as_slice())
+        {
+            stripped.drain(at..at + with_comma.len());
+        }
         assert_eq!(
-            marks_in(marked.unmarked_body.as_deref().unwrap_or_default()),
-            0
+            stripped, plain.body,
+            "the twin differs from the body by more than its marks"
         );
     }
 
@@ -1354,14 +1373,14 @@ mod tests {
         let mut plan = marking(4);
         plan.held.insert(3, stored.clone());
         let rendered = render(&request, &plan).unwrap();
+        let marked = rendered.marked_body.expect("a marked twin");
         assert!(
-            rendered
-                .body
+            marked
                 .windows(stored.len())
                 .any(|window| window == stored.as_slice()),
-            "the stored block is not in the marked body byte for byte"
+            "the stored block is not in the marked twin byte for byte"
         );
-        let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+        let body: Value = serde_json::from_slice(&marked).unwrap();
         let content = body["messages"][1]["content"].as_array().unwrap();
         assert_eq!(content.len(), 2);
         assert_eq!(content[1]["type"], "thinking");
@@ -1377,7 +1396,7 @@ mod tests {
             content[0]
         );
         // The system block is marked too; there is no tool.
-        assert_eq!(marks_in(&rendered.body), 2);
+        assert_eq!(marks_in(&marked), 2);
     }
 
     /// The render writes no more marks than the decision allows, and spends
@@ -1386,18 +1405,20 @@ mod tests {
     #[test]
     fn no_more_marks_are_written_than_the_decision_allows() {
         let request = conversation();
-        let one: Value =
-            serde_json::from_slice(&render(&request, &marking(1)).unwrap().body).unwrap();
+        let twin = |max: u32| -> Value {
+            let rendered = render(&request, &marking(max)).unwrap();
+            serde_json::from_slice(&rendered.marked_body.expect("a marked twin")).unwrap()
+        };
+        let one = twin(1);
         assert_eq!(one["messages"][2]["content"][0]["cache_control"], mark());
         assert!(one["system"][0].get("cache_control").is_none());
         assert!(one["tools"][1].get("cache_control").is_none());
-        let two: Value =
-            serde_json::from_slice(&render(&request, &marking(2)).unwrap().body).unwrap();
+        let two = twin(2);
         assert_eq!(two["messages"][2]["content"][0]["cache_control"], mark());
         assert_eq!(two["system"][0]["cache_control"], mark());
         assert!(two["tools"][1].get("cache_control").is_none());
         let none = render(&request, &marking(0)).unwrap();
         assert_eq!(marks_in(&none.body), 0);
-        assert_eq!(none.unmarked_body, None, "a body with no mark has no twin");
+        assert_eq!(none.marked_body, None, "no mark allowed, and yet a twin");
     }
 }
