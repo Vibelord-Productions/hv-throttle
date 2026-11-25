@@ -44,6 +44,11 @@ pub struct Rendered {
     pub user_messages: u64,
     /// The body's `assistant` messages, as sent.
     pub assistant_messages: u64,
+    /// The same body with no cache mark, when `body` carries marks; `None`
+    /// when `body` carries none. The serve loop sends it on an attempt
+    /// replayed to another account than the call's first: a cache written
+    /// there is one the conversation's next call does not read.
+    pub unmarked_body: Option<Vec<u8>>,
 }
 
 /// Why a request cannot be written as an Anthropic body.
@@ -354,6 +359,7 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         betas,
         user_messages: count("user"),
         assistant_messages: count("assistant"),
+        unmarked_body: None,
     })
 }
 
@@ -1018,5 +1024,252 @@ mod tests {
         let plain = vec![tool("edit", Some(r#"{"type":"object"}"#))];
         let body = render_tools(plain.clone()).unwrap();
         assert_eq!(schema_problems(&body, &plain), Vec::<String>::new());
+    }
+
+    // THR-CACHE-MARKS (PRD THR-FR-17; wave row 5b-11): the provider's cache
+    // marks. The decision is the plan's (`cache_marks::decide`); these tests
+    // hold where the render writes them.
+
+    /// One mark, as the body carries it.
+    const MARK: &[u8] = br#""cache_control":{"type":"ephemeral"}"#;
+
+    fn marks_in(body: &[u8]) -> usize {
+        body.windows(MARK.len())
+            .filter(|window| *window == MARK)
+            .count()
+    }
+
+    fn mark() -> Value {
+        json!({"type": "ephemeral"})
+    }
+
+    /// A plan that allows `max` marks and decides nothing else.
+    fn marking(max: u32) -> Plan {
+        Plan {
+            cache_marks: Some(max),
+            ..Plan::default()
+        }
+    }
+
+    /// The engine's intent for a main call, as `hv-engine` builds it.
+    fn intent() -> hv_contracts::ports::inference::CacheIntent {
+        serde_json::from_value(json!({
+            "segment_ids": ["tools@d1", "history@t1", "turn@u1"],
+            "segment_revisions": [1, 2, 1],
+            "block_boundaries": [0, 1],
+            "stability_class": ["frozen", "session", "turn"],
+            "reuse_horizon": "turn",
+            "remaining_reuse": null,
+            "scope": "session",
+            "retention_ceiling": "inherit_strictest",
+            "deadline": null,
+            "permitted_profile": null
+        }))
+        .unwrap()
+    }
+
+    /// Two tools, the system text, and a conversation of three messages
+    /// that ends with the person's own.
+    fn conversation() -> InferenceRequest {
+        let mut request = request();
+        request.tools = vec![tool("shell", None), tool("read", None)]
+            .try_into()
+            .unwrap();
+        append_message(
+            &mut request,
+            PromptMessage::from_text(
+                PromptRole::Assistant,
+                Content::new("an answer").unwrap(),
+                Provenance::Model,
+            ),
+        );
+        append_message(
+            &mut request,
+            PromptMessage::from_text(
+                PromptRole::User,
+                Content::new("and now?").unwrap(),
+                Provenance::Human,
+            ),
+        );
+        request
+    }
+
+    /// The marks stand where the next call reads the most: on the last tool,
+    /// on the last system block, and on the last block of the conversation.
+    /// No other block is marked.
+    #[test]
+    fn the_marks_stand_on_the_last_tool_the_last_system_block_and_the_conversations_last_block() {
+        let rendered = render(&conversation(), &marking(4)).unwrap();
+        let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+        assert_eq!(
+            body["tools"][1]["cache_control"],
+            mark(),
+            "OBSERVED the last tool {}; EXPECTED it marked",
+            body["tools"][1]
+        );
+        assert!(
+            body["tools"][0].get("cache_control").is_none(),
+            "OBSERVED the first tool marked: {}",
+            body["tools"][0]
+        );
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            mark(),
+            "OBSERVED the last system block {}; EXPECTED it marked",
+            body["system"][0]
+        );
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        let last = &messages[2]["content"][0];
+        assert_eq!(last["text"], "and now?");
+        assert_eq!(
+            last["cache_control"],
+            mark(),
+            "OBSERVED the conversation's last block {last}; EXPECTED it marked"
+        );
+        assert_eq!(
+            marks_in(&rendered.body),
+            3,
+            "OBSERVED {} marks in the body; EXPECTED 3 (one tool, one system block, one conversation block)",
+            marks_in(&rendered.body)
+        );
+    }
+
+    /// m5: with no mark decision the body is byte for byte the body the
+    /// route sent before it knew of marks: the bytes are written out here as
+    /// the line 222fa2c2a278 rendered this request. An intent on the request
+    /// changes no byte by itself: only the plan's decision marks.
+    #[test]
+    fn without_a_mark_decision_the_body_is_byte_for_byte_the_body_sent_before_marks_existed() {
+        const BEFORE: &str = concat!(
+            r#"{"model":"claude-sonnet-4-6","#,
+            r#""system":[{"text":"be brief","type":"text"}],"#,
+            r#""messages":[{"role":"user","content":[{"text":"go","type":"text"}]}],"#,
+            r#""stream":true}"#
+        );
+        let plain = render(&request(), &Plan::default()).unwrap();
+        assert_eq!(
+            String::from_utf8(plain.body.clone()).unwrap(),
+            BEFORE,
+            "the unmarked body is not the body sent before marks existed"
+        );
+        assert_eq!(plain.unmarked_body, None, "an unmarked body has no twin");
+        let mut with_intent = request();
+        with_intent.cache_intent = Some(intent());
+        let rendered = render(&with_intent, &Plan::default()).unwrap();
+        assert_eq!(
+            String::from_utf8(rendered.body).unwrap(),
+            BEFORE,
+            "an intent alone changed the body"
+        );
+        assert_eq!(rendered.unmarked_body, None);
+    }
+
+    /// m3: a marked body carries its unmarked twin for an attempt replayed to
+    /// another account, and the twin is the body the same request renders to
+    /// with no mark decision, byte for byte.
+    #[test]
+    fn a_marked_body_carries_its_unmarked_twin_byte_for_byte() {
+        let request = conversation();
+        let plain = render(&request, &Plan::default()).unwrap();
+        let marked = render(&request, &marking(4)).unwrap();
+        assert_ne!(
+            marked.body, plain.body,
+            "the marked body carries no mark: it is the plain body"
+        );
+        assert_eq!(
+            marked.unmarked_body.as_deref(),
+            Some(plain.body.as_slice()),
+            "the twin of a marked body is not the plain body byte for byte"
+        );
+        assert_eq!(
+            marks_in(marked.unmarked_body.as_deref().unwrap_or_default()),
+            0
+        );
+    }
+
+    /// A replayed reasoning block is custody's bytes, forwarded verbatim, and
+    /// the provider takes no mark on it: the conversation's mark stands on
+    /// the nearest block before it that may carry one, and the stored bytes
+    /// are in the body unchanged.
+    #[test]
+    fn a_replayed_reasoning_block_is_never_marked_and_the_mark_stands_on_the_block_before_it() {
+        let stored =
+            br#"{ "type":"thinking", "thinking":"plan \u00e9", "signature":"c2ln==" }"#.to_vec();
+        let mut request = request();
+        let assistant = PromptMessage::new(
+            PromptRole::Assistant,
+            BoundedVec::new(vec![
+                Part::Text {
+                    text: Content::new("I look first").unwrap(),
+                },
+                Part::Reasoning {
+                    form: hv_contracts::model::ReasoningForm::Opaque,
+                    origin: hv_contracts::ports::inference::ReasoningOrigin {
+                        served_model: request.model.clone(),
+                        family: Name::new("claude").unwrap(),
+                        engine: hv_contracts::model::Engine::Native,
+                        response_id: None,
+                    },
+                    scope: None,
+                    block_ref: Id::new("rb_held").unwrap(),
+                    bytes: 64,
+                    artefact: None,
+                },
+            ])
+            .unwrap(),
+            Provenance::Model,
+        )
+        .unwrap();
+        append_message(&mut request, assistant);
+        // Parts: 0 system, 1 user text, 2 assistant text, 3 reasoning.
+        let mut plan = marking(4);
+        plan.held.insert(3, stored.clone());
+        let rendered = render(&request, &plan).unwrap();
+        assert!(
+            rendered
+                .body
+                .windows(stored.len())
+                .any(|window| window == stored.as_slice()),
+            "the stored block is not in the marked body byte for byte"
+        );
+        let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+        let content = body["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[1]["type"], "thinking");
+        assert!(
+            content[1].get("cache_control").is_none(),
+            "OBSERVED the reasoning block marked: {}",
+            content[1]
+        );
+        assert_eq!(
+            content[0]["cache_control"],
+            mark(),
+            "OBSERVED the block before the reasoning block {}; EXPECTED the conversation's mark on it",
+            content[0]
+        );
+        // The system block is marked too; there is no tool.
+        assert_eq!(marks_in(&rendered.body), 2);
+    }
+
+    /// The render writes no more marks than the decision allows, and spends
+    /// them in this order: the conversation's last block, the last system
+    /// block, the last tool.
+    #[test]
+    fn no_more_marks_are_written_than_the_decision_allows() {
+        let request = conversation();
+        let one: Value =
+            serde_json::from_slice(&render(&request, &marking(1)).unwrap().body).unwrap();
+        assert_eq!(one["messages"][2]["content"][0]["cache_control"], mark());
+        assert!(one["system"][0].get("cache_control").is_none());
+        assert!(one["tools"][1].get("cache_control").is_none());
+        let two: Value =
+            serde_json::from_slice(&render(&request, &marking(2)).unwrap().body).unwrap();
+        assert_eq!(two["messages"][2]["content"][0]["cache_control"], mark());
+        assert_eq!(two["system"][0]["cache_control"], mark());
+        assert!(two["tools"][1].get("cache_control").is_none());
+        let none = render(&request, &marking(0)).unwrap();
+        assert_eq!(marks_in(&none.body), 0);
+        assert_eq!(none.unmarked_body, None, "a body with no mark has no twin");
     }
 }

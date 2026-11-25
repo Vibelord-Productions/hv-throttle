@@ -80,6 +80,7 @@
 //! context's ledger (`crate::strip_ledger`). The response stream is decoded
 //! by [`stream::SseDecoder`].
 
+mod cache_marks;
 pub mod catalog;
 pub mod operations;
 pub(crate) mod pacing;
@@ -3897,6 +3898,7 @@ mod tests {
             betas: Vec::new(),
             user_messages: 2,
             assistant_messages: 1,
+            unmarked_body: None,
         };
         assert_eq!(
             request_shape(&plan, &rendered),
