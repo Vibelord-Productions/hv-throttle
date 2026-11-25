@@ -31,7 +31,10 @@ use super::{NativeRouteContext, PersonalUsageSink, UsageFact};
 
 /// The refusal detail for a commission ceiling that would be exceeded.
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
-/// The refusal detail for an unpriced route under a strict policy.
+/// The refusal detail for a call whose own model has no price, under a
+/// strict policy or where an API-key account could serve it. It means that
+/// and nothing else: an earlier call of the run with no recorded amount has
+/// a word of its own ([`CALL_NO_AMOUNT_DETAIL`]).
 pub const UNPRICED_DETAIL: &str = "commission_budget_unpriced";
 /// The refusal detail for a run whose spending could not be read
 /// (VIBE-3368), or could not be read as of one moment with its
@@ -46,6 +49,15 @@ pub const UNREAD_DETAIL: &str = "commission_budget_unread";
 /// commission starts no further call; a new commission does. It names no
 /// price and offers no raise (rocket-review's condition).
 pub const CALL_UNSETTLED_DETAIL: &str = "commission_call_unsettled";
+/// The refusal detail for a commission with an earlier API-key call that
+/// ended with no recorded amount and that no hold of this daemon counts
+/// (VIBE-3651; after a restart every such call). Its cost is unknown, never
+/// zero, so the commission starts no further call; a new commission does.
+/// For a person it is the same state as [`CALL_UNSETTLED_DETAIL`], a cost of
+/// this run is unknown, reached by another road, and a reader tells the two
+/// roads apart by the word (the contract's owner admitted it, 25 November
+/// 2026). It was [`UNPRICED_DETAIL`], which blamed a missing price.
+pub const CALL_NO_AMOUNT_DETAIL: &str = "commission_call_no_amount";
 
 /// The served calls of a commission whose outcome is not recorded
 /// (VIBE-3660a): their claim rows, written before dispatch, with route
@@ -490,10 +502,20 @@ impl RunBudgetGate {
         // An API-key call that ended with no amount is never read as zero
         // (VIBE-3651). While this daemon holds its reservation it counts at
         // that reservation; once no hold counts it (the daemon restarted),
-        // its amount is unknown and the commission's next call is refused by
-        // the same word as a model with no price.
-        let unheld = held.unheld_api_key_calls(key, &ledger) > 0;
-        if no_price_refused || unheld {
+        // its amount is unknown and the commission's next call is refused
+        // by that road's own word. It is asked first: an unknown cost of an
+        // earlier call holds the run whatever the next call is.
+        if held.unheld_api_key_calls(key, &ledger) > 0 {
+            return Err(InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                scope: CapacityScope::Person,
+                retry_after_ms: None,
+                detail: short(CALL_NO_AMOUNT_DETAIL),
+                run_budget: Some(Self::state(budget, &ledger, &held, key)),
+            });
+        }
+        // The call's own model has no price.
+        if no_price_refused {
             return Err(InferenceError::Capacity {
                 cause: CapacityCause::CommissionBudget,
                 scope: CapacityScope::Person,
@@ -1645,7 +1667,7 @@ mod tests {
         assert_ne!(detail_of(&refusal), UNPRICED_DETAIL);
         // The stop road keeps its own word beside the no-amount road's, and
         // its refusal still carries the run's figures.
-        assert_ne!(detail_of(&refusal), "commission_call_no_amount");
+        assert_ne!(detail_of(&refusal), CALL_NO_AMOUNT_DETAIL);
         assert!(
             matches!(
                 refusal,
@@ -2270,7 +2292,7 @@ mod tests {
                 );
             assert_eq!(
                 refused_detail(&refusal),
-                "commission_call_no_amount",
+                CALL_NO_AMOUNT_DETAIL,
                 "OBSERVED the refusal's word on {pool:?} for an earlier call with no amount \
                  that nothing counts; EXPECTED that road's own word, not the word of a model \
                  with no price and not the stop road's"
@@ -2291,6 +2313,30 @@ mod tests {
     /// is refused for the earlier call: the run starts no further call
     /// whatever the next one is. The same call in a run with no such earlier
     /// call keeps the unpriced word.
+    #[test]
+    fn the_five_refusal_words_are_five_and_as_the_contract_admitted_them() {
+        let words = [
+            REFUSED_DETAIL,
+            UNREAD_DETAIL,
+            UNPRICED_DETAIL,
+            CALL_UNSETTLED_DETAIL,
+            CALL_NO_AMOUNT_DETAIL,
+        ];
+        assert_eq!(
+            words,
+            [
+                "commission_budget_refused",
+                "commission_budget_unread",
+                "commission_budget_unpriced",
+                "commission_call_unsettled",
+                "commission_call_no_amount",
+            ],
+            "the words on the wire, each with one meaning"
+        );
+        let distinct: std::collections::BTreeSet<&str> = words.into_iter().collect();
+        assert_eq!(distinct.len(), 5);
+    }
+
     #[test]
     fn a_call_with_no_price_beside_an_earlier_unknown_cost_answers_the_runs_word() {
         let unknown = RunLedger {
@@ -2316,7 +2362,7 @@ mod tests {
             .collect();
         assert_eq!(
             words,
-            ["commission_call_no_amount", UNPRICED_DETAIL],
+            [CALL_NO_AMOUNT_DETAIL, UNPRICED_DETAIL],
             "OBSERVED the words of a call with no price, beside an earlier call of unknown \
              cost and alone; EXPECTED the earlier call's word first and the model's word alone"
         );
