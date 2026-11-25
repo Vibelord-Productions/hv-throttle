@@ -1860,7 +1860,7 @@ mod tests {
             output: 0,
         });
         assert!(
-            written > as_input,
+            written.0 > as_input.0,
             "OBSERVED a write of 2,000 tokens at {written:?} and the same tokens as plain input \
              at {as_input:?}; EXPECTED the write to cost more"
         );
