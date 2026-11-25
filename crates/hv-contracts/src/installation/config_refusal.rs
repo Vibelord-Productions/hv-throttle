@@ -276,8 +276,13 @@ impl<'de> Deserialize<'de> for PathHex {
 /// The record on the line. The members are declared in the order the line
 /// prints them. `line` is never skipped; `path_hex` alone is skipped, where
 /// the path is valid text.
+///
+/// It is decoded through a private form of the same members, which refuses a
+/// member it does not know, and then checked: a record whose `path` and
+/// `path_hex` do not agree is refused by the decoder itself, whoever calls
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ConfigRefusalWire")]
 pub struct ConfigRefusal {
     /// The file's line the refusal is about; `None` (`null` on the line)
     /// when it is not about one line.
@@ -285,10 +290,44 @@ pub struct ConfigRefusal {
     /// The refused file as text, as the program names it.
     path: PathText,
     /// The refused file's bytes, where they are not valid text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     path_hex: Option<PathHex>,
     /// The loader's own sentence.
     pub reason: RefusalText,
+}
+
+/// The record as it stands on the line, before the check between its
+/// members. A record without `line` reads as one about no line; one without
+/// `path_hex` as a path that is its text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigRefusalWire {
+    line: Option<u64>,
+    path: PathText,
+    #[serde(default)]
+    path_hex: Option<PathHex>,
+    reason: RefusalText,
+}
+
+/// Why a decoded record is refused: its two members that name the path.
+const PATH_MEMBERS_DISAGREE: &str = "refusal record: `path_hex` does not agree with `path`, or a `path` over its bound stands without it";
+
+impl TryFrom<ConfigRefusalWire> for ConfigRefusal {
+    type Error = &'static str;
+
+    fn try_from(wire: ConfigRefusalWire) -> Result<Self, Self::Error> {
+        let record = Self {
+            line: wire.line,
+            path: wire.path,
+            path_hex: wire.path_hex,
+            reason: wire.reason,
+        };
+        if record.path_agrees() {
+            Ok(record)
+        } else {
+            Err(PATH_MEMBERS_DISAGREE)
+        }
+    }
 }
 
 impl ConfigRefusal {
@@ -353,7 +392,7 @@ impl ConfigRefusal {
 
     /// Whether the two members that name the path agree: no `path_hex` and a
     /// path within its bound, or a `path_hex` whose bytes are not valid text
-    /// and read as `path`.
+    /// and read as `path`. The decoder asks it of every record it reads.
     fn path_agrees(&self) -> bool {
         match &self.path_hex {
             None => self.path.0.len() <= REFUSAL_TEXT_MAX_BYTES,
@@ -380,8 +419,6 @@ impl ConfigRefusal {
         if line.len() > LINE_MAX_BYTES {
             return None;
         }
-        serde_json::from_str::<Self>(line.strip_prefix(LINE_PREFIX)?)
-            .ok()
-            .filter(Self::path_agrees)
+        serde_json::from_str(line.strip_prefix(LINE_PREFIX)?).ok()
     }
 }
