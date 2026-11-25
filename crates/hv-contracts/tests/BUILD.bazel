@@ -145,6 +145,7 @@ exports_files(
         "installation_probe_rows.rs",
         "installation_version.rs",
         "lanes_settings_bundle.rs",
+        "local_file.rs",
         "mention.rs",
         "migration.rs",
         "native_fixture/mod.rs",
@@ -174,8 +175,10 @@ exports_files(
         "record_word5.rs",
         "record_word6.rs",
         "record_word8.rs",
+        "record_word_answers.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
+        "relay_documents.rs",
         "relay_socket.rs",
         "result_card.rs",
         "rollback_contract.rs",
@@ -1222,6 +1225,25 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "local_file",
+    package = "crates/hv-contracts",
+    crate_name = "local_file",
+    crate_root = "local_file.rs",
+    srcs = ["local_file.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "mention",
     package = "crates/hv-contracts",
     crate_name = "mention",
@@ -1924,6 +1946,29 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "record_word_answers",
+    package = "crates/hv-contracts",
+    crate_name = "record_word_answers",
+    crate_root = "record_word_answers.rs",
+    srcs = [
+        "common/mod.rs",
+        "record_word_answers.rs",
+    ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "refusal",
     package = "crates/hv-contracts",
     crate_name = "refusal",
@@ -1948,6 +1993,25 @@ hv_integration_test(
     crate_name = "registry_schema_drift",
     crate_root = "registry_schema_drift.rs",
     srcs = ["registry_schema_drift.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "relay_documents",
+    package = "crates/hv-contracts",
+    crate_name = "relay_documents",
+    crate_root = "relay_documents.rs",
+    srcs = ["relay_documents.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
