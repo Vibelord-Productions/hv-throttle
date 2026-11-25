@@ -118,6 +118,25 @@ const HEAD_DELAY_DIRECTIVE: &str = ": hv-replay head-delay-ms=";
 /// The longest a response's head may be held, in milliseconds.
 pub const HEAD_DELAY_MAX_MS: u64 = 60_000;
 
+/// Whether `presented` is the replay key `expected`, compared in constant
+/// time: every byte of the expected key is looked at whatever was presented,
+/// and the two lengths are folded into the same answer, so the time taken
+/// does not tell a caller how much of a guess was right.
+fn presents_the_key(presented: Option<&str>, expected: &str) -> bool {
+    let Some(presented) = presented else {
+        return false;
+    };
+    let (presented, expected) = (presented.as_bytes(), expected.as_bytes());
+    let mut difference = presented.len() ^ expected.len();
+    for (index, byte) in expected.iter().enumerate() {
+        // Past the end of a shorter presentation the comparison goes on
+        // against a zero byte; the lengths already differ.
+        let other = presented.get(index).copied().unwrap_or(0);
+        difference |= usize::from(other ^ byte);
+    }
+    difference == 0
+}
+
 /// A daemon-owned replay server for one validated Anthropic Messages SSE file.
 pub struct RecordedUpstream {
     url: String,
@@ -198,7 +217,10 @@ impl RecordedUpstream {
                     let api_key = headers
                         .get("x-api-key")
                         .and_then(|value| value.to_str().ok());
-                    if bearer != Some(key.as_str()) && api_key != Some(key.as_str()) {
+                    // Both carriers are compared whole, and neither
+                    // comparison's time says where a wrong key differs.
+                    let keyed = presents_the_key(bearer, &key) | presents_the_key(api_key, &key);
+                    if !keyed {
                         return Response::builder()
                             .status(StatusCode::UNAUTHORIZED)
                             .header("content-type", "application/json")
@@ -841,6 +863,35 @@ mod tests {
             production.contains("presents_the_key(bearer,"),
             production.contains("presents_the_key(api_key,")
         );
+    }
+
+    /// The helper's answers: the key itself and nothing else. A longer and a
+    /// shorter presentation, one that differs in one byte, the empty string
+    /// and no header at all are each refused.
+    #[test]
+    fn only_the_whole_replay_key_presents_the_key() {
+        let expected = "replay-0123456789abcdef";
+        assert!(presents_the_key(Some(expected), expected), "the key itself");
+        for (what, presented) in [
+            ("one byte off at the end", Some("replay-0123456789abcdee")),
+            ("one byte off at the start", Some("Replay-0123456789abcdef")),
+            ("a prefix of the key", Some("replay-0123456789abcde")),
+            (
+                "the key and one more byte",
+                Some("replay-0123456789abcdef0"),
+            ),
+            ("the empty string", Some("")),
+            ("no header", None),
+        ] {
+            assert!(
+                !presents_the_key(presented, expected),
+                "OBSERVED the key accepted for {what}; EXPECTED a refusal"
+            );
+        }
+        // An empty expected key is never made; it is matched by the empty
+        // presentation alone.
+        assert!(presents_the_key(Some(""), ""));
+        assert!(!presents_the_key(Some("x"), ""));
     }
 
     #[tokio::test]
