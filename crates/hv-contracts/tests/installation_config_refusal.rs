@@ -439,3 +439,53 @@ fn the_writer_is_told_of_a_path_over_its_bound_or_with_a_nul() {
     );
     assert!(ConfigRefusal::for_path(&over[..REFUSAL_TEXT_MAX_BYTES], None, text("r")).is_ok());
 }
+
+/// The record's own decoder refuses what the contract refuses, whoever calls
+/// it and whatever holds the record (integration's hold on the member): a
+/// record whose `path_hex` does not read as its `path`, one whose `path_hex`
+/// is valid text, and a `path` over its bound with no bytes beside it are
+/// errors of the decoder itself, not only of `from_line`. Beside them, the
+/// records that agree.
+#[test]
+fn the_records_own_decoder_refuses_a_record_whose_members_do_not_agree() {
+    let record = |path: &str, path_hex: Option<&str>| {
+        let mut value = serde_json::json!({"line": 3, "path": path, "reason": "r"});
+        if let Some(path_hex) = path_hex {
+            value["path_hex"] = serde_json::Value::from(path_hex);
+        }
+        value.to_string()
+    };
+    let lossy = "/h/a\u{fffd}b";
+    let good = "2f682f61ff62";
+    let read = serde_json::from_str::<ConfigRefusal>(&record(lossy, Some(good)))
+        .expect("the control: bytes that read as the path");
+    assert_eq!(read.path_bytes(), b"/h/a\xffb");
+    assert!(
+        serde_json::from_str::<ConfigRefusal>(&record("/h/ab", None)).is_ok(),
+        "the control: a path that is text, alone"
+    );
+    let long_text = "\u{fffd}".repeat(REFUSAL_TEXT_MAX_BYTES / 3 + 1);
+    for (what, text) in [
+        (
+            "bytes that do not read as the path",
+            record("/h/a\u{fffd}c", Some(good)),
+        ),
+        (
+            "bytes that are valid text",
+            record("/h/ab", Some("2f682f6162")),
+        ),
+        (
+            "a path over its bound with no bytes beside it",
+            record(&long_text, None),
+        ),
+    ] {
+        assert!(
+            serde_json::from_str::<ConfigRefusal>(&text).is_err(),
+            "OBSERVED the decoder taking a record with {what}"
+        );
+        assert!(
+            serde_json::from_str::<Vec<ConfigRefusal>>(&format!("[{text}]")).is_err(),
+            "OBSERVED a list taking a record with {what}"
+        );
+    }
+}
