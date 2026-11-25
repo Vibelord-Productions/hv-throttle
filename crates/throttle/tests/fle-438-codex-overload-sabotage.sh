@@ -223,4 +223,4 @@ restore P5
 
 test "$tests" -eq 13
 test "$reds" -eq 7
-echo "plants=7 red_by_name=$reds"
+echo "fle-438-codex-overload-sabotage self-test ok: 7 plants, each red by its named test ($reds of 7)"
