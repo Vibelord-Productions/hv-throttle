@@ -6118,6 +6118,56 @@ fn known_provider_word(account: &RawAccount) -> Result<Option<Provider>> {
     }
 }
 
+/// VIBE-3641 follow-on (3): the one account block a writer is about to
+/// append, read by this loader's own account parse and provider resolution,
+/// so the product never writes an account block whose shape or provider word
+/// its loader refuses: an unknown key, an unknown provider word, or a native
+/// provider outside its pool at schema 2 and later. The rest of the loader
+/// (plans, pools, routing, credentials) is not run here: a full load reads
+/// the env file, the credential store and provider CLI credentials, which a
+/// writer's check does not touch (rocket-review's read, F1). `block` is the exact text appended; `schema_version` is the
+/// file's. Only the parse and the provider are read here; the loader's later
+/// checks of an account's credential and plan are not run.
+pub(crate) fn check_written_account_block(block: &str, schema_version: u32) -> Result<()> {
+    let table: toml::Table =
+        toml::from_str(block).context("the account block to be written does not parse")?;
+    let (kind, accounts) = match (table.get("accounts"), table.get("pools")) {
+        (Some(accounts), None) => (PoolKind::Legacy, accounts),
+        (None, Some(toml::Value::Table(pools))) if pools.len() == 1 => {
+            let (pool, value) = pools.iter().next().context("one pool")?;
+            let kind: PoolKind = toml::Value::String(pool.clone())
+                .try_into()
+                .with_context(|| format!("the account block names pool '{pool}'"))?;
+            let accounts = value
+                .get("accounts")
+                .context("the account block names a pool and no accounts")?;
+            (kind, accounts)
+        }
+        _ => bail!("the account block to be written holds no single account table"),
+    };
+    let [account] = accounts.as_array().map(Vec::as_slice).unwrap_or_default() else {
+        bail!("the account block to be written holds no single account");
+    };
+    let account: RawAccount = account
+        .clone()
+        .try_into()
+        .context("the account to be written is refused by this service's loader")?;
+    resolved_account_provider(kind, &account, schema_version).map(|_| ())
+}
+
+/// The schema version a configuration text declares, as the loader reads it:
+/// absent is 1.
+pub(crate) fn config_text_schema_version(text: &str) -> Result<u32> {
+    let table: toml::Table = toml::from_str(text).context("the configuration does not parse")?;
+    match table.get("schema_version") {
+        None => Ok(1),
+        Some(value) => value
+            .as_integer()
+            .and_then(|version| u32::try_from(version).ok())
+            .context("schema_version is not a version number"),
+    }
+}
+
 /// VIBE-3641 R4: a routing word, refused naming its key when this service
 /// does not know it, so a misspelt word never becomes the default strategy.
 /// Absent is `None`: the caller's default then applies.
@@ -6130,6 +6180,21 @@ fn routing_strategy_word(key: &str, word: Option<&str>) -> Result<Option<Routing
         None => bail!(
             "{key} names unknown routing strategy '{word}'; this service knows reaper, carousel, cushion, optimal, maximus and stagger"
         ),
+    }
+}
+
+/// VIBE-3641 follow-on (2): from schema 2 `server.routing_strategy` decides
+/// nothing, because each pool's own `routing_strategy` decides (a pool with
+/// none takes the constant default, never this key). A word this service
+/// does not know is still refused, saying the key has no effect and can be
+/// removed, so a person is not told a money setting is wrong when it decides
+/// nothing. The sentence is rocket-ux-mockup's (r1, 23 Nov).
+fn unused_server_routing_word(word: Option<&str>, schema_version: u32) -> Result<()> {
+    match word {
+        Some(word) if RoutingStrategy::from_str(word).is_none() => bail!(
+            "server.routing_strategy names unknown routing strategy '{word}'. The model service's configuration is at schema version {schema_version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -6545,6 +6610,114 @@ pub fn campaign_cap_micro_usd_at(path: &Path) -> Result<Option<u64>> {
 /// `config`'s own tests and non-serving call paths use [`load_config`], which
 /// defers broker resolution (leaving `website-broker` accounts with no
 /// credential) so plain config loading performs no Website3 I/O.
+/// VIBE-3641 follow-on (1): a configuration the loader refused, said as one
+/// record a reader beside the model service (the installation's readiness)
+/// can carry to the setup or update outcome: the file, the file's line when
+/// the refusal is about one line (a parse refusal, such as a key the loader
+/// does not know), and the loader's own reason on one line, within the
+/// contract's ShortText bytes (`TEXT_MAX_BYTES`), ending with `…` where it
+/// was cut. A refusal read
+/// after the parse (an unknown provider or routing word) names no line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigRefusal {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub reason: String,
+}
+
+impl ConfigRefusal {
+    /// The refusal of loading the file at `path`. The line is counted in the
+    /// file's own text, read again by the bounded private reader the load
+    /// uses; when that text cannot be read, no line is claimed.
+    pub fn of_file(path: &Path, error: &anyhow::Error) -> Self {
+        let bytes = read_private_file_bounded(path, "configuration", PRIVATE_CONFIG_MAX_BYTES)
+            .ok()
+            .flatten();
+        let text = bytes
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
+        Self::of_text(path, text, error)
+    }
+
+    /// The refusal of loading `text` as the file at `path`.
+    pub fn of_text(path: &Path, text: Option<&str>, error: &anyhow::Error) -> Self {
+        let parse = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<toml::de::Error>());
+        let line = parse
+            .and_then(toml::de::Error::span)
+            .zip(text)
+            .and_then(|(span, text)| text.get(..span.start))
+            .map(|before| before.matches('\n').count() + 1);
+        let reason = match parse {
+            Some(parse) => parse.message().to_owned(),
+            None => format!("{error:#}"),
+        };
+        // Outside text a reader carries (rocket-review, Q3): one line, cut at
+        // a character boundary to the contract's ShortText bytes. A cut ends
+        // with the registry's truncation mark, counted inside the bound, so
+        // it never reads as whole (rocket-ux-mockup).
+        const MARK: char = '\u{2026}';
+        let mut bounded = String::new();
+        for word in reason.split_whitespace() {
+            for c in (!bounded.is_empty())
+                .then_some(' ')
+                .into_iter()
+                .chain(word.chars())
+            {
+                if bounded.len() + c.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+                    while bounded.len() + MARK.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+                        bounded.pop();
+                    }
+                    bounded.push(MARK);
+                    return Self {
+                        path: path.to_owned(),
+                        line,
+                        reason: bounded,
+                    };
+                }
+                bounded.push(c);
+            }
+        }
+        Self {
+            path: path.to_owned(),
+            line,
+            reason: bounded,
+        }
+    }
+
+    /// The record: `{"path", "line", "reason"}`, `line` null when the
+    /// refusal is not about one line. Serialized, it is one line.
+    pub fn record(&self) -> serde_json::Value {
+        serde_json::json!({
+            "path": self.path.to_string_lossy(),
+            "line": self.line,
+            "reason": self.reason,
+        })
+    }
+}
+
+impl std::fmt::Display for ConfigRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(
+                f,
+                "configuration {} refused at line {line}: {}",
+                self.path.display(),
+                self.reason
+            ),
+            None => write!(
+                f,
+                "configuration {} refused: {}",
+                self.path.display(),
+                self.reason
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigRefusal {}
+
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
     load_config_with_broker(path, None)
 }
@@ -6879,11 +7052,18 @@ fn load_config_text_with_broker(
     lanes_binding.validate_for_listener(raw.server.remote_key.is_some())?;
 
     // VIBE-3641 R4: the word is read at every schema version, so a word this
-    // service does not know is refused rather than becoming the default.
-    let server_routing_strategy = routing_strategy_word(
-        "server.routing_strategy",
-        raw.server.routing_strategy.as_deref(),
-    )?;
+    // service does not know is refused rather than becoming the default. From
+    // schema 2 the key decides nothing (each pool's own word does), and the
+    // refusal says so (follow-on 2).
+    let server_routing_strategy = if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
+        unused_server_routing_word(raw.server.routing_strategy.as_deref(), schema_version)?;
+        None
+    } else {
+        routing_strategy_word(
+            "server.routing_strategy",
+            raw.server.routing_strategy.as_deref(),
+        )?
+    };
     let server = ServerConfig {
         host: raw.server.host,
         port: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
@@ -10376,6 +10556,89 @@ mod tests {
                 "the refusal names {key} and the word: {message}"
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 follow-on (1), rocket-review's read (Q3): the refusal record's
+    /// reason is outside text a reader beside the service carries, so it is
+    /// one line and bounded to the contract's ShortText bytes, cut at a
+    /// character boundary, however long the loader's message is. A cut reason
+    /// ends with the truncation mark `…`, counted inside the bound, so it never
+    /// reads as whole (rocket-ux-mockup); a whole one carries no mark.
+    #[test]
+    fn a_refused_configurations_reason_is_one_bounded_line() {
+        let long = format!("{}\n{}", "\u{e9}".repeat(3000), "tail");
+        let error = anyhow::anyhow!("{long}");
+        let refusal = ConfigRefusal::of_text(Path::new("/c/config.toml"), None, &error);
+        assert!(
+            refusal.reason.len() <= hv_contracts::ident::TEXT_MAX_BYTES
+                && !refusal.reason.contains('\n')
+                && refusal.reason.starts_with('\u{e9}')
+                && refusal.reason.ends_with('\u{2026}'),
+            "OBSERVED a reason of {} bytes (newline {}, ending {:?}); EXPECTED one line within {} bytes, ending with the truncation mark",
+            refusal.reason.len(),
+            refusal.reason.contains('\n'),
+            refusal.reason.chars().last(),
+            hv_contracts::ident::TEXT_MAX_BYTES
+        );
+        assert_eq!(refusal.line, None);
+        // A reason within the bound is whole and carries no mark.
+        let short = ConfigRefusal::of_text(
+            Path::new("/c/config.toml"),
+            None,
+            &anyhow::anyhow!("unknown field `x`"),
+        );
+        assert_eq!(short.reason, "unknown field `x`");
+    }
+
+    /// VIBE-3641 follow-on (2): at schema 2 and later `server.routing_strategy`
+    /// decides nothing (each pool's own word does), so a misspelt word there
+    /// is refused saying the key has no effect and can be removed, in
+    /// rocket-ux-mockup's words (r1, 23 Nov). At version 1 the key decides,
+    /// and today's sentence stands.
+    #[test]
+    fn a_misspelt_server_routing_word_says_the_key_has_no_effect_from_schema_2() {
+        let dir = temp_dir("config-server-routing-no-effect");
+        let path = dir.join("config.toml");
+        let pooled = |version: u32, server: &str| {
+            format!(
+                "schema_version = {version}\n[server]\nhost = \"127.0.0.1\"\n{server}\
+                 [pools.claude]\nport = 8082\n\
+                 [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        for version in [2, 4] {
+            let error =
+                load_config_text(&path, &pooled(version, "routing_strategy = \"maximun\"\n"))
+                    .expect_err("a misspelt server routing word is refused");
+            let message = format!("{error:#}");
+            let expected = format!(
+                "server.routing_strategy names unknown routing strategy 'maximun'. The model service's configuration is at schema version {version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+            );
+            assert!(
+                message.contains(&expected),
+                "OBSERVED {message:?}; EXPECTED the no-effect sentence {expected:?}"
+            );
+        }
+        let version_one = |server: &str| {
+            format!(
+                "[server]\nhost = \"127.0.0.1\"\nport = 8082\n{server}\
+                 [[accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        let resolved = load_config_text(&path, &version_one("routing_strategy = \"stagger\"\n"))
+            .unwrap_or_else(|error| panic!("a version 1 server routing word loads: {error:#}"));
+        assert_eq!(resolved.server.routing_strategy, RoutingStrategy::Stagger);
+        let error = load_config_text(&path, &version_one("routing_strategy = \"maximun\"\n"))
+            .expect_err("a misspelt version 1 server routing word is refused");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("server.routing_strategy names unknown routing strategy 'maximun'; this service knows reaper, carousel, cushion, optimal, maximus and stagger")
+                && !message.contains("no effect"),
+            "OBSERVED {message:?}; EXPECTED today's sentence at version 1, where the key decides"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
