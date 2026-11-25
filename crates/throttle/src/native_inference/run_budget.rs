@@ -1517,6 +1517,7 @@ mod tests {
     /// rate before the route wrote any mark. The plant C1 of
     /// `crates/throttle/tests/cache-marks-sabotage.sh` prices the prompt at
     /// the plain input rate and this test goes red on it.
+    // req: THR-FR-17
     #[test]
     fn a_run_whose_ceiling_covers_plain_input_but_not_the_write_premium_is_refused_before_the_call()
     {

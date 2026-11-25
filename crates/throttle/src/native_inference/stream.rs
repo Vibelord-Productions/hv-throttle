@@ -1000,6 +1000,7 @@ mod tests {
     /// call's usage: the tokens written to the cache, the tokens read from
     /// it, and the plain input after the last mark. None is folded into
     /// another, and the per-lifetime object beside them changes none.
+    // req: THR-FR-17
     #[test]
     fn the_providers_cache_write_cache_read_and_plain_input_counts_stay_apart() {
         let stream = concat!(

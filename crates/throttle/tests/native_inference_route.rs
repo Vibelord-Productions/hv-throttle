@@ -4354,6 +4354,7 @@ fn with_cache_intent(mut request: InferenceRequest) -> InferenceRequest {
 /// serve loop replays the call on the other account, the first attempt
 /// carried the mark and the replay carries none: a cache written on another
 /// account is one the conversation's next call does not read.
+// req: THR-FR-17
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cache_marks_reach_the_calls_first_account_and_never_a_replay_on_another() {
     let daemon = start_daemon_with(|config| {

@@ -1894,6 +1894,7 @@ mod tests {
     /// model's row, and a write is never priced as plain input. Sonnet 4.6:
     /// 3 dollars a million plain input tokens, 3.75 a million written, 0.30
     /// a million read (the provider's pricing page as read on 2026-11-25).
+    // req: THR-FR-17
     #[test]
     fn a_cache_write_a_cache_read_and_plain_input_are_each_priced_at_their_own_rate() {
         const MODEL: &str = "claude-sonnet-4-6";

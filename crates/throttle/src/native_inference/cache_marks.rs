@@ -122,6 +122,7 @@ mod tests {
     /// The control of every "is not marked" pin below: the same request, on
     /// the same served and priced model, with an intent that expects reuse,
     /// IS marked, with the provider's maximum.
+    // req: THR-FR-17
     #[test]
     fn a_call_with_an_intent_that_expects_reuse_on_a_priced_model_is_marked() {
         for horizon in [
@@ -140,6 +141,7 @@ mod tests {
 
     /// m3: no intent, or an intent that expects no reuse, writes no mark: a
     /// cache write nobody reads costs more than plain input.
+    // req: THR-FR-17
     #[test]
     fn a_call_with_no_intent_or_no_expected_reuse_is_not_marked() {
         let no_intent = decide(&request(None), Some(&served()));
@@ -152,6 +154,7 @@ mod tests {
     }
 
     /// A model the catalogue does not serve is never marked.
+    // req: THR-FR-17
     #[test]
     fn a_model_the_catalogue_does_not_serve_is_not_marked() {
         let decided = decide(&request(Some(intent(ReuseHorizon::Turn))), None);
@@ -160,6 +163,7 @@ mod tests {
 
     /// m5: a row that states no cache mechanism, or another mechanism than
     /// marks in the request, is never marked.
+    // req: THR-FR-17
     #[test]
     fn a_row_that_states_no_mechanism_of_marks_is_not_marked() {
         let request = request(Some(intent(ReuseHorizon::Turn)));
@@ -185,6 +189,7 @@ mod tests {
 
     /// The row's own maximum bounds the marks: a row that allows fewer than
     /// the provider's four gets no more than it allows.
+    // req: THR-FR-17
     #[test]
     fn the_rows_maximum_bounds_the_marks() {
         let request = request(Some(intent(ReuseHorizon::Turn)));
@@ -207,6 +212,7 @@ mod tests {
     /// rate, so a model the price table has no write rate for is never
     /// marked, even when the catalogue serves it and the intent expects
     /// reuse.
+    // req: THR-FR-17
     #[test]
     fn a_model_with_no_write_price_is_not_marked() {
         let unpriced = Entry {

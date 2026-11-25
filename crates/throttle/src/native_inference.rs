@@ -3401,6 +3401,7 @@ mod tests {
     /// THR-FR-17: the handler's one call takes a rendered call's twin and
     /// answers the body the budgets hold: the marked one. A call that is not
     /// marked leaves no twin and is held for its plain body (the control).
+    // req: THR-FR-17
     #[test]
     fn a_rendered_calls_twin_is_taken_and_the_budgets_hold_the_marked_body() {
         let rendered = |marked: Option<&[u8]>| Rendered {
@@ -3431,6 +3432,7 @@ mod tests {
     /// THR-FR-17, m3: the marked twin goes to the call's first account, on
     /// the body's own bytes, and nowhere else. The first two asserts are the
     /// control of every `None` below: the twin IS handed out.
+    // req: THR-FR-17
     #[test]
     fn the_marked_twin_goes_to_the_calls_first_account_on_the_bodys_own_bytes_and_nowhere_else() {
         let plain = Bytes::from_static(br#"{"model":"m","messages":[]}"#);

@@ -1223,6 +1223,7 @@ mod tests {
     /// The marks stand where the next call reads the most: on the last tool,
     /// on the last system block, and on the last block of the conversation.
     /// No other block is marked.
+    // req: THR-FR-17
     #[test]
     fn the_marks_stand_on_the_last_tool_the_last_system_block_and_the_conversations_last_block() {
         let rendered = render(&conversation(), &marking(4)).unwrap();
@@ -1271,6 +1272,7 @@ mod tests {
     /// route sent before it knew of marks: the bytes are written out here as
     /// the line 222fa2c2a278 rendered this request. An intent on the request
     /// changes no byte by itself: only the plan's decision marks.
+    // req: THR-FR-17
     #[test]
     fn without_a_mark_decision_the_body_is_byte_for_byte_the_body_sent_before_marks_existed() {
         const BEFORE: &str = concat!(
@@ -1310,6 +1312,7 @@ mod tests {
     /// byte the body the same request renders to with no mark decision, and
     /// the twin with its marks taken out is that body too: a mark adds one
     /// member to a block and changes nothing else.
+    // req: THR-FR-17
     #[test]
     fn the_marked_twin_rides_beside_a_body_that_never_carries_a_mark() {
         let request = conversation();
@@ -1339,6 +1342,7 @@ mod tests {
     /// the provider takes no mark on it: the conversation's mark stands on
     /// the nearest block before it that may carry one, and the stored bytes
     /// are in the body unchanged.
+    // req: THR-FR-17
     #[test]
     fn a_replayed_reasoning_block_is_never_marked_and_the_mark_stands_on_the_block_before_it() {
         let stored =
@@ -1402,6 +1406,7 @@ mod tests {
     /// The render writes no more marks than the decision allows, and spends
     /// them in this order: the conversation's last block, the last system
     /// block, the last tool.
+    // req: THR-FR-17
     #[test]
     fn no_more_marks_are_written_than_the_decision_allows() {
         let request = conversation();
