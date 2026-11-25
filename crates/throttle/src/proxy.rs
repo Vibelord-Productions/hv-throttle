@@ -8543,6 +8543,34 @@ fn reserve_overflow_budget_for_attempt(
     }
 }
 
+/// VIBE-3025 (FLE-217): the overflow attempt's hold settled at a KNOWN zero.
+/// An upstream 5xx or 529 answered before any content byte charged nothing:
+/// the provider refused to serve, so the price of that attempt is not unknown
+/// (the conservative-hold rule for a cut or missing terminal AFTER dispatch
+/// stays with `missing_or_failed_anthropic_terminal_retains_failure_and_paid_hold`)
+/// but exactly zero. Settling the guard here, under the attempt's own
+/// settlement key, means a replayed request never stacks one full hold per
+/// pre-content fault; before this, the next attempt's guard replaced this one
+/// and `Drop` booked the hold in full (`SettlementSite::GuardDrop`).
+fn settle_known_zero_before_content(
+    budget_guard: &mut Option<BudgetGuard>,
+    model: &str,
+    fast: bool,
+) -> Option<BudgetSettlement> {
+    let guard = budget_guard.take()?;
+    guard.settle(Some(crate::state::BudgetActualUsage {
+        model,
+        fast,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_creation_1h_tokens: 0,
+        output_tokens: 0,
+        pricing: crate::state::PricingDecision::Exact,
+        observed: [false; 4],
+    }))
+}
+
 /// The single typed classification of an upstream HTTP status (arch #6). Both
 /// serve loops previously dispatched their status ladder off raw
 /// `response.status().as_u16()` numeric matches; this names the categories once
@@ -16496,6 +16524,10 @@ impl Dialect for AnthropicDialect {
                         // ultimately fails with AllAccountsUnavailable.
                         s.state.record_throughput_5xx(&s.pool_name);
                         warn!(account = %account_name, "529 overloaded — cooling 30s");
+                        // VIBE-3025 (FLE-217): a 529 before content served
+                        // nothing; the overflow attempt's hold settles at a
+                        // known zero (see `settle_known_zero_before_content`).
+                        settle_known_zero_before_content(&mut budget_guard, &log_model, speed_fast);
                         if let Some(info) = account.provider.parse_rate_limits(response.headers()) {
                             s.state.update_rate_limits(&account_name, info);
                         }
@@ -16937,6 +16969,12 @@ impl Dialect for AnthropicDialect {
                             request_budget_left = ?upstream_budget,
                             "upstream server error before content"
                         );
+                        // VIBE-3025 (FLE-217): no content byte was served, so
+                        // this attempt's overflow hold settles at a known
+                        // zero now, whether the request rotates or returns
+                        // the provider's answer; it is never booked by the
+                        // next attempt's guard replacing it.
+                        settle_known_zero_before_content(&mut budget_guard, &log_model, speed_fast);
                         if !may_redispatch {
                             return Ok(response);
                         }
