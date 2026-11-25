@@ -10,6 +10,10 @@
 #   V2  the loader's shared record carries the reason where the path belongs
 #   V3  a NUL is left in a text the shared record refuses
 #   V4  the start exits with the general failure code, not the shared one
+#   V5  the loader hands the shared record the path's lossy text, not its
+#       own bytes (the path carried exactly, REFUSAL-LINE-PATH-EXACT)
+#   V6  a path the shared record refuses is said as the reason, not as its
+#       cut text
 set -euo pipefail
 
 called_as="$0"
@@ -32,8 +36,8 @@ PLANTS = {
     ),
     "V2": (
         loader,
-        "        Shared::for_path(text.as_str().as_bytes(), line, reason)\n",
-        "        Shared::for_path(reason.as_str().as_bytes(), line, text)\n",
+        "        if let Ok(exact) = Shared::for_path(own, line, reason.clone()) {\n",
+        "        if let Ok(exact) = Shared::for_path(reason.as_str().as_bytes(), line, reason.clone()) {\n",
     ),
     "V3": (
         loader,
@@ -44,6 +48,16 @@ PLANTS = {
         program,
         "                ExitCode::from(config_refusal::EXIT_CODE)\n",
         "                ExitCode::FAILURE\n",
+    ),
+    "V5": (
+        loader,
+        "        let own = self.path.as_os_str().as_encoded_bytes();\n",
+        "        let own = self.path.to_string_lossy();\n        let own = own.as_bytes();\n",
+    ),
+    "V6": (
+        loader,
+        "        Shared::for_path(text.as_str().as_bytes(), line, reason)\n",
+        "        Shared::for_path(reason.as_str().as_bytes(), line, text)\n",
     ),
 }
 mode = sys.argv[3]
@@ -108,22 +122,29 @@ restore_and_rebuild() {
 }
 trap restore_and_rebuild EXIT
 
-# The named tests: two of the throttle library, one of the model service's
-# boot program (it starts the real program and reads its last line).
+# The named tests: four of the throttle library, two of the model service's
+# boot program (each starts the real program and reads its last line; the
+# second on a home whose name holds a byte that is no text, held to the
+# shared definition's exact-form fixture).
 census=a_refused_configurations_record_repeats_no_value_of_the_file
 arm=a_refusal_with_a_nul_or_an_overlong_text_still_prints_a_line_the_shared_reader_takes
+exact=the_refusal_record_carries_a_path_that_is_no_text_by_its_own_bytes
+cut=a_path_the_shared_record_refuses_is_still_said_as_its_cut_text
 boot=a_refused_configuration_ends_the_start_with_one_line_naming_the_file_the_line_and_the_reason
-loader_tests=("$census" "$arm")
-boot_tests=("$boot")
+stray=a_refused_file_under_a_home_with_a_stray_byte_prints_the_exact_form_line
+loader_tests=("$census" "$arm" "$exact" "$cut")
+boot_tests=("$boot" "$stray")
 
 # The tests a label turns red. Every other named test is expected green:
 # that is the plant's control.
 reds_of() {
     case "$1" in
         baseline | restored) echo "" ;;
-        V1 | V4) echo "$boot" ;;
-        V2) echo "$census $arm $boot" ;;
-        V3) echo "$arm" ;;
+        V1 | V4) echo "$boot $stray" ;;
+        V2) echo "$census $arm $exact $cut $boot $stray" ;;
+        V3) echo "$arm $cut" ;;
+        V5) echo "$exact $stray" ;;
+        V6) echo "$cut" ;;
         *)
             echo "no expectation for $1" >&2
             return 1 ;;

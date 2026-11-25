@@ -6665,17 +6665,27 @@ impl ConfigRefusal {
     }
 
     /// The record as the one definition both ends hold it
-    /// (`hv_contracts::installation::config_refusal`, VIBE-3798): the path,
-    /// the line, the loader's reason. The model service prints it and the
-    /// installation's supervisor reads it through the same type.
+    /// (`hv_contracts::installation::config_refusal`, VIBE-3798): the path
+    /// by its own bytes, the line, the loader's reason. The model service
+    /// prints it and the installation's supervisor reads it through the
+    /// same type.
     pub fn shared(&self) -> hv_contracts::installation::config_refusal::ConfigRefusal {
         use hv_contracts::installation::config_refusal::ConfigRefusal as Shared;
         let line = self
             .line
             .map(|line| u64::try_from(line).unwrap_or(u64::MAX));
         let reason = refusal_text(&self.reason);
-        // The path as text, as before the shared record could carry a
-        // path's own bytes: a byte that is no text is lost here.
+        // The path by its own bytes, the bytes the system names the file
+        // by. The shared record writes a path that is text as that text,
+        // and one holding a byte that is no text as its lossy text with
+        // the bytes beside it, so the reader gets the file's own path.
+        let own = self.path.as_os_str().as_encoded_bytes();
+        if let Ok(exact) = Shared::for_path(own, line, reason.clone()) {
+            return exact;
+        }
+        // The shared record refuses a path with a NUL or one over its
+        // bound. No system call names such a file; it is said as its
+        // text, without the NUL and cut at the bound.
         let text = refusal_text(&self.path.to_string_lossy());
         Shared::for_path(text.as_str().as_bytes(), line, reason)
             .expect("a text with no NUL within the bound")
@@ -11281,6 +11291,47 @@ mod tests {
         };
         assert_eq!(plain.shared().reason.as_str(), plain.reason);
         assert_eq!(plain.to_line(), former_line(&plain));
+    }
+
+    /// A path the shared record refuses, one with a NUL or one over its
+    /// bound, is still said: as its text, without the NUL and cut at the
+    /// bound, as every build before said it. Beside them the control: a
+    /// path at the bound is carried whole.
+    #[test]
+    fn a_path_the_shared_record_refuses_is_still_said_as_its_cut_text() {
+        use hv_contracts::installation::config_refusal::{
+            ConfigRefusal as SharedRefusal, REFUSAL_TEXT_MAX_BYTES,
+        };
+        let with_nul = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/con\0fig.toml"),
+            line: Some(7),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&with_nul.to_line()).expect("the line reads");
+        assert_eq!(read.path_text(), "/etc/hv/config.toml");
+        assert_eq!(read.exact_path(), None);
+        assert_eq!(read.reason.as_str(), "the key `a` is not known");
+        assert_eq!(read.line, Some(7));
+
+        let at_bound = format!("/{}", "a".repeat(REFUSAL_TEXT_MAX_BYTES - 1));
+        let overlong = ConfigRefusal {
+            path: PathBuf::from(format!("{at_bound}b")),
+            line: None,
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&overlong.to_line()).expect("the line reads");
+        assert_eq!(read.path_text(), at_bound);
+        assert_eq!(read.reason.as_str(), "the key `a` is not known");
+
+        // The control: a path at the bound is carried whole.
+        let whole = ConfigRefusal {
+            path: PathBuf::from(&at_bound),
+            line: None,
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&whole.to_line()).expect("the line reads");
+        assert_eq!(read.path_text(), at_bound);
+        assert_eq!(whole.to_line(), former_line(&whole));
     }
 
     /// The ruled words (rocket-ux-mockup, vibe3641 record r5 and r6): a parse
