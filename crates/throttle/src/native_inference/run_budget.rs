@@ -2379,6 +2379,73 @@ mod tests {
         drop((second, third));
     }
 
+    /// THR-FR-17 (the coordinator's r4, rocket-review's m2c), both
+    /// directions on the gate. A run with a ceiling of 100 makes two marked
+    /// calls on an API-key pool, each held for 60. When the first call's fact
+    /// carries its amount (20), the ledger counts it and the hold is
+    /// released: the second call is served, not refused for a missing
+    /// amount. When the first call's fact carries no amount, its hold of 60
+    /// stays against the ceiling: the second call does not fit and is
+    /// refused by the ceiling; the first is never read as zero spend and its
+    /// reservation is never given back as unspent.
+    // req: THR-FR-17
+    #[test]
+    fn a_runs_second_marked_call_is_served_after_a_fact_with_its_amount_and_held_out_after_one_without(
+    ) {
+        let admit = |gate: &Arc<RunBudgetGate>| {
+            gate.admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                60,
+                PoolBilling::ApiKeyCanServe,
+            )
+        };
+        // With its amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            settled_micros: 20,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithAmount), true));
+        let second = admit(&gate).expect(
+            "OBSERVED the second marked call refused; EXPECTED it served: 20 spent and 60 held \
+             fit a ceiling of 100",
+        );
+        drop(second);
+
+        // With no amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithoutAmount), true));
+        let refusal = admit(&gate).expect_err(
+            "OBSERVED the second call admitted; EXPECTED it held out: the first call's 60 stays \
+             against the ceiling of 100",
+        );
+        assert!(
+            matches!(
+                refusal,
+                InferenceError::Capacity {
+                    cause: CapacityCause::CommissionBudget,
+                    ..
+                }
+            ),
+            "OBSERVED {refusal:?}; EXPECTED the ceiling's own refusal"
+        );
+    }
+
     #[test]
     fn strict_unpriced_policy_refuses_before_a_hold() {
         let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
