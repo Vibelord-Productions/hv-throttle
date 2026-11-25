@@ -256,6 +256,7 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
         status,
         actions: actions(body.kind()),
         body,
+        stretch_summary: None,
     }
 }
 
@@ -266,6 +267,7 @@ pub fn message(role: MessageRole, text: Option<&str>) -> ItemBody {
         text: text.map(content),
         truncated: false,
         attachments: Default::default(),
+        part: None,
     })
 }
 
@@ -332,6 +334,9 @@ pub fn tool() -> ItemBody {
         attempt_owner: Some(AttemptOwner::Throttle),
         origin: None,
         operation: None,
+        admitted_by: None,
+        refusal: None,
+        target: None,
     })
 }
 
@@ -350,6 +355,9 @@ pub fn failed_tool() -> ItemBody {
         attempt_owner: None,
         origin: None,
         operation: None,
+        admitted_by: None,
+        refusal: None,
+        target: None,
     })
 }
 
@@ -391,6 +399,7 @@ pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision
         summary: label("cargo test -p pool select::"),
         risk_flags: BoundedVec::new(vec![RiskFlag::Network]).expect("flags"),
         decision,
+        all_tools: None,
     })
 }
 
@@ -403,6 +412,7 @@ pub fn error_item() -> ItemBody {
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
     })
@@ -833,6 +843,17 @@ pub fn items_every_kind() -> Vec<Item> {
                 },
             ),
         ),
+        // The inline explainer (VIBE-3726, record word 7).
+        item(
+            28,
+            ItemStatus::Completed,
+            ItemBody::Explainer(ExplainerBody {
+                title: label("How the cache works"),
+                markup: content("<p>The <b>cache</b> keeps the last read.</p>"),
+                text_fallback: content("The cache keeps the last read."),
+                height_max: 400,
+            }),
+        ),
     ]
 }
 
@@ -865,6 +886,7 @@ fn server_request(n: u32, payload: ServerRequestPayload) -> ServerRequest {
         opened_at_unix_ms: T0 + 800,
         decision,
         payload,
+        offered: None,
     }
 }
 
