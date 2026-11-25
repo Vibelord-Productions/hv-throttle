@@ -1393,6 +1393,31 @@ pub struct NativeRouteContext {
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
     identity: NativeIdentity,
+    /// The body's twin with the provider's cache marks, and where it may be
+    /// sent ([`Self::marked_body_for`]); `None` for a call the route does not
+    /// mark.
+    cache_twin: Mutex<Option<CacheTwin>>,
+}
+
+/// A marked call's two bodies (THR-FR-17): the plain one the serve loop
+/// starts from, its twin with the cache marks, and the first account the loop
+/// asked the twin for.
+struct CacheTwin {
+    plain: Bytes,
+    marked: Bytes,
+    first_account: Option<String>,
+}
+
+/// Counts and the account's name only: the two bodies are a person's
+/// conversation and never go into a debug line.
+impl std::fmt::Debug for CacheTwin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheTwin")
+            .field("plain_bytes", &self.plain.len())
+            .field("marked_bytes", &self.marked.len())
+            .field("first_account", &self.first_account)
+            .finish()
+    }
 }
 
 /// What the body sent to the provider held, counted (VIBE-3682): the
@@ -1560,7 +1585,32 @@ impl NativeRouteContext {
             fact_noted: tokio::sync::Notify::new(),
             fact_expected: std::sync::atomic::AtomicBool::new(false),
             identity,
+            cache_twin: Mutex::new(None),
         }
+    }
+
+    /// Give the call its marked twin: `plain` is the body the serve loop
+    /// starts from, `marked` the same body with the provider's cache marks.
+    pub fn set_marked_body(&self, plain: Bytes, marked: Bytes) {
+        *self.cache_twin.lock() = Some(CacheTwin {
+            plain,
+            marked,
+            first_account: None,
+        });
+    }
+
+    /// The marked twin, when this attempt may send it: the attempt goes to
+    /// the call's first account (the first one this is asked for), and
+    /// `current`, the body the serve loop holds for the attempt, is still the
+    /// plain body byte for byte. `None` for an attempt replayed to another
+    /// account (a cache written there is one the conversation's next call
+    /// does not read), for a body the loop rewrote (a strip, a reasoning
+    /// block dropped for the account), and for a call with no twin: the
+    /// attempt then sends what the loop holds, with no mark.
+    pub fn marked_body_for(&self, account: &str, current: &[u8]) -> Option<Bytes> {
+        // Not built yet: no attempt sends the twin.
+        let _ = (account, current);
+        None
     }
 
     /// Whether an API-key account can serve this call: the pool holds one.
@@ -3307,6 +3357,51 @@ mod tests {
         let json = serde_json::to_value(&fact).unwrap();
         assert!(json["settled_micros"].is_null());
         assert!(json["cost_basis"]["allocated_fee"].is_null());
+    }
+
+    /// THR-FR-17, m3: the marked twin goes to the call's first account, on
+    /// the body's own bytes, and nowhere else. The first two asserts are the
+    /// control of every `None` below: the twin IS handed out.
+    #[test]
+    fn the_marked_twin_goes_to_the_calls_first_account_on_the_bodys_own_bytes_and_nowhere_else() {
+        let plain = Bytes::from_static(br#"{"model":"m","messages":[]}"#);
+        let marked = Bytes::from_static(br#"{"model":"m","messages":[],"mark":1}"#);
+        let context =
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity());
+        assert_eq!(
+            context.marked_body_for("acct-1", &plain),
+            None,
+            "a call with no twin has none to send"
+        );
+        context.set_marked_body(plain.clone(), marked.clone());
+        let first = context.marked_body_for("acct-1", &plain);
+        assert_eq!(
+            first.as_ref(),
+            Some(&marked),
+            "OBSERVED {first:?} for the first attempt of the call; EXPECTED the marked twin"
+        );
+        let again = context.marked_body_for("acct-1", &plain);
+        assert_eq!(
+            again.as_ref(),
+            Some(&marked),
+            "OBSERVED {again:?} for a second attempt on the first account; EXPECTED the marked twin"
+        );
+        let replayed = context.marked_body_for("acct-2", &plain);
+        assert_eq!(
+            replayed, None,
+            "OBSERVED the twin for an attempt replayed to another account"
+        );
+        let rewritten = context.marked_body_for("acct-1", br#"{"model":"m","messages":[],"x":0}"#);
+        assert_eq!(
+            rewritten, None,
+            "OBSERVED the twin for a body the serve loop rewrote"
+        );
+        let back = context.marked_body_for("acct-1", &plain);
+        assert_eq!(
+            back.as_ref(),
+            Some(&marked),
+            "OBSERVED {back:?} for the first account after a replay elsewhere; EXPECTED the marked twin"
+        );
     }
 
     #[test]

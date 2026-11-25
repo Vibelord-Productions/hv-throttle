@@ -15369,6 +15369,7 @@ impl Dialect for AnthropicDialect {
                 let response_bridge =
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
+                let mut marked_attempt: Option<Bytes> = None;
                 if let Some(context) = native.as_ref() {
                     // The scope names the model the native route sends: the
                     // rendered body's own `model`, which is the catalogue
@@ -15384,14 +15385,23 @@ impl Dialect for AnthropicDialect {
                         hv_contracts::model::Engine::Native,
                         &account_name,
                     );
+                    // THR-FR-17: the call's marked twin, when this attempt
+                    // may send it (the call's first account, the body's own
+                    // bytes); prepared for the account like the body itself.
+                    if let Some(marked) = context.marked_body_for(&account_name, &body_bytes) {
+                        marked_attempt = Some(Bytes::from(
+                            context.prepare_reasoning_body(&marked, scope.clone()),
+                        ));
+                    }
                     body_bytes = Bytes::from(context.prepare_reasoning_body(&body_bytes, scope));
                 }
+                let attempt_bytes = marked_attempt.as_ref().unwrap_or(&body_bytes);
                 // A malformed body on a translating bridge is a client error: reject
                 // it at the edge (400) instead of forwarding an empty `{}` upstream and
                 // burning a pooled request the account could never answer (arch #6).
                 // Passthrough is infallible, so same-protocol traffic is unaffected.
                 let fwd = request_bridge
-                    .translate_request(&path, &body_bytes, &headers, &model, &target_model)
+                    .translate_request(&path, attempt_bytes, &headers, &model, &target_model)
                     .map_err(|_| ProxyError::BodyRead)?;
                 // The wire is already in the selected provider's protocol. Only
                 // this attempt's actual OAuth credential may select formatting;
@@ -21772,6 +21782,17 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // VIBE-3682: what the body sent to the provider held, for the call's
     // terminal log line.
     context.set_request_shape(native::request_shape(&plan, &rendered));
+    // THR-FR-17: a marked call's twin rides on the context; the serve loop
+    // sends it only where the conversation's next call can read the cache.
+    if let Some(marked) = rendered.marked_body.as_ref() {
+        context.set_marked_body(
+            Bytes::copy_from_slice(&rendered.body),
+            Bytes::copy_from_slice(marked),
+        );
+    }
+    // The budgets hold the call for the longer of its two bodies: the twin
+    // with its marks is the one the first attempt sends.
+    let reserved_body: &[u8] = rendered.marked_body.as_deref().unwrap_or(&rendered.body);
     context.set_reasoning_replay(
         request.reasoning_scope.clone(),
         native::held_reasoning(&request, &plan),
@@ -21793,7 +21814,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         };
         let reserve =
-            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+            native_team_reservation_micros(&s, request.model.model.as_str(), reserved_body);
         let lists_model: native::team_budget::ModelListing = {
             let cached = cached.clone();
             Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
@@ -21843,7 +21864,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         };
         let reserve =
-            native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+            native_run_reservation_micros(&s, request.model.model.as_str(), reserved_body);
         let scope = principal.organization.as_deref().unwrap_or("local");
         let pool = native::run_budget::PoolBilling::of(&context);
         match gate.admit_for_request(
