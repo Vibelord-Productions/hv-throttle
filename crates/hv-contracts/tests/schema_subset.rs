@@ -18,6 +18,7 @@ use hv_contracts::conversation::rocket_app::word4::{
 };
 use hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS;
 use hv_contracts::conversation::rocket_app::word6::WORD6_MEMBERS;
+use hv_contracts::conversation::rocket_app::word8::{WORD8_MEMBERS, WORD8_VALUES};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -370,13 +371,15 @@ fn every_document_stays_inside_the_subset() {
     for (name, document) in &documents {
         subset_violations(document, name, &mut violations);
     }
-    // Word 4's rows, word 5's one row and word 6's eight: the only optional
-    // members the subset admits beyond its two older places, chained in word
-    // order.
+    // Word 4's rows, word 5's one row, word 6's eight and word 8's (none
+    // today): the only optional members the subset admits beyond its two
+    // older places, chained in word order. Word 7 joins between 6 and 8 where
+    // it is on the line.
     let rows: Vec<AbsentOnlyMember> = ABSENT_ONLY_MEMBERS
         .iter()
         .chain(WORD5_MEMBERS)
         .chain(WORD6_MEMBERS)
+        .chain(WORD8_MEMBERS)
         .copied()
         .collect();
     let (admitted, findings) = absent_only_exceptions(&documents, &rows, &listed_type_schema);
@@ -726,8 +729,11 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             if earlier.contains(value.as_str()) {
                 continue;
             }
+            // Word 8 lists model_declined on ExitReason (d2: a record word, not
+            // an exec-only exception).
             let listed = WORD4_VALUES
                 .iter()
+                .chain(WORD8_VALUES)
                 .any(|listed| listed.value == value.as_str() && listed_set(listed) == now_set);
             if !listed {
                 failures.push(format!("{key}: {value} is on no list"));
