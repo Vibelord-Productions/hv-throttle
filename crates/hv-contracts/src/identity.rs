@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ident::{BoundError, Id};
 use crate::model::wire_enum;
+use crate::ports::messaging::LaneAddress;
 
 /// What kind of principal a [`PrincipalRef`] names. The wire spelling is
 /// snake case: `person`, `device`, `machine`, `lane_agent`.
@@ -129,6 +130,12 @@ impl PrincipalRef {
             id: Id::new(id)?,
             org: Id::new(org)?,
         })
+    }
+
+    /// A lane agent named by its lane address (BW8825-Q1). Red stub: it
+    /// takes the address without its `@`.
+    pub fn lane_agent(address: &LaneAddress, org: &str) -> Result<Self, BoundError> {
+        Self::new(PrincipalKind::LaneAgent, address.as_str(), org)
     }
 
     /// Whether this reference names a human account.
@@ -255,6 +262,11 @@ impl GrantSubject {
             id: Id::new(id)?,
             org: Id::new(org)?,
         })
+    }
+
+    /// A lane agent subject named by its lane address. Red stub.
+    pub fn lane_agent(address: &LaneAddress, org: &str) -> Result<Self, BoundError> {
+        Self::new(SubjectKind::LaneAgent, address.as_str(), org)
     }
 
     /// The principal this subject names, or `None` for a team or a
@@ -467,3 +479,8 @@ impl fmt::Display for UnknownRole {
 }
 
 impl std::error::Error for UnknownRole {}
+
+/// Whether `id` is a lane agent's id in its one form. Red stub: says yes.
+pub fn is_lane_agent_id(_id: &str) -> bool {
+    true
+}

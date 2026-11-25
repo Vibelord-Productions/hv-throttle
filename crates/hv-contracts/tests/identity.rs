@@ -3,7 +3,10 @@
 //! machine and lane agent, with id and organization scope).
 
 use hv_contracts::ident::{BoundError, ID_MAX_BYTES};
-use hv_contracts::identity::{PrincipalKind, PrincipalRef};
+use hv_contracts::identity::{
+    GrantSubject, PrincipalKind, PrincipalRef, SubjectKind, is_lane_agent_id,
+};
+use hv_contracts::ports::messaging::LaneAddress;
 use serde_json::{Value, json};
 
 fn person() -> PrincipalRef {
@@ -338,6 +341,51 @@ mod membership_role {
         assert_eq!(
             UnknownRole("superuser".to_owned()).to_string(),
             "\"superuser\" is not an organization role: member, admin or owner"
+        );
+    }
+}
+
+/// BW8825-Q1: a lane agent's id has one form, `@` and a W15 lane address
+/// (`<board>.<slug>`), so a grant that compares ids by bytes meets one
+/// spelling. The checked constructors build it from a parsed address.
+#[test]
+fn a_lane_agent_is_named_by_at_and_its_lane_address() {
+    let address = LaneAddress::parse("hypervibe.rocket").expect("a W15 address");
+    let principal = PrincipalRef::lane_agent(&address, "personal").expect("a lane agent");
+    assert_eq!(principal.kind, PrincipalKind::LaneAgent);
+    assert_eq!(
+        principal.id.as_str(),
+        "@hypervibe.rocket",
+        "EXPECTED the id to be @ and the address"
+    );
+    let subject = GrantSubject::lane_agent(&address, "personal").expect("a lane agent subject");
+    assert_eq!(subject.kind, SubjectKind::LaneAgent);
+    assert_eq!(
+        subject.id.as_str(),
+        "@hypervibe.rocket",
+        "EXPECTED the subject id to be @ and the address"
+    );
+    assert_eq!(subject.principal(), Some(principal));
+}
+
+#[test]
+fn only_the_at_address_form_is_a_lane_agent_id() {
+    assert!(is_lane_agent_id("@hypervibe.rocket"));
+    assert!(is_lane_agent_id("@desk.rocket"));
+    for refused in [
+        "hypervibe.rocket",
+        "@hypervibe",
+        "@a.b.c",
+        "@Desk.rocket",
+        "@desk.ro_cket",
+        "agent-1",
+        "@hv.graph:lake",
+        "@",
+        "",
+    ] {
+        assert!(
+            !is_lane_agent_id(refused),
+            "EXPECTED {refused:?} refused as a lane agent id"
         );
     }
 }
