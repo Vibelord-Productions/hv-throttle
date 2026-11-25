@@ -404,6 +404,18 @@ fn declared(kind: ItemKind) -> Declared {
             actions: vec![ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_APPROVAL_ANSWER],
             pageable: &[],
         },
+        // VIBE-3726 A5: the inline explainer, a completed item with its title
+        // as its compact line; a page draws its markup in a sandboxed frame,
+        // every other view its text fallback. It answers nothing and pages
+        // nothing.
+        ItemKind::Explainer => Declared {
+            compact: "explainer.title",
+            body_kinds: &[B::Markdown],
+            statuses: &[S::Completed],
+            risk_flags: false,
+            actions: vec![ACTION_ITEM_EXPAND, ACTION_ITEM_COPY],
+            pageable: &[],
+        },
     }
 }
 
