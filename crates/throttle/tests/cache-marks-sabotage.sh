@@ -23,7 +23,7 @@
 #   M2  a cache read is priced at the plain input rate
 # Group route, read in the native route's test program:
 #   R1  the plant C8, read on the wire: a replay on another account is marked
-#   R2  the serve loop never sends the marked twin
+#   R2  an attempt's bodies never include the marked twin
 set -euo pipefail
 
 called_as="$0"
@@ -130,12 +130,12 @@ PLANTS = {
         "    checked_cost_micros(rates, one_hour_rate, spend).map(Some)\n",
     ),
     "R2": (
-        proxy,
-        "                    if let Some(marked) = context.marked_body_for(&account_name, &body_bytes) {\n",
-        "                    if let Some(marked) = context\n"
-        "                        .marked_body_for(&account_name, &body_bytes)\n"
-        "                        .filter(|_| false)\n"
-        "                    {\n",
+        route_context,
+        "            .marked_body_for(account, body)\n"
+        "            .map(|marked| Bytes::from(self.prepare_reasoning_body(&marked, scope.clone())));\n",
+        "            .marked_body_for(account, body)\n"
+        "            .filter(|_| false)\n"
+        "            .map(|marked| Bytes::from(self.prepare_reasoning_body(&marked, scope.clone())));\n",
     ),
 }
 PLANTS["R1"] = PLANTS["C8"]

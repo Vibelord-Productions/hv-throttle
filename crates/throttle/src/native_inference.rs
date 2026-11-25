@@ -1614,6 +1614,44 @@ impl NativeRouteContext {
         (first.as_str() == account && twin.plain.as_ref() == current).then(|| twin.marked.clone())
     }
 
+    /// Take a rendered call's marked twin, when it has one
+    /// ([`Self::set_marked_body`]), and answer the body the budgets hold the
+    /// call for: the twin with its marks, the longer of the two bodies and
+    /// the one the first attempt sends, or the plain body of a call that is
+    /// not marked.
+    pub fn take_marked_twin<'a>(&self, rendered: &'a Rendered) -> &'a [u8] {
+        match rendered.marked_body.as_deref() {
+            Some(marked) => {
+                self.set_marked_body(
+                    Bytes::copy_from_slice(&rendered.body),
+                    Bytes::copy_from_slice(marked),
+                );
+                marked
+            }
+            None => &rendered.body,
+        }
+    }
+
+    /// The two bodies of one attempt on `account`, each prepared for the
+    /// account's `scope` ([`Self::prepare_reasoning_body`]): the body the
+    /// serve loop holds, and beside it the call's marked twin when this
+    /// attempt may send it ([`Self::marked_body_for`], asked on the body as
+    /// the loop holds it, before it is prepared).
+    pub fn prepare_attempt_bodies(
+        &self,
+        account: &str,
+        body: &[u8],
+        scope: String,
+    ) -> (Bytes, Option<Bytes>) {
+        let marked = self
+            .marked_body_for(account, body)
+            .map(|marked| Bytes::from(self.prepare_reasoning_body(&marked, scope.clone())));
+        (
+            Bytes::from(self.prepare_reasoning_body(body, scope)),
+            marked,
+        )
+    }
+
     /// Whether an API-key account can serve this call: the pool holds one.
     pub fn api_key_can_serve(&self) -> bool {
         !self.api_key_accounts.is_empty()
@@ -3358,6 +3396,36 @@ mod tests {
         let json = serde_json::to_value(&fact).unwrap();
         assert!(json["settled_micros"].is_null());
         assert!(json["cost_basis"]["allocated_fee"].is_null());
+    }
+
+    /// THR-FR-17: the handler's one call takes a rendered call's twin and
+    /// answers the body the budgets hold: the marked one. A call that is not
+    /// marked leaves no twin and is held for its plain body (the control).
+    #[test]
+    fn a_rendered_calls_twin_is_taken_and_the_budgets_hold_the_marked_body() {
+        let rendered = |marked: Option<&[u8]>| Rendered {
+            body: br#"{"model":"m","messages":[]}"#.to_vec(),
+            betas: Vec::new(),
+            user_messages: 0,
+            assistant_messages: 0,
+            marked_body: marked.map(<[u8]>::to_vec),
+        };
+        let context =
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity());
+        let plain = rendered(None);
+        assert_eq!(context.take_marked_twin(&plain), plain.body.as_slice());
+        assert_eq!(context.marked_body_for("acct-1", &plain.body), None);
+
+        let twin: &[u8] = br#"{"model":"m","messages":[],"mark":1}"#;
+        let marked = rendered(Some(twin));
+        let context =
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity());
+        assert_eq!(context.take_marked_twin(&marked), twin);
+        assert_eq!(
+            context.marked_body_for("acct-1", &marked.body).as_deref(),
+            Some(twin),
+            "the first attempt is handed the twin the handler took"
+        );
     }
 
     /// THR-FR-17, m3: the marked twin goes to the call's first account, on

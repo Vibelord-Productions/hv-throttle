@@ -15385,15 +15385,8 @@ impl Dialect for AnthropicDialect {
                         hv_contracts::model::Engine::Native,
                         &account_name,
                     );
-                    // THR-FR-17: the call's marked twin, when this attempt
-                    // may send it (the call's first account, the body's own
-                    // bytes); prepared for the account like the body itself.
-                    if let Some(marked) = context.marked_body_for(&account_name, &body_bytes) {
-                        marked_attempt = Some(Bytes::from(
-                            context.prepare_reasoning_body(&marked, scope.clone()),
-                        ));
-                    }
-                    body_bytes = Bytes::from(context.prepare_reasoning_body(&body_bytes, scope));
+                    (body_bytes, marked_attempt) =
+                        context.prepare_attempt_bodies(&account_name, &body_bytes, scope);
                 }
                 let attempt_bytes = marked_attempt.as_ref().unwrap_or(&body_bytes);
                 // A malformed body on a translating bridge is a client error: reject
@@ -21782,17 +21775,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // VIBE-3682: what the body sent to the provider held, for the call's
     // terminal log line.
     context.set_request_shape(native::request_shape(&plan, &rendered));
-    // THR-FR-17: a marked call's twin rides on the context; the serve loop
-    // sends it only where the conversation's next call can read the cache.
-    if let Some(marked) = rendered.marked_body.as_ref() {
-        context.set_marked_body(
-            Bytes::copy_from_slice(&rendered.body),
-            Bytes::copy_from_slice(marked),
-        );
-    }
-    // The budgets hold the call for the longer of its two bodies: the twin
-    // with its marks is the one the first attempt sends.
-    let reserved_body: &[u8] = rendered.marked_body.as_deref().unwrap_or(&rendered.body);
+    // THR-FR-17: a marked call's twin rides on the context; the budgets hold it.
+    let reserved_body = context.take_marked_twin(&rendered);
     context.set_reasoning_replay(
         request.reasoning_scope.clone(),
         native::held_reasoning(&request, &plan),
