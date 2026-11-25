@@ -263,6 +263,8 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "ResultCost" => Some(ResultCost::schema()),
         "ResultCard" => Some(ResultCard::schema()),
         "ToolBody" => Some(ToolBody::schema()),
+        "ErrorBody" => Some(ErrorBody::schema()),
+        "ArtifactBody" => Some(ArtifactBody::schema()),
         "MessageBody" => Some(MessageBody::schema()),
         "TurnState" => Some(TurnState::schema()),
         // Word 7's rows (VIBE-3724 and VIBE-3726).
@@ -1688,6 +1690,97 @@ fn word4_items() -> Vec<Item> {
     items
 }
 
+/// Items that carry word 6's absent-only members, with every tagged
+/// alternative of the tool's `refused_by` among them, so the coverage and
+/// validation tests read them like every other item.
+fn word6_items() -> Vec<Item> {
+    use serde_json::json;
+    let mention = |n: u32| {
+        json!({"provider": "linear", "kind": "context", "id": format!("doc-{n}"),
+               "revision": format!("rev-{n}"), "label": format!("Design note {n}")})
+    };
+    let mut items = Vec::new();
+    let ItemBody::Tool(tool) = common::tool() else {
+        panic!("the tool fixture is a tool body")
+    };
+    for (n, refused_by) in [
+        (
+            921,
+            json!({"kind": "protected_floor", "body": {"pattern": "~/.ssh/**"}}),
+        ),
+        (
+            922,
+            json!({"kind": "rule",
+                   "body": {"id": "no-network", "effect": "deny"}}),
+        ),
+        (923, json!({"kind": "grant", "body": {"request": "req-1"}})),
+        (
+            924,
+            json!({"kind": "grant_expired",
+                   "body": {"request": "req-2", "expires_at_unix_ms": 1000}}),
+        ),
+        (925, json!({"kind": "mode", "body": {"mode": "default"}})),
+        (
+            926,
+            json!({"kind": "trust", "body": {"trust": "untrusted"}}),
+        ),
+        (
+            927,
+            json!({"kind": "hook", "body": {"id": "hook-1", "class": "security"}}),
+        ),
+        (928, json!({"kind": "sandbox", "body": {}})),
+        (929, json!({"kind": "opaque", "body": {}})),
+        (
+            930,
+            json!({"kind": "approval", "body": {"request": "req-3", "answered_via": "phone"}}),
+        ),
+        (931, json!({"kind": "expiry", "body": {"request": "req-4"}})),
+    ] {
+        let mut value = serde_json::to_value(&tool).expect("encode the tool body");
+        value["refused_by"] = refused_by;
+        value["mention"] = mention(n);
+        let body: ToolBody = serde_json::from_value(value).expect("a word-6 tool body");
+        items.push(common::item(n, ItemStatus::Completed, ItemBody::Tool(body)));
+    }
+    let ItemBody::Approval(approval) = common::approval(None) else {
+        panic!("the approval fixture is an approval body")
+    };
+    let mut value = serde_json::to_value(&approval).expect("encode the approval body");
+    value["summary_cut"] = json!(false);
+    value["answered_via"] = json!("phone");
+    let body: ApprovalBody = serde_json::from_value(value).expect("a word-6 approval body");
+    items.push(common::item(
+        932,
+        ItemStatus::Completed,
+        ItemBody::Approval(body),
+    ));
+    let ItemBody::Error(error) = common::error_item() else {
+        panic!("the error fixture is an error body")
+    };
+    let mut value = serde_json::to_value(&error).expect("encode the error body");
+    value["code"] = json!("budget_refused");
+    value["detail"] = json!("daily_team");
+    let body: ErrorBody = serde_json::from_value(value).expect("a word-6 error body");
+    items.push(common::item(
+        933,
+        ItemStatus::Completed,
+        ItemBody::Error(body),
+    ));
+    let ItemBody::Artifact(artifact) = common::artifact() else {
+        panic!("the artifact fixture is an artifact body")
+    };
+    let mut value = serde_json::to_value(&artifact).expect("encode the artifact body");
+    value["title"] = json!("Select timings, before and after");
+    value["mention"] = mention(934);
+    let body: ArtifactBody = serde_json::from_value(value).expect("a word-6 artifact body");
+    items.push(common::item(
+        934,
+        ItemStatus::Completed,
+        ItemBody::Artifact(body),
+    ));
+    items
+}
+
 /// Every fixture value with the document it must validate against.
 fn instances() -> Vec<(String, &'static str, Value)> {
     let mut out = Vec::new();
@@ -1718,6 +1811,13 @@ fn instances() -> Vec<(String, &'static str, Value)> {
     for item in word4_items() {
         out.push((
             format!("item {} (word 4)", item.id),
+            "item",
+            serde_json::to_value(&item).expect("item"),
+        ));
+    }
+    for item in word6_items() {
+        out.push((
+            format!("item {} (word 6)", item.id),
             "item",
             serde_json::to_value(&item).expect("item"),
         ));
