@@ -18,6 +18,7 @@ use hv_contracts::conversation::rocket_app::word4::{
 };
 use hv_contracts::conversation::rocket_app::word5::WORD5_MEMBERS;
 use hv_contracts::conversation::rocket_app::word6::WORD6_MEMBERS;
+use hv_contracts::conversation::rocket_app::word7::{WORD7_MEMBERS, WORD7_VALUES};
 use hv_contracts::conversation::rocket_app::word8::{WORD8_MEMBERS, WORD8_VALUES};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
@@ -262,14 +263,41 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "ResultCost" => Some(ResultCost::schema()),
         "ResultCard" => Some(ResultCard::schema()),
         "ToolBody" => Some(ToolBody::schema()),
-        "ApprovalBody" => Some(ApprovalBody::schema()),
-        "ErrorBody" => Some(ErrorBody::schema()),
-        "ArtifactBody" => Some(ArtifactBody::schema()),
         "MessageBody" => Some(MessageBody::schema()),
         "TurnState" => Some(TurnState::schema()),
+        // Word 7's rows (VIBE-3724 and VIBE-3726).
+        "ServerRequest" => Some(ServerRequest::schema()),
+        "ApprovalBody" => Some(ApprovalBody::schema()),
+        "Item" => Some(Item::schema()),
+        "ApprovalDecision" => Some(ApprovalDecision::schema()),
+        "ToolOperation" => Some(ToolOperation::schema()),
+        "ItemKind" => Some(ItemKind::schema()),
         // Word 8's listed value (model_declined) is on exec's ExitReason.
         "ExitReason" => Some(ExitReason::schema()),
         _ => None,
+    }
+}
+
+/// Whether `node` is the row type's object: equal to its schema, or an
+/// object with the same member names and the same required list. The second
+/// form holds the type where a document wraps it (a document's root carries
+/// `$id`, `$schema` and `title`) or narrows one member (`rpc_request` holds a
+/// server request per payload kind), as word 7's `Item` and `ServerRequest`
+/// rows need; word 4's rows are equal nodes and read as before.
+fn same_shape(node: &Value, type_schema: &Value) -> bool {
+    if node == type_schema {
+        return true;
+    }
+    let names = |schema: &Value| {
+        schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .map(|properties| properties.keys().cloned().collect::<BTreeSet<_>>())
+    };
+    let required = |schema: &Value| schema.get("required").cloned();
+    match (names(node), names(type_schema)) {
+        (Some(left), Some(right)) => left == right && required(node) == required(type_schema),
+        _ => false,
     }
 }
 
@@ -328,7 +356,7 @@ fn absent_only_exceptions(
         };
         let mut found = 0usize;
         for (path, node) in &all {
-            if *node != &type_schema {
+            if !same_shape(node, &type_schema) {
                 continue;
             }
             let Some(object) = node.pointer(row.pointer) else {
@@ -373,14 +401,13 @@ fn every_document_stays_inside_the_subset() {
     for (name, document) in &documents {
         subset_violations(document, name, &mut violations);
     }
-    // Word 4's rows, word 5's one row, word 6's eight and word 8's (none
-    // today): the only optional members the subset admits beyond its two
-    // older places, chained in word order. Word 7 joins between 6 and 8 where
-    // it is on the line.
+    // Word 4's rows, word 5's one row, word 6's rows, word 7's rows, and
+    // word 8's rows are the only optional members admitted beyond older places.
     let rows: Vec<AbsentOnlyMember> = ABSENT_ONLY_MEMBERS
         .iter()
         .chain(WORD5_MEMBERS)
         .chain(WORD6_MEMBERS)
+        .chain(WORD7_MEMBERS)
         .chain(WORD8_MEMBERS)
         .copied()
         .collect();
@@ -701,6 +728,13 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             .into_iter()
             .collect()
     };
+    let method_set: BTreeSet<String> = MethodName::schema()["enum"]
+        .as_array()
+        .expect("the method enum lists its names")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let mut failures = Vec::new();
     for (key, earlier) in &snapshot {
         let (file, pointer) = key.split_once('#').expect("file#pointer");
@@ -735,9 +769,22 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
             // an exec-only exception).
             let listed = WORD4_VALUES
                 .iter()
+                .chain(
+                    WORD7_VALUES
+                        .iter()
+                        .filter(|listed| listed.type_name != "ApprovalDecisionWord"),
+                )
                 .chain(WORD8_VALUES)
                 .any(|listed| listed.value == value.as_str() && listed_set(listed) == now_set);
-            if !listed {
+            // A method no record holds needs no record word (integration's
+            // ruling of 23 November 2026), and only on a set that is the
+            // whole MethodName set: every other new closed value keeps its
+            // word.
+            let unrecorded = now_set == method_set
+                && UNRECORDED_METHODS
+                    .iter()
+                    .any(|method| method.wire() == value.as_str());
+            if !listed && !unrecorded {
                 failures.push(format!("{key}: {value} is on no list"));
             }
         }
@@ -1131,15 +1178,15 @@ fn method_name_agrees() {
     }
     assert_eq!(
         MethodName::ALL.len(),
-        59,
-        "44 rocket.app/1 methods (36 client + 7 server + 1 notification) + 15 Work port methods"
+        60,
+        "45 rocket.app/1 methods (37 client + 7 server + 1 notification) + 15 Work port methods"
     );
     let exported: Vec<Value> = MethodName::ALL
         .iter()
         .filter(|method| !method.is_work_port_method())
         .map(|method| Value::from(method.wire()))
         .collect();
-    assert_eq!(exported.len(), 44);
+    assert_eq!(exported.len(), 45);
     let listed = MethodName::schema()["enum"]
         .as_array()
         .cloned()
@@ -1487,6 +1534,67 @@ fn document(name: &str) -> Value {
 /// alternative among them (the result card's `recorded` kinds, the
 /// instruction states, the tool's origins), so the coverage and validation
 /// tests read them like every other item.
+/// Word 7's items (VIBE-3724 and VIBE-3726): a tool for each way a call is
+/// admitted, with its target and a floor refusal, an assistant message naming
+/// its part, an item carrying its stretch summary, and an explainer.
+fn word7_items() -> Vec<Item> {
+    let mut items = Vec::new();
+    let ItemBody::Tool(tool) = common::tool() else {
+        panic!("the tool fixture is a tool body")
+    };
+    for (n, admitted_by, operation) in [
+        (
+            971,
+            serde_json::json!({"kind": "asked", "body": {}}),
+            "edit",
+        ),
+        (
+            972,
+            serde_json::json!({"kind": "rule", "body": {"rule": "workspace-reads"}}),
+            "command",
+        ),
+        (
+            973,
+            serde_json::json!({"kind": "grant", "body": {"scope": "all_tools_but_shell"}}),
+            "fetch",
+        ),
+    ] {
+        let mut value = serde_json::to_value(&tool).expect("encode the tool body");
+        value["admitted_by"] = admitted_by;
+        value["operation"] = serde_json::json!(operation);
+        value["target"] = serde_json::json!({"path": "src/main.rs", "host": null});
+        value["refusal"] =
+            serde_json::json!({"kind": "protected_read", "pattern": "$HYPER_HOME/keys"});
+        let body: ToolBody = serde_json::from_value(value).expect("a word-7 tool body");
+        items.push(common::item(n, ItemStatus::Completed, ItemBody::Tool(body)));
+    }
+    let ItemBody::Message(message) = common::message(MessageRole::Assistant, Some("done")) else {
+        panic!("the message fixture is a message body")
+    };
+    let mut value = serde_json::to_value(&message).expect("encode the message body");
+    value["part"] = serde_json::json!("answer");
+    let body: MessageBody = serde_json::from_value(value).expect("a word-7 message body");
+    let mut item = common::item(974, ItemStatus::Completed, ItemBody::Message(body));
+    let mut value = serde_json::to_value(&item).expect("encode the item");
+    value["stretch_summary"] = serde_json::json!({
+        "text": "read the settings and ran the tests",
+        "first_item": value["id"].clone(),
+        "summary_call": serde_json::to_value(common::op(1)).expect("an operation id"),
+    });
+    item = serde_json::from_value(value).expect("a word-7 item");
+    items.push(item);
+    let mut value = serde_json::to_value(common::item(975, ItemStatus::Completed, common::tool()))
+        .expect("item");
+    value["body"] = serde_json::json!({"kind": "explainer", "body": {
+        "title": "How the cache works",
+        "markup": "<p>The <b>cache</b> keeps the last read.</p>",
+        "text_fallback": "The cache keeps the last read.",
+        "height_max": 400
+    }});
+    items.push(serde_json::from_value(value).expect("an explainer item"));
+    items
+}
+
 fn word4_items() -> Vec<Item> {
     let digest = |nibble: char| format!("sha256:{}", nibble.to_string().repeat(64));
     let mut items = Vec::new();
@@ -1580,97 +1688,6 @@ fn word4_items() -> Vec<Item> {
     items
 }
 
-/// Items that carry word 6's absent-only members, with every tagged
-/// alternative of the tool's `refused_by` among them, so the coverage and
-/// validation tests read them like every other item.
-fn word6_items() -> Vec<Item> {
-    use serde_json::json;
-    let mention = |n: u32| {
-        json!({"provider": "linear", "kind": "context", "id": format!("doc-{n}"),
-               "revision": format!("rev-{n}"), "label": format!("Design note {n}")})
-    };
-    let mut items = Vec::new();
-    let ItemBody::Tool(tool) = common::tool() else {
-        panic!("the tool fixture is a tool body")
-    };
-    for (n, refused_by) in [
-        (
-            921,
-            json!({"kind": "protected_floor", "body": {"pattern": "~/.ssh/**"}}),
-        ),
-        (
-            922,
-            json!({"kind": "rule",
-                   "body": {"id": "no-network", "effect": "deny"}}),
-        ),
-        (923, json!({"kind": "grant", "body": {"request": "req-1"}})),
-        (
-            924,
-            json!({"kind": "grant_expired",
-                   "body": {"request": "req-2", "expires_at_unix_ms": 1000}}),
-        ),
-        (925, json!({"kind": "mode", "body": {"mode": "default"}})),
-        (
-            926,
-            json!({"kind": "trust", "body": {"trust": "untrusted"}}),
-        ),
-        (
-            927,
-            json!({"kind": "hook", "body": {"id": "hook-1", "class": "security"}}),
-        ),
-        (928, json!({"kind": "sandbox", "body": {}})),
-        (929, json!({"kind": "opaque", "body": {}})),
-        (
-            930,
-            json!({"kind": "approval", "body": {"request": "req-3", "answered_via": "phone"}}),
-        ),
-        (931, json!({"kind": "expiry", "body": {"request": "req-4"}})),
-    ] {
-        let mut value = serde_json::to_value(&tool).expect("encode the tool body");
-        value["refused_by"] = refused_by;
-        value["mention"] = mention(n);
-        let body: ToolBody = serde_json::from_value(value).expect("a word-6 tool body");
-        items.push(common::item(n, ItemStatus::Completed, ItemBody::Tool(body)));
-    }
-    let ItemBody::Approval(approval) = common::approval(None) else {
-        panic!("the approval fixture is an approval body")
-    };
-    let mut value = serde_json::to_value(&approval).expect("encode the approval body");
-    value["summary_cut"] = json!(false);
-    value["answered_via"] = json!("phone");
-    let body: ApprovalBody = serde_json::from_value(value).expect("a word-6 approval body");
-    items.push(common::item(
-        932,
-        ItemStatus::Completed,
-        ItemBody::Approval(body),
-    ));
-    let ItemBody::Error(error) = common::error_item() else {
-        panic!("the error fixture is an error body")
-    };
-    let mut value = serde_json::to_value(&error).expect("encode the error body");
-    value["code"] = json!("budget_refused");
-    value["detail"] = json!("daily_team");
-    let body: ErrorBody = serde_json::from_value(value).expect("a word-6 error body");
-    items.push(common::item(
-        933,
-        ItemStatus::Completed,
-        ItemBody::Error(body),
-    ));
-    let ItemBody::Artifact(artifact) = common::artifact() else {
-        panic!("the artifact fixture is an artifact body")
-    };
-    let mut value = serde_json::to_value(&artifact).expect("encode the artifact body");
-    value["title"] = json!("Select timings, before and after");
-    value["mention"] = mention(934);
-    let body: ArtifactBody = serde_json::from_value(value).expect("a word-6 artifact body");
-    items.push(common::item(
-        934,
-        ItemStatus::Completed,
-        ItemBody::Artifact(body),
-    ));
-    items
-}
-
 /// Every fixture value with the document it must validate against.
 fn instances() -> Vec<(String, &'static str, Value)> {
     let mut out = Vec::new();
@@ -1705,9 +1722,9 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             serde_json::to_value(&item).expect("item"),
         ));
     }
-    for item in word6_items() {
+    for item in word7_items() {
         out.push((
-            format!("item {} (word 6)", item.id),
+            format!("item {} (word 7)", item.id),
             "item",
             serde_json::to_value(&item).expect("item"),
         ));

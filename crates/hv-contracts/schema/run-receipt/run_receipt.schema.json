@@ -130,8 +130,7 @@
                           "properties": {
                             "cause": {
                               "enum": [
-                                "commission_budget",
-                                "budget"
+                                "commission_budget"
                               ],
                               "type": "string"
                             },
@@ -475,8 +474,7 @@
                           "properties": {
                             "cause": {
                               "enum": [
-                                "commission_budget",
-                                "budget"
+                                "commission_budget"
                               ],
                               "type": "string"
                             },
@@ -1220,8 +1218,7 @@
                     "properties": {
                       "cause": {
                         "enum": [
-                          "commission_budget",
-                          "budget"
+                          "commission_budget"
                         ],
                         "type": "string"
                       },
@@ -1565,8 +1562,7 @@
                     "properties": {
                       "cause": {
                         "enum": [
-                          "commission_budget",
-                          "budget"
+                          "commission_budget"
                         ],
                         "type": "string"
                       },
