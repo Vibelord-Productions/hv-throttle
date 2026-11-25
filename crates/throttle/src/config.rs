@@ -6665,17 +6665,20 @@ impl ConfigRefusal {
     }
 
     /// The record as the one definition both ends hold it
-    /// (`hv_contracts::installation::config_refusal`, VIBE-3798): the path
-    /// as text, the line, the loader's reason. The model service prints it
-    /// and the installation's supervisor reads it through the same type.
+    /// (`hv_contracts::installation::config_refusal`, VIBE-3798): the path,
+    /// the line, the loader's reason. The model service prints it and the
+    /// installation's supervisor reads it through the same type.
     pub fn shared(&self) -> hv_contracts::installation::config_refusal::ConfigRefusal {
-        hv_contracts::installation::config_refusal::ConfigRefusal {
-            line: self
-                .line
-                .map(|line| u64::try_from(line).unwrap_or(u64::MAX)),
-            path: refusal_text(&self.path.to_string_lossy()),
-            reason: refusal_text(&self.reason),
-        }
+        use hv_contracts::installation::config_refusal::ConfigRefusal as Shared;
+        let line = self
+            .line
+            .map(|line| u64::try_from(line).unwrap_or(u64::MAX));
+        let reason = refusal_text(&self.reason);
+        // The path as text, as before the shared record could carry a
+        // path's own bytes: a byte that is no text is lost here.
+        let text = refusal_text(&self.path.to_string_lossy());
+        Shared::for_path(text.as_str().as_bytes(), line, reason)
+            .expect("a text with no NUL within the bound")
     }
 
     /// The whole line the model service prints, without its newline: the
@@ -11214,7 +11217,7 @@ mod tests {
         let read = SharedRefusal::from_line(&with_nul.to_line()).expect("the line reads");
         assert_eq!(read.reason.as_str(), "the key `ab` is not known");
         assert_eq!(read.line, Some(7));
-        assert_eq!(read.path.as_str(), "/etc/hv/config.toml");
+        assert_eq!(read.path_text(), "/etc/hv/config.toml");
 
         // Two-byte characters, one byte past the bound: the cut falls on a
         // character boundary, so the text is one byte short of the bound.

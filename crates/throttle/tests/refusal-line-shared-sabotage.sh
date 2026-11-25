@@ -32,10 +32,8 @@ PLANTS = {
     ),
     "V2": (
         loader,
-        "            path: refusal_text(&self.path.to_string_lossy()),\n"
-        "            reason: refusal_text(&self.reason),\n",
-        "            path: refusal_text(&self.reason),\n"
-        "            reason: refusal_text(&self.path.to_string_lossy()),\n",
+        "        Shared::for_path(text.as_str().as_bytes(), line, reason)\n",
+        "        Shared::for_path(reason.as_str().as_bytes(), line, text)\n",
     ),
     "V3": (
         loader,

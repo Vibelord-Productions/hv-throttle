@@ -8,15 +8,20 @@
 use std::path::Path;
 
 use hv_contracts::installation::config_refusal::{
-    ConfigRefusal, EXIT_CODE, LINE_MAX_BYTES, LINE_PREFIX, PROGRAM, REFUSAL_TEXT_MAX_BYTES,
-    RefusalText, RefusalTextError,
+    ConfigRefusal, EXIT_CODE, LINE_MAX_BYTES, LINE_PREFIX, LOSSY_PATH_MAX_BYTES,
+    PATH_HEX_MAX_BYTES, PROGRAM, REFUSAL_TEXT_MAX_BYTES, RefusalText, RefusalTextError,
 };
 use sha2::{Digest as _, Sha256};
 
-fn captured() -> String {
+fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("conformance/installation/config-refusal-line.txt");
+        .join("conformance/installation")
+        .join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn captured() -> String {
+    fixture("config-refusal-line.txt")
 }
 
 fn text(value: &str) -> RefusalText {
@@ -24,11 +29,11 @@ fn text(value: &str) -> RefusalText {
 }
 
 fn record(line: Option<u64>, path: &str, reason: &str) -> ConfigRefusal {
-    ConfigRefusal {
-        line,
-        path: text(path),
-        reason: text(reason),
-    }
+    record_of(line, path.as_bytes(), reason)
+}
+
+fn record_of(line: Option<u64>, path: &[u8], reason: &str) -> ConfigRefusal {
+    ConfigRefusal::for_path(path, line, text(reason)).expect("a path the record takes")
 }
 
 /// A line that reads, beside each refused one: the control of every test
@@ -77,11 +82,9 @@ fn the_lines_captured_from_the_real_program_read_and_write_back_byte_for_byte() 
             "captured line {index}: written, then read"
         );
         assert!(
-            read.path
-                .as_str()
-                .ends_with("/h/config/throttle/config.toml"),
+            read.path_text().ends_with("/h/config/throttle/config.toml"),
             "OBSERVED the path {:?}",
-            read.path.as_str()
+            read.path_text()
         );
     }
     let with_a_line = ConfigRefusal::from_line(lines[0]).expect("the first line");
@@ -210,7 +213,7 @@ fn the_texts_are_bounded_by_bytes_and_refuse_only_a_nul() {
     let longest = format!("/{}", "d".repeat(4094));
     assert_eq!(longest.len(), 4095);
     assert_eq!(
-        ConfigRefusal::from_line(&line(&longest, "r")).map(|read| read.path.as_str().len()),
+        ConfigRefusal::from_line(&line(&longest, "r")).map(|read| read.path_text().len()),
         Some(4095)
     );
     // A NUL in either text is refused; beside it, the same line without one reads.
@@ -243,11 +246,21 @@ fn a_control_character_round_trips_on_one_line() {
 /// unparsed.
 #[test]
 fn the_largest_record_fits_the_line_bound_and_a_longer_line_is_refused() {
+    // The path: every byte but one a control character, six bytes each on
+    // the line, and one byte that is no text, which brings `path_hex` in at
+    // its bound.
     let widest = "\u{1}".repeat(REFUSAL_TEXT_MAX_BYTES);
-    let largest = record(Some(u64::MAX), &widest, &widest);
+    let mut path = vec![1_u8; REFUSAL_TEXT_MAX_BYTES - 1];
+    path.push(0xff);
+    let largest = record_of(Some(u64::MAX), &path, &widest);
+    assert_eq!(
+        largest.exact_path().map(|bytes| 2 * bytes.len()),
+        Some(PATH_HEX_MAX_BYTES)
+    );
     let line = largest.to_line();
     assert!(
-        line.len() > 2 * 6 * REFUSAL_TEXT_MAX_BYTES && line.len() <= LINE_MAX_BYTES,
+        line.len() > 2 * 6 * (REFUSAL_TEXT_MAX_BYTES - 1) + PATH_HEX_MAX_BYTES
+            && line.len() <= LINE_MAX_BYTES,
         "OBSERVED {} bytes; the bound is {LINE_MAX_BYTES}",
         line.len()
     );
@@ -262,4 +275,167 @@ fn the_largest_record_fits_the_line_bound_and_a_longer_line_is_refused() {
     assert_eq!(at_bound.len(), LINE_MAX_BYTES);
     assert!(ConfigRefusal::from_line(&at_bound).is_some());
     assert_eq!(ConfigRefusal::from_line(&padded(LINE_MAX_BYTES + 1)), None);
+}
+
+/// REFUSAL-LINE-PATH-EXACT: a path that is valid text, a backslash in it
+/// included, is written as that text alone, as every build before this
+/// member wrote it; the record carries the path's bytes apart only where a
+/// byte of the path is no text.
+#[test]
+fn a_path_that_is_text_prints_as_before_and_a_stray_byte_brings_the_bytes_in_hex() {
+    let text_path = record(Some(6), r"/h/a\x/c.toml", "r");
+    assert_eq!(
+        text_path.to_line(),
+        r#"hv-inferenced configuration refused {"line":6,"path":"/h/a\\x/c.toml","reason":"r"}"#,
+        "a path that is text has no second member, and its backslash is JSON's own escape only"
+    );
+    assert_eq!(text_path.exact_path(), None);
+    assert_eq!(text_path.path_bytes(), br"/h/a\x/c.toml");
+
+    let bytes = b"/h/a\xffb/c.toml";
+    let stray = record_of(Some(6), bytes, "r");
+    let line = stray.to_line();
+    assert_eq!(
+        line,
+        "hv-inferenced configuration refused {\"line\":6,\"path\":\"/h/a\u{fffd}b/c.toml\",\"path_hex\":\"2f682f61ff622f632e746f6d6c\",\"reason\":\"r\"}"
+    );
+    assert_eq!(stray.path_text(), "/h/a\u{fffd}b/c.toml");
+    assert_eq!(stray.exact_path().as_deref(), Some(&bytes[..]));
+    assert_eq!(stray.path_bytes(), bytes);
+    let read = ConfigRefusal::from_line(&line).expect("the line reads back");
+    assert_eq!(read, stray);
+    assert_eq!(read.path_bytes(), bytes, "the path itself, byte for byte");
+}
+
+/// The exact form, as the real program is to print it for the home whose
+/// folder is the bytes `h`, 0xFF, `x` (throttle-runtime's capture home): the
+/// writer makes exactly the fixture line from the path's bytes, and the line
+/// reads back to those bytes. throttle-runtime's boot test holds the real
+/// program's last line to the same fixture.
+#[test]
+fn the_exact_form_line_for_a_home_with_a_stray_byte_is_the_fixture_both_ways() {
+    let exact = fixture("config-refusal-line-exact-form.txt");
+    let home = b"/tmp/hvcap-stray/h\xffx/config/throttle/config.toml";
+    let read = ConfigRefusal::from_line(&exact).expect("the exact-form line reads");
+    assert_eq!(read.path_bytes(), home);
+    assert_eq!(read.line, Some(6));
+    let written = record_of(read.line, home, read.reason.as_str());
+    assert_eq!(format!("{}\n", written.to_line()), exact);
+    assert_eq!(written, read);
+}
+
+/// A new reader meets an old line: three lines captured from the program as
+/// the builds before this member print it (throttle-runtime's reading
+/// 1deb972dcebe4969b7ec03cf6bca5fbf): a folder with a stray byte, one with a
+/// backslash, a plain one. Each reads as it always did and writes back byte
+/// for byte; none carries the path apart, so the stray byte's line gives the
+/// text with the replacement mark, which stands for a byte that is lost.
+#[test]
+fn the_lines_older_programs_print_read_as_before_and_write_back_byte_for_byte() {
+    let old = fixture("config-refusal-line-old-form.txt");
+    let lines: Vec<&str> = old.split_inclusive('\n').collect();
+    assert_eq!(lines.len(), 3, "the fixture holds three captured lines");
+    let digests: Vec<String> = lines
+        .iter()
+        .map(|line| hex::encode(Sha256::digest(line.as_bytes())))
+        .collect();
+    assert_eq!(
+        digests,
+        [
+            "778508684ce75f0cf03dc6931a1bab5d697acb587736615c7d26bb2eca2777ab",
+            "4897a64f5d06a06eec6529987c71cd2c7b1845379dfabd3bb7c71634b9d8bc8c",
+            "6459612f485ce7d9207df3da5f67a9a07d9d8ec8992b55841a3b3c74c52e4fc6",
+        ]
+    );
+    let paths = [
+        "/tmp/hvcap-stray/h\u{fffd}x/config/throttle/config.toml",
+        r"/tmp/hvcap-backslash/h\x/config/throttle/config.toml",
+        "/tmp/hvcap-plain/hx/config/throttle/config.toml",
+    ];
+    for (line, path) in lines.iter().zip(paths) {
+        let read = ConfigRefusal::from_line(line)
+            .unwrap_or_else(|| panic!("OBSERVED no record read from the old line {line:?}"));
+        assert_eq!(read.path_text(), path);
+        assert_eq!(
+            read.exact_path(),
+            None,
+            "an old line carries no bytes apart"
+        );
+        assert_eq!(read.path_bytes(), path.as_bytes());
+        assert_eq!(format!("{}\n", read.to_line()), *line, "read, then written");
+    }
+}
+
+/// One path has one spelling, and the two members that name it agree: a
+/// `path_hex` that is not an even run of lower-case hex digits, one over its
+/// bound, one whose bytes are valid text, and one whose bytes do not read as
+/// `path` are each an unreadable record. Beside each, the record that reads.
+#[test]
+fn a_path_hex_that_is_not_hex_or_does_not_agree_with_the_path_is_refused() {
+    let line = |path: &str, path_hex: &str| {
+        format!(
+            "{LINE_PREFIX}{}",
+            serde_json::json!({"line": 3, "path": path, "path_hex": path_hex, "reason": "r"})
+        )
+    };
+    let lossy = "/h/a\u{fffd}b";
+    let good = "2f682f61ff62";
+    assert_eq!(
+        ConfigRefusal::from_line(&line(lossy, good)).map(|read| read.path_bytes()),
+        Some(b"/h/a\xffb".to_vec()),
+        "the control reads"
+    );
+    for (what, path, path_hex) in [
+        ("an odd count of digits", lossy, "2f682f61ff6"),
+        ("a digit that is no hex", lossy, "2f682f61fg62"),
+        ("upper-case digits", lossy, "2F682F61FF62"),
+        ("no digits", lossy, ""),
+        ("bytes that are valid text", "/h/ab", "2f682f6162"),
+        ("bytes that do not read as the path", "/h/a\u{fffd}c", good),
+        ("bytes for another path", "/other/\u{fffd}", good),
+    ] {
+        assert_eq!(
+            ConfigRefusal::from_line(&line(path, path_hex)),
+            None,
+            "OBSERVED a record read with {what}"
+        );
+    }
+    // The bound is on the path's bytes: 4096 of them read, one more is refused.
+    let at_bound = vec![0xff_u8; REFUSAL_TEXT_MAX_BYTES];
+    let read = ConfigRefusal::from_line(&record_of(None, &at_bound, "r").to_line())
+        .expect("a path of 4096 bytes that are no text reads");
+    assert_eq!(read.path_bytes(), at_bound);
+    assert_eq!(read.path_text().len(), LOSSY_PATH_MAX_BYTES);
+    let over_hex = "ff".repeat(REFUSAL_TEXT_MAX_BYTES + 1);
+    let over_text = "\u{fffd}".repeat(REFUSAL_TEXT_MAX_BYTES + 1);
+    assert_eq!(ConfigRefusal::from_line(&line(&over_text, &over_hex)), None);
+    // Without `path_hex` the path's own bound stays 4096 bytes of text.
+    let long_text = "\u{fffd}".repeat(REFUSAL_TEXT_MAX_BYTES / 3 + 1);
+    assert!(long_text.len() > REFUSAL_TEXT_MAX_BYTES);
+    assert_eq!(
+        ConfigRefusal::from_line(&format!(
+            "{LINE_PREFIX}{}",
+            serde_json::json!({"line": 3, "path": long_text, "reason": "r"})
+        )),
+        None
+    );
+}
+
+/// What the writer gets for a path no system call can name: an error by
+/// name, never a line that says another path.
+#[test]
+fn the_writer_is_told_of_a_path_over_its_bound_or_with_a_nul() {
+    let over = vec![b'a'; REFUSAL_TEXT_MAX_BYTES + 1];
+    assert_eq!(
+        ConfigRefusal::for_path(&over, None, text("r")),
+        Err(RefusalTextError::TooLong {
+            max: 4096,
+            len: 4097
+        })
+    );
+    assert_eq!(
+        ConfigRefusal::for_path(b"/h/a\0b", None, text("r")),
+        Err(RefusalTextError::Nul { at: 4 })
+    );
+    assert!(ConfigRefusal::for_path(&over[..REFUSAL_TEXT_MAX_BYTES], None, text("r")).is_ok());
 }
