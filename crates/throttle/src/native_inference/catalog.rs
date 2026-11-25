@@ -12,7 +12,7 @@
 //! **uncited** cell (neither source states it) is stripped as
 //! `catalogue_unknown`, never guessed.
 
-use hv_contracts::ports::inference::{Control, Effort, ModelControls};
+use hv_contracts::ports::inference::{CacheMechanism, Control, Effort, ModelControls};
 use hv_inference::catalog::controls::{control_cell, Cell};
 
 use crate::model_caps;
@@ -58,6 +58,10 @@ pub struct Entry {
     /// The capability table's row, when the table knows the model: it tells
     /// a refused cell from an uncited one.
     pub row: Option<model_caps::CapsRow>,
+    /// How the model's provider caches a prompt, as the served catalogue
+    /// row states it; `None` when the row states no mechanism, and then the
+    /// route writes no cache mark.
+    pub cache_mechanism: Option<CacheMechanism>,
 }
 
 impl Entry {
@@ -103,6 +107,8 @@ pub fn entry(snapshot: &ModelCatalogSnapshot, pool: &str, model: &str) -> Option
         controls,
         upstream_model: row.request_model.clone(),
         row: model_caps::caps_row(&row.request_model),
+        // Not stated yet.
+        cache_mechanism: None,
     })
 }
 
@@ -126,6 +132,7 @@ pub(crate) mod tests {
             controls,
             upstream_model: model.to_owned(),
             row: Some(row),
+            cache_mechanism: Some(super::super::cache_marks::mechanism()),
         }
     }
 

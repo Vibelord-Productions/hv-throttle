@@ -80,7 +80,7 @@
 //! context's ledger (`crate::strip_ledger`). The response stream is decoded
 //! by [`stream::SseDecoder`].
 
-mod cache_marks;
+pub(crate) mod cache_marks;
 pub mod catalog;
 pub mod operations;
 pub(crate) mod pacing;

@@ -20,7 +20,8 @@
 //! In every other case the body is byte for byte the body the route sent
 //! before it knew of marks.
 
-use hv_contracts::ports::inference::{InferenceRequest, ReuseHorizon};
+use hv_contracts::ident::BoundedVec;
+use hv_contracts::ports::inference::{CacheMechanism, InferenceRequest, ReuseHorizon};
 
 use super::catalog::Entry;
 
@@ -28,6 +29,21 @@ use super::catalog::Entry;
 /// documented maximum ("up to 4 cache breakpoints"; its prompt caching page
 /// as read on 2026-11-25).
 pub const MAX_MARKS: u32 = 4;
+
+/// The cache lifetimes a mark may ask the provider for, in seconds: five
+/// minutes (the default, the one this route writes) and one hour (the same
+/// page, the same day).
+pub const LIFETIMES_SECS: [u64; 2] = [300, 3600];
+
+/// The cache mechanism of an Anthropic model, as the served catalogue row
+/// and the native route's entry state it: marks in the request, at most
+/// [`MAX_MARKS`], with the lifetimes of [`LIFETIMES_SECS`].
+pub fn mechanism() -> CacheMechanism {
+    CacheMechanism::ExplicitBreakpoints {
+        max: MAX_MARKS,
+        ttls: BoundedVec::new(LIFETIMES_SECS.to_vec()).unwrap_or_else(|_| BoundedVec::empty()),
+    }
+}
 
 /// The most marks the renderer may write into the body of `request`, served
 /// by the catalogue `entry`; `None` when the body carries none.
@@ -134,6 +150,51 @@ mod tests {
     fn a_model_the_catalogue_does_not_serve_is_not_marked() {
         let decided = decide(&request(Some(intent(ReuseHorizon::Turn))), None);
         assert_eq!(decided, None, "OBSERVED {decided:?} with no entry");
+    }
+
+    /// m5: a row that states no cache mechanism, or another mechanism than
+    /// marks in the request, is never marked.
+    #[test]
+    fn a_row_that_states_no_mechanism_of_marks_is_not_marked() {
+        let request = request(Some(intent(ReuseHorizon::Turn)));
+        let unstated = Entry {
+            cache_mechanism: None,
+            ..served()
+        };
+        let decided = decide(&request, Some(&unstated));
+        assert_eq!(
+            decided, None,
+            "OBSERVED {decided:?} for a row with no cache mechanism"
+        );
+        let automatic = Entry {
+            cache_mechanism: Some(CacheMechanism::AutomaticPrefix),
+            ..served()
+        };
+        let decided = decide(&request, Some(&automatic));
+        assert_eq!(
+            decided, None,
+            "OBSERVED {decided:?} for a row whose provider caches by itself"
+        );
+    }
+
+    /// The row's own maximum bounds the marks: a row that allows fewer than
+    /// the provider's four gets no more than it allows.
+    #[test]
+    fn the_rows_maximum_bounds_the_marks() {
+        let request = request(Some(intent(ReuseHorizon::Turn)));
+        let two = Entry {
+            cache_mechanism: Some(CacheMechanism::ExplicitBreakpoints {
+                max: 2,
+                ttls: BoundedVec::new(vec![300]).unwrap(),
+            }),
+            ..served()
+        };
+        let decided = decide(&request, Some(&two));
+        assert_eq!(
+            decided,
+            Some(2),
+            "OBSERVED {decided:?} for a row that allows 2"
+        );
     }
 
     /// m1: the run budget reserves a call's prompt at the model's cache-write
