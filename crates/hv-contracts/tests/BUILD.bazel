@@ -65,6 +65,11 @@ exports_files(
         "fixtures/ports/work/offer/request_names_a_principal.json",
         "fixtures/ports/work/offer/request_names_an_executor.json",
         "fixtures/ports/work/offer/request_without_a_candidate.json",
+        "fixtures/ports/work/verdict/refused_already_decided.json",
+        "fixtures/ports/work/verdict/refused_candidate_mismatch.json",
+        "fixtures/ports/work/verdict/refused_commission_closed.json",
+        "fixtures/ports/work/verdict/refused_not_independent.json",
+        "fixtures/ports/work/verdict/refused_not_verifier.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/rocket.app/word4/enum-snapshot-43e3cc2152.json",
         "fixtures/rocket.app/word4/message_body.attachments.absent.json",
@@ -170,6 +175,7 @@ exports_files(
         "ports_work_admission.rs",
         "ports_work_ext.rs",
         "ports_work_offer.rs",
+        "ports_work_verdict_refusals.rs",
         "presentation.rs",
         "record_word4.rs",
         "record_word5.rs",
@@ -1822,6 +1828,32 @@ hv_integration_test(
         "fixtures/ports/work/offer/request_names_a_principal.json",
         "fixtures/ports/work/offer/request_names_an_executor.json",
         "fixtures/ports/work/offer/request_without_a_candidate.json",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "ports_work_verdict_refusals",
+    package = "crates/hv-contracts",
+    crate_name = "ports_work_verdict_refusals",
+    crate_root = "ports_work_verdict_refusals.rs",
+    srcs = ["ports_work_verdict_refusals.rs"],
+    compile_data = [
+        "fixtures/ports/work/verdict/refused_already_decided.json",
+        "fixtures/ports/work/verdict/refused_candidate_mismatch.json",
+        "fixtures/ports/work/verdict/refused_commission_closed.json",
+        "fixtures/ports/work/verdict/refused_not_independent.json",
+        "fixtures/ports/work/verdict/refused_not_verifier.json",
     ],
     features = [
         "conformance",
