@@ -13,12 +13,13 @@ use serde_json::{Value, json};
 
 use super::{
     Absent, AbsentCode, CELL_TEXT_MAX, Cell, CellAbsent, ItemId, KEY_MAX, MAX_CELLS,
-    MAX_DOCUMENT_BYTES, MAX_READINGS, MAX_ROWS, Reading, ReadingsDocument, SCHEMA, SCOPE_MAX,
-    Scope, StateValue, TEXT_MAX, TableValue, Unit,
+    MAX_DOCUMENT_BYTES, MAX_READINGS, MAX_ROWS, Partial, Reading, ReadingsDocument, SCHEMA,
+    SCOPE_MAX, Scope, Standing, StateValue, TEXT_MAX, TableValue, Unit,
 };
 use crate::ident::{BoundedVec, Label, Text, Token};
 use crate::schema::{
-    WireDocument, WireSchema, object, optional, optional_schema, required, required_schema,
+    WireDocument, WireSchema, enum_schema, object, optional, optional_schema, required,
+    required_schema,
 };
 
 /// The exported file's name.
@@ -88,6 +89,24 @@ impl WireSchema for Unit {
     }
 }
 
+impl WireSchema for Standing {
+    fn schema() -> Value {
+        enum_schema::<Standing>()
+    }
+}
+
+impl WireSchema for Partial {
+    fn schema() -> Value {
+        object(vec![
+            required::<u64>("counted"),
+            required_schema(
+                "uncounted",
+                json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX }),
+            ),
+        ])
+    }
+}
+
 impl WireSchema for Scope {
     fn schema() -> Value {
         object(vec![
@@ -100,9 +119,10 @@ impl WireSchema for Scope {
 
 impl WireSchema for Reading {
     fn schema() -> Value {
-        // A unit is written only beside a figure, so the figure is its own
-        // branch: a figure (with or without its unit), a state or a table
-        // (no unit), or absent (no unit).
+        // A unit and a standing are written only beside a figure or a
+        // partial, so each is its own branch: a figure (with or without its
+        // unit and standing), a state or a table (neither), absent (neither),
+        // or absent not_measured with its partial (its unit required).
         let with = |member: &'static str, schema: Value, unit: bool| {
             let mut members = vec![
                 required::<ItemId>("id"),
@@ -115,9 +135,34 @@ impl WireSchema for Reading {
             ];
             if unit {
                 members.push(optional::<Unit>("unit"));
+                members.push(optional::<Standing>("standing"));
             }
             object(members)
         };
+        let mut partial = object(vec![
+            required::<ItemId>("id"),
+            optional::<Scope>("scope"),
+            required_schema(
+                "absent",
+                object(vec![
+                    required_schema("code", json!({ "type": "string", "const": "not_measured" })),
+                    optional::<Text<TEXT_MAX>>("word"),
+                ]),
+            ),
+            optional::<u64>("stale_age_ms"),
+            optional_schema("needs_person", json!({ "type": "boolean", "const": true })),
+            optional::<u64>("observed_at_unix_ms"),
+            optional::<Label>("title"),
+            required::<Unit>("unit"),
+            optional_schema(
+                "standing",
+                json!({ "type": "string", "const": "measurement" }),
+            ),
+            required::<Partial>("partial"),
+        ]);
+        partial["description"] = json!(
+            "A sum that cannot be stated whole: its counted part and how many parts were not counted, never a figure."
+        );
         json!({
             "oneOf": [
                 with("value", <i64 as WireSchema>::schema(), true),
@@ -132,6 +177,7 @@ impl WireSchema for Reading {
                     false,
                 ),
                 with("absent", <Absent as WireSchema>::schema(), false),
+                partial,
             ]
         })
     }

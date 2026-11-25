@@ -55,9 +55,10 @@ use super::method::{
     ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult, ThreadResult,
     ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary, ThreadUpdateParams,
     TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams, TurnSteerParams,
-    TurnWaiting, UsageReadParams, WorkflowListParams, WorkflowListResult, WorkflowResult,
-    WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams,
-    WorkflowStatusParams,
+    TurnWaiting, UsageReadParams, WORKSPACE_PATH_MAX_BYTES, WorkflowListParams, WorkflowListResult,
+    WorkflowResult, WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult,
+    WorkflowStartParams, WorkflowStatusParams, WorkspaceFilesParams, WorkspaceFilesResult,
+    WorkspacePath,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -84,7 +85,7 @@ use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, NAME_MAX_BYTES, Name,
     Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText,
-    TABLE_COLUMNS_MAX,
+    TABLE_COLUMNS_MAX, Text,
 };
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
@@ -274,6 +275,7 @@ wire_enum_schemas!(
     ContextEditor,
     OmissionReason,
     crate::ports::inference::InferenceRefusal,
+    crate::ports::inference::RefusalCategory,
     crate::ports::inference::Control,
     crate::ports::inference::StripReason,
     crate::tools::effect::IsolationMechanism,
@@ -846,6 +848,16 @@ impl WireSchema for ErrorBody {
             required_nullable::<UnresolvedState>("unresolved"),
             required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
             required_nullable::<super::item::EffectChange>("effect_change"),
+            optional::<crate::ports::inference::ProviderRefusal>("declined"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::inference::ProviderRefusal {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ports::inference::RefusalCategory>("category"),
+            required_nullable::<ShortText>("explanation"),
         ])
     }
 }
@@ -1528,6 +1540,7 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListParams::schema(),
         MethodName::ModelCapabilities => ModelCapabilitiesParams::schema(),
         MethodName::UsageRead => UsageReadParams::schema(),
+        MethodName::WorkspaceFiles => WorkspaceFilesParams::schema(),
         MethodName::WorkPropose
         | MethodName::WorkAdmit
         | MethodName::WorkSubmit
@@ -1590,6 +1603,7 @@ fn result_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListResult::schema(),
         MethodName::ModelCapabilities => ModelCapabilities::schema(),
         MethodName::UsageRead => UsageReport::schema(),
+        MethodName::WorkspaceFiles => WorkspaceFilesResult::schema(),
         MethodName::WorkPropose
         | MethodName::WorkAdmit
         | MethodName::WorkSubmit
@@ -2061,6 +2075,34 @@ impl WireSchema for ThreadListResult {
         object(vec![
             required::<BoundedVec<ThreadSummary, PAGE_MAX_ITEMS>>("threads"),
             required_nullable::<ThreadId>("next"),
+        ])
+    }
+}
+
+impl WireSchema for WorkspacePath {
+    fn schema() -> Value {
+        Text::<WORKSPACE_PATH_MAX_BYTES>::schema()
+    }
+}
+
+impl WireSchema for WorkspaceFilesParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("query_id"),
+            required_nullable::<Text<256>>("query"),
+            required::<Limit<PAGE_MAX_ITEMS>>("limit"),
+            required_nullable::<Cursor>("cursor"),
+        ])
+    }
+}
+
+impl WireSchema for WorkspaceFilesResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("query_id"),
+            required::<BoundedVec<WorkspacePath, PAGE_MAX_ITEMS>>("rows"),
+            required_nullable::<Cursor>("next"),
+            required::<bool>("partial"),
         ])
     }
 }
