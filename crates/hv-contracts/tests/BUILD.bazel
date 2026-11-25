@@ -176,6 +176,7 @@ exports_files(
         "record_word_answers.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
+        "relay_documents.rs",
         "relay_socket.rs",
         "result_card.rs",
         "rollback_contract.rs",
@@ -1948,6 +1949,25 @@ hv_integration_test(
     crate_name = "registry_schema_drift",
     crate_root = "registry_schema_drift.rs",
     srcs = ["registry_schema_drift.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "relay_documents",
+    package = "crates/hv-contracts",
+    crate_name = "relay_documents",
+    crate_root = "relay_documents.rs",
+    srcs = ["relay_documents.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
