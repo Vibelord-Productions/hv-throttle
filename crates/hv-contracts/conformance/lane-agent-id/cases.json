@@ -1,6 +1,6 @@
 {
   "rule": "lane agent id",
-  "grammar": "@ then a W15 lane address <board>.<slug>: two segments, each [a-z0-9] then at most 63 of [a-z0-9-]",
+  "grammar": "@ then a W15 lane address <board>.<slug>: two segments, each [a-z0-9] then at most 63 of [a-z0-9-]; the whole id at most 128 bytes (the Id bound)",
   "sources": [
     "crates/hv-contracts/src/ports/messaging.rs (LaneAddress::parse, SEGMENT_MAX_CHARS)",
     "crates/hv-contracts/src/identity.rs (is_lane_agent_id, PrincipalRef::lane_agent, GrantSubject::lane_agent)"
@@ -13,7 +13,7 @@
     "@ensemble.x-ens-clarity-330d870cf1",
     "@a.b",
     "@0.9",
-    "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   ],
   "refuse": [
     "",
@@ -32,6 +32,7 @@
     "@hv.graph:lake",
     "agent-1",
     "@desk rocket",
+    "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b"
   ]
 }

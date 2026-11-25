@@ -491,7 +491,9 @@ fn lane_agent_id(address: &LaneAddress) -> String {
 /// Whether `id` is a lane agent's id in its one form (BW8825-Q1): `@` and a
 /// W15 lane address, `<board>.<slug>`, each segment a lowercase letter or
 /// digit followed by at most 63 lowercase letters, digits or `-`
-/// ([`LaneAddress`]). The shared cases are
+/// ([`LaneAddress`]), the whole at most [`crate::ident::ID_MAX_BYTES`]
+/// bytes, the bound of every [`Id`]: two segments at W15's longest do not
+/// fit with the `@`. The shared cases are
 /// `conformance/lane-agent-id/cases.json`.
 ///
 /// The form names a lane while it is registered. A lane's id and address
@@ -500,6 +502,8 @@ fn lane_agent_id(address: &LaneAddress) -> String {
 /// [`PrincipalRef::new`] does not check this form: Work's producer of a run
 /// is a session id under the same kind until its record changes.
 pub fn is_lane_agent_id(id: &str) -> bool {
-    id.strip_prefix('@')
-        .is_some_and(|bare| !bare.starts_with('@') && LaneAddress::parse(bare).is_ok())
+    id.len() <= crate::ident::ID_MAX_BYTES
+        && id
+            .strip_prefix('@')
+            .is_some_and(|bare| !bare.starts_with('@') && LaneAddress::parse(bare).is_ok())
 }
