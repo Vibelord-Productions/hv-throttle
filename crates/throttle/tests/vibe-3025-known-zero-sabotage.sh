@@ -147,4 +147,4 @@ restore P2
 
 test "$tests" -eq 3
 test "$reds" -eq 2
-echo "plants=2 red_by_name=$reds"
+echo "vibe-3025-known-zero-sabotage self-test ok: 2 plants, each red by its named test with the GuardDrop witness ($reds of 2)"
