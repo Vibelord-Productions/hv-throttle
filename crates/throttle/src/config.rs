@@ -11199,6 +11199,47 @@ mod tests {
         )
     }
 
+    /// VIBE-3798, the path carried exactly: the loader's record names the
+    /// refused file by its own bytes. A path with a byte that is no text is
+    /// given back exactly by the shared reader, beside its lossy text; a
+    /// path that is text prints as every build before printed it, with no
+    /// second member (the control).
+    #[cfg(unix)]
+    #[test]
+    fn the_refusal_record_carries_a_path_that_is_no_text_by_its_own_bytes() {
+        use hv_contracts::installation::config_refusal::ConfigRefusal as SharedRefusal;
+        use std::os::unix::ffi::OsStrExt as _;
+        let stray: &[u8] = b"/srv/h\xffx/config/throttle/config.toml";
+        let refusal = ConfigRefusal {
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(stray)),
+            line: Some(6),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let line = refusal.to_line();
+        let read = SharedRefusal::from_line(&line).expect("the line reads");
+        assert_eq!(
+            read.exact_path().as_deref(),
+            Some(stray),
+            "OBSERVED the path the reader gives back for {line}; EXPECTED the file's own bytes"
+        );
+        assert_eq!(read.path_bytes(), stray);
+        assert_eq!(
+            read.path_text(),
+            "/srv/h\u{fffd}x/config/throttle/config.toml",
+            "the text beside it is the lossy one a person reads in the log"
+        );
+
+        let text = ConfigRefusal {
+            path: PathBuf::from("/srv/h\\x/config/throttle/config.toml"),
+            line: Some(6),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&text.to_line()).expect("the line reads");
+        assert_eq!(read.exact_path(), None, "a text path has no second member");
+        assert_eq!(text.to_line(), former_line(&text));
+        assert!(!text.to_line().contains("path_hex"));
+    }
+
     /// The shared record's text refuses a NUL and more than its bound of
     /// bytes. No record of this loader has either (a path cannot hold a NUL;
     /// a reason is drawn on one line within a smaller bound). Were one to
