@@ -1116,7 +1116,10 @@ pub const OFFER_CANDIDATE_MISMATCH: &str = "candidate_mismatch";
 /// sealed: hv-control's `Refusal::NotVerifier`, whose `reason()` is this word.
 /// It is answered once, to the call that drives the check to its end
 /// ([`WorkPort::status`]), and the attempt then reads the
-/// `verification_verdict_refused` end (VERIFY-SAYS-REFUSED).
+/// `verification_verdict_refused` end (VERIFY-SAYS-REFUSED). Of the verdict's
+/// Final refusals only this one and [`NOT_INDEPENDENT`] reach the wire as a
+/// word; the others travel as typed variants ([`DispositionRefusal`],
+/// [`CommissionRefusal`]) or as [`WorkError::NotFound`].
 pub const NOT_VERIFIER: &str = "not_verifier";
 
 /// The reason of [`WorkError::Refused`] when Work refuses a completed check's
@@ -1124,18 +1127,6 @@ pub const NOT_VERIFIER: &str = "not_verifier";
 /// `Refusal::NotIndependent`, whose `reason()` is this word. Answered as
 /// [`NOT_VERIFIER`] is.
 pub const NOT_INDEPENDENT: &str = "not_independent";
-
-/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
-/// verdict because the candidate already has its disposition (it was accepted
-/// or rejected): hv-control's `Refusal::CandidateDisposed`, whose `reason()`
-/// is this word. Answered as [`NOT_VERIFIER`] is.
-pub const CANDIDATE_DISPOSED: &str = "candidate_disposed";
-
-/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
-/// verdict because the attempt names no commission of its caller's scope:
-/// hv-control's `Refusal::CommissionNotFound`, whose `reason()` is this word.
-/// Answered as [`NOT_VERIFIER`] is.
-pub const COMMISSION_NOT_FOUND: &str = "commission_not_found";
 
 /// The reason of [`WorkError::Refused`] when the asking session's executor
 /// did not take the verification attempt an offer handed it
