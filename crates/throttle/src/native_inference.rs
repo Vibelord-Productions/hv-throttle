@@ -3255,6 +3255,43 @@ mod tests {
         assert!(!account_serves_native_route(&Provider::OpenAI, true, false));
     }
 
+    /// THR-FR-17: the attempt that served the call carries the stream's
+    /// cache write by billed lifetime in its counters; an attempt that did
+    /// not serve carries none (the control).
+    // req: THR-FR-17
+    #[test]
+    fn the_serving_attempts_counters_carry_the_cache_write_by_lifetime() {
+        let usage = Usage {
+            input_tokens: Some(120),
+            output_tokens: Some(10),
+            cache_read_tokens: Some(30_000),
+            cache_write_tokens: Some(2_700),
+            ..Usage::default()
+        };
+        let buckets = [
+            CacheWriteBucket {
+                lifetime_s: Some(300),
+                tokens: 2_000,
+            },
+            CacheWriteBucket {
+                lifetime_s: Some(3_600),
+                tokens: 700,
+            },
+        ];
+        let served = attempt(false, 200);
+        assert!(served.serves());
+        let fact = attempt_fact(&served, 1, &requested(), Some(&usage), &buckets);
+        assert_eq!(fact.counters.cache_write, buckets);
+        assert_eq!(fact.counters.cache_read, Some(30_000));
+        assert_eq!(fact.counters.input, Some(120));
+
+        let refused = attempt(false, 529);
+        assert!(!refused.serves());
+        let fact = attempt_fact(&refused, 1, &requested(), Some(&usage), &buckets);
+        assert!(fact.counters.cache_write.is_empty());
+        assert_eq!(fact.counters, NativeCounters::default());
+    }
+
     /// VIBE-3166: an attempt an API-key account served outside the paid lane
     /// is API-key capacity on the fact, with an unknown cost basis: never a
     /// subscription, never paid-and-settled, never free.

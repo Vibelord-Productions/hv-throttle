@@ -6,7 +6,7 @@
 # while the other named tests stay green. With the files restored every
 # named test passes again at the end of the run.
 #
-# Usage: cache-marks-sabotage.sh [lib-a|lib-b|route|all]   (default: all)
+# Usage: cache-marks-sabotage.sh [lib-a|lib-b|route|fact|all]   (default: all)
 #
 # Group lib-a, read in the throttle library:
 #   C1  the run budget holds a prompt at the plain input rate
@@ -21,9 +21,15 @@
 #   C9  the marked twin is handed for a body the serve loop rewrote
 #   M1  the stream reader counts a cache read as plain input
 #   M2  a cache read is priced at the plain input rate
+#   W3  the stream reader drops the provider's split of a write by lifetime
+#   W4  the serving attempt's counters carry no cache write
 # Group route, read in the native route's test program:
 #   R1  the plant C8, read on the wire: a replay on another account is marked
 #   R2  an attempt's bodies never include the marked twin
+# Group fact, read in the model service's library (its usage fact writer):
+#   W1  a one-hour cache write is priced at the five-minute rate
+#   W2  a cache write with no stated lifetime is priced at five minutes
+#   W5  the writer reads no cache write from the outcome
 set -euo pipefail
 
 called_as="$0"
@@ -35,15 +41,16 @@ render=crates/throttle/src/native_inference/render.rs
 route_context=crates/throttle/src/native_inference.rs
 stream=crates/throttle/src/native_inference/stream.rs
 proxy=crates/throttle/src/proxy.rs
-files=("$pricing" "$decide" "$render" "$route_context" "$stream" "$proxy")
+writer=apps/hv-inferenced/src/lib.rs
+files=("$pricing" "$decide" "$render" "$route_context" "$stream" "$proxy" "$writer")
 
 # One definition serves anchor counting and planting.
 plants() {
-    python3 -I - "$pricing" "$decide" "$render" "$route_context" "$stream" "$proxy" "$@" <<'PY'
+    python3 -I - "$pricing" "$decide" "$render" "$route_context" "$stream" "$proxy" "$writer" "$@" <<'PY'
 import sys
 from pathlib import Path
 
-pricing, decide, render, route_context, stream, proxy = sys.argv[1:7]
+pricing, decide, render, route_context, stream, proxy, writer = sys.argv[1:8]
 TWIN = "        (first.as_str() == account && twin.plain.as_ref() == current).then(|| twin.marked.clone())\n"
 PLANTS = {
     "C1": (
@@ -139,7 +146,34 @@ PLANTS = {
     ),
 }
 PLANTS["R1"] = PLANTS["C8"]
-mode = sys.argv[7]
+PLANTS["W1"] = (
+    writer,
+    "            Some(3_600) => one_hour = one_hour.checked_add(bucket.tokens)?,\n",
+    "            Some(3_600) => five_minute = five_minute.checked_add(bucket.tokens)?,\n",
+)
+PLANTS["W2"] = (
+    writer,
+    "            Some(3_600) => one_hour = one_hour.checked_add(bucket.tokens)?,\n"
+    "            _ => return None,\n",
+    "            Some(3_600) => one_hour = one_hour.checked_add(bucket.tokens)?,\n"
+    "            _ => five_minute = five_minute.checked_add(bucket.tokens)?,\n",
+)
+PLANTS["W3"] = (
+    stream,
+    "            self.cache_write_split = crate::quota::cache_write_split_from_usage(usage);\n",
+    "            self.cache_write_split = crate::pricing::CacheWriteSplit::Unreported;\n",
+)
+PLANTS["W4"] = (
+    route_context,
+    "            cache_write: cache_write.to_vec(),\n",
+    "            cache_write: cache_write[..0].to_vec(),\n",
+)
+PLANTS["W5"] = (
+    writer,
+    "        .map_or(&[], |attempt| attempt.counters.cache_write.as_slice())\n",
+    "        .map_or(&[], |attempt| &attempt.counters.cache_write[..0])\n",
+)
+mode = sys.argv[8]
 if mode == "count":
     wrong = []
     for label, (path, old, _) in PLANTS.items():
@@ -150,7 +184,7 @@ if mode == "count":
         print("an anchor does not occur once: " + ", ".join(wrong))
         sys.exit(1)
 elif mode == "put":
-    path, old, new = PLANTS[sys.argv[8]]
+    path, old, new = PLANTS[sys.argv[9]]
     text = Path(path).read_text()
     if text.count(old) != 1:
         raise SystemExit("the anchor does not occur once")
@@ -172,11 +206,12 @@ fi
 
 case "$group" in
     lib-a) labels=(C1 C2 C3 C4 C5) ;;
-    lib-b) labels=(C6 C7 C8 C9 M1 M2) ;;
+    lib-b) labels=(C6 C7 C8 C9 M1 M2 W3 W4) ;;
     route) labels=(R1 R2) ;;
-    all) labels=(C1 C2 C3 C4 C5 C6 C7 C8 C9 M1 M2 R1 R2) ;;
+    fact) labels=(W1 W2 W5) ;;
+    all) labels=(C1 C2 C3 C4 C5 C6 C7 C8 C9 M1 M2 W3 W4 R1 R2 W1 W2 W5) ;;
     *)
-        echo "usage: $called_as [lib-a|lib-b|route|all]" >&2
+        echo "usage: $called_as [lib-a|lib-b|route|fact|all]" >&2
         exit 2 ;;
 esac
 
@@ -233,12 +268,20 @@ r_max=no_more_marks_are_written_than_the_decision_allows
 twin=the_marked_twin_goes_to_the_calls_first_account_on_the_bodys_own_bytes_and_nowhere_else
 s_counts=the_providers_cache_write_cache_read_and_plain_input_counts_stay_apart
 p_rates=a_cache_write_a_cache_read_and_plain_input_are_each_priced_at_their_own_rate
-lib_tests=("$m1" "$d_pos" "$d_none" "$d_price" "$d_mech" "$d_max" "$r_pos" "$r_plain" "$r_think" "$r_max" "$twin" "$s_counts" "$p_rates")
+s_split=the_cache_writes_lifetime_is_the_providers_own_split_or_unknown
+a_counters=the_serving_attempts_counters_carry_the_cache_write_by_lifetime
+lib_tests=("$m1" "$d_pos" "$d_none" "$d_price" "$d_mech" "$d_max" "$r_pos" "$r_plain" "$r_think" "$r_max" "$twin" "$s_counts" "$p_rates" "$s_split" "$a_counters")
 # The named tests of the native route's test program: the test of the marks
 # on the wire, and beside it a test of the same program no plant touches.
 wire=the_cache_marks_reach_the_calls_first_account_and_never_a_replay_on_another
 wire_control=a_request_without_a_custody_session_gets_no_block_reference
 route_tests=("$wire" "$wire_control")
+# The named tests of the model service's library: its usage fact writer.
+f_priced=an_api_key_calls_cache_write_is_priced_by_the_lifetime_the_provider_billed
+f_unknown=a_cache_write_whose_lifetime_is_not_known_whole_keeps_no_amount
+f_hold=a_marked_calls_fact_frees_the_runs_hold_and_one_with_no_amount_keeps_it
+f_reads=the_writer_reads_the_cache_write_of_the_attempt_that_served_the_call
+fact_tests=("$f_priced" "$f_unknown" "$f_hold" "$f_reads")
 
 # The tests a label turns red. Every other named test of its group is
 # expected green: that is the plant's control.
@@ -256,6 +299,11 @@ reds_of() {
         M1) echo "$s_counts" ;;
         M2) echo "$p_rates" ;;
         R1 | R2) echo "$wire" ;;
+        W1) echo "$f_priced" ;;
+        W2) echo "$f_unknown $f_hold" ;;
+        W3) echo "$s_split" ;;
+        W4) echo "$a_counters" ;;
+        W5) echo "$f_reads" ;;
         *)
             echo "no expectation for $1" >&2
             return 1 ;;
@@ -273,6 +321,10 @@ run_tests() {
         tests=("${route_tests[@]}")
         timeout 3000 cargo test --locked -p throttle --features "sqlite test-support" \
             --test native_inference_route --no-fail-fast -- "${tests[@]}" > "$log" 2>&1 || true
+    elif [ "$program" = "fact" ]; then
+        tests=("${fact_tests[@]}")
+        timeout 3000 cargo test --locked -p hv-inferenced --lib --no-fail-fast -- \
+            "${tests[@]}" > "$log" 2>&1 || true
     else
         tests=("${lib_tests[@]}")
         timeout 3000 cargo test --locked -p throttle --features sqlite --lib --no-fail-fast -- \
@@ -306,6 +358,7 @@ run_tests() {
 program_of() {
     case "$1" in
         R*) echo route ;;
+        W1 | W2 | W5) echo fact ;;
         *) echo lib ;;
     esac
 }
