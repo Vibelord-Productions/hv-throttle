@@ -1643,6 +1643,19 @@ mod tests {
             .expect_err("a call cut by a stop must refuse the next call");
         assert_eq!(detail_of(&refusal), CALL_UNSETTLED_DETAIL);
         assert_ne!(detail_of(&refusal), UNPRICED_DETAIL);
+        // The stop road keeps its own word beside the no-amount road's, and
+        // its refusal still carries the run's figures.
+        assert_ne!(detail_of(&refusal), "commission_call_no_amount");
+        assert!(
+            matches!(
+                refusal,
+                InferenceError::Capacity {
+                    run_budget: Some(_),
+                    ..
+                }
+            ),
+            "OBSERVED the stop road's refusal with no figures; EXPECTED the run's state"
+        );
     }
 
     /// VIBE-3660a: a call this daemon holds in flight has its claim row and
@@ -2236,9 +2249,10 @@ mod tests {
     /// pool, and the figures say the call is not held. Before, the ledger
     /// summed it as nothing and the call was admitted.
     ///
-    /// The word is `commission_call_unsettled`: a cost of this run is
-    /// unknown, as for a call cut by a stop. It was the unpriced word, which
-    /// now means one thing only, a call whose own model has no price.
+    /// The word is `commission_call_no_amount`, this road's own: a cost of
+    /// this run is unknown, as for a call cut by a stop, and a reader tells
+    /// the two roads apart by the word. It was the unpriced word, which now
+    /// means one thing only, a call whose own model has no price.
     #[test]
     fn an_api_key_call_with_no_amount_that_no_hold_counts_refuses_the_next_call() {
         let row = RunLedger {
@@ -2256,10 +2270,10 @@ mod tests {
                 );
             assert_eq!(
                 refused_detail(&refusal),
-                CALL_UNSETTLED_DETAIL,
+                "commission_call_no_amount",
                 "OBSERVED the refusal's word on {pool:?} for an earlier call with no amount \
-                 that nothing counts; EXPECTED the word of a run with an unknown cost, not \
-                 the word of a model with no price"
+                 that nothing counts; EXPECTED that road's own word, not the word of a model \
+                 with no price and not the stop road's"
             );
             let InferenceError::Capacity { run_budget, .. } = refusal else {
                 unreachable!()
@@ -2302,9 +2316,9 @@ mod tests {
             .collect();
         assert_eq!(
             words,
-            [CALL_UNSETTLED_DETAIL, UNPRICED_DETAIL],
+            ["commission_call_no_amount", UNPRICED_DETAIL],
             "OBSERVED the words of a call with no price, beside an earlier call of unknown \
-             cost and alone; EXPECTED the run's word first and the model's word alone"
+             cost and alone; EXPECTED the earlier call's word first and the model's word alone"
         );
     }
 
