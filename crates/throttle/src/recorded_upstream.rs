@@ -815,6 +815,34 @@ mod tests {
     /// VIBE-3092 K10: the replay listener is a loopback TCP socket any local
     /// process can reach; a request that does not carry the daemon's replay
     /// key must be refused and must consume no recorded answer.
+    /// The replay key is compared without an early exit, on both carriers a
+    /// request may present it on. A comparison's timing cannot be seen by a
+    /// behaviour test, so this one reads the listener's own source: the check
+    /// calls the one helper for the bearer and for `x-api-key`, and no plain
+    /// comparison of the key stands in the production code.
+    #[test]
+    fn the_key_check_compares_in_constant_time_on_both_carriers() {
+        let source = include_str!("recorded_upstream.rs");
+        let production = source
+            .split("\nmod tests {")
+            .next()
+            .expect("the production part");
+        let plain = ["Some(key.as_str())", "== key", "!= key"]
+            .into_iter()
+            .filter(|shape| production.contains(shape))
+            .collect::<Vec<_>>();
+        assert!(
+            production.contains("presents_the_key(bearer,")
+                && production.contains("presents_the_key(api_key,")
+                && plain.is_empty(),
+            "OBSERVED the helper called for the bearer: {}, for x-api-key: {}, plain \
+             comparisons of the key in the production code: {plain:?}; EXPECTED both carriers \
+             through the helper and no plain comparison",
+            production.contains("presents_the_key(bearer,"),
+            production.contains("presents_the_key(api_key,")
+        );
+    }
+
     #[tokio::test]
     async fn a_request_without_the_replay_key_is_refused_and_consumes_nothing() {
         let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse").to_vec();
