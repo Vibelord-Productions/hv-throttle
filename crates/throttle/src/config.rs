@@ -6664,15 +6664,51 @@ impl ConfigRefusal {
         }
     }
 
-    /// The record: `{"path", "line", "reason"}`, `line` null when the
-    /// refusal is not about one line. Serialized, it is one line.
-    pub fn record(&self) -> serde_json::Value {
-        serde_json::json!({
-            "path": self.path.to_string_lossy(),
-            "line": self.line,
-            "reason": self.reason,
-        })
+    /// The record as the one definition both ends hold it
+    /// (`hv_contracts::installation::config_refusal`, VIBE-3798): the path
+    /// as text, the line, the loader's reason. The model service prints it
+    /// and the installation's supervisor reads it through the same type.
+    pub fn shared(&self) -> hv_contracts::installation::config_refusal::ConfigRefusal {
+        hv_contracts::installation::config_refusal::ConfigRefusal {
+            line: self
+                .line
+                .map(|line| u64::try_from(line).unwrap_or(u64::MAX)),
+            path: refusal_text(&self.path.to_string_lossy()),
+            reason: refusal_text(&self.reason),
+        }
     }
+
+    /// The whole line the model service prints, without its newline: the
+    /// shared definition's prefix and record.
+    pub fn to_line(&self) -> String {
+        self.shared().to_line()
+    }
+
+    /// The record: `{"line", "path", "reason"}`, `line` null when the
+    /// refusal is not about one line. Serialized, it is one line: the bytes
+    /// after the prefix on [`Self::to_line`].
+    pub fn record(&self) -> serde_json::Value {
+        serde_json::to_value(self.shared()).expect("a refusal record always serializes")
+    }
+}
+
+/// `value` as a text of the shared refusal record. That text refuses a NUL
+/// and more than its bound of bytes. A path cannot hold a NUL and a reason is
+/// drawn on one line within a smaller bound, so a record this loader makes
+/// has neither; were one to occur, the line is printed all the same: the NUL
+/// is taken out and the text is cut at a character boundary within the bound.
+fn refusal_text(value: &str) -> hv_contracts::installation::config_refusal::RefusalText {
+    use hv_contracts::installation::config_refusal::{RefusalText, REFUSAL_TEXT_MAX_BYTES};
+    if let Ok(text) = RefusalText::new(value) {
+        return text;
+    }
+    let mut kept: String = value.chars().filter(|c| *c != '\0').collect();
+    let mut end = kept.len().min(REFUSAL_TEXT_MAX_BYTES);
+    while !kept.is_char_boundary(end) {
+        end -= 1;
+    }
+    kept.truncate(end);
+    RefusalText::new(&kept).expect("a text with no NUL within the bound")
 }
 
 impl std::fmt::Display for ConfigRefusal {
@@ -11060,6 +11096,8 @@ mod tests {
         let (mut refused, mut loaded) = (0, 0);
         let mut leaked = Vec::new();
         let mut fallback = Vec::new();
+        let mut wordless = Vec::new();
+        let mut unread = Vec::new();
         for leaf in &leaves {
             for planted in [PLANTED_VALUE, in_url.as_str()] {
                 let mut document = document.clone();
@@ -11073,6 +11111,25 @@ mod tests {
                 let record = refusal.record().to_string();
                 if record.contains(PLANTED_VALUE) || record.contains("PLANTED") {
                     leaked.push(format!("{} = {planted:?}: {record}", leaf_name(leaf)));
+                }
+                // Every refusal says something a person can read (the
+                // coordinator's ruling on VIBE-3798): its reason is not
+                // empty and begins with a character that is drawn.
+                if !refusal
+                    .reason
+                    .chars()
+                    .next()
+                    .is_some_and(hv_contracts::ident::is_drawable_char)
+                {
+                    wordless.push(format!("{}: {:?}", leaf_name(leaf), refusal.reason));
+                }
+                // The line the service prints is the shared definition's,
+                // and the shared reader takes it back whole.
+                let line = refusal.to_line();
+                let read =
+                    hv_contracts::installation::config_refusal::ConfigRefusal::from_line(&line);
+                if read.as_ref() != Some(&refusal.shared()) || line != former_line(&refusal) {
+                    unread.push(format!("{}: {line}", leaf_name(leaf)));
                 }
                 if refusal
                     .reason
@@ -11107,7 +11164,79 @@ mod tests {
             leaked.len(),
             leaked.join("\n")
         );
+        assert!(
+            wordless.is_empty(),
+            "OBSERVED {} refusals whose reason is empty or begins with a character that is not \
+             drawn:\n{}",
+            wordless.len(),
+            wordless.join("\n")
+        );
+        assert!(
+            unread.is_empty(),
+            "OBSERVED {} refusal lines the shared reader does not take back whole, or that differ \
+             from the bytes printed before the shared definition:\n{}",
+            unread.len(),
+            unread.join("\n")
+        );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The line as the model service printed it before the shared
+    /// definition (VIBE-3641 follow-on (1)): its own prefix and the record
+    /// built member by member. The census holds the shared line to these
+    /// bytes for every refusal it meets.
+    fn former_line(refusal: &ConfigRefusal) -> String {
+        format!(
+            "hv-inferenced configuration refused {}",
+            serde_json::json!({
+                "path": refusal.path.to_string_lossy(),
+                "line": refusal.line,
+                "reason": refusal.reason,
+            })
+        )
+    }
+
+    /// The shared record's text refuses a NUL and more than its bound of
+    /// bytes. No record of this loader has either (a path cannot hold a NUL;
+    /// a reason is drawn on one line within a smaller bound). Were one to
+    /// occur, the line is still printed and the shared reader takes it: the
+    /// NUL is taken out, and a longer text is cut at a character boundary.
+    #[test]
+    fn a_refusal_with_a_nul_or_an_overlong_text_still_prints_a_line_the_shared_reader_takes() {
+        use hv_contracts::installation::config_refusal::{
+            ConfigRefusal as SharedRefusal, REFUSAL_TEXT_MAX_BYTES,
+        };
+        let with_nul = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/config.toml"),
+            line: Some(7),
+            reason: "the key `a\0b` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&with_nul.to_line()).expect("the line reads");
+        assert_eq!(read.reason.as_str(), "the key `ab` is not known");
+        assert_eq!(read.line, Some(7));
+        assert_eq!(read.path.as_str(), "/etc/hv/config.toml");
+
+        // Two-byte characters, one byte past the bound: the cut falls on a
+        // character boundary, so the text is one byte short of the bound.
+        let overlong = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/config.toml"),
+            line: None,
+            reason: format!("x{}", "\u{e9}".repeat(REFUSAL_TEXT_MAX_BYTES / 2)),
+        };
+        assert_eq!(overlong.reason.len(), REFUSAL_TEXT_MAX_BYTES + 1);
+        let read = SharedRefusal::from_line(&overlong.to_line()).expect("the line reads");
+        assert_eq!(read.reason.as_str().len(), REFUSAL_TEXT_MAX_BYTES - 1);
+        assert!(overlong.reason.starts_with(read.reason.as_str()));
+        assert_eq!(read.line, None);
+
+        // The control: a text with neither is carried whole.
+        let plain = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/config.toml"),
+            line: Some(1),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        assert_eq!(plain.shared().reason.as_str(), plain.reason);
+        assert_eq!(plain.to_line(), former_line(&plain));
     }
 
     /// The ruled words (rocket-ux-mockup, vibe3641 record r5 and r6): a parse
