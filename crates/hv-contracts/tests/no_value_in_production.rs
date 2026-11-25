@@ -32,6 +32,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "control wire contract: resolved setting values and retained operation answers carry their owner's JSON payload",
     ),
     (
+        "crates/hv-contracts/src/relay_documents.rs",
+        "decision R10: a relay setting's value is the resolved JSON value, a bool, number, string or null by the relay rule",
+    ),
+    (
         "crates/hv-contracts/src/control/schema.rs",
         "the control command schema export builds JSON Schema documents",
     ),
