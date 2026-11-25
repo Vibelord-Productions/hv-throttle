@@ -1182,11 +1182,30 @@ async fn codex_bound_capacity_retry_preserves_turn_and_releases_serving_slot() {
     assert_eq!(response.bytes().await.unwrap(), CODEX_SSE);
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 4);
-    assert_eq!(calls[2].1["authorization"], "Bearer two");
+    // FLE-438: the bound account is not benched for its in-stream overload,
+    // so the unbound sibling may be served by either account. What this test
+    // holds is that it was served while the bound request slept.
+    assert!(
+        calls[2].1.get("x-codex-turn-state").is_none(),
+        "the unbound sibling is dispatched while the bound replay waits"
+    );
     assert_eq!(calls[3].1["authorization"], "Bearer one");
     assert_eq!(calls[3].1["x-codex-turn-state"], "turn-one");
     assert_eq!(calls[1].2, calls[3].2);
-    assert!(calls[3].0.duration_since(calls[1].0) >= std::time::Duration::from_secs(31));
+    let replay_wait = calls[3].0.duration_since(calls[1].0);
+    assert!(
+        replay_wait >= std::time::Duration::from_secs(1),
+        "the bound replay waits out the request's own backoff: {replay_wait:?}"
+    );
+    assert!(
+        replay_wait < std::time::Duration::from_secs(30),
+        "FLE-438: the bound replay never waits out an account bench for a \
+         model-level overload: {replay_wait:?}"
+    );
+    assert!(
+        state.is_available("codex/one"),
+        "the bound account is not cooled for its in-stream overload"
+    );
     assert_outcome_counts(&state, 3, 1);
 }
 
@@ -1765,11 +1784,13 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
         "clean transport EOF must not clear prior failure evidence after response.failed"
     );
     assert!(
-        !state.is_available("codex/one"),
-        "the overloaded physical account must be cooling for the next turn"
+        state.is_available("codex/one"),
+        "FLE-438: an in-stream server_is_overloaded is the provider's model-level \
+         condition and never cools the physical account"
     );
-    // A new unbound request skips the cooled account and uses the other
-    // eligible subscription. This is next-turn rotation, not transparent retry.
+    // The account-scoped `slow_down` below is exercised on the sibling, so
+    // the rest of this test names its account instead of relying on a bench.
+    state.set_pinned(Some("codex/two".into()));
     let next = Client::new()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5.4","stream":true,"input":"next"}))
@@ -1785,7 +1806,7 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
     assert_eq!(
         caps.get(2).headers["authorization"],
         "Bearer codex-two",
-        "the next unbound turn rotates away from the cooling account"
+        "the pinned sibling serves the next turn"
     );
 
     // The same typed terminal cannot become a success merely because the
@@ -1809,6 +1830,380 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
     assert!(
         !state.is_available("codex/two"),
         "the exact buffered slow_down code cools its physical account"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// FLE-438: an in-stream `server_is_overloaded` or `server_error` is the
+// provider's model-level condition. It never benches the physical account:
+// not by a cooldown, and not by the capacity flag's quarantine. The
+// account-scoped codes (`slow_down`, `rate_limit_exceeded`) still do, as the
+// test above pins.
+// ---------------------------------------------------------------------------
+
+const COMMITTED_MODEL_FAILURE: &str = "event: response.created\ndata: {\"type\":\"response.created\"}\n\n\
+event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"started\"}\n\n\
+event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"model at capacity\"}}}\n\n";
+
+async fn codex_stream_turn(proxy_url: &str, patience_secs: u64, what: &str) -> reqwest::Response {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(patience_secs),
+        Client::new()
+            .post(format!("{proxy_url}/backend-api/codex/responses"))
+            .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
+            .send(),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{what}: the request waited instead of being dispatched"))
+    .unwrap()
+}
+
+/// The relay's case: output has begun, then the provider ends the stream with
+/// a model-level failure. The client receives the provider's own bytes, the
+/// request is not replayed, and the sole account stays available, so the next
+/// request is dispatched at once and is never answered by a local 429 for a
+/// pool that is "all cooling".
+#[tokio::test]
+async fn codex_committed_overload_reaches_the_client_as_itself_and_cools_no_account() {
+    for code in ["server_is_overloaded", "server_error"] {
+        let stream = COMMITTED_MODEL_FAILURE.replace("server_is_overloaded", code);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let upstream = TestServer::start(Router::new().route(
+            "/backend-api/codex/responses",
+            post({
+                let calls = calls.clone();
+                let stream = stream.clone();
+                move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let stream = stream.clone();
+                    async move {
+                        Response::builder()
+                            .status(200)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from(stream))
+                            .unwrap()
+                    }
+                }
+            }),
+        ))
+        .await;
+        let cfg = codex_config(vec![codex_account(
+            "codex/one",
+            "one",
+            upstream.url(),
+            None,
+            false,
+        )]);
+        let state = StateStore::new_empty().scoped("codex");
+        let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
+        let proxy = TestServer::start(app).await;
+        for turn in 1..=3usize {
+            let response =
+                codex_stream_turn(&proxy.url(), 5, &format!("turn {turn} after {code}")).await;
+            assert_eq!(
+                response.status(),
+                200,
+                "turn {turn} ({code}): the provider's answer, never a local 429"
+            );
+            assert_eq!(
+                response.bytes().await.unwrap().as_ref(),
+                stream.as_bytes(),
+                "turn {turn} ({code}): the committed failure is the provider's own bytes"
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                turn,
+                "turn {turn} ({code}): nothing is replayed after a byte went out"
+            );
+            assert!(
+                state.is_available("codex/one"),
+                "turn {turn}: an in-stream {code} never cools the account"
+            );
+        }
+    }
+}
+
+/// Before any byte reaches the client the request may be replayed: on a
+/// sibling when the pool has one, otherwise on the same account after the
+/// request's own jittered backoff. The replay carries the same model and
+/// input, and no account is cooled for the provider's model-level refusal.
+#[tokio::test]
+async fn codex_uncommitted_overload_is_replayed_and_cools_no_account() {
+    for (code, account_count) in [
+        ("server_is_overloaded", 2usize),
+        ("server_is_overloaded", 1),
+        ("server_error", 1),
+    ] {
+        let case = format!("{code} with {account_count} account(s)");
+        let refusal = EARLY_CAPACITY_FAILURE.replace("server_is_overloaded", code);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let upstream = TestServer::start(Router::new().route(
+            "/backend-api/codex/responses",
+            post({
+                let calls = calls.clone();
+                let refusal = refusal.clone();
+                move |req: Request| {
+                    let calls = calls.clone();
+                    let refusal = refusal.clone();
+                    async move {
+                        let (parts, body) = req.into_parts();
+                        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                        let mut calls = calls.lock().unwrap();
+                        calls.push((parts.headers, body));
+                        let first = calls.len() == 1;
+                        Response::builder()
+                            .status(200)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from(if first {
+                                refusal
+                            } else {
+                                CODEX_SSE.to_owned()
+                            }))
+                            .unwrap()
+                    }
+                }
+            }),
+        ))
+        .await;
+        let cfg = codex_config(
+            (0..account_count)
+                .map(|n| {
+                    codex_account(
+                        &format!("codex/{n}"),
+                        &format!("token-{n}"),
+                        upstream.url(),
+                        None,
+                        false,
+                    )
+                })
+                .collect(),
+        );
+        let state = StateStore::new_empty().scoped("codex");
+        let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
+        let proxy = TestServer::start(app).await;
+        // Two retries of at most 1 s and 2 s plus jitter fit well inside this
+        // patience; a thirty-second account bench does not.
+        let response = codex_stream_turn(&proxy.url(), 12, &case).await;
+        assert_eq!(response.status(), 200, "{case}");
+        assert!(
+            response
+                .headers()
+                .get("x-throttle-model-fallback")
+                .is_none(),
+            "{case}: a replay never switches the model"
+        );
+        assert_eq!(
+            response.bytes().await.unwrap(),
+            CODEX_SSE,
+            "{case}: only the successful attempt reaches the client"
+        );
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "{case}");
+        if account_count > 1 {
+            assert_ne!(
+                calls[0].0["authorization"], calls[1].0["authorization"],
+                "{case}: the replay rotates to the sibling"
+            );
+        } else {
+            assert_eq!(
+                calls[0].0["authorization"], calls[1].0["authorization"],
+                "{case}: the sole account is the replay target"
+            );
+        }
+        assert_eq!(
+            calls[0].1, calls[1].1,
+            "{case}: the replay carries the same model and input"
+        );
+        for n in 0..account_count {
+            assert!(
+                state.is_available(&format!("codex/{n}")),
+                "{case}: codex/{n} is not cooled for a model-level refusal"
+            );
+        }
+    }
+}
+
+/// The capacity flag's five-minute quarantine is an account bench too. An
+/// account whose in-stream failures are model-level is not quarantined, even
+/// when it refuses far more often than the rest of the pool and has weekly
+/// headroom left: the two conditions under which the flag benches.
+#[tokio::test]
+async fn codex_in_stream_model_failures_never_quarantine_an_account() {
+    for code in ["server_error", "server_is_overloaded"] {
+        let stream = COMMITTED_MODEL_FAILURE.replace("server_is_overloaded", code);
+        let upstream = TestServer::start(Router::new().route(
+            "/backend-api/codex/responses",
+            post({
+                let stream = stream.clone();
+                move |req: Request| {
+                    let stream = stream.clone();
+                    async move {
+                        let failing = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            == Some("Bearer one");
+                        Response::builder()
+                            .status(200)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from(if failing {
+                                stream
+                            } else {
+                                CODEX_SSE.to_owned()
+                            }))
+                            .unwrap()
+                    }
+                }
+            }),
+        ))
+        .await;
+        let cfg = codex_config(vec![
+            codex_account("codex/one", "one", upstream.url(), None, false),
+            codex_account("codex/two", "two", upstream.url(), None, false),
+        ]);
+        let state = StateStore::new_empty().scoped("codex");
+        state.update_rate_limits(
+            "codex/one",
+            RateLimitInfo {
+                utilization_7d: Some(0.30),
+                updated_ms: now_secs() * 1_000,
+                ..Default::default()
+            },
+        );
+        let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
+        let proxy = TestServer::start(app).await;
+        // Healthy traffic on the sibling keeps the pool's refusal rate low.
+        state.set_pinned(Some("codex/two".into()));
+        for turn in 1..=16usize {
+            let response =
+                codex_stream_turn(&proxy.url(), 5, &format!("healthy turn {turn}")).await;
+            assert_eq!(
+                response.bytes().await.unwrap(),
+                CODEX_SSE,
+                "healthy turn {turn}"
+            );
+        }
+        state.set_pinned(Some("codex/one".into()));
+        for turn in 1..=10usize {
+            let response = codex_stream_turn(&proxy.url(), 5, &format!("{code} turn {turn}")).await;
+            assert_eq!(
+                response.bytes().await.unwrap().as_ref(),
+                stream.as_bytes(),
+                "{code} turn {turn}: the provider's own bytes"
+            );
+            assert!(
+                state.is_available("codex/one"),
+                "after {turn} in-stream {code} failures the account is neither cooled nor quarantined"
+            );
+        }
+    }
+}
+
+/// A model-level failure is no evidence about the account, so it must not
+/// prime the capacity flag either. After a run of in-stream `server_error`
+/// failures, one account-scoped `slow_down` on the same account benches it
+/// for the standard thirty seconds; it does not find a refusal record that
+/// the model-level failures filled and quarantine the account for five
+/// minutes at once.
+#[tokio::test]
+async fn codex_model_failures_never_prime_the_quarantine_for_a_later_rate_refusal() {
+    let model_failure = COMMITTED_MODEL_FAILURE.replace("server_is_overloaded", "server_error");
+    let rate_refusal = COMMITTED_MODEL_FAILURE.replace("server_is_overloaded", "slow_down");
+    let refuse_by_rate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let upstream = TestServer::start(Router::new().route(
+        "/backend-api/codex/responses",
+        post({
+            let refuse_by_rate = refuse_by_rate.clone();
+            let model_failure = model_failure.clone();
+            let rate_refusal = rate_refusal.clone();
+            move |req: Request| {
+                let refuse_by_rate = refuse_by_rate.clone();
+                let model_failure = model_failure.clone();
+                let rate_refusal = rate_refusal.clone();
+                async move {
+                    let failing = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        == Some("Bearer one");
+                    let body = if !failing {
+                        CODEX_SSE.to_owned()
+                    } else if refuse_by_rate.load(Ordering::SeqCst) {
+                        rate_refusal
+                    } else {
+                        model_failure
+                    };
+                    Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(body))
+                        .unwrap()
+                }
+            }
+        }),
+    ))
+    .await;
+    let cfg = codex_config(vec![
+        codex_account("codex/one", "one", upstream.url(), None, false),
+        codex_account("codex/two", "two", upstream.url(), None, false),
+    ]);
+    let state = StateStore::new_empty().scoped("codex");
+    state.update_rate_limits(
+        "codex/one",
+        RateLimitInfo {
+            utilization_7d: Some(0.30),
+            updated_ms: now_secs() * 1_000,
+            ..Default::default()
+        },
+    );
+    let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
+    let proxy = TestServer::start(app).await;
+    // Healthy traffic on the sibling keeps the pool's refusal rate low, which
+    // is one of the two conditions the flag asks.
+    state.set_pinned(Some("codex/two".into()));
+    for turn in 1..=40usize {
+        let response = codex_stream_turn(&proxy.url(), 5, &format!("healthy turn {turn}")).await;
+        assert_eq!(
+            response.bytes().await.unwrap(),
+            CODEX_SSE,
+            "healthy turn {turn}"
+        );
+    }
+    state.set_pinned(Some("codex/one".into()));
+    for turn in 1..=6usize {
+        let response =
+            codex_stream_turn(&proxy.url(), 5, &format!("server_error turn {turn}")).await;
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            model_failure.as_bytes(),
+            "server_error turn {turn}"
+        );
+        assert!(
+            state.is_available("codex/one"),
+            "server_error turn {turn}: a model-level failure benches nothing"
+        );
+    }
+    refuse_by_rate.store(true, Ordering::SeqCst);
+    let before_ms = now_secs() * 1_000;
+    let response = codex_stream_turn(&proxy.url(), 5, "the slow_down turn").await;
+    assert_eq!(
+        response.bytes().await.unwrap().as_ref(),
+        rate_refusal.as_bytes(),
+        "the account-scoped refusal reaches the client as the provider's own bytes"
+    );
+    let cooldown_until_ms = state
+        .account_states()
+        .get("codex/one")
+        .map_or(0, |account| account.cooldown_until_ms);
+    assert!(
+        cooldown_until_ms > before_ms,
+        "an account-scoped slow_down still benches the account"
+    );
+    let bench_ms = cooldown_until_ms.saturating_sub(before_ms);
+    assert!(
+        bench_ms <= 45_000,
+        "one slow_down after six model-level failures is the standard bench (30 s, staggered), \
+         never the five-minute quarantine: benched for {bench_ms} ms"
     );
 }
 
