@@ -1806,4 +1806,63 @@ mod tests {
             );
         }
     }
+
+    /// THR-FR-17, m2 (the cache marks' record condition): a cache write, a
+    /// cache read and plain input are each priced at their own rate of the
+    /// model's row, and a write is never priced as plain input. Sonnet 4.6:
+    /// 3 dollars a million plain input tokens, 3.75 a million written, 0.30
+    /// a million read (the provider's pricing page as read on 2026-11-25).
+    #[test]
+    fn a_cache_write_a_cache_read_and_plain_input_are_each_priced_at_their_own_rate() {
+        const MODEL: &str = "claude-sonnet-4-6";
+        let cost = |spend: TokenSpend| {
+            strict_api_cost_micros(MODEL, spend)
+                .expect("no overflow")
+                .expect("the model has a price row")
+        };
+        let split = cost(TokenSpend {
+            input: 120,
+            cache_read: 30_000,
+            cache_creation: 2_000,
+            cache_creation_1h: 0,
+            output: 0,
+        });
+        assert_eq!(
+            split,
+            MicroDollars(360 + 9_000 + 7_500),
+            "OBSERVED {split:?} for 120 plain, 30,000 read and 2,000 written tokens; EXPECTED \
+             360 + 9,000 + 7,500 micro-dollars, each class at its own rate"
+        );
+        let folded = cost(TokenSpend {
+            input: 120 + 30_000 + 2_000,
+            cache_read: 0,
+            cache_creation: 0,
+            cache_creation_1h: 0,
+            output: 0,
+        });
+        assert_eq!(folded, MicroDollars(96_360));
+        assert_ne!(
+            split, folded,
+            "the three classes cost what the same tokens cost as plain input: a class was folded"
+        );
+        let written = cost(TokenSpend {
+            input: 0,
+            cache_read: 0,
+            cache_creation: 2_000,
+            cache_creation_1h: 0,
+            output: 0,
+        });
+        let as_input = cost(TokenSpend {
+            input: 2_000,
+            cache_read: 0,
+            cache_creation: 0,
+            cache_creation_1h: 0,
+            output: 0,
+        });
+        assert!(
+            written > as_input,
+            "OBSERVED a write of 2,000 tokens at {written:?} and the same tokens as plain input \
+             at {as_input:?}; EXPECTED the write to cost more"
+        );
+    }
 }

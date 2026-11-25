@@ -996,6 +996,35 @@ mod tests {
         assert_eq!(usage.reasoning_tokens, None);
     }
 
+    /// THR-FR-17, m2: the provider's three prompt counts stay apart in the
+    /// call's usage: the tokens written to the cache, the tokens read from
+    /// it, and the plain input after the last mark. None is folded into
+    /// another, and the per-lifetime object beside them changes none.
+    #[test]
+    fn the_providers_cache_write_cache_read_and_plain_input_counts_stay_apart() {
+        let stream = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_02\",\"model\":\"claude-sonnet-4-6\",",
+            "\"usage\":{\"input_tokens\":120,\"cache_creation_input_tokens\":2000,\"cache_read_input_tokens\":30000,",
+            "\"cache_creation\":{\"ephemeral_5m_input_tokens\":2000,\"ephemeral_1h_input_tokens\":0},\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":7}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (_, decoder) = decode_in(&[stream.as_bytes()]);
+        let usage = decoder.usage();
+        let observed = (
+            usage.input_tokens,
+            usage.cache_write_tokens,
+            usage.cache_read_tokens,
+            usage.output_tokens,
+        );
+        assert_eq!(
+            observed,
+            (Some(120), Some(2000), Some(30000), Some(7)),
+            "OBSERVED (plain input, cache write, cache read, output) {observed:?}; EXPECTED the \
+             provider's own four counts, each apart"
+        );
+    }
+
     #[test]
     fn native_inference_sse_tap_is_independent_of_chunking() {
         let whole = decode_in(&[EXCHANGE.as_bytes()]).0;
