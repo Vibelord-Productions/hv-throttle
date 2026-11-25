@@ -51,6 +51,7 @@ fn request() -> ToolRequest {
         human_only: false,
         now_unix_ms: NOW,
         approval: None,
+        reach: None,
     }
 }
 
@@ -63,6 +64,7 @@ fn grant() -> SessionGrant {
         expires_at_unix_ms: 1_762_614_060_000,
         request: "req-1".to_owned(),
         answered_via: Some("desk".to_owned()),
+        scope: None,
     }
 }
 
@@ -347,6 +349,7 @@ fn a_full_snapshot_round_trips_and_grants_are_added_at_the_same_revision() {
         expires_at_unix_ms: 1_762_614_060_000,
         request: "req-1".to_owned(),
         answered_via: Some("desk".to_owned()),
+        scope: None,
     };
     let granted = snapshot.with_grants(std::slice::from_ref(&grant));
     assert_eq!(granted.grants, [grant]);
@@ -479,6 +482,7 @@ fn a_session_grant_has_a_scope_ceiling_with_a_required_expiry() {
         expires_at_unix_ms: 1_762_614_060_000,
         request: "req-1".to_owned(),
         answered_via: None,
+        scope: None,
     };
     let text = serde_json::to_string(&grant).unwrap();
     assert_eq!(serde_json::from_str::<SessionGrant>(&text).unwrap(), grant);
