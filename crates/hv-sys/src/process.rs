@@ -138,6 +138,64 @@ pub fn continue_group(pgid: u32) -> std::io::Result<()> {
     }
 }
 
+/// A signal [`signal_group_found`] sends to a process group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupSignal {
+    /// `SIGTERM`: the catchable ending.
+    Terminate,
+    /// `SIGKILL`.
+    Kill,
+    /// Signal 0: nothing is sent; only whether the group has a member.
+    Probe,
+}
+
+/// Send `signal` to every process in the process group `pgid`, in-process,
+/// and say whether the group had a member to receive it: `Ok(true)` when it
+/// had, `Ok(false)` when it had none (`ESRCH`). It is the same `killpg(2)` as
+/// [`kill_process_group`] and [`terminate_group`], with the same refusals (a
+/// pgid of 0 or 1, or one outside `pid_t`, is `InvalidInput` and nothing is
+/// signalled), and no process is started for it. Any other failure, `EPERM`
+/// among them, is returned so the caller can say so. Non-unix: an
+/// `Unsupported` error.
+pub fn signal_group_found(pgid: u32, signal: GroupSignal) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let number = match signal {
+            GroupSignal::Terminate => libc::SIGTERM,
+            GroupSignal::Kill => libc::SIGKILL,
+            GroupSignal::Probe => 0,
+        };
+        let pgid = libc::pid_t::try_from(pgid).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "pgid out of range")
+        })?;
+        if pgid <= 1 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to signal process group 0 or 1",
+            ));
+        }
+        // SAFETY: killpg takes two integers, touches no memory, and signals
+        // only the named process group; `number` is SIGTERM, SIGKILL or 0.
+        let rc = unsafe { libc::killpg(pgid, number) };
+        if rc == 0 {
+            return Ok(true);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
+        }
+        Err(error)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pgid, signal);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process groups are a unix facility",
+        ))
+    }
+}
+
 /// The one `killpg(2)` behind [`kill_process_group`] and [`terminate_group`],
 /// so both refuse the same process groups and report the same errors. The
 /// two callers pass a fixed signal; nothing outside this module names one.

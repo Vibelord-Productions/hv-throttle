@@ -1670,6 +1670,42 @@
                                     "x-lanes-alphabet": "token",
                                     "x-lanes-max-bytes": 64
                                   },
+                                  "declined": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "category": {
+                                        "enum": [
+                                          "cyber",
+                                          "bio",
+                                          "frontier_llm",
+                                          "reasoning_extraction",
+                                          "general_harms",
+                                          "other",
+                                          "unstated"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "explanation": {
+                                        "oneOf": [
+                                          {
+                                            "maxLength": 4096,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "text",
+                                            "x-lanes-max-bytes": 4096
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "category",
+                                      "explanation"
+                                    ],
+                                    "type": "object"
+                                  },
                                   "effect_change": {
                                     "oneOf": [
                                       {
@@ -8179,6 +8215,42 @@
                                     "x-lanes-alphabet": "token",
                                     "x-lanes-max-bytes": 64
                                   },
+                                  "declined": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "category": {
+                                        "enum": [
+                                          "cyber",
+                                          "bio",
+                                          "frontier_llm",
+                                          "reasoning_extraction",
+                                          "general_harms",
+                                          "other",
+                                          "unstated"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "explanation": {
+                                        "oneOf": [
+                                          {
+                                            "maxLength": 4096,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "text",
+                                            "x-lanes-max-bytes": 4096
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "category",
+                                      "explanation"
+                                    ],
+                                    "type": "object"
+                                  },
                                   "effect_change": {
                                     "oneOf": [
                                       {
@@ -12433,6 +12505,7 @@
                         "mcp/elicitation",
                         "work/result",
                         "work/commission",
+                        "workspace/files",
                         "event"
                       ],
                       "type": "string"
@@ -12574,6 +12647,7 @@
                     "mcp/elicitation",
                     "work/result",
                     "work/commission",
+                    "workspace/files",
                     "event"
                   ],
                   "type": "string"
@@ -19523,6 +19597,66 @@
             },
             "method": {
               "const": "work/commission"
+            }
+          },
+          "required": [
+            "method",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "next": {
+                  "oneOf": [
+                    {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 512
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "query_id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "rows": {
+                  "items": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 1024
+                  },
+                  "maxItems": 500,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "query_id",
+                "rows",
+                "next",
+                "partial"
+              ],
+              "type": "object"
+            },
+            "method": {
+              "const": "workspace/files"
             }
           },
           "required": [

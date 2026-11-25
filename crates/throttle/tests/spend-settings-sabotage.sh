@@ -6,7 +6,11 @@
 # an unknown routing word. Each plant puts one silent default back:
 #   P1 an account table that drops a key it does not know;
 #   P2 an unknown provider word that becomes the default provider;
-#   P3 an unknown routing word that becomes the default strategy.
+#   P3 an unknown routing word that becomes the default strategy;
+#   P4 (follow-on 2) a misspelt server.routing_strategy from schema 2 that
+#      is no longer refused;
+#   P5, P6 (follow-on 3) the Website3 writers' check that lets every account
+#      block through, read by the setup test (P5) and the attach test (P6).
 set -euo pipefail
 
 called_as="$0"
@@ -33,6 +37,20 @@ PLANTS = {
     "P3": (
         "    match RoutingStrategy::from_str(word) {\n",
         "    match RoutingStrategy::from_str(word).or(Some(RoutingStrategy::Maximus)) {\n",
+    ),
+    # A misspelt server.routing_strategy from schema 2 is let through.
+    "P4": (
+        "        Some(word) if RoutingStrategy::from_str(word).is_none() => bail!(\n",
+        "        Some(word) if RoutingStrategy::from_str(word).is_none() && word.is_empty() => bail!(\n",
+    ),
+    # The writers' check lets every account block through.
+    "P5": (
+        "    resolved_account_provider(kind, &account, schema_version).map(|_| ())\n",
+        "    let _ = (kind, account, schema_version);\n    Ok(())\n",
+    ),
+    "P6": (
+        "    resolved_account_provider(kind, &account, schema_version).map(|_| ())\n",
+        "    let _ = (kind, account, schema_version);\n    Ok(())\n",
     ),
 }
 
@@ -89,6 +107,9 @@ trap restore_and_rebuild EXIT
 KEY=config::tests::a_mistyped_key_in_a_table_that_decides_money_is_refused_by_name
 PROVIDER=config::tests::an_unknown_provider_word_is_refused_naming_the_account_and_the_word
 ROUTING=config::tests::an_unknown_routing_word_is_refused_naming_the_key_and_the_word
+NO_EFFECT=config::tests::a_misspelt_server_routing_word_says_the_key_has_no_effect_from_schema_2
+SETUP=cli::tests::website_setup_writes_no_account_its_own_loader_refuses
+ATTACH=cli::tests::website_attach_writes_no_account_its_own_loader_refuses
 
 tests=0
 reds=0
@@ -129,11 +150,17 @@ plant_one() {
 run_test baseline_key "$KEY" ok
 run_test baseline_provider "$PROVIDER" ok
 run_test baseline_routing "$ROUTING" ok
+run_test baseline_no_effect "$NO_EFFECT" ok
+run_test baseline_setup "$SETUP" ok
+run_test baseline_attach "$ATTACH" ok
 
 plant_one P1 "$KEY"
 plant_one P2 "$PROVIDER"
 plant_one P3 "$ROUTING"
+plant_one P4 "$NO_EFFECT"
+plant_one P5 "$SETUP"
+plant_one P6 "$ATTACH"
 
-test "$tests" -eq 6
-test "$reds" -eq 3
-echo "plants=3 red_by_name=$reds"
+test "$tests" -eq 12
+test "$reds" -eq 6
+echo "plants=6 red_by_name=$reds"
