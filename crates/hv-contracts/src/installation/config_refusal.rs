@@ -166,14 +166,18 @@ pub struct ConfigRefusal {
 impl ConfigRefusal {
     /// The whole line, without its newline: [`LINE_PREFIX`] and the record.
     pub fn to_line(&self) -> String {
-        String::new()
+        let record = serde_json::to_string(self).expect("a refusal record always serializes");
+        format!("{LINE_PREFIX}{record}")
     }
 
     /// The record of `line`, read with or without its newline. `None` for
     /// another line, a line over [`LINE_MAX_BYTES`], or a record that does
     /// not read (a member it does not know, a text over its bound, a NUL).
     pub fn from_line(line: &str) -> Option<Self> {
-        let _ = line;
-        None
+        let line = line.trim_end();
+        if line.len() > LINE_MAX_BYTES {
+            return None;
+        }
+        serde_json::from_str(line.strip_prefix(LINE_PREFIX)?).ok()
     }
 }
