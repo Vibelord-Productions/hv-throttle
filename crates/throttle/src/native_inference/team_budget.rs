@@ -366,7 +366,18 @@ impl SettledCall {
                 Some(CapacityClass::Reserved) => (None, Some("reserved")),
                 Some(CapacityClass::ApiKey) | None => (None, Some(TRIAL_CAPACITY_CLASS)),
             },
-            None => (None, None),
+            // A call that is no trial's states the capacity its attempt
+            // recorded too (the writer's half of VIBE-3752), and no amount:
+            // its cost stays unknown, never a worst case. With no attempt
+            // recorded nothing is known of what served it, and the fact
+            // states nothing, which the usage read shows as an unknown line.
+            None => match self.capacity {
+                Some(CapacityClass::Overflow) => (Some("paid"), Some("overflow")),
+                Some(CapacityClass::Subscription) => (Some("subscription"), Some("subscription")),
+                Some(CapacityClass::Reserved) => (None, Some("reserved")),
+                Some(CapacityClass::ApiKey) => (None, Some(TRIAL_CAPACITY_CLASS)),
+                None => (None, None),
+            },
         };
         fact.lane = lane.map(str::to_owned);
         fact.capacity_class = capacity_class.map(str::to_owned);
