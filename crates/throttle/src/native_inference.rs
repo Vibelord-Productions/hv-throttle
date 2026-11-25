@@ -129,12 +129,13 @@ use futures_util::StreamExt as _;
 use hv_contracts::ident::{BoundedVec, Id, Name, ShortText};
 use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
-    AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
-    Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, ProviderRefusal,
-    QuotaMovement, QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent,
-    RefusalCategory, RefusedControl, ReplayDisposition, ServedRoute, Settlement, SettlementStatus,
-    StopReason, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
+    AttemptCostBasis, AttemptFact, AttemptOwner, CacheWriteBucket, CapacityCause, CapacityClass,
+    CapacityScope, Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent,
+    InferenceOutcome, InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters,
+    ProviderRefusal, QuotaMovement, QuotaMovements, QuotaWindow, ReasoningDisposition,
+    RedeliveredContent, RefusalCategory, RefusedControl, ReplayDisposition, ServedRoute,
+    Settlement, SettlementStatus, StopReason, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES,
+    REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -1998,14 +1999,16 @@ pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
 }
 
 /// One recorded attempt as the port's attempt fact. `serving` is the
-/// decoder's usage, which only the serving attempt
-/// ([`NativeAttempt::serves`]) carries as its counters; every other
+/// decoder's usage and `cache_write` its cache write by billed lifetime
+/// ([`stream::SseDecoder::cache_write_buckets`]), which only the serving
+/// attempt ([`NativeAttempt::serves`]) carries as its counters; every other
 /// attempt's counters are unknown.
 pub fn attempt_fact(
     attempt: &NativeAttempt,
     number: u32,
     requested: &ModelRef,
     serving: Option<&Usage>,
+    cache_write: &[CacheWriteBucket],
 ) -> AttemptFact {
     use crate::inference_outcome::SettlementStatus as Observed;
     let served = attempt.serves();
@@ -2019,7 +2022,7 @@ pub fn attempt_fact(
         (true, Some(usage)) => NativeCounters {
             input: usage.input_tokens,
             cache_read: usage.cache_read_tokens,
-            cache_write: Vec::new(),
+            cache_write: cache_write.to_vec(),
             output: usage.output_tokens,
             reasoning: usage.reasoning_tokens,
             reported_total_input: None,
@@ -2060,19 +2063,20 @@ fn terminal_reason(attempt: &NativeAttempt) -> String {
 
 /// Every recorded attempt as the port's attempt fact, in record order: the
 /// facts the stream reports as `Attempt` events and `Completed` lists in
-/// `outcome.attempts`. `usage` is the stream's; only the serving attempt
-/// carries it.
+/// `outcome.attempts`. `usage` and `cache_write` are the stream's; only the
+/// serving attempt carries them.
 pub fn attempt_facts(
     attempts: &[NativeAttempt],
     requested: &ModelRef,
     usage: &Usage,
+    cache_write: &[CacheWriteBucket],
 ) -> Vec<AttemptFact> {
     attempts
         .iter()
         .enumerate()
         .map(|(index, attempt)| {
             let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            attempt_fact(attempt, number, requested, Some(usage))
+            attempt_fact(attempt, number, requested, Some(usage), cache_write)
         })
         .collect()
 }
@@ -2133,7 +2137,12 @@ pub fn outcome(
     now_ms: u64,
 ) -> InferenceOutcome {
     let usage = decoder.usage();
-    let facts = attempt_facts(attempts, &request.model, &usage);
+    let facts = attempt_facts(
+        attempts,
+        &request.model,
+        &usage,
+        &decoder.cache_write_buckets(),
+    );
     let paid: Vec<&AttemptFact> = facts
         .iter()
         .filter(|fact| fact.capacity_class == Some(CapacityClass::Overflow))
@@ -2551,7 +2560,7 @@ fn report_settled(
         .position(NativeAttempt::serves)
         .map_or(attempts.len(), |at| start + at);
     // None of these is the serving attempt: the stream's usage is not theirs.
-    let facts = attempt_facts(&attempts[..end], requested, &Usage::default());
+    let facts = attempt_facts(&attempts[..end], requested, &Usage::default(), &[]);
     *reported = end;
     emitter.report(&facts[start..])
 }
@@ -2779,7 +2788,12 @@ pub fn stream_response(
         // yet on the stream before the terminal line.
         drop(data);
         let attempts = context.attempts_after(ATTEMPT_RECORD_WAIT).await;
-        let facts = attempt_facts(&attempts, &request.model, &decoder.usage());
+        let facts = attempt_facts(
+            &attempts,
+            &request.model,
+            &decoder.usage(),
+            &decoder.cache_write_buckets(),
+        );
         let bytes = emitter.report(&facts[reported.min(facts.len())..]);
         if !bytes.is_empty() {
             record.extend_from_slice(&bytes);
@@ -2906,7 +2920,7 @@ pub fn failed_response(
     request: &InferenceRequest,
     context: &NativeRouteContext,
 ) -> Response {
-    let facts = attempt_facts(&context.attempts(), &request.model, &Usage::default());
+    let facts = attempt_facts(&context.attempts(), &request.model, &Usage::default(), &[]);
     let (mut body, refused) = attempt_lines(&facts);
     let event = match refused {
         Some(refused) => {
@@ -3249,7 +3263,7 @@ mod tests {
         let mut served = attempt(false, 200);
         served.api_key = true;
         assert_eq!(served.capacity_class(), CapacityClass::ApiKey);
-        let fact = attempt_fact(&served, 1, &requested(), None);
+        let fact = attempt_fact(&served, 1, &requested(), None, &[]);
         assert_eq!(fact.capacity_class, Some(CapacityClass::ApiKey));
         assert_eq!(fact.settled_micros, None);
         let basis = fact.cost_basis.unwrap();
@@ -3358,7 +3372,7 @@ mod tests {
 
     #[test]
     fn native_inference_cost_basis_subscription_reports_quota_movement_and_unknown_fee() {
-        let fact = attempt_fact(&attempt(false, 200), 1, &requested(), None);
+        let fact = attempt_fact(&attempt(false, 200), 1, &requested(), None, &[]);
         let basis = fact.cost_basis.unwrap();
         assert_eq!(basis.basis, CostBasisKind::Subscription);
         assert_eq!(
@@ -3383,7 +3397,7 @@ mod tests {
         let mut settled = attempt(true, 200);
         settled.settlement = Observed::Exact;
         settled.settled_micros = Some(1_234);
-        let fact = attempt_fact(&settled, 1, &requested(), None);
+        let fact = attempt_fact(&settled, 1, &requested(), None, &[]);
         assert_eq!(fact.settled_micros, Some(1_234));
         assert_eq!(fact.capacity_class, Some(CapacityClass::Overflow));
         assert_eq!(fact.cost_basis.unwrap().basis, CostBasisKind::Paid);
@@ -3391,7 +3405,7 @@ mod tests {
         let mut unpriced = attempt(true, 200);
         unpriced.settlement = Observed::Unresolved;
         unpriced.settled_micros = None;
-        let fact = attempt_fact(&unpriced, 1, &requested(), None);
+        let fact = attempt_fact(&unpriced, 1, &requested(), None, &[]);
         assert_eq!(fact.settled_micros, None);
         let json = serde_json::to_value(&fact).unwrap();
         assert!(json["settled_micros"].is_null());

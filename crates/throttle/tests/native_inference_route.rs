@@ -2332,7 +2332,7 @@ fn a_header_stage_attempt_reads_unknown_and_is_never_served() {
     context.observe_header_stage(&header_stage(0, false, Some(400), false), 1_500);
     context.observe_header_stage(&header_stage(1, false, None, true), 1_500);
     context.observe_header_stage(&header_stage(2, true, None, false), 1_500);
-    let facts = attempt_facts(&context.attempts(), &sonnet(), &stream_usage());
+    let facts = attempt_facts(&context.attempts(), &sonnet(), &stream_usage(), &[]);
     let unknown = unknown_basis();
     for (fact, (number, reason, class)) in facts.iter().zip([
         (1, "http_400", CapacityClass::Subscription),
@@ -2390,7 +2390,7 @@ async fn only_the_serving_attempt_carries_the_stream_usage() {
         .attempts_after(std::time::Duration::from_secs(5))
         .await;
     assert_eq!(attempts.len(), 3);
-    let facts = attempt_facts(&attempts, &sonnet(), &stream_usage());
+    let facts = attempt_facts(&attempts, &sonnet(), &stream_usage(), &[]);
     assert_eq!(
         facts.iter().map(|fact| fact.attempt).collect::<Vec<_>>(),
         vec![1, 2, 3]
