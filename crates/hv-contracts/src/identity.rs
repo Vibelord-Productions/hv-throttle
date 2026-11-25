@@ -132,10 +132,12 @@ impl PrincipalRef {
         })
     }
 
-    /// A lane agent named by its lane address (BW8825-Q1). Red stub: it
-    /// takes the address without its `@`.
+    /// A lane agent named by its lane address (BW8825-Q1): the id is `@`
+    /// and the W15 address, the one form [`is_lane_agent_id`] admits. A
+    /// grant or policy that compares lane agent ids builds them here, never
+    /// with [`PrincipalRef::new`], which does not check the form yet.
     pub fn lane_agent(address: &LaneAddress, org: &str) -> Result<Self, BoundError> {
-        Self::new(PrincipalKind::LaneAgent, address.as_str(), org)
+        Self::new(PrincipalKind::LaneAgent, &lane_agent_id(address), org)
     }
 
     /// Whether this reference names a human account.
@@ -264,9 +266,10 @@ impl GrantSubject {
         })
     }
 
-    /// A lane agent subject named by its lane address. Red stub.
+    /// A lane agent subject named by its lane address, in the id form of
+    /// [`PrincipalRef::lane_agent`].
     pub fn lane_agent(address: &LaneAddress, org: &str) -> Result<Self, BoundError> {
-        Self::new(SubjectKind::LaneAgent, address.as_str(), org)
+        Self::new(SubjectKind::LaneAgent, &lane_agent_id(address), org)
     }
 
     /// The principal this subject names, or `None` for a team or a
@@ -480,7 +483,23 @@ impl fmt::Display for UnknownRole {
 
 impl std::error::Error for UnknownRole {}
 
-/// Whether `id` is a lane agent's id in its one form. Red stub: says yes.
-pub fn is_lane_agent_id(_id: &str) -> bool {
-    true
+/// A lane agent's id in its one form: `@` and the W15 lane address.
+fn lane_agent_id(address: &LaneAddress) -> String {
+    format!("@{}", address.as_str())
+}
+
+/// Whether `id` is a lane agent's id in its one form (BW8825-Q1): `@` and a
+/// W15 lane address, `<board>.<slug>`, each segment a lowercase letter or
+/// digit followed by at most 63 lowercase letters, digits or `-`
+/// ([`LaneAddress`]). The shared cases are
+/// `conformance/lane-agent-id/cases.json`.
+///
+/// The form names a lane while it is registered. A lane's id and address
+/// are reused when a lane of the same name is registered again, so neither
+/// is a stable identity on its own; a grant binds to more than the id.
+/// [`PrincipalRef::new`] does not check this form: Work's producer of a run
+/// is a session id under the same kind until its record changes.
+pub fn is_lane_agent_id(id: &str) -> bool {
+    id.strip_prefix('@')
+        .is_some_and(|bare| !bare.starts_with('@') && LaneAddress::parse(bare).is_ok())
 }

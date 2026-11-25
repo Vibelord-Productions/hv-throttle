@@ -370,22 +370,40 @@ fn a_lane_agent_is_named_by_at_and_its_lane_address() {
 
 #[test]
 fn only_the_at_address_form_is_a_lane_agent_id() {
-    assert!(is_lane_agent_id("@hypervibe.rocket"));
-    assert!(is_lane_agent_id("@desk.rocket"));
-    for refused in [
-        "hypervibe.rocket",
-        "@hypervibe",
-        "@a.b.c",
-        "@Desk.rocket",
-        "@desk.ro_cket",
-        "agent-1",
-        "@hv.graph:lake",
-        "@",
-        "",
-    ] {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("conformance/lane-agent-id/cases.json");
+    let text = std::fs::read_to_string(&path).expect("the shared case file");
+    let cases: Value = serde_json::from_str(&text).expect("the case file is JSON");
+    let list = |key: &str| -> Vec<String> {
+        cases[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("the case file has no {key} list"))
+            .iter()
+            .map(|value| value.as_str().expect("a case is a string").to_owned())
+            .collect()
+    };
+    let (accept, refuse) = (list("accept"), list("refuse"));
+    assert!(
+        accept.len() >= 5 && refuse.len() >= 10,
+        "the case file lists too few cases"
+    );
+    for id in &accept {
         assert!(
-            !is_lane_agent_id(refused),
-            "EXPECTED {refused:?} refused as a lane agent id"
+            is_lane_agent_id(id),
+            "EXPECTED {id:?} accepted as a lane agent id"
+        );
+        let address = LaneAddress::parse(id).expect("an accepted id holds a lane address");
+        let built = PrincipalRef::lane_agent(&address, "personal").expect("a lane agent");
+        assert_eq!(
+            built.id.as_str(),
+            id,
+            "EXPECTED the checked constructor to spell {id:?} the same way"
+        );
+    }
+    for id in &refuse {
+        assert!(
+            !is_lane_agent_id(id),
+            "EXPECTED {id:?} refused as a lane agent id"
         );
     }
 }
