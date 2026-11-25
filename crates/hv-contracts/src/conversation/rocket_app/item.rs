@@ -476,6 +476,12 @@ pub fn completed_amendment(prev: &Item, next: &Item) -> bool {
 }
 
 /// An item's kind and body, adjacently tagged (`kind`, `body`).
+///
+/// A tool item is the most common kind and the largest since record word 6
+/// (`ToolBody.refused_by` and `.mention`); boxing it would add an allocation
+/// to every tool item decoded, folded and stored, so the size is kept, as
+/// the crate's other wire enums keep theirs (`contribution`, `session_list`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
