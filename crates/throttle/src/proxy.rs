@@ -27327,6 +27327,76 @@ mod tests {
             .unwrap()
     }
 
+    /// VIBE-3025 (FLE-217): a paid 503 BEFORE CONTENT through the REAL Claude
+    /// serve loop settles the attempt's hold at a known zero, under the
+    /// attempt's own settlement key, instead of the dropped guard booking the
+    /// hold in full. The doctrine for a cut or missing terminal AFTER dispatch
+    /// is unchanged (`missing_or_failed_anthropic_terminal_retains_failure_and_paid_hold`),
+    /// and so is the paid 429 header refusal (`q18_...`), which still books
+    /// its hold.
+    #[tokio::test]
+    async fn a_paid_503_before_content_releases_the_hold_at_a_known_zero() {
+        use crate::usage_fact::{SettlementBasis, SettlementSite};
+        for status in [503u16, 529] {
+            let (upstream, paid_hits, server) = spawn_paid_refusal_upstream(status).await;
+            let recorder = Arc::new(SettlementRecorder::default());
+            let s = compose_with_sink(
+                paid_refusal_config(&upstream),
+                StateStore::new_empty(),
+                &recorder,
+            );
+            let _ = run_pipeline(
+                s.clone(),
+                sec06_messages_request(),
+                AnthropicDialect::CLAUDE,
+            )
+            .await;
+            server.abort();
+
+            assert!(
+                paid_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "status {status}: the paid lane was dispatched"
+            );
+            let evidences = recorder.settlements();
+            assert!(
+                !evidences.is_empty(),
+                "status {status}: every dispatched paid attempt settles: {evidences:#?}"
+            );
+            for evidence in &evidences {
+                assert_eq!(
+                    evidence.site,
+                    SettlementSite::GuardSettle,
+                    "status {status}: a pre-content fault settles explicitly, never at GuardDrop: {evidence:#?}"
+                );
+                assert_ne!(
+                    evidence.basis,
+                    SettlementBasis::Held,
+                    "status {status}: a known zero is not a hold: {evidence:#?}"
+                );
+                assert_eq!(
+                    evidence.amount_micros,
+                    Some(0),
+                    "status {status}: nothing was served, nothing is charged: {evidence:#?}"
+                );
+            }
+            assert_eq!(
+                s.state.savings_snapshot().all_time_paid_usd,
+                0.0,
+                "status {status}: the ledger counts no spend for a pre-content fault"
+            );
+            assert_eq!(
+                s.state.account_spend_today_usd("claude/api-overflow"),
+                0.0,
+                "status {status}: spend_today stays at zero"
+            );
+            assert_eq!(
+                s.state.reserved_today_usd("claude/api-overflow"),
+                0.0,
+                "status {status}: no reservation is left open"
+            );
+        }
+    }
+
     /// Q18 (SEC-06, D6; DEF-1609): a PAID header-stage refusal through the
     /// REAL Claude serve loop. The forwarder's `HeaderOutcomeGuard` emits the
     /// attempt's refusal fact with `settled_cost_micros: None` (unchanged);
