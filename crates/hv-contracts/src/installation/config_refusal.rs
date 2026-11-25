@@ -315,8 +315,13 @@ impl ConfigRefusal {
         if let Some(at) = path.iter().position(|byte| *byte == 0) {
             return Err(RefusalTextError::Nul { at });
         }
-        // Red first: the path as text alone, as before this member.
-        let (text, path_hex) = (String::from_utf8_lossy(path).into_owned(), None::<PathHex>);
+        let (text, path_hex) = match std::str::from_utf8(path) {
+            Ok(text) => (text.to_owned(), None),
+            Err(_) => (
+                String::from_utf8_lossy(path).into_owned(),
+                Some(PathHex::of(path)),
+            ),
+        };
         Ok(Self {
             line,
             path: PathText(text),
@@ -350,8 +355,14 @@ impl ConfigRefusal {
     /// path within its bound, or a `path_hex` whose bytes are not valid text
     /// and read as `path`.
     fn path_agrees(&self) -> bool {
-        // Red first: nothing is checked between the two members.
-        self.path_hex.is_some() || self.path.0.len() <= REFUSAL_TEXT_MAX_BYTES
+        match &self.path_hex {
+            None => self.path.0.len() <= REFUSAL_TEXT_MAX_BYTES,
+            Some(hex) => {
+                let bytes = hex.bytes();
+                std::str::from_utf8(&bytes).is_err()
+                    && String::from_utf8_lossy(&bytes) == self.path.0
+            }
+        }
     }
 
     /// The whole line, without its newline: [`LINE_PREFIX`] and the record.
