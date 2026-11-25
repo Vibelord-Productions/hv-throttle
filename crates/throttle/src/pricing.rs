@@ -1806,4 +1806,141 @@ mod tests {
             );
         }
     }
+
+    /// THR-PRICE-ROWS: the five rows this member corrects or adds, against
+    /// the provider's pricing page
+    /// (<https://platform.claude.com/docs/en/about-claude/pricing>, read on
+    /// 2026-11-25): for each model the row itself, and one call of each
+    /// class, a million tokens of plain input, of cache read, of five-minute
+    /// cache write, of one-hour cache write and of output, priced at the
+    /// page's figure.
+    #[test]
+    fn the_price_rows_of_sonnet_5_sonnet_5_5_fable_5_2_and_the_two_mythos_models_are_the_providers()
+    {
+        // The model, then micro-dollars a million tokens: input, cache read,
+        // five-minute write, one-hour write, output.
+        const PAGE: [(&str, u64, u64, u64, u64, u64); 5] = [
+            (
+                "claude-sonnet-5",
+                2_000_000,
+                200_000,
+                2_500_000,
+                4_000_000,
+                10_000_000,
+            ),
+            (
+                "claude-sonnet-5-5",
+                2_000_000,
+                100_000,
+                2_500_000,
+                4_000_000,
+                10_000_000,
+            ),
+            (
+                "claude-fable-5-2",
+                8_000_000,
+                200_000,
+                10_000_000,
+                16_000_000,
+                40_000_000,
+            ),
+            (
+                "claude-mythos-5-1",
+                10_000_000,
+                250_000,
+                12_500_000,
+                20_000_000,
+                50_000_000,
+            ),
+            (
+                "claude-mythos-5-2",
+                8_000_000,
+                200_000,
+                10_000_000,
+                16_000_000,
+                40_000_000,
+            ),
+        ];
+        const MILLION: u64 = 1_000_000;
+        let none = TokenSpend {
+            input: 0,
+            cache_read: 0,
+            cache_creation: 0,
+            cache_creation_1h: 0,
+            output: 0,
+        };
+        let mut problems = Vec::new();
+        for (model, input, cache_read, write, write_1h, output) in PAGE {
+            let expected = ApiPriceRates {
+                input,
+                cache_read,
+                cache_creation: write,
+                cache_creation_1h: Some(write_1h),
+                output,
+            };
+            let row = strict_api_price_rates_at(model, false);
+            if row != Some(expected) {
+                problems.push(format!(
+                    "{model}: OBSERVED the row {row:?}; EXPECTED {expected:?}"
+                ));
+            }
+            let calls = [
+                (
+                    "plain input",
+                    TokenSpend {
+                        input: MILLION,
+                        ..none
+                    },
+                    input,
+                ),
+                (
+                    "cache read",
+                    TokenSpend {
+                        cache_read: MILLION,
+                        ..none
+                    },
+                    cache_read,
+                ),
+                (
+                    "five-minute cache write",
+                    TokenSpend {
+                        cache_creation: MILLION,
+                        ..none
+                    },
+                    write,
+                ),
+                (
+                    "one-hour cache write",
+                    TokenSpend {
+                        cache_creation_1h: MILLION,
+                        ..none
+                    },
+                    write_1h,
+                ),
+                (
+                    "output",
+                    TokenSpend {
+                        output: MILLION,
+                        ..none
+                    },
+                    output,
+                ),
+            ];
+            for (class, spend, micros) in calls {
+                let cost = strict_api_cost_micros(model, spend).ok().flatten();
+                if cost != Some(MicroDollars(micros)) {
+                    problems.push(format!(
+                        "{model}, a million tokens of {class}: OBSERVED {cost:?}; EXPECTED \
+                         {micros} micro-dollars"
+                    ));
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} price(s) are not the provider's:\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
 }
