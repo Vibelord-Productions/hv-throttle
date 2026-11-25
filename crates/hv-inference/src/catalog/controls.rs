@@ -129,7 +129,7 @@ const STOP_TAKEN: &str = "Messages API reference stop_sequences: \"Custom text s
 const PARALLEL_TAKEN: &str = "Messages API reference tool_choice auto, disable_parallel_tool_use: \"If set to true, the model will output at most one tool use\"";
 const FORCED_TOOL_CHOICE_TAKEN: &str = "anthropic_caps::forced_tool_choice_allowed = Some(true)";
 const FORCED_TOOL_CHOICE_REFUSED: &str = "anthropic_caps::forced_tool_choice_allowed = Some(false): the port's tool_choice carries the forced modes the row rejects";
-const SPEED_TAKEN: &str = "anthropic_caps supports_fast: top-level speed \"fast\" with FAST_MODE_BETA (Opus 5, Opus 4.8, Fable 5.2 and Mythos 5.2)";
+const SPEED_TAKEN: &str = "anthropic_caps supports_fast: top-level speed \"fast\" with FAST_MODE_BETA (Opus 5.5, Opus 5, Opus 4.8, Fable 5.2 and Mythos 5.2)";
 
 /// The cell of `control` on a row whose capability cells are `caps`. Reads
 /// the row's data cells ([`effort_ladder`], [`forced_tool_choice_allowed`])
@@ -204,10 +204,12 @@ pub fn uncited_controls(row: CapsRow) -> Vec<Control> {
 /// [`CapsRow`] fails to compile here until its provenance is named.
 pub const fn row_cells(row: CapsRow) -> &'static str {
     match row {
+        CapsRow::Opus5_5 => "OPUS_5_5",
         CapsRow::Opus5 => "OPUS_5",
         CapsRow::Opus4_8 => "OPUS_4_8",
         CapsRow::Opus4_7 => "GEN_4_7",
         CapsRow::Opus4 | CapsRow::Sonnet4 | CapsRow::Claude3 => "LEGACY_4_6",
+        CapsRow::Sonnet5_5 => "SONNET_5_5",
         CapsRow::Sonnet5 => "SONNET_5",
         CapsRow::Fable5_2 => "FABLE_5_2",
         CapsRow::Mythos5_2 => "MYTHOS_5_2",
@@ -622,11 +624,13 @@ pub fn check_controls(row: CapsRow, controls: &ModelControls) -> Result<(), Inco
 mod tests {
     use super::*;
 
-    const ROWS: [CapsRow; 16] = [
+    const ROWS: [CapsRow; 18] = [
+        CapsRow::Opus5_5,
         CapsRow::Opus5,
         CapsRow::Opus4_8,
         CapsRow::Opus4_7,
         CapsRow::Opus4,
+        CapsRow::Sonnet5_5,
         CapsRow::Sonnet5,
         CapsRow::Sonnet4,
         CapsRow::Fable5_2,
@@ -881,9 +885,16 @@ mod tests {
                 "{row:?} takes the speed option the Opus 5 row takes"
             );
             assert_eq!(controls.family_options.as_slice().len(), 1, "{row:?}");
+            // The row cites its five effort levels (MODEL-CAPS-FROM-PAGE);
+            // the older row cites none.
+            assert_eq!(
+                control_cell(row, Control::Effort),
+                Cell::Taken(EFFORT_LADDER)
+            );
+            assert_eq!(controls.effort_levels.as_slice().len(), 5, "{row:?}");
+            assert!(older.effort_levels.as_slice().is_empty());
             // Every other cell is the older row's.
             assert_eq!(controls.reasoning_forms, older.reasoning_forms, "{row:?}");
-            assert_eq!(controls.effort_levels, older.effort_levels, "{row:?}");
             assert_eq!(controls.ranges, older.ranges, "{row:?}");
         }
     }
