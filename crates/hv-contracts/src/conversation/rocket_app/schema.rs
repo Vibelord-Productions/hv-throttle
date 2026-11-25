@@ -227,6 +227,11 @@ macro_rules! wire_enum_schemas {
 }
 
 wire_enum_schemas!(
+    crate::ports::policy::RuleEffect,
+    crate::ports::policy::PermissionMode,
+    crate::ports::policy::WorkspaceTrust,
+    crate::ports::hooks::HookClass,
+    crate::conversation::index::AnsweredVia,
     crate::model::Engine,
     crate::model::RequestClass,
     crate::model::ReasoningForm,
