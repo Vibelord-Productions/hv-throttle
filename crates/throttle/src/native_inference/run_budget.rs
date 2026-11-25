@@ -505,7 +505,8 @@ impl RunBudgetGate {
         // its amount is unknown and the commission's next call is refused
         // by that road's own word. It is asked first: an unknown cost of an
         // earlier call holds the run whatever the next call is.
-        if held.unheld_api_key_calls(key, &ledger) > 0 {
+        let unheld = held.unheld_api_key_calls(key, &ledger) > 0;
+        if unheld {
             return Err(InferenceError::Capacity {
                 cause: CapacityCause::CommissionBudget,
                 scope: CapacityScope::Person,
