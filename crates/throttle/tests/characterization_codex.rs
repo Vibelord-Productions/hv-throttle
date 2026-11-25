@@ -677,7 +677,8 @@ fn codex_failed_outcome(state: &StateStore) -> throttle::quota::SseSemanticTermi
 
 /// DEF-2109: a leading `error` whose machine code is absent is neutral in
 /// both classifiers, so the typed `response.failed` behind it replays the
-/// uncommitted request on a sibling and benches the refusing account.
+/// uncommitted request on a sibling. The refusing account is not benched:
+/// the typed code is the model-level `server_is_overloaded` (FLE-438).
 #[tokio::test]
 async fn codex_codeless_leading_error_then_capacity_failure_replays_and_rotates() {
     let capacity_failed = EARLY_CAPACITY_FAILURE
@@ -709,10 +710,15 @@ async fn codex_codeless_leading_error_then_capacity_failure_replays_and_rotates(
     } else {
         "codex/two"
     };
-    assert!(
-        state.account_states()[refused].cooldown_until_ms > 0,
-        "the overloaded account is benched"
+    let cooldown = state
+        .account_states()
+        .get(refused)
+        .map_or(0, |a| a.cooldown_until_ms);
+    assert_eq!(
+        cooldown, 0,
+        "FLE-438: {refused} is not benched for a model-level overload"
     );
+    assert!(state.is_available(refused), "{refused}");
 }
 
 /// DEF-2109 control: a present unknown leading code is a conflict in both
@@ -950,8 +956,19 @@ async fn codex_capacity_retry_refuses_long_delay_and_hosted_tools_without_alteri
     }
 }
 
+/// The replay of a startup-only refusal never spends on a ready API account,
+/// whether the refusing subscription stays available (the model-level
+/// `server_is_overloaded`, FLE-438) or is benched for thirty seconds (the
+/// account-scoped `slow_down`, the case this test held before FLE-438).
 #[tokio::test]
 async fn codex_capacity_retry_never_spends_on_a_ready_api_account() {
+    for code in ["server_is_overloaded", "slow_down"] {
+        codex_replay_beside_a_ready_api_account(code).await;
+    }
+}
+
+async fn codex_replay_beside_a_ready_api_account(code: &str) {
+    let refusal = EARLY_CAPACITY_FAILURE.replace("server_is_overloaded", code);
     let captures = Captures::default();
     let state = StateStore::new_empty().scoped("codex");
     state.set_cooldown("codex/api", 60_000);
@@ -960,9 +977,11 @@ async fn codex_capacity_retry_never_spends_on_a_ready_api_account() {
         post({
             let captures = captures.clone();
             let state = state.clone();
+            let refusal = refusal.clone();
             move |req: Request| {
                 let captures = captures.clone();
                 let state = state.clone();
+                let refusal = refusal.clone();
                 async move {
                     let (parts, body) = req.into_parts();
                     captures.push(CapturedRequest {
@@ -972,15 +991,16 @@ async fn codex_capacity_retry_never_spends_on_a_ready_api_account() {
                     });
                     let first = captures.len() == 1;
                     // Paid capacity becomes available exactly as the sole
-                    // subscription is benched by the startup failure.
+                    // subscription refuses at startup (and, for an
+                    // account-scoped code, is benched by that refusal).
                     state.set_cooldown("codex/api", 0);
                     Response::builder()
                         .status(200)
                         .header("content-type", "text/event-stream")
                         .body(Body::from(if first {
-                            EARLY_CAPACITY_FAILURE
+                            refusal
                         } else {
-                            CODEX_SSE
+                            CODEX_SSE.to_owned()
                         }))
                         .unwrap()
                 }
@@ -1011,18 +1031,20 @@ async fn codex_capacity_retry_never_spends_on_a_ready_api_account() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.bytes().await.unwrap(), CODEX_SSE);
-    assert_eq!(captures.len(), 2);
+    assert_eq!(response.status(), 200, "{code}");
+    assert_eq!(response.bytes().await.unwrap(), CODEX_SSE, "{code}");
+    assert_eq!(captures.len(), 2, "{code}");
     assert_eq!(
         captures.get(0).headers["authorization"],
-        "Bearer subscription"
+        "Bearer subscription",
+        "{code}"
     );
     assert_eq!(
         captures.get(1).headers["authorization"],
-        "Bearer subscription"
+        "Bearer subscription",
+        "{code}: the replay never moves to the API account"
     );
-    assert_eq!(state.account_spend_today_usd("codex/api"), 0.0);
+    assert_eq!(state.account_spend_today_usd("codex/api"), 0.0, "{code}");
 }
 
 #[tokio::test]
@@ -1061,16 +1083,25 @@ async fn codex_capacity_retry_disconnect_does_not_dispatch_again() {
             .await
     });
     // Observe the proxy's retry admission, not merely receipt at the fixture.
-    // On this current-thread runtime the cooldown is published synchronously
-    // between retry admission and the timer await, so cancellation now reaches
-    // an actual parked retry. A detached retry would still dispatch later.
+    // On this current-thread runtime the parked attempt's record is published
+    // synchronously between retry admission and the timer await, so
+    // cancellation reaches an actual parked retry. A detached retry would
+    // still dispatch later. (The probe was the account cooldown until
+    // FLE-438: a model-level overload no longer sets one.)
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if state
-                .account_states()
-                .values()
-                .any(|a| a.cooldown_until_ms > 0)
-            {
+            // The parked attempt itself: a row recorded as parked, rejected
+            // before output, to be retried after backoff. A terminal failure
+            // with no retry admitted writes none of the three.
+            if state.recent_requests_snapshot().iter().any(|row| {
+                row.lineage.as_ref().is_some_and(|lineage| lineage.parked)
+                    && row.outcome.as_ref().is_some_and(|outcome| {
+                        outcome.effect
+                            == throttle::inference_outcome::EffectEvidence::RejectedBeforeOutput
+                            && outcome.recovery
+                                == throttle::inference_outcome::RecoveryAction::Backoff
+                    })
+            }) {
                 break;
             }
             tokio::task::yield_now().await;
@@ -1078,6 +1109,11 @@ async fn codex_capacity_retry_disconnect_does_not_dispatch_again() {
     })
     .await
     .expect("proxy admitted the retry before cancellation");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the retry is parked after exactly one upstream attempt"
+    );
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
     // The scheduled retry would have fired within four seconds.
