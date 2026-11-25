@@ -267,6 +267,8 @@ fn listed_type_schema(type_name: &str) -> Option<Value> {
         "ArtifactBody" => Some(ArtifactBody::schema()),
         "MessageBody" => Some(MessageBody::schema()),
         "TurnState" => Some(TurnState::schema()),
+        // Word 8's listed value (model_declined) is on exec's ExitReason.
+        "ExitReason" => Some(ExitReason::schema()),
         _ => None,
     }
 }
