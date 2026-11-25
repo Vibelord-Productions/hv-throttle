@@ -1608,9 +1608,10 @@ impl NativeRouteContext {
     /// block dropped for the account), and for a call with no twin: the
     /// attempt then sends what the loop holds, with no mark.
     pub fn marked_body_for(&self, account: &str, current: &[u8]) -> Option<Bytes> {
-        // Not built yet: no attempt sends the twin.
-        let _ = (account, current);
-        None
+        let mut state = self.cache_twin.lock();
+        let twin = state.as_mut()?;
+        let first = twin.first_account.get_or_insert_with(|| account.to_owned());
+        (first.as_str() == account && twin.plain.as_ref() == current).then(|| twin.marked.clone())
     }
 
     /// Whether an API-key account can serve this call: the pool holds one.
