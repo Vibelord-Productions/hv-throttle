@@ -345,23 +345,39 @@ pub struct EdgeBoot {
     pub native_inference_remote: Option<crate::native_inference::remote::RemoteInferenceMount>,
     /// Shared account binding used by a live recorded connect.
     pub recorded_account: Option<crate::proxy::RecordedAccountBinding>,
-    /// Whether this boot opens its TCP listeners (each pool's proxy port and
-    /// the control plane). The shipped daemon binds them; a composition root
-    /// that serves only on its unix sockets (hv-inferenced's personal
-    /// profile, VIBE-3029 C6) opens none.
+    /// Whether this boot opens network listeners at all: each pool's proxy
+    /// port, the control plane, the second (Shannon) gateway and the tool
+    /// gateway. The stand-alone daemon binds them; a composition root that
+    /// serves only on its unix sockets (hv-inferenced, on every profile)
+    /// opens none, whatever its configuration file says.
     pub tcp_listeners: TcpListeners,
 }
 
-/// The TCP listeners a boot opens (VIBE-3029 C6, coordinator ruling 13 Nov).
+/// The network listeners a boot opens (VIBE-3029 C6, coordinator ruling 13
+/// Nov; widened by the ruling of 24 Nov 2026: a boot that serves on unix
+/// sockets opens no network listener, whatever a configuration file says).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TcpListeners {
-    /// Each pool's proxy port and the control plane, as configured.
+    /// Each pool's proxy port and the control plane, as configured; the
+    /// second gateway and the tool gateway where they are configured.
     Bind,
     /// None: the daemon serves on the unix sockets its composition root
     /// mounted (the native route and its connect socket). Every pool's app is
     /// still built, because the native route answers from the Claude app; the
-    /// configured ports stay declared values and nothing listens on them.
+    /// configured ports stay declared values and nothing listens on them. No
+    /// tool registry is read and the second gateway's keys are ignored; each
+    /// ignored setting is logged once by its name.
     UnixSocketsOnly,
+}
+
+/// The line a unix-sockets boot logs for a setting of the configuration that
+/// would have opened a network listener. It names the setting, never its
+/// value.
+fn log_ignored_listener_setting(setting: &str) {
+    tracing::warn!(
+        setting,
+        "ignored configuration setting {setting}: this service opens no network listener"
+    );
 }
 
 impl EdgeBoot {
@@ -600,11 +616,18 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
             "throttle proxy started"
         ),
         // VIBE-3029 C6: no port is named, because none is open.
-        TcpListeners::UnixSocketsOnly => tracing::info!(
-            version = env!("CARGO_PKG_VERSION"),
-            accounts = all_accounts.len(),
-            "throttle proxy started: unix sockets only, no TCP listener"
-        ),
+        TcpListeners::UnixSocketsOnly => {
+            // A host other than the loopback default would have opened the
+            // pool and control ports to other machines.
+            if host != "127.0.0.1" {
+                log_ignored_listener_setting("server.host");
+            }
+            tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                accounts = all_accounts.len(),
+                "throttle proxy started: unix sockets only, no TCP listener"
+            )
+        }
     }
 
     // Lane bus (Lanes W15 L2b): the operator's role authority — the fleet
@@ -1100,15 +1123,31 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         IntegrationCredentialPolicy::None => None,
         IntegrationCredentialPolicy::Platform(source) => Some(std::sync::Arc::clone(source)),
     };
-    let tool_gateway_runtime = match crate::tool_gateway::GatewayRuntime::load_with_composition(
-        tool_gateway_paths,
-        config.config_file.clone(),
-        managed_local_tokens.clone(),
-        crate::tool_gateway::runtime::GatewayComposition {
-            reserved_capacity: reserved_capacity_enabled.then(|| reserved_capacity.clone()),
-            integrations: integration_source.clone(),
-        },
-    ) {
+    // A boot that opens no network listener composes no tool gateway
+    // (VIBE-3465; the ruling of 24 Nov 2026): the gateway's one transport is
+    // its loopback listener, so on such a boot no registry is read, no
+    // runtime is built and no program a registry names can be started.
+    let compose_tool_gateway = tcp_listeners == TcpListeners::Bind;
+    if !compose_tool_gateway && tool_gateway_paths.operator.exists() {
+        tracing::warn!(
+            "tool gateway disabled (this boot opens no TCP listener; pools unaffected): \
+             ignored the tool registry file"
+        );
+    }
+    let tool_gateway_runtime = if !compose_tool_gateway {
+        Ok(None)
+    } else {
+        crate::tool_gateway::GatewayRuntime::load_with_composition(
+            tool_gateway_paths,
+            config.config_file.clone(),
+            managed_local_tokens.clone(),
+            crate::tool_gateway::runtime::GatewayComposition {
+                reserved_capacity: reserved_capacity_enabled.then(|| reserved_capacity.clone()),
+                integrations: integration_source.clone(),
+            },
+        )
+    };
+    let tool_gateway_runtime = match tool_gateway_runtime {
         Ok(runtime) => runtime,
         Err(error) => {
             tracing::warn!(
@@ -1136,21 +1175,6 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
             }
         },
         None => None,
-    };
-    // A boot that opens no TCP listener opens none for the tool gateway
-    // either (VIBE-3029 C6, VIBE-3465). The gateway's one transport is its
-    // loopback listener, so its runtime ends here, where the fence above
-    // ends it too: before the lease refresher below is decided and before
-    // the bind that follows the pidfile.
-    let tool_gateway_runtime = match tool_gateway_runtime {
-        Some(runtime) if tcp_listeners == TcpListeners::UnixSocketsOnly => {
-            tracing::warn!(
-                "tool gateway disabled (this boot opens no TCP listener; pools unaffected)"
-            );
-            runtime.shutdown().await;
-            None
-        }
-        runtime => runtime,
     };
     // One refresher per composed source, and only when a gateway runtime
     // survived BOTH the load and the listener fence above. The refresher's
@@ -1415,7 +1439,17 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                     }
                 }
             }
-            if provider == Provider::Anthropic {
+            // The second gateway is a network listener like any other: a
+            // boot that opens none ignores its keys.
+            let second_gateway_listens = tcp_listeners == TcpListeners::Bind;
+            if provider == Provider::Anthropic
+                && !second_gateway_listens
+                && config.server.shannon_gateway_host.is_some()
+            {
+                log_ignored_listener_setting("server.shannon_gateway_host");
+                log_ignored_listener_setting("server.shannon_gateway_port");
+            }
+            if provider == Provider::Anthropic && second_gateway_listens {
                 if let (Some(gateway_host), Some(gateway_port)) = (
                     config.server.shannon_gateway_host.as_deref(),
                     config.server.shannon_gateway_port,

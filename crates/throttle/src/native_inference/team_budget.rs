@@ -172,6 +172,26 @@ impl AttemptRecord {
     }
 }
 
+/// The session a usage fact carries (VIBE-3690 member 3; rocket-review's
+/// conditions S1 to S4): the request's `Attribution.session`, which is the
+/// CALLER'S UNSIGNED WORD, kept only as canonical lowercase UUID text. Any
+/// other text, a control character or an over-long value is not stored, so
+/// the column's check never refuses the fact and nothing uncleaned is kept.
+/// It feeds the session ledger and the conversation-to-project join only:
+/// never a grant, a payer or a budget key (`BudgetKey::Session` is test-only
+/// until a later member binds the session to something the service knows).
+pub fn fact_session_id(
+    attribution: &hv_contracts::ports::inference::Attribution,
+) -> Option<String> {
+    let text = attribution.session.as_deref()?;
+    if text.len() > 36 {
+        return None;
+    }
+    uuid::Uuid::try_parse(text)
+        .ok()
+        .map(|session| session.hyphenated().to_string())
+}
+
 /// What a settled call's usage facts carry besides its cost: the R5 join
 /// keys (Throttle's request id and the engine's operation id), the turn key
 /// for display, the model asked for, and the provider attempts the serve
@@ -188,6 +208,9 @@ pub struct SettledCall {
     pub turn_key: Option<String>,
     /// The commission id that keys the run ledger across resumed attempts.
     pub commission_id: Option<String>,
+    /// The request's session, as [`fact_session_id`] keeps it: the caller's
+    /// unsigned word, canonical UUID text or none (VIBE-3690 member 3).
+    pub session_id: Option<String>,
     /// The model the request named.
     pub model: Option<String>,
     /// Every provider attempt the serve loop recorded, in order.
@@ -218,6 +241,7 @@ impl SettledCall {
                 .commission
                 .as_ref()
                 .map(|id| id.as_str().to_owned()),
+            session_id: fact_session_id(&request.attribution),
             model: Some(request.model.model.as_str().to_owned()),
             attempts: Vec::new(),
             trial: false,
@@ -294,6 +318,9 @@ impl SettledCall {
         fact.capacity_class = Some(capacity_class.to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.commission_id = self.commission_id.clone();
+        // The caller's unsigned word (VIBE-3690 member 3): kept for the
+        // session ledger and the project join, never for a grant or a payer.
+        fact.session_id = self.session_id.clone();
         fact.request_id =
             is_canonical_uuid(&attempt.request_id).then(|| attempt.request_id.clone());
         // Its cost basis is unknown and never settles: no quota observation
@@ -391,6 +418,9 @@ impl SettledCall {
         fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.commission_id = self.commission_id.clone();
+        // The caller's unsigned word (VIBE-3690 member 3): kept for the
+        // session ledger and the project join, never for a grant or a payer.
+        fact.session_id = self.session_id.clone();
         fact.request_id = self
             .request_id
             .clone()
@@ -784,6 +814,77 @@ mod tests {
         let response = refusal_response(&unknown);
         assert_eq!(response.status().as_u16(), 503);
         assert!(response.headers().get(header::RETRY_AFTER).is_none());
+    }
+
+    /// The analytics session fill (coordinator's ruling on VIBE-3690's
+    /// member 3; rocket-review's conditions S1 to S4): a settled call's fact
+    /// carries the request's session, the caller's unsigned word, only as a
+    /// canonical lowercase UUID. Any other text, a control character or an
+    /// over-long value is not stored, so the column's check never refuses the
+    /// fact and nothing uncleaned is kept.
+    #[test]
+    fn a_settled_fact_carries_the_requests_session_only_as_a_canonical_uuid() {
+        use hv_contracts::ident::{BoundedVec, Content, Name, OperationId};
+        use hv_contracts::ports::inference::{
+            Attribution, CatalogRevision, PromptMessage, PromptRole, Provenance, RequestControls,
+            Substitution,
+        };
+        let request = |session: Option<String>| InferenceRequest {
+            operation_id: OperationId::new("01890a5d-ac96-774b-bcce-b302099a8057").unwrap(),
+            request_class: hv_contracts::model::RequestClass::Main,
+            model: hv_contracts::model::ModelRef {
+                pool: Name::new("claude").unwrap(),
+                model: Name::new("claude-sonnet-4-6").unwrap(),
+                effort: None,
+            },
+            messages: vec![PromptMessage::from_text(
+                PromptRole::User,
+                Content::new("a question").unwrap(),
+                Provenance::Human,
+            )]
+            .try_into()
+            .unwrap(),
+            tools: BoundedVec::empty(),
+            attribution: Attribution {
+                session,
+                ..Attribution::default()
+            },
+            cache_intent: None,
+            substitution: Substitution::None,
+            reasoning_scope: None,
+            deadline_unix_ms: None,
+            controls: RequestControls::default(),
+            catalog_revision: CatalogRevision(1),
+            session: None,
+            run_budget: None,
+        };
+        let deployment = "11111111-1111-4111-8111-111111111111";
+        for (session, stored) in [
+            (
+                Some("0B9D1C2E-5A6F-4C3D-9E8F-001122334455".to_owned()),
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455"),
+            ),
+            (
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned()),
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455"),
+            ),
+            (Some("not a session \u{1b}[2J".to_owned()), None),
+            (Some("x".repeat(5000)), None),
+            (None, None),
+        ] {
+            let fact = SettledCall::of(&request(session.clone()))
+                .fact(&hold(), &Cost::Unknown, deployment, 5)
+                .expect("a fact");
+            assert_eq!(
+                fact.session_id.as_deref(),
+                stored,
+                "OBSERVED the fact's session {:?} for the request's {:?}; EXPECTED {stored:?}",
+                fact.session_id,
+                session
+                    .as_deref()
+                    .map(|text| text.chars().take(40).collect::<String>())
+            );
+        }
     }
 
     #[test]

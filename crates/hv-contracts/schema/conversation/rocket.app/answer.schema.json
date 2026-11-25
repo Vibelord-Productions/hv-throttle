@@ -29,7 +29,9 @@
                 "allow_once",
                 "allow_always",
                 "deny",
-                "edit"
+                "edit",
+                "allow_tool",
+                "allow_all_tools"
               ],
               "type": "string"
             },
