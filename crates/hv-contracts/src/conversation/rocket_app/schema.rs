@@ -242,6 +242,7 @@ wire_enum_schemas!(
     super::item::MessagePart,
     super::item::ToolRefusalKind,
     super::item::LeftOutReach,
+    crate::mention::MentionKind,
     crate::model::GrantScope,
     super::turn_instructions::InstructionSource,
     super::turn_instructions::NotAppliedReason,
@@ -509,6 +510,8 @@ impl WireSchema for ToolBody {
             optional::<super::item::ToolTarget>("target"),
             optional::<super::item::AdmittedBy>("admitted_by"),
             optional::<super::item::ToolRefusal>("refusal"),
+            optional::<super::item::ToolDecisionSource>("refused_by"),
+            optional::<crate::mention::MentionRef>("mention"),
         ])
     }
 }
@@ -733,6 +736,8 @@ impl WireSchema for ApprovalBody {
             required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
             required_nullable::<super::item::ApprovalDecision>("decision"),
             optional::<super::item::AllToolsCeiling>("all_tools"),
+            optional::<bool>("summary_cut"),
+            optional::<crate::conversation::index::AnsweredVia>("answered_via"),
         ])
     }
 }
@@ -928,6 +933,7 @@ impl WireSchema for ErrorBody {
             required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
             required_nullable::<super::item::EffectChange>("effect_change"),
             optional::<crate::ports::inference::ProviderRefusal>("declined"),
+            optional_schema("detail", error_detail_schema()),
         ])
     }
 }
@@ -1118,6 +1124,76 @@ impl WireSchema for ArtifactBody {
             required_nullable::<ItemId>("source"),
             required_nullable::<i64>("exit_code"),
             required_nullable::<ContentRef>("content"),
+            optional::<Label>("title"),
+            optional::<crate::mention::MentionRef>("mention"),
+        ])
+    }
+}
+
+/// `ErrorBody.detail`: every word of [`super::item::ERROR_DETAILS`].
+fn error_detail_schema() -> Value {
+    let words: Vec<Value> = super::item::ERROR_DETAILS
+        .iter()
+        .flat_map(|row| row.details.iter().map(|word| Value::from(*word)))
+        .collect();
+    json!({ "type": "string", "enum": words })
+}
+
+impl WireSchema for super::item::ToolDecisionSource {
+    fn schema() -> Value {
+        use crate::ports::policy::{PermissionMode, RuleEffect, WorkspaceTrust};
+        tagged(
+            "kind",
+            "body",
+            vec![
+                (
+                    "protected_floor",
+                    object(vec![required::<Label>("pattern")]),
+                ),
+                (
+                    "rule",
+                    object(vec![required::<Id>("id"), required::<RuleEffect>("effect")]),
+                ),
+                ("grant", object(vec![required::<Id>("request")])),
+                (
+                    "grant_expired",
+                    object(vec![
+                        required::<Id>("request"),
+                        required::<u64>("expires_at_unix_ms"),
+                    ]),
+                ),
+                ("mode", object(vec![required::<PermissionMode>("mode")])),
+                ("trust", object(vec![required::<WorkspaceTrust>("trust")])),
+                (
+                    "hook",
+                    object(vec![
+                        required::<Id>("id"),
+                        required::<crate::ports::hooks::HookClass>("class"),
+                    ]),
+                ),
+                ("sandbox", empty()),
+                ("opaque", empty()),
+                (
+                    "approval",
+                    object(vec![
+                        required::<Id>("request"),
+                        required_nullable::<Name>("answered_via"),
+                    ]),
+                ),
+                ("expiry", object(vec![required::<Id>("request")])),
+            ],
+        )
+    }
+}
+
+impl WireSchema for crate::mention::MentionRef {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("provider"),
+            required::<crate::mention::MentionKind>("kind"),
+            required::<Opaque>("id"),
+            required::<Opaque>("revision"),
+            required::<Label>("label"),
         ])
     }
 }
