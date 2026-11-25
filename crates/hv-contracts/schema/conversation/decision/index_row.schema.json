@@ -298,11 +298,18 @@
         "additionalProperties": false,
         "properties": {
           "label": {
-            "maxLength": 64,
-            "minLength": 1,
-            "type": "string",
-            "x-lanes-alphabet": "text",
-            "x-lanes-max-bytes": 64
+            "oneOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 64
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "option_id": {
             "maxLength": 128,
@@ -740,11 +747,18 @@
       ]
     },
     "title": {
-      "maxLength": 1024,
-      "minLength": 1,
-      "type": "string",
-      "x-lanes-alphabet": "text",
-      "x-lanes-max-bytes": 1024
+      "oneOf": [
+        {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "text",
+          "x-lanes-max-bytes": 1024
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "undoable": {
       "oneOf": [

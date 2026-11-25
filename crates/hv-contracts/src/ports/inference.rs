@@ -2105,7 +2105,7 @@ wire_enum! {
 
 /// How a call finished.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "InferenceOutcomeWire")]
 pub struct InferenceOutcome {
     /// The model Throttle served.
     pub served_model: ModelRef,
@@ -2156,6 +2156,108 @@ pub struct InferenceOutcome {
         deserialize_with = "crate::ident::present"
     )]
     pub stop: Option<StopReason>,
+    /// Why the provider declined the call, when it did (VIBE-3682 repair
+    /// item 2): present only with [`StopReason::Refused`], and the decoder
+    /// refuses it beside any other stop or without one. A refused stop
+    /// without it reads as category [`RefusalCategory::Unstated`]. Additive
+    /// and absent-only: a present `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub refusal: Option<ProviderRefusal>,
+}
+
+/// The decoded members of an [`InferenceOutcome`] before the refusal's rule
+/// is checked: the same members with the same decoding.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InferenceOutcomeWire {
+    /// The model Throttle served.
+    served_model: ModelRef,
+    /// The tokens the call used, as far as they are known.
+    usage: Usage,
+    /// Throttle's request id, the join key for its accounting (PRD section
+    /// 5B.6).
+    request_id: Option<Id>,
+    /// What actually served the call (T3).
+    #[serde(default)]
+    route: Option<ServedRoute>,
+    /// Throttle's cache decision. `None` means the receipt is unknown and is
+    /// recorded as such (PRD RKT-CE-4).
+    #[serde(default)]
+    cache: Option<CacheDecisionReceipt>,
+    /// Every attempt Throttle made for the call (T1, T3).
+    #[serde(default)]
+    attempts: Vec<AttemptFact>,
+    /// The call's settlement, when Throttle reports one (T3).
+    #[serde(default)]
+    settlement: Option<Settlement>,
+    /// The echoed `turn_key` attribution: the second join key.
+    #[serde(default)]
+    turn_key: Option<String>,
+    /// What Throttle did with each control and reasoning part. An outcome
+    /// without this member decodes to an empty receipt, which reads as all
+    /// unknown.
+    #[serde(default)]
+    controls: ControlsReceipt,
+    /// What Throttle decided for each provider artefact the request
+    /// presented, one disposition per artefact (L11 wave 1, ruling Q1). The
+    /// engine journals the list, every drop included. Additive: absent when
+    /// empty, and an outcome without the member decodes to an empty list,
+    /// which names no artefact, so every presented artefact reads as
+    /// unknown, never as sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replay: Vec<ReplayDisposition>,
+    /// Why the provider stopped the reply, normalized from the provider's
+    /// own word (VIBE-3682 item 2). Additive: absent means "not reported"
+    /// (an older writer, or a word outside the set, never guessed), and a
+    /// present `null` is refused. A reply cut at its output limit is
+    /// [`StopReason::OutputLimit`]; no other value means "cut". An older
+    /// decoder refuses an outcome that carries it (`deny_unknown_fields`),
+    /// so the reader lands with or before the writer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    stop: Option<StopReason>,
+    /// As [`InferenceOutcome::refusal`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    refusal: Option<ProviderRefusal>,
+}
+
+/// The sentence of an outcome whose refusal is not beside a refused stop.
+pub const REFUSAL_OUTSIDE_REFUSED_STOP: &str =
+    "a refusal is present only when the reply stopped as refused";
+
+impl TryFrom<InferenceOutcomeWire> for InferenceOutcome {
+    type Error = &'static str;
+
+    fn try_from(wire: InferenceOutcomeWire) -> Result<Self, Self::Error> {
+        if wire.refusal.is_some() && wire.stop != Some(StopReason::Refused) {
+            return Err(REFUSAL_OUTSIDE_REFUSED_STOP);
+        }
+        Ok(Self {
+            served_model: wire.served_model,
+            usage: wire.usage,
+            request_id: wire.request_id,
+            route: wire.route,
+            cache: wire.cache,
+            attempts: wire.attempts,
+            settlement: wire.settlement,
+            turn_key: wire.turn_key,
+            controls: wire.controls,
+            replay: wire.replay,
+            stop: wire.stop,
+            refusal: wire.refusal,
+        })
+    }
 }
 
 wire_enum! {
@@ -2176,6 +2278,47 @@ wire_enum! {
         StopSequence = "stop_sequence",
         /// The provider declined to continue the reply.
         Refused = "refused",
+    }
+}
+
+/// Why the provider declined a call (VIBE-3682 repair item 2): the
+/// provider's refusal detail, normalized. Present only beside
+/// [`StopReason::Refused`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRefusal {
+    /// The provider's category, as a closed word. Only this member reaches
+    /// the instrument line, logs and the service.
+    pub category: RefusalCategory,
+    /// The provider's explanation, `null` when it gave none. It is outside
+    /// text: a reader draws it as text only, after the engine's text
+    /// cleaner, never as markup or a command, and it never goes back into a
+    /// model request.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub explanation: Option<ShortText>,
+}
+
+wire_enum! {
+    /// The provider's refusal category: one closed set over the provider's
+    /// own words (VIBE-3682 repair item 2). The writer maps a word it knows,
+    /// writes [`RefusalCategory::Other`] for any other and
+    /// [`RefusalCategory::Unstated`] when the provider names none.
+    pub enum RefusalCategory {
+        /// The provider's `cyber`.
+        Cyber = "cyber",
+        /// The provider's `bio`.
+        Bio = "bio",
+        /// The provider's `frontier_llm`.
+        FrontierLlm = "frontier_llm",
+        /// The provider's `reasoning_extraction`.
+        ReasoningExtraction = "reasoning_extraction",
+        /// The provider's `general_harms`.
+        GeneralHarms = "general_harms",
+        /// A provider word outside this set; the word itself is never
+        /// forwarded.
+        Other = "other",
+        /// The provider named no category.
+        Unstated = "unstated",
     }
 }
 

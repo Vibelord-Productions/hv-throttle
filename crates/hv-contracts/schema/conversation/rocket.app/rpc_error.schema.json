@@ -72,6 +72,7 @@
                     "revision_conflict",
                     "run_not_found",
                     "session_name_taken",
+                    "standing_answer_from_view",
                     "store_unavailable",
                     "thread_archived",
                     "thread_not_found",

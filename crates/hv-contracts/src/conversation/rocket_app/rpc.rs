@@ -46,6 +46,12 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// section 5B.20; SPEC-TURN T3).
 /// `cursor_of_another_thread` refuses a cursor that names another thread's
 /// event. It is a routing error, never a replay horizon or a retry signal.
+/// `standing_answer_from_view` ([`STANDING_ANSWER_FROM_VIEW`]) refuses a
+/// standing answer (`allow_always`, `allow_tool`, `allow_all_tools`) from a
+/// connection whose grant is not the terminal's drive grant: a page or a
+/// phone shows the offer as status and answers none (VIBE-3724). The host
+/// decides it from the answering connection's grant, never from the answer's
+/// `answered_via`.
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
@@ -74,6 +80,7 @@ pub const ERROR_REASONS: &[&str] = &[
     "revision_conflict",
     "run_not_found",
     "session_name_taken",
+    "standing_answer_from_view",
     "store_unavailable",
     "thread_archived",
     "thread_not_found",
@@ -83,6 +90,10 @@ pub const ERROR_REASONS: &[&str] = &[
     "work_refused",
     "work_unavailable",
 ];
+
+/// The refusal of a standing answer from a connection that is not the
+/// terminal's (VIBE-3724): one of [`ERROR_REASONS`].
+pub const STANDING_ANSWER_FROM_VIEW: &str = "standing_answer_from_view";
 
 /// The `jsonrpc` member: always the string `2.0`. Anything else is refused
 /// as an unknown variant (the schema says `{"const": "2.0"}`).
