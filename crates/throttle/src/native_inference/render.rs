@@ -239,15 +239,15 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         }
     }
 
+    // Each message's content as it stands on the wire: the results first.
+    let contents: Vec<Vec<Vec<u8>>> = turns
+        .iter()
+        .map(|turn| turn.results.iter().chain(&turn.rest).cloned().collect())
+        .collect();
     let messages: Vec<Vec<u8>> = turns
         .iter()
-        .map(|turn| {
-            let content: Vec<Vec<u8>> = turn.results.iter().chain(&turn.rest).cloned().collect();
-            object(&[
-                ("role", encode(&json!(turn.role))),
-                ("content", array(&content)),
-            ])
-        })
+        .zip(&contents)
+        .map(|(turn, content)| message(turn, content))
         .collect();
 
     let controls = &request.controls;
@@ -280,18 +280,18 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         members.push(("system", array(&system)));
     }
     members.push(("messages", array(&messages)));
-    if !request.tools.is_empty() {
-        let tools: Vec<Vec<u8>> = request
-            .tools
-            .iter()
-            .map(|tool| {
-                Ok(encode(&json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "input_schema": tool_schema(tool)?,
-                })))
-            })
-            .collect::<Result<_, RenderError>>()?;
+    let tools: Vec<Vec<u8>> = request
+        .tools
+        .iter()
+        .map(|tool| {
+            Ok(encode(&json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool_schema(tool)?,
+            })))
+        })
+        .collect::<Result<_, RenderError>>()?;
+    if !tools.is_empty() {
         members.push(("tools", array(&tools)));
     }
     if let Some(choice) = tool_choice(
@@ -354,13 +354,141 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         Vec::new()
     };
     let count = |role: &str| turns.iter().filter(|turn| turn.role == role).count() as u64;
+    let unmarked = object(&members);
+    // The cache marks, spent in the order of what the next call reads back:
+    // the conversation's last block (it stands behind tools and system, so
+    // one read covers all three), then the last system block, then the last
+    // tool. Each keeps a read point of its own when a later part changes.
+    let mut marks = 0_u32;
+    let allowed = plan.cache_marks.unwrap_or(0);
+    let mut marked_members = members;
+    if marks < allowed {
+        if let Some(conversation) = marked_conversation(&turns, &contents) {
+            set_member(&mut marked_members, "messages", conversation);
+            marks += 1;
+        }
+    }
+    if marks < allowed {
+        if let Some(blocks) = with_last_marked(&system) {
+            set_member(&mut marked_members, "system", array(&blocks));
+            marks += 1;
+        }
+    }
+    if marks < allowed {
+        if let Some(blocks) = with_last_marked(&tools) {
+            set_member(&mut marked_members, "tools", array(&blocks));
+            marks += 1;
+        }
+    }
+    let (body, unmarked_body) = if marks == 0 {
+        (unmarked, None)
+    } else {
+        (object(&marked_members), Some(unmarked))
+    };
     Ok(Rendered {
-        body: object(&members),
+        body,
         betas,
         user_messages: count("user"),
         assistant_messages: count("assistant"),
-        unmarked_body: None,
+        unmarked_body,
     })
+}
+
+/// One cache mark, as the last member of an object this module encoded: the
+/// provider's default lifetime of five minutes (THR-FR-17; the one-hour
+/// lifetime is a profile's control and is not written here).
+const CACHE_MARK: &[u8] = br#","cache_control":{"type":"ephemeral"}"#;
+
+/// `block` with a cache mark as its last member. `block` is a JSON object
+/// with at least one member, as `encode` and `object` write it.
+fn marked(block: &[u8]) -> Vec<u8> {
+    let end = block.len().saturating_sub(1);
+    let mut out = block[..end].to_vec();
+    out.extend_from_slice(CACHE_MARK);
+    out.push(b'}');
+    out
+}
+
+/// Whether the provider takes a cache mark on `block`: a text block that is
+/// not empty, a tool use, a tool result, an image, a document, or a tool
+/// definition. Never a reasoning block: custody's bytes are forwarded
+/// verbatim, and the provider caches a thinking block only beside other
+/// content, never by a mark of its own.
+fn markable(block: &[u8]) -> bool {
+    if block.last() != Some(&b'}') {
+        return false;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(block) else {
+        return false;
+    };
+    match value.get("type").and_then(Value::as_str) {
+        Some("text") => value
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty()),
+        Some("tool_use" | "tool_result" | "image" | "document") => true,
+        // A tool definition carries no `type`: its name marks it.
+        None => value.get("name").is_some() && value.get("input_schema").is_some(),
+        Some(_) => false,
+    }
+}
+
+/// `blocks` with its last block marked; `None` when there is none or the
+/// last one may not carry a mark.
+fn with_last_marked(blocks: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let (last, before) = blocks.split_last()?;
+    if !markable(last) {
+        return None;
+    }
+    let mut out = before.to_vec();
+    out.push(marked(last));
+    Some(out)
+}
+
+/// The `messages` array with the conversation's last block that may carry a
+/// mark marked: the search walks back from the end, over a replayed
+/// reasoning block or an empty text. `None` when no block may carry one.
+fn marked_conversation(turns: &[Turn], contents: &[Vec<Vec<u8>>]) -> Option<Vec<u8>> {
+    let (at_turn, at_block) = contents
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(turn, content)| {
+            content
+                .iter()
+                .rposition(|block| markable(block))
+                .map(|block| (turn, block))
+        })?;
+    let messages: Vec<Vec<u8>> = turns
+        .iter()
+        .zip(contents)
+        .enumerate()
+        .map(|(index, (turn, content))| {
+            if index == at_turn {
+                let mut content = content.clone();
+                content[at_block] = marked(&content[at_block]);
+                message(turn, &content)
+            } else {
+                message(turn, content)
+            }
+        })
+        .collect();
+    Some(array(&messages))
+}
+
+/// One message of the body: its role and its content.
+fn message(turn: &Turn, content: &[Vec<u8>]) -> Vec<u8> {
+    object(&[
+        ("role", encode(&json!(turn.role))),
+        ("content", array(content)),
+    ])
+}
+
+/// Replace the value of the member `key`.
+fn set_member(members: &mut [(&str, Vec<u8>)], key: &str, value: Vec<u8>) {
+    if let Some(member) = members.iter_mut().find(|(name, _)| *name == key) {
+        member.1 = value;
+    }
 }
 
 /// One message of the conversation as the provider reads it: its role, the

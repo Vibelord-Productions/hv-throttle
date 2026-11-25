@@ -20,7 +20,7 @@
 //! In every other case the body is byte for byte the body the route sent
 //! before it knew of marks.
 
-use hv_contracts::ports::inference::InferenceRequest;
+use hv_contracts::ports::inference::{InferenceRequest, ReuseHorizon};
 
 use super::catalog::Entry;
 
@@ -32,16 +32,19 @@ pub const MAX_MARKS: u32 = 4;
 /// The most marks the renderer may write into the body of `request`, served
 /// by the catalogue `entry`; `None` when the body carries none.
 pub fn decide(request: &InferenceRequest, entry: Option<&Entry>) -> Option<u32> {
-    // Not built yet: the route marks nothing.
-    let _ = (request, entry);
-    None
+    let intent = request.cache_intent.as_ref()?;
+    if intent.reuse_horizon == ReuseHorizon::None {
+        return None;
+    }
+    entry?;
+    Some(MAX_MARKS)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use hv_contracts::ports::inference::{
-        CacheIntent, CacheScope, RetentionCeiling, ReuseHorizon, StabilityClass,
+        CacheIntent, CacheScope, RetentionCeiling, StabilityClass,
     };
 
     fn intent(reuse_horizon: ReuseHorizon) -> CacheIntent {
