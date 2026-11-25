@@ -1251,6 +1251,9 @@ fn announced(tool: &str, summary: &str, call: &str) -> ToolBody {
         attempt_owner: None,
         origin: None,
         operation: None,
+        admitted_by: None,
+        refusal: None,
+        target: None,
     }
 }
 

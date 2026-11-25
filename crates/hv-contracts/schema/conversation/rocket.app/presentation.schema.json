@@ -63,7 +63,8 @@
               "omission",
               "artifact",
               "result",
-              "commission"
+              "commission",
+              "explainer"
             ],
             "type": "string"
           },
