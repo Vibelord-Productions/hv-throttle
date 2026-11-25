@@ -26,8 +26,15 @@ use hv_contracts::money::{checked_cost_micros, cost_usd, one_hour_rate_for};
 /// the flat GPT/o-series tier's `fast` cells from $5/$15 to $10/$30, and adds
 /// the `gpt-6-sol` and `gpt-6-luna` rows (BEY-7223), and the GPT-6.2 Astra
 /// and Sol rows from OpenAI's 2026-11 launch. Prior receipts keep the identity
-/// they were computed under.
-pub const API_PRICING_VERSION: &str = "throttle.api-pricing.2026-11.v3";
+/// they were computed under. `2026-11.v4`, in THIS tree's numbering (the
+/// donor tree's numbers differ from ours since v3), brings three rows of the
+/// donor's table at its v6: `claude-sonnet-5-5`'s published $0.10 cache read
+/// in place of the 2x-conservative $0.20, and the Fable 5.2 and Mythos 5.2
+/// standard and fast five-class rates; and two amendments of this tree:
+/// `claude-sonnet-5` at its published $2/$10 in place of the $3/$15 it never
+/// rose to, and a row for `claude-mythos-5-1`. Five cells of an existing row
+/// change (Sonnet 5) and one of another (Sonnet 5.5's cache read).
+pub const API_PRICING_VERSION: &str = "throttle.api-pricing.2026-11.v4";
 
 /// Five-class integer rate for a `(model, speed)` pair, or `None` when the
 /// exact provider model identifier is not on our price list.
@@ -52,11 +59,59 @@ pub fn strict_api_price_rates_at(model: &str, fast: bool) -> Option<ApiPriceRate
             standard
         });
     }
+    // The next two rows are the donor tree's own (bw-tools `src/pricing.rs` at
+    // its main 9d543118fca3, table v6), taken as written there and compared
+    // again with the pricing page on 2026-11-25.
+    //
+    // https://platform.claude.com/docs/en/about-claude/pricing (retrieved
+    // 2026-11-13): Fable 5.2 $8 input, $10 five-minute and $16 one-hour cache
+    // write, $0.20 cache read, $40 output per MTok; fast mode $16 / $80 with
+    // the cache multipliers stacking on top, so every class doubles. Only the
+    // published exact ID is priced.
+    if model == "claude-fable-5-2" {
+        let multiplier = if fast { 2 } else { 1 };
+        return Some(ApiPriceRates {
+            input: 8_000_000 * multiplier,
+            cache_read: 200_000 * multiplier,
+            cache_creation: 10_000_000 * multiplier,
+            cache_creation_1h: Some(16_000_000 * multiplier),
+            output: 40_000_000 * multiplier,
+        });
+    }
+    // Mythos 5.2 (BEY-7887): $8 input, $40 output, $0.20 cache read,
+    // $10 five-minute and $16 one-hour cache write, per the pricing page above
+    // (retrieved 2026-11-13). Its fast rates are published too, $16 / $80 in
+    // the same fast table as Fable 5.2 (the 2026-11-10 read saw Fable only),
+    // so the 2x classes are MEASURED and caps enable Mythos fast.
+    if model == "claude-mythos-5-2" {
+        let multiplier = if fast { 2 } else { 1 };
+        return Some(ApiPriceRates {
+            input: 8_000_000 * multiplier,
+            cache_read: 200_000 * multiplier,
+            cache_creation: 10_000_000 * multiplier,
+            cache_creation_1h: Some(16_000_000 * multiplier),
+            output: 40_000_000 * multiplier,
+        });
+    }
     // Fable 5.1 (2026-09-01): its published cache-read price is $0.25/MTok,
     // not the legacy 10%-of-input rate encoded by `from_base`. The default
     // five-minute write is $12.50 and the one-hour write $20 (2x input,
     // BEY-7208), each settled from the provider's own TTL split.
     if model == "claude-fable-5-1" {
+        return Some(ApiPriceRates {
+            input: 10_000_000,
+            cache_read: 250_000,
+            cache_creation: 12_500_000,
+            cache_creation_1h: Some(20_000_000),
+            output: 50_000_000,
+        });
+    }
+    // AN AMENDMENT OF THIS TREE (the donor has no such row; its BEY-8844):
+    // Mythos 5.1 at Fable 5.1's five figures, $10 input, $0.25 cache read,
+    // $12.50 five-minute and $20 one-hour cache write, $50 output per MTok
+    // (https://platform.claude.com/docs/en/about-claude/pricing, read on
+    // 2026-11-25). The page lists no fast rate for it.
+    if model == "claude-mythos-5-1" {
         return Some(ApiPriceRates {
             input: 10_000_000,
             cache_read: 250_000,
@@ -151,20 +206,40 @@ pub fn strict_api_price_rates_at(model: &str, fast: bool) -> Option<ApiPriceRate
     ) {
         return Some(ApiPriceRates::from_base(1_000_000, 5_000_000));
     }
+    // The donor tree's own row (bw-tools `src/pricing.rs` at its main
+    // 9d543118fca3), taken as written there and compared again with the
+    // pricing page on 2026-11-25.
+    //
     // Sonnet 5.5 (September 2026): $2/$10 sticker, $2.50 five-minute cache
-    // write. The pricing page fetched 2026-10-25 lists its cache read at
-    // $0.10/MTok (0.05x input), not the $0.20 `from_base` materializes, so
-    // this row over-settles cache reads 2x: conservative under A15, but not
-    // exact; correcting it is a separate pricing change. Not fast-capable.
-    // Priced on its own row so it does not inherit the older Sonnet tier
-    // below (DEF-1380).
+    // write, $4 one-hour write (2x input). Its PUBLISHED cache read is
+    // $0.10/MTok (0.05x input, verified on the pricing page 2026-11-07), not
+    // the $0.20 `from_base` would materialize, so this row is explicit five-
+    // class with a cache_read override — matching the exact live price rather
+    // than the former 2x-conservative approximation. Not fast-capable. Priced
+    // on its own row so it does not inherit the older Sonnet tier below
+    // (DEF-1380).
     if model == "claude-sonnet-5-5" {
+        return Some(ApiPriceRates {
+            input: 2_000_000,
+            cache_read: 100_000,
+            cache_creation: 2_500_000,
+            cache_creation_1h: Some(4_000_000),
+            output: 10_000_000,
+        });
+    }
+    // AN AMENDMENT OF THIS TREE (the donor still prices it on the older
+    // Sonnet row below; its BEY-8844): Sonnet 5 (July 2026) at $2 input and
+    // $10 output per MTok, with the usual multiples of $2 for its cache
+    // classes: a $0.20 read, a $2.50 five-minute write, a $4 one-hour write.
+    // Its introductory price is the standard one: the increase to $3/$15
+    // once scheduled for 2026-09-01 did not occur
+    // (https://platform.claude.com/docs/en/about-claude/pricing, its note 3,
+    // read on 2026-11-25).
+    if model == "claude-sonnet-5" {
         return Some(ApiPriceRates::from_base(2_000_000, 10_000_000));
     }
     // Sonnet is the default Anthropic tier; an empty model string resolves here
-    // too, matching the untagged-request default. Sonnet 5 (July 2026) stickers
-    // at the same $3/$15 (intro pricing of $2/$10 runs through 2026-08-31; the
-    // sticker is used so the budget guard never under-reserves after it ends).
+    // too, matching the untagged-request default.
     if matches!(
         model,
         "" | "claude-sonnet"
@@ -172,7 +247,6 @@ pub fn strict_api_price_rates_at(model: &str, fast: bool) -> Option<ApiPriceRate
             | "claude-sonnet-4-5"
             | "claude-sonnet-4-5-20250929"
             | "claude-sonnet-4-6"
-            | "claude-sonnet-5"
             | "claude-3-5-sonnet"
     ) {
         return Some(ApiPriceRates::from_base(3_000_000, 15_000_000));
@@ -676,8 +750,10 @@ mod tests {
     #[test]
     fn overflow_strict_hold_never_under_reserves_any_prompt_class_or_output_tariff() {
         assert_eq!(
+            // Four prompt tokens at Sonnet 5's dearest prompt class, the
+            // one-hour write at 4 micros a token, and two output tokens at 10.
             strict_overflow_request_hold_micros("claude-sonnet-5", false, 4, 2),
-            Ok(Some(MicroDollars(54)))
+            Ok(Some(MicroDollars(36)))
         );
         assert_eq!(
             strict_overflow_request_hold_micros("claude-opus-5", true, 1, 1),
@@ -736,8 +812,11 @@ mod tests {
         assert_eq!(base("claude-opus-4-6"), (5.0, 25.0));
         assert_eq!(base("claude-opus-4-1"), (15.0, 75.0));
         assert_eq!(base("claude-sonnet-4-6"), (3.0, 15.0));
-        assert_eq!(base("claude-sonnet-5"), (3.0, 15.0));
+        assert_eq!(base("claude-sonnet-5"), (2.0, 10.0));
         assert_eq!(base("claude-sonnet-5-5"), (2.0, 10.0));
+        assert_eq!(base("claude-fable-5-2"), (8.0, 40.0));
+        assert_eq!(base("claude-mythos-5-2"), (8.0, 40.0));
+        assert_eq!(base("claude-mythos-5-1"), (10.0, 50.0));
         assert_eq!(base("claude-haiku-4-5-20251001"), (1.0, 5.0));
         assert_eq!(base("claude-haiku-5-5"), (0.1, 0.5));
         // OpenAI rows (DEF-685): Astra at its published sticker, Sol at the
@@ -1132,15 +1211,15 @@ mod tests {
         assert_eq!(
             strict_api_price_rates_at("claude-sonnet-5", false),
             Some(ApiPriceRates {
-                input: 3_000_000,
-                cache_read: 300_000,
-                cache_creation: 3_750_000,
-                cache_creation_1h: Some(6_000_000),
-                output: 15_000_000,
+                input: 2_000_000,
+                cache_read: 200_000,
+                cache_creation: 2_500_000,
+                cache_creation_1h: Some(4_000_000),
+                output: 10_000_000,
             })
         );
         // Opus 5.5 publishes a $0.20 cache read (5% of input), so it cannot
-        // be a `from_base` row; Sonnet 5.5's $0.20 is exactly 10% of its $2.
+        // be a `from_base` row; Sonnet 5.5 publishes $0.10, 5% of its $2.
         assert_eq!(
             strict_api_price_rates_at("claude-opus-5-5", false),
             Some(ApiPriceRates {
@@ -1155,7 +1234,7 @@ mod tests {
             strict_api_price_rates_at("claude-sonnet-5-5", false),
             Some(ApiPriceRates {
                 input: 2_000_000,
-                cache_read: 200_000,
+                cache_read: 100_000,
                 cache_creation: 2_500_000,
                 cache_creation_1h: Some(4_000_000),
                 output: 10_000_000,
@@ -1172,7 +1251,8 @@ mod tests {
                     output: 1_000_000,
                 },
             ),
-            Ok(Some(MicroDollars(22_050_000)))
+            // A million tokens of each: 2 + 0.20 + 2.50 + 10 dollars.
+            Ok(Some(MicroDollars(14_700_000)))
         );
         let usd = strict_api_cost_usd(
             "claude-sonnet-5",
@@ -1186,15 +1266,16 @@ mod tests {
         )
         .unwrap();
         assert!(
-            (usd - 22.05).abs() < 1e-9,
+            (usd - 14.70).abs() < 1e-9,
             "the compatibility USD API derives from the integer rate table: {usd}"
         );
     }
 
     #[test]
     fn integer_cost_rounds_each_billable_component_upward() {
-        // Sonnet rates per token are 3, 0.3, 3.75, and 15 micros. The two
-        // fractional cache components round independently, not after summing.
+        // Sonnet 5 rates per token are 2, 0.2, 2.5, and 10 micros. The two
+        // fractional cache components round independently, not after summing:
+        // 2 + 1 (0.2 upward) + 3 (2.5 upward) + 10.
         assert_eq!(
             strict_api_cost_micros(
                 "claude-sonnet-5",
@@ -1206,7 +1287,7 @@ mod tests {
                     output: 1,
                 },
             ),
-            Ok(Some(MicroDollars(23)))
+            Ok(Some(MicroDollars(16)))
         );
         assert_eq!(
             strict_api_cost_micros(
@@ -1217,7 +1298,8 @@ mod tests {
                     ..TokenSpend::default()
                 },
             ),
-            Ok(Some(MicroDollars(18)))
+            // Ten reads are 2 micros and four writes are 10.
+            Ok(Some(MicroDollars(12)))
         );
     }
 
@@ -1255,12 +1337,12 @@ mod tests {
 
     #[test]
     fn reserved_hold_prices_one_prompt_token_per_byte_and_full_output_cap() {
-        // Four Sonnet body bytes cost 4 * 3.75 = 15 micros as cache writes;
-        // two possible output tokens cost 30 micros. This deliberately differs
+        // Four Sonnet 5 body bytes cost 4 * 2.5 = 10 micros as cache writes;
+        // two possible output tokens cost 20 micros. This deliberately differs
         // from the legacy 4-bytes-per-token realistic overflow estimate.
         assert_eq!(
             reserved_request_hold_micros("claude-sonnet-5", false, 4, 2),
-            Ok(Some(MicroDollars(45)))
+            Ok(Some(MicroDollars(30)))
         );
         assert_eq!(
             reserved_request_hold_micros("claude-opus-5", true, 1, 1),
