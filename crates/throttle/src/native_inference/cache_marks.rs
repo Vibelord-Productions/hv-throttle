@@ -36,7 +36,10 @@ pub fn decide(request: &InferenceRequest, entry: Option<&Entry>) -> Option<u32> 
     if intent.reuse_horizon == ReuseHorizon::None {
         return None;
     }
-    entry?;
+    let entry = entry?;
+    // The run budget reserves a call's prompt at this rate before the call
+    // is sent; a model the price table cannot price a write for is not marked.
+    crate::pricing::strict_api_price_rates_at(&entry.upstream_model, false)?;
     Some(MAX_MARKS)
 }
 
