@@ -500,6 +500,12 @@ wire_enum! {
         /// Allowed by a session grant with a scope ceiling: a tool, a
         /// specifier and an expiry ([`crate::ports::policy::SessionGrant`]).
         AllowAlways = "allow_always",
+        /// Allowed by a tool-wide session grant: this tool, any arguments, for
+        /// this session (VIBE-3724).
+        AllowTool = "allow_tool",
+        /// Allowed by an all-built-in-tools session grant: every contained
+        /// built-in call, for this session (VIBE-3724).
+        AllowAllTools = "allow_all_tools",
     }
 }
 
