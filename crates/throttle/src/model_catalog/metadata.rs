@@ -598,6 +598,30 @@ mod tests {
         assert!(automatic_eligible("deepseek", "deepseek-flash"));
     }
 
+    /// AN AMENDMENT OF THIS TREE (THR-PRICE-ROWS, 2026-11-25). The gate above
+    /// makes a price row the key to automatic membership, so the three price
+    /// rows that member adds also let a `claude` pool take these ids from a
+    /// provider listing that reports them. The bundled list still holds none
+    /// of the three: a pool that reads only the bundled list offers none.
+    #[test]
+    fn the_three_newly_priced_claude_models_are_eligible_and_not_in_the_bundled_list() {
+        let bundled = fallback("claude").unwrap();
+        for id in ["claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2"] {
+            assert!(
+                automatic_eligible("claude", id),
+                "{id} has a price row, so a listing that reports it is taken"
+            );
+            assert!(
+                exact("claude", id).unwrap().is_none(),
+                "{id} is not in the bundled metadata"
+            );
+            assert!(
+                bundled.iter().all(|row| row.id != id),
+                "{id} is not in the bundled list"
+            );
+        }
+    }
+
     #[test]
     fn membership_policy_digest_covers_the_claude_price_gate() {
         use sha2::{Digest, Sha256};
