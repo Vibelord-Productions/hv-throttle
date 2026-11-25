@@ -833,6 +833,8 @@ mod tests {
             ("claude-opus-4-1", false, true, true, false, true),
             ("claude-sonnet-5", false, false, true, false, false),
             ("claude-sonnet-4-6", false, true, true, false, true),
+            ("claude-fable-5-2", true, false, true, true, false),
+            ("claude-mythos-5-2", true, false, true, true, false),
             ("claude-fable-5-1", true, false, true, false, false),
             ("claude-fable-5", true, false, true, false, false),
             ("claude-mythos-5", true, false, true, false, false),
@@ -976,6 +978,8 @@ mod tests {
         assert!(effort_injection_allowed("claude-opus-5"));
         assert!(effort_injection_allowed("claude-sonnet-4-6"));
         assert!(!effort_injection_allowed("claude-haiku-4-5-20251001"));
+        assert!(speed_injection_allowed("claude-fable-5-2"));
+        assert!(speed_injection_allowed("claude-mythos-5-2"));
         assert!(speed_injection_allowed("claude-opus-5"));
         assert!(speed_injection_allowed("claude-opus-4-8"));
         assert!(!speed_injection_allowed("claude-opus-4-7"));
@@ -1067,7 +1071,13 @@ mod tests {
 
     #[test]
     fn sanitizer_strips_non_adaptive_thinking_on_always_on_models() {
-        for model in ["claude-fable-5-1", "claude-fable-5", "claude-mythos-5"] {
+        for model in [
+            "claude-fable-5-2",
+            "claude-fable-5-1",
+            "claude-fable-5",
+            "claude-mythos-5-2",
+            "claude-mythos-5",
+        ] {
             for bad in [
                 json!({"type": "disabled"}),
                 json!({"type": "enabled", "budget_tokens": 512}),
@@ -1217,7 +1227,15 @@ mod tests {
             assert!(sanitize_body_for_model(model, &mut body), "{model}");
             assert!(body.get("speed").is_none(), "{model}");
         }
-        for model in ["claude-opus-5", "claude-opus-4-8", "claude-opus-6"] {
+        // Mythos 5.2 keeps `speed`: its fast mode is published (pricing page
+        // retrieved 2026-11-13), so the sanitizer forwards it like Fable 5.2.
+        for model in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-opus-5",
+            "claude-opus-4-8",
+            "claude-opus-6",
+        ] {
             let mut body = json!({"model": model, "speed": "fast"});
             assert!(!sanitize_body_for_model(model, &mut body), "{model}");
             assert_eq!(body["speed"], "fast", "{model}");
