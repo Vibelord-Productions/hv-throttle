@@ -1212,14 +1212,50 @@ mod tests {
                  fact with {capacity:?} recorded; EXPECTED that capacity, no basis and the \
                  worst case"
             );
+        }
+    }
+
+    /// The writer's half of VIBE-3752: a call that is no trial's and whose
+    /// cost is unknown states the capacity its attempt recorded, as a
+    /// trial's does, so the usage read can show the unknown line under what
+    /// served it. It states no amount: only a trial counts at its worst
+    /// case. With no attempt recorded it states nothing, as before.
+    #[test]
+    fn a_persons_unknown_cost_fact_states_the_capacity_its_attempt_recorded() {
+        let cases: [(Option<CapacityClass>, Option<&str>, Option<&str>); 5] = [
+            (
+                Some(CapacityClass::Overflow),
+                Some("paid"),
+                Some("overflow"),
+            ),
+            (Some(CapacityClass::ApiKey), None, Some("api_key")),
+            (
+                Some(CapacityClass::Subscription),
+                Some("subscription"),
+                Some("subscription"),
+            ),
+            (Some(CapacityClass::Reserved), None, Some("reserved")),
+            (None, None, None),
+        ];
+        for (capacity, lane, class) in cases {
             let person = SettledCall { capacity, ..call() };
             let fact = person
                 .fact(&hold(), &Cost::Unknown, DEPLOYMENT, 5)
                 .expect("a fact");
             assert_eq!(
-                (fact.lane, fact.capacity_class, fact.list_cost_micros),
-                (None, None, None),
-                "a call that is no trial's is written as before"
+                (
+                    fact.lane.as_deref(),
+                    fact.capacity_class.as_deref(),
+                    fact.basis.as_deref(),
+                    fact.list_cost_micros,
+                    fact.settled_cost_micros,
+                    fact.team_id.is_some(),
+                ),
+                (lane, class, None, None, None, true),
+                "OBSERVED (lane, capacity class, basis, list micros, settled micros, a team \
+                 id) of an unknown-cost fact of a call that is no trial's, with {capacity:?} \
+                 recorded; EXPECTED that capacity, no basis, no amount, and the team id the \
+                 usage read takes as the fact's holder"
             );
         }
     }
