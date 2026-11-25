@@ -2232,9 +2232,13 @@ mod tests {
 
     /// VIBE-3651: an API-key call that ended with no amount, whose
     /// reservation no hold of this daemon counts (the daemon restarted), is
-    /// never read as zero: the commission's next call is refused by the
-    /// unpriced word, on any pool, and the figures say the call is not held.
-    /// Before, the ledger summed it as nothing and the call was admitted.
+    /// never read as zero: the commission's next call is refused, on any
+    /// pool, and the figures say the call is not held. Before, the ledger
+    /// summed it as nothing and the call was admitted.
+    ///
+    /// The word is `commission_call_unsettled`: a cost of this run is
+    /// unknown, as for a call cut by a stop. It was the unpriced word, which
+    /// now means one thing only, a call whose own model has no price.
     #[test]
     fn an_api_key_call_with_no_amount_that_no_hold_counts_refuses_the_next_call() {
         let row = RunLedger {
@@ -2250,7 +2254,13 @@ mod tests {
                 .expect_err(
                     "a call with no amount that no hold counts is never read as zero: refused",
                 );
-            assert_eq!(refused_detail(&refusal), UNPRICED_DETAIL, "{pool:?}");
+            assert_eq!(
+                refused_detail(&refusal),
+                CALL_UNSETTLED_DETAIL,
+                "OBSERVED the refusal's word on {pool:?} for an earlier call with no amount \
+                 that nothing counts; EXPECTED the word of a run with an unknown cost, not \
+                 the word of a model with no price"
+            );
             let InferenceError::Capacity { run_budget, .. } = refusal else {
                 unreachable!()
             };
@@ -2260,6 +2270,42 @@ mod tests {
                 "OBSERVED the figures on {pool:?}; EXPECTED the one call said to be not held"
             );
         }
+    }
+
+    /// Each word has one meaning. A call whose own model has no price, in a
+    /// run that also has an earlier call with no amount that nothing counts,
+    /// is refused for the earlier call: the run starts no further call
+    /// whatever the next one is. The same call in a run with no such earlier
+    /// call keeps the unpriced word.
+    #[test]
+    fn a_call_with_no_price_beside_an_earlier_unknown_cost_answers_the_runs_word() {
+        let unknown = RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        };
+        let words: Vec<String> = [unknown, RunLedger::default()]
+            .into_iter()
+            .map(|row| {
+                let refusal = open_gate(row)
+                    .admit_for(
+                        "local",
+                        "commission",
+                        &budget(100),
+                        0,
+                        PoolBilling::ApiKeyCanServe,
+                    )
+                    .expect_err("a call with no price is refused where an API key can serve");
+                refused_detail(&refusal).to_owned()
+            })
+            .collect();
+        assert_eq!(
+            words,
+            [CALL_UNSETTLED_DETAIL, UNPRICED_DETAIL],
+            "OBSERVED the words of a call with no price, beside an earlier call of unknown \
+             cost and alone; EXPECTED the run's word first and the model's word alone"
+        );
     }
 
     /// VIBE-3651's guard does not refuse a call whose own hold still counts:
