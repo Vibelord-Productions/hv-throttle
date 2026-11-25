@@ -657,6 +657,7 @@ const CAMPAIGN: &str = "campaign-7c1d2e9f";
 fn served_request(n: u32) -> RequestRow {
     RequestRow {
         outcome: some("admitted"),
+        dispatch_billing: None,
         payload_digest: Some(format!("sha256:{n:064x}")),
         request_class: Some("interactive".to_owned()),
         catalog_revision: Some("17".to_owned()),

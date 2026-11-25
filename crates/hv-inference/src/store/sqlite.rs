@@ -1571,6 +1571,7 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
         request_class: row.get(21)?,
         catalog_revision: row.get(22)?,
         outcome: row.get(23)?,
+        dispatch_billing: row.get(24)?,
     })
 }
 
@@ -1778,6 +1779,70 @@ mod tests {
             .unsettled_served_request_ids(None, "commission-none")
             .expect("empty read")
             .is_empty());
+    }
+
+    /// VIBE-3660, second part: a claim admitted on a pool that holds
+    /// subscription accounts only is left out of the unsettled calls, since
+    /// nothing bills such a call. Every other claim stays in: one an API key
+    /// can serve, a team's (the trial gate finds a trial's cut call through
+    /// these rows), and one with no billing recorded, which is every row
+    /// written before 0018.
+    #[test]
+    fn a_claim_admitted_on_a_subscription_only_pool_is_left_out_of_the_unsettled_calls() {
+        let mut store = migrated();
+        let cases = [
+            (
+                "00000000-0000-4000-8000-0000000000d1",
+                Some("subscription_only"),
+            ),
+            (
+                "00000000-0000-4000-8000-0000000000d2",
+                Some("api_key_can_serve"),
+            ),
+            ("00000000-0000-4000-8000-0000000000d3", Some("team_settled")),
+            ("00000000-0000-4000-8000-0000000000d4", None),
+        ];
+        for organization in [None, Some(ORG)] {
+            for (n, (request_id, billing)) in cases.into_iter().enumerate() {
+                // One row an organization, one row this computer: distinct ids.
+                let request_id = match organization {
+                    None => request_id.to_owned(),
+                    Some(_) => request_id.replace("-0000000000d", "-0000000000e"),
+                };
+                let mut row = claim_row(&request_id, organization, "commission-b", None);
+                row.received_at_us = i64::try_from(n).expect("a small index") + 1;
+                row.dispatch_billing = billing.map(str::to_owned);
+                store
+                    .insert_request(&row, None, None)
+                    .unwrap_or_else(|error| panic!("the claim {request_id}: {error:?}"));
+            }
+            let suffix = if organization.is_some() { "e" } else { "d" };
+            let expected: Vec<String> = [2, 3, 4]
+                .iter()
+                .map(|n| format!("00000000-0000-4000-8000-0000000000{suffix}{n}"))
+                .collect();
+            let unsettled = store
+                .unsettled_served_request_ids(organization, "commission-b")
+                .expect("the read");
+            assert_eq!(
+                unsettled, expected,
+                "OBSERVED the unsettled calls of {organization:?} over four claims (subscription \
+                 only, an API key can serve, team settled, no billing recorded); EXPECTED the \
+                 last three"
+            );
+        }
+        // The value is the store's to keep: a word outside the set is refused.
+        let mut invalid = claim_row(
+            "00000000-0000-4000-8000-0000000000d9",
+            None,
+            "commission-b",
+            None,
+        );
+        invalid.dispatch_billing = Some("free".to_owned());
+        assert!(
+            store.insert_request(&invalid, None, None).is_err(),
+            "a billing word outside the set is refused by the store"
+        );
     }
 
     /// VIBE-3660a: the ledger read with the fact check answers the same

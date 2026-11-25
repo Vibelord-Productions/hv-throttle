@@ -807,7 +807,8 @@ impl PgStore {
                         ingress, route, refusal, principal_kind, principal_id,
                         organization_id::text, machine_id, session_method, key_thumbprint,
                         actor_kind, actor_id, role, lane, attribution, settings_revision,
-                        capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome
+                        capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome,
+                        dispatch_billing
                    FROM hv_inference.requests
                   WHERE request_id = $1::text::uuid
                     AND organization_id IS NOT DISTINCT FROM $2::text::uuid",
@@ -841,6 +842,7 @@ impl PgStore {
             request_class: row.get(21),
             catalog_revision: row.get(22),
             outcome: row.get(23),
+            dispatch_billing: row.get(24),
         }))
     }
 

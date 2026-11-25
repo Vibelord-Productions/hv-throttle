@@ -1139,6 +1139,33 @@ pub fn durable_match(
         .map_err(|error| error.to_string())
 }
 
+/// The claim row of a served call on the local socket: its identity, its
+/// frame digest, and the billing of the pool it was admitted under.
+fn claim_row(
+    identity: &NativeIdentity,
+    catalog_revision: String,
+    billing: run_budget::PoolBilling,
+    now_ms: u64,
+) -> hv_inference::store::request::RequestRow {
+    // The billing is not written yet (VIBE-3660, second part: the tests
+    // come first).
+    let _ = billing;
+    hv_inference::store::request::RequestRow {
+        request_id: identity.request_id.clone(),
+        operation_id: Some(identity.operation_id.clone()),
+        principal_id: Some(identity.principal.clone()),
+        organization_id: identity.organization.clone(),
+        payload_digest: Some(identity.payload_digest.clone()),
+        request_class: Some(identity.request_class.clone()),
+        catalog_revision: Some(catalog_revision),
+        received_at_us: i64::try_from(now_ms.saturating_mul(1000)).unwrap_or(i64::MAX),
+        ingress: "uds".to_owned(),
+        route: "served".to_owned(),
+        attribution: serde_json::to_string(&identity.attribution).ok(),
+        ..Default::default()
+    }
+}
+
 /// Claim custody and acknowledge its durable row before the caller dispatches.
 /// The index serializes concurrent requests within this daemon. A dropped
 /// future retains custody; only a confirmed failure before commit releases it.
@@ -1147,6 +1174,7 @@ pub async fn claim_before_dispatch(
     operations: &Arc<operations::NativeOperations>,
     request: &InferenceRequest,
     identity: &NativeIdentity,
+    billing: run_budget::PoolBilling,
     now_ms: u64,
 ) -> Result<operations::OperationClaim, operations::Decision> {
     let key = identity.operation_key();
@@ -1160,20 +1188,12 @@ pub async fn claim_before_dispatch(
     let lineage = display.lineage.as_mut().expect("native lineage");
     lineage.route = crate::inference_outcome::RouteReason::Unknown;
     identity.stamp(lineage, true);
-    let row = hv_inference::store::request::RequestRow {
-        request_id: identity.request_id.clone(),
-        operation_id: Some(identity.operation_id.clone()),
-        principal_id: Some(identity.principal.clone()),
-        organization_id: identity.organization.clone(),
-        payload_digest: Some(identity.payload_digest.clone()),
-        request_class: Some(identity.request_class.clone()),
-        catalog_revision: Some(request.catalog_revision.0.to_string()),
-        received_at_us: i64::try_from(now_ms.saturating_mul(1000)).unwrap_or(i64::MAX),
-        ingress: "uds".to_owned(),
-        route: "served".to_owned(),
-        attribution: serde_json::to_string(&identity.attribution).ok(),
-        ..Default::default()
-    };
+    let row = claim_row(
+        identity,
+        request.catalog_revision.0.to_string(),
+        billing,
+        now_ms,
+    );
     #[cfg(feature = "test-support")]
     if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
         return Ok(claim.defer_commit(state.clone(), row, display));
@@ -2963,6 +2983,33 @@ mod tests {
             pool: Name::new("claude").unwrap(),
             model: Name::new("claude-sonnet-4-6").unwrap(),
             effort: None,
+        }
+    }
+
+    /// VIBE-3660, second part: the claim row says under which billing the
+    /// call was admitted, in the store's own three words, so a restarted
+    /// service can tell a cut subscription call from one an API key may
+    /// have billed. The value is the gate's own, never the caller's.
+    #[test]
+    fn a_claim_row_carries_the_billing_its_call_was_admitted_under() {
+        use run_budget::PoolBilling;
+        for (billing, word) in [
+            (PoolBilling::SubscriptionOnly, "subscription_only"),
+            (PoolBilling::ApiKeyCanServe, "api_key_can_serve"),
+            (PoolBilling::TeamSettled, "team_settled"),
+        ] {
+            let row = claim_row(&identity(), "7".to_owned(), billing, 5);
+            assert_eq!(
+                (
+                    row.dispatch_billing.as_deref(),
+                    row.route.as_str(),
+                    row.outcome.as_deref(),
+                    row.is_live_claim(),
+                ),
+                (Some(word), "served", None, true),
+                "OBSERVED (billing, route, outcome, a claim) of the claim row of a call \
+                 admitted under {billing:?}; EXPECTED the word {word:?} on a served claim"
+            );
         }
     }
 

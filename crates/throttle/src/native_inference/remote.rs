@@ -600,6 +600,7 @@ impl Pending {
         });
         let row = RequestRow {
             outcome: Some("admitted".to_owned()),
+            dispatch_billing: None,
             payload_digest: self.payload_digest.clone(),
             request_class: self.request_class.clone(),
             catalog_revision: self.catalog_revision.clone(),

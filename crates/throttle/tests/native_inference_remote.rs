@@ -1049,6 +1049,12 @@ async fn an_admitted_person_is_served_with_the_credential_stripped_and_the_recor
     assert_eq!(row.actor_id.as_deref(), Some(PERSON));
     assert_eq!(row.key_thumbprint.as_deref(), Some(THUMBPRINT));
     assert_eq!(row.session_method.as_deref(), Some("browser_pkce"));
+    assert_eq!(
+        row.dispatch_billing.as_deref(),
+        Some("team_settled"),
+        "OBSERVED the billing on a person's remote request record; EXPECTED the team's: the \
+         team budget settles a remote call"
+    );
     assert_eq!(row.settings_revision, Some(7));
     assert!(row.attribution.is_some());
     let lane: serde_json::Value = serde_json::from_str(row.lane.as_deref().unwrap()).unwrap();
@@ -1651,6 +1657,12 @@ async fn a_campaign_trial_is_served_on_a_metered_account_held_at_its_worst_case_
     let (row, _) = &records[0];
     assert_eq!(row.route, "served");
     assert_eq!(row.session_method.as_deref(), Some(CAMPAIGN_TRIAL_METHOD));
+    assert_eq!(
+        row.dispatch_billing.as_deref(),
+        Some("team_settled"),
+        "OBSERVED the billing on a trial's request record; EXPECTED the team's, which keeps a \
+         trial's cut call among the unsettled ones"
+    );
     assert_eq!(row.principal_id.as_deref(), Some(CAMPAIGN));
     assert_eq!(row.actor_kind.as_deref(), Some("machine"));
     let attribution: serde_json::Value =

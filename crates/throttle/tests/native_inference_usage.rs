@@ -165,6 +165,7 @@ fn record(
         request_class: None,
         catalog_revision: None,
         outcome: Some("admitted".to_owned()),
+        dispatch_billing: None,
         request_id: request_id(n),
         operation_id: operation.map(str::to_owned),
         received_at_us: W0 + i64::from(n) * 60_000_000,

@@ -294,6 +294,7 @@ const REQUEST_COLUMNS: &[ColumnSpec] = &[
     col("request_class", Text, true, 11),
     col("catalog_revision", Text, true, 11),
     col("outcome", Text, true, 11),
+    col("dispatch_billing", Text, true, 18),
 ];
 
 const INTROSPECTION_VERDICT_COLUMNS: &[ColumnSpec] = &[
@@ -595,6 +596,7 @@ pub const TABLES: [TableSpec; 15] = [
             ("requests_session_methods_check", 17),
             ("requests_actor_kinds_check", 17),
             ("requests_trial_machine_check", 17),
+            ("requests_dispatch_billing_check", 18),
         ],
     },
     TableSpec {

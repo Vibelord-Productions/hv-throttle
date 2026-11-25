@@ -1,0 +1,34 @@
+-- hv-inference store, PostgreSQL edition, migration
+-- 0018_requests_dispatch_billing. Paired with
+-- sqlite/0018_requests_dispatch_billing.sql: the same number, the same slug
+-- and the same logical change (lockstep), and the parity test
+-- (src/store/parity.rs) holds the two to one logical schema.
+--
+-- THE REQUEST RECORD KEEPS THE BILLING OF THE POOL A CALL WAS ADMITTED UNDER
+-- (VIBE-3660, second part; owner @hypervibe.throttle-runtime; the path's
+-- owner @bw-tools.throttle-platform named the column and its values and gives
+-- its yes by blob). A claim row is written before a served call is sent. When
+-- the model service stops under such a call, the row keeps route `served` and
+-- no outcome, and the commission's next call is refused after the restart:
+-- the cut call's cost is unknown, never zero (the first part, 0011's columns).
+-- That is stricter than needed for a call admitted on a pool that holds
+-- subscription accounts only, which nothing bills per call. The running
+-- service already tells the three cases apart in memory; this column lets
+-- the restarted one do the same.
+--
+--   `dispatch_billing` is the server's own admission evidence: it is computed
+--   from the pool the call was admitted under, before the claim row is
+--   written, and nothing a caller sends reaches it. It is written with the
+--   claim and never changed afterwards: a pool that gains an account later
+--   does not rewrite a call already claimed.
+--     subscription_only   the pool holds subscription accounts only
+--     api_key_can_serve   an API-key account of the pool can serve the call
+--     team_settled        a team's call, which the team budget settles
+--   NULL is every row written before this pair and every row that is no
+--   claim; a reader takes NULL as not recorded, the careful side.
+--
+-- Nullable, no default: existing rows are not rewritten. Row-level security
+-- is unchanged: the column adds no key and no policy.
+ALTER TABLE hv_inference.requests ADD COLUMN dispatch_billing TEXT
+  CONSTRAINT requests_dispatch_billing_check
+  CHECK (dispatch_billing IN ('subscription_only', 'api_key_can_serve', 'team_settled'));
