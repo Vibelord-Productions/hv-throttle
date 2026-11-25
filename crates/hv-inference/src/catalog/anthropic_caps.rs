@@ -1165,6 +1165,139 @@ mod tests {
         );
     }
 
+    /// All five levels, as the provider's effort page lists them.
+    const FIVE_LEVELS: &[Effort] = &[
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::Xhigh,
+        Effort::Max,
+    ];
+
+    /// MODEL-CAPS-FROM-PAGE. Claude Opus 5.5, as the provider's pages say on
+    /// 2026-11-25: the thinking page's table reads "400 error" for
+    /// `"disabled"`, for `"between_tools"` and for `"enabled"`, and "Claude
+    /// Fable 5.2, ..., Claude Opus 5.5, and Claude Mythos Preview reject
+    /// `thinking: {type: "disabled"}`"; the effort page reads "Claude Opus
+    /// 5.5 supports all five effort levels". Before this row the id took the
+    /// Opus 5 row by longest prefix: thinking off forwarded at effort high or
+    /// below, and `xhigh` lowered to `high`.
+    #[test]
+    fn opus_5_5_keeps_its_thinking_on_and_takes_all_five_effort_levels() {
+        const MODEL: &str = "claude-opus-5-5";
+        let caps = model_caps(MODEL);
+        assert!(caps.thinking_always_on, "thinking cannot be turned off");
+        assert_eq!(caps.disabled_thinking_max_effort, None);
+        assert!(caps.supports_effort && caps.supports_xhigh_effort);
+        assert!(caps.supports_fast, "the pricing page lists its fast rate");
+        assert!(!caps.sampling_params_allowed && !caps.supports_enabled_thinking);
+        assert!(caps.supports_system_role_messages);
+        assert_eq!(caps_row(MODEL).and_then(effort_ladder), Some(FIVE_LEVELS));
+        assert!(!side_call_thinking_disabled_allowed(MODEL));
+
+        // Thinking off is a 400 at every effort level: the sanitizer removes
+        // it and the call goes on with the model's own adaptive thinking.
+        for effort in ["low", "high", "max"] {
+            let mut body = json!({
+                "model": MODEL,
+                "thinking": {"type": "disabled"},
+                "output_config": {"effort": effort},
+            });
+            assert!(sanitize_body_for_model(MODEL, &mut body), "{effort}");
+            assert!(body.get("thinking").is_none(), "{effort}");
+            assert_eq!(body["output_config"]["effort"], effort);
+        }
+        // `xhigh` is a level of this model: it is not lowered.
+        let mut xhigh = json!({"model": MODEL, "output_config": {"effort": "xhigh"}});
+        assert!(!sanitize_body_for_model(MODEL, &mut xhigh));
+        assert_eq!(xhigh["output_config"]["effort"], "xhigh");
+
+        // The control: Claude Opus 5 itself keeps its own row.
+        assert_eq!(caps_row("claude-opus-5"), Some(CapsRow::Opus5));
+        assert!(!model_caps("claude-opus-5").thinking_always_on);
+        assert!(!model_caps("claude-opus-5").supports_xhigh_effort);
+    }
+
+    /// MODEL-CAPS-FROM-PAGE. Claude Sonnet 5.5, as the provider's pages say
+    /// on 2026-11-25: "Claude Sonnet 5.5 also has thinking on by default, and
+    /// it rejects `thinking: {type: "disabled"}` with a 400 error. To turn
+    /// off up-front thinking, send `thinking: {type: "between_tools"}`
+    /// instead. It's the lowest thinking setting on Claude Sonnet 5.5, and
+    /// it's accepted at effort `high` or below."; "At `xhigh` or `max` it
+    /// returns a 400 error"; "Claude Sonnet 5.5 supports all five effort
+    /// levels". Before this row the id took the Sonnet 5 row by longest
+    /// prefix: thinking off forwarded.
+    #[test]
+    fn sonnet_5_5_rejects_thinking_off_and_takes_between_tools_at_high_or_below() {
+        const MODEL: &str = "claude-sonnet-5-5";
+        let caps = model_caps(MODEL);
+        assert!(caps.thinking_on_by_default);
+        assert!(
+            !caps.thinking_always_on,
+            "`between_tools` is a legal thinking setting beside adaptive"
+        );
+        assert!(caps.supports_effort && caps.supports_xhigh_effort);
+        assert!(!caps.supports_fast && !caps.sampling_params_allowed);
+        assert_eq!(caps_row(MODEL).and_then(effort_ladder), Some(FIVE_LEVELS));
+        assert!(!side_call_thinking_disabled_allowed(MODEL));
+
+        // Thinking off is a 400: removed, with or without an effort.
+        for effort in [None, Some("low"), Some("max")] {
+            let mut body = json!({"model": MODEL, "thinking": {"type": "disabled"}});
+            if let Some(effort) = effort {
+                body["output_config"] = json!({"effort": effort});
+            }
+            assert!(sanitize_body_for_model(MODEL, &mut body), "{effort:?}");
+            assert!(body.get("thinking").is_none(), "{effort:?}");
+        }
+        // `between_tools` is forwarded as sent at effort high or below, and
+        // with no effort in the body (the model's default is high).
+        for effort in [None, Some("low"), Some("high")] {
+            let mut body = json!({"model": MODEL, "thinking": {"type": "between_tools"}});
+            if let Some(effort) = effort {
+                body["output_config"] = json!({"effort": effort});
+            }
+            assert!(!sanitize_body_for_model(MODEL, &mut body), "{effort:?}");
+            assert_eq!(body["thinking"]["type"], "between_tools", "{effort:?}");
+        }
+        // Above high it is a 400: the thinking setting is removed and the
+        // effort the caller asked for stays.
+        for effort in ["xhigh", "max"] {
+            let mut body = json!({
+                "model": MODEL,
+                "thinking": {"type": "between_tools"},
+                "output_config": {"effort": effort},
+            });
+            assert!(sanitize_body_for_model(MODEL, &mut body), "{effort}");
+            assert!(body.get("thinking").is_none(), "{effort}");
+            assert_eq!(body["output_config"]["effort"], effort);
+        }
+
+        // The control: Claude Sonnet 5 itself still forwards thinking off.
+        let mut sonnet5 = json!({"model": "claude-sonnet-5", "thinking": {"type": "disabled"}});
+        assert!(!sanitize_body_for_model("claude-sonnet-5", &mut sonnet5));
+        assert_eq!(sonnet5["thinking"]["type"], "disabled");
+        assert!(side_call_thinking_disabled_allowed("claude-sonnet-5"));
+    }
+
+    /// MODEL-CAPS-FROM-PAGE. The effort page on 2026-11-25: "Claude Fable 5.2
+    /// supports all five effort levels.", "The same recommendations apply to
+    /// Claude Mythos 5.2.", and its level table names both models for `xhigh`
+    /// and for `max`. The control: the older rows of the family stay uncited.
+    #[test]
+    fn fable_5_2_and_mythos_5_2_cite_all_five_effort_levels() {
+        for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            assert_eq!(
+                caps_row(model).and_then(effort_ladder),
+                Some(FIVE_LEVELS),
+                "{model}"
+            );
+        }
+        for model in ["claude-fable-5-1", "claude-fable-5", "claude-mythos-5"] {
+            assert_eq!(caps_row(model).and_then(effort_ladder), None, "{model}");
+        }
+    }
+
     #[test]
     fn sanitizer_strips_thinking_entirely_for_haiku() {
         // Haiku rejects the thinking parameter in ANY form — the final-word
