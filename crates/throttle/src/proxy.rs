@@ -22080,6 +22080,8 @@ async fn openai_models_handler(
     Ok(axum::Json(json!({
         "object": "list",
         "data": [
+            { "id": "claude-fable-5-2",            "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-mythos-5-2",           "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5-1",            "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5",              "object": "model", "owned_by": "anthropic" },
             { "id": "claude-mythos-5",             "object": "model", "owned_by": "anthropic" },

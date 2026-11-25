@@ -227,6 +227,22 @@ const ALWAYS_ON_5: ModelCaps = ModelCaps {
     supports_system_role_messages: true,
 };
 
+/// Fable 5.2 retains always-on adaptive thinking and adds fast mode.
+/// https://platform.claude.com/docs/en/models/fable-5-2/overview
+const FABLE_5_2: ModelCaps = ModelCaps {
+    supports_fast: true,
+    ..ALWAYS_ON_5
+};
+
+/// Mythos 5.2 shares Fable 5.2's surface: always-on thinking and fast mode,
+/// published at $16 / $80 in the fast table of
+/// https://platform.claude.com/docs/en/about-claude/pricing (retrieved
+/// 2026-11-13; the 2026-11-10 read listed Fable only, BEY-7887).
+const MYTHOS_5_2: ModelCaps = ModelCaps {
+    supports_fast: true,
+    ..ALWAYS_ON_5
+};
+
 /// Opus 5 (launched 2026-07-24): thinking ON by default, `disabled` only at
 /// effort ≤ high, fast mode supported, no sampling params, no legacy
 /// `enabled` thinking. Its effort ladder is `low/medium/high/max` — `xhigh`
@@ -267,9 +283,13 @@ const OPUS_4_8: ModelCaps = ModelCaps {
 /// crate's `pricing::API_PRICING_VERSION`. `2026-11-08`: the table moved from
 /// the root crate's `model_caps.rs` into `hv-inference::catalog` with every
 /// cell unchanged, was keyed by [`CapsRow`], and gained the effort-ladder and
-/// forced-tool-choice cells (BEY-7522). Bump it with any row or cell change;
-/// a catalogue published under an older value keeps that value.
-pub const MODEL_CAPS_VERSION: &str = "2026-11-15";
+/// forced-tool-choice cells (BEY-7522). `2026-11-25`: rows of their own for
+/// `claude-fable-5-2` and `claude-mythos-5-2`, as the donor table holds them
+/// (always-on thinking and fast mode); before it both resolved by longest
+/// prefix to the older family rows, without fast mode. Bump it with any row
+/// or cell change; a catalogue published under an older value keeps that
+/// value.
+pub const MODEL_CAPS_VERSION: &str = "2026-11-25";
 
 /// Generates [`CapsRow`] and `TABLE` from one row list
 /// (`Variant => "prefix", CAPS;`), so a variant cannot exist without its table
@@ -320,8 +340,11 @@ caps_rows! {
     Sonnet5 => "claude-sonnet-5", SONNET_5;
     /// The 4.x Sonnet line, legacy semantics.
     Sonnet4 => "claude-sonnet-4", LEGACY_4_6;
+    Fable5_2 => "claude-fable-5-2", FABLE_5_2;
+    Mythos5_2 => "claude-mythos-5-2", MYTHOS_5_2;
     Fable5_1 => "claude-fable-5-1", ALWAYS_ON_5;
     Fable5 => "claude-fable-5", ALWAYS_ON_5;
+    /// Mythos 5 and, by longest prefix, `claude-mythos-5-1`.
     Mythos5 => "claude-mythos-5", ALWAYS_ON_5;
     /// Haiku 5.5 and, by longest prefix, every `claude-haiku-5*` id.
     Haiku5 => "claude-haiku-5", HAIKU_5;
@@ -388,8 +411,8 @@ const NO_EFFORT: &[Effort] = &[];
 ///   were not measured one by one.
 /// - `Haiku`, `Claude3_5Haiku`, `Claude3Haiku`: empty. Effort is rejected
 ///   (`supports_effort`, the `HAIKU` note; the sanitizer strips it).
-/// - `Opus4_8`, `Opus4_7`, `Sonnet5`, `Fable5_1`, `Fable5`, `Mythos5`:
-///   `None`. The table cites `xhigh` on these rows (`supports_xhigh_effort`),
+/// - `Opus4_8`, `Opus4_7`, `Sonnet5`, `Fable5_2`, `Mythos5_2`, `Fable5_1`,
+///   `Fable5`, `Mythos5`: `None`. The table cites `xhigh` on these rows (`supports_xhigh_effort`),
 ///   not their complete ladder: `max` is not stated for them. The
 ///   model-intelligence lane (BEY-7378) fills these cells with a citation.
 /// - `Haiku5`: `low/medium/high/xhigh/max`. CITED, not measured: Anthropic's
@@ -405,6 +428,8 @@ pub const fn effort_ladder(row: CapsRow) -> Option<&'static [Effort]> {
         CapsRow::Opus4_8
         | CapsRow::Opus4_7
         | CapsRow::Sonnet5
+        | CapsRow::Fable5_2
+        | CapsRow::Mythos5_2
         | CapsRow::Fable5_1
         | CapsRow::Fable5
         | CapsRow::Mythos5 => None,
@@ -428,6 +453,8 @@ pub const fn forced_tool_choice_allowed(row: CapsRow) -> Option<bool> {
         | CapsRow::Opus4
         | CapsRow::Sonnet5
         | CapsRow::Sonnet4
+        | CapsRow::Fable5_2
+        | CapsRow::Mythos5_2
         | CapsRow::Fable5_1
         | CapsRow::Fable5
         | CapsRow::Mythos5
@@ -521,9 +548,9 @@ pub fn effort_injection_allowed(model: &str) -> bool {
 }
 
 /// D3: whether the SPEED OVERRIDE may inject `speed:"fast"` (+ the fast-mode
-/// beta) for `model` — Opus 5 / Opus 4.8 only; unknown/future models are
-/// permissive so an operator toggle keeps working on a model newer than the
-/// table.
+/// beta) for `model` — Fable 5.2, Mythos 5.2, Opus 5 and Opus 4.8;
+/// unknown/future models are permissive so an operator toggle keeps working
+/// on a model newer than the table.
 pub fn speed_injection_allowed(model: &str) -> bool {
     if model_caps(model).supports_fast {
         true
@@ -1451,6 +1478,8 @@ mod tests {
                 CapsRow::Opus4 => "claude-opus-4",
                 CapsRow::Sonnet5 => "claude-sonnet-5",
                 CapsRow::Sonnet4 => "claude-sonnet-4",
+                CapsRow::Fable5_2 => "claude-fable-5-2",
+                CapsRow::Mythos5_2 => "claude-mythos-5-2",
                 CapsRow::Fable5_1 => "claude-fable-5-1",
                 CapsRow::Fable5 => "claude-fable-5",
                 CapsRow::Mythos5 => "claude-mythos-5",
@@ -1475,6 +1504,9 @@ mod tests {
         assert_eq!(caps_row("claude-opus-4-8-20260101"), Some(CapsRow::Opus4_8));
         assert_eq!(caps_row("claude-opus-4-6"), Some(CapsRow::Opus4));
         assert_eq!(caps_row("claude-opus-5-5"), Some(CapsRow::Opus5));
+        assert_eq!(caps_row("claude-mythos-5-1"), Some(CapsRow::Mythos5));
+        assert_eq!(caps_row("claude-mythos-5-2"), Some(CapsRow::Mythos5_2));
+        assert_eq!(caps_row("claude-fable-5-2"), Some(CapsRow::Fable5_2));
         assert_eq!(
             caps_row("claude-3-5-haiku-20241022"),
             Some(CapsRow::Claude3_5Haiku)
