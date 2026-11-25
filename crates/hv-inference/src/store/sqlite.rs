@@ -536,8 +536,11 @@ impl SqliteStore {
     /// the live set the partial indexes of migration 0011 hold, filtered by
     /// the commission the row's `attribution` names. A call cut by a stop
     /// stays in this set; so does a call still in flight, which the caller
-    /// tells apart. No migration: the commission is read from the stored
-    /// attribution document.
+    /// tells apart. The commission is read from the stored attribution
+    /// document. A claim admitted on a pool that holds subscription accounts
+    /// only (`dispatch_billing`, 0018) is left out: nothing bills such a
+    /// call. Every other billing stays in, and so does a row with none
+    /// recorded, which is every claim written before 0018.
     pub fn unsettled_served_request_ids(
         &self,
         organization: Option<&str>,
@@ -548,6 +551,7 @@ impl SqliteStore {
                 "SELECT request_id FROM hv_inference_requests \
                  WHERE organization_id IS NULL AND route = 'served' AND outcome IS NULL \
                  AND payload_digest IS NOT NULL \
+                 AND dispatch_billing IS NOT 'subscription_only' \
                  AND json_extract(attribution, '$.commission') = ?1 \
                  ORDER BY request_id",
                 vec![commission_id.to_owned()],
@@ -558,6 +562,7 @@ impl SqliteStore {
                     "SELECT request_id FROM hv_inference_requests \
                      WHERE organization_id = ?2 AND route = 'served' AND outcome IS NULL \
                      AND payload_digest IS NOT NULL \
+                     AND dispatch_billing IS NOT 'subscription_only' \
                      AND json_extract(attribution, '$.commission') = ?1 \
                      ORDER BY request_id",
                     vec![commission_id.to_owned(), organization.to_owned()],

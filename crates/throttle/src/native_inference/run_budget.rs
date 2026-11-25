@@ -933,6 +933,16 @@ pub fn settle_when_body_ends(
 }
 
 impl PoolBilling {
+    /// The word the request record keeps for this billing (migration 0018,
+    /// `dispatch_billing`): the store's own three, in its CHECK.
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::SubscriptionOnly => "subscription_only",
+            Self::ApiKeyCanServe => "api_key_can_serve",
+            Self::TeamSettled => "team_settled",
+        }
+    }
+
     /// The billing of the pool that serves the call of `context`.
     pub fn of(context: &NativeRouteContext) -> Self {
         if context.identity().organization.is_some() {
@@ -3041,5 +3051,25 @@ mod tests {
             "80 settled and 30 asked fit a ceiling of 150 once the reservation is released",
         );
         assert_eq!(hold.reserved_micros(), 30);
+    }
+}
+
+#[cfg(test)]
+mod billing_words {
+    use super::PoolBilling;
+
+    /// The three words are the request record's CHECK (migration 0018): a
+    /// changed word here is refused by the store at the first claim.
+    #[test]
+    fn the_pool_billings_words_are_the_request_records_three() {
+        assert_eq!(
+            [
+                PoolBilling::SubscriptionOnly,
+                PoolBilling::ApiKeyCanServe,
+                PoolBilling::TeamSettled,
+            ]
+            .map(PoolBilling::wire),
+            ["subscription_only", "api_key_can_serve", "team_settled"]
+        );
     }
 }

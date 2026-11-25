@@ -600,7 +600,12 @@ impl Pending {
         });
         let row = RequestRow {
             outcome: Some("admitted".to_owned()),
-            dispatch_billing: None,
+            // A remote call is a team's: the team budget settles it.
+            dispatch_billing: Some(
+                crate::native_inference::run_budget::PoolBilling::TeamSettled
+                    .wire()
+                    .to_owned(),
+            ),
             payload_digest: self.payload_digest.clone(),
             request_class: self.request_class.clone(),
             catalog_revision: self.catalog_revision.clone(),

@@ -1147,10 +1147,12 @@ fn claim_row(
     billing: run_budget::PoolBilling,
     now_ms: u64,
 ) -> hv_inference::store::request::RequestRow {
-    // The billing is not written yet (VIBE-3660, second part: the tests
-    // come first).
-    let _ = billing;
     hv_inference::store::request::RequestRow {
+        // The gate's own word for the pool the call was admitted under,
+        // written once with the claim (VIBE-3660, second part). After a
+        // restart it tells a cut subscription call, which nothing bills,
+        // from one an API key may have billed.
+        dispatch_billing: Some(billing.wire().to_owned()),
         request_id: identity.request_id.clone(),
         operation_id: Some(identity.operation_id.clone()),
         principal_id: Some(identity.principal.clone()),

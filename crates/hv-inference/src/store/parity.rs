@@ -699,6 +699,15 @@ fn trial_request(n: u32) -> RequestRow {
     row
 }
 
+/// A served remote request of `ORG` with the billing its call was admitted
+/// under (0018), on an operation of its own.
+fn billed_request(n: u32, billing: &str) -> RequestRow {
+    let mut request = served_request(n);
+    request.operation_id = Some(uuid(n + 0x1000));
+    request.dispatch_billing = some(billing);
+    request
+}
+
 /// Claims exercise both the team key and the NULL organization key.
 fn native_claim_rows(organization: Option<&str>) -> (RequestRow, RequestRow, RequestRow) {
     let mut original = served_request(if organization.is_some() {
@@ -1045,6 +1054,33 @@ fn request_cases() -> Vec<RequestCase> {
             None,
             unique(&["request_id"]),
         ),
+        // 0018: the billing a claimed call was admitted under. Each of the
+        // three words is taken, a word outside the set is refused by name,
+        // and a row with none (every row above) stands.
+        case(
+            "a request admitted on a subscription-only pool",
+            billed_request(0x530, "subscription_only"),
+            None,
+            Verdict::Accepted,
+        ),
+        case(
+            "a request admitted where an API key can serve",
+            billed_request(0x531, "api_key_can_serve"),
+            None,
+            Verdict::Accepted,
+        ),
+        case(
+            "a request the team budget settles",
+            billed_request(0x532, "team_settled"),
+            None,
+            Verdict::Accepted,
+        ),
+        case(
+            "a request with a billing word outside the set",
+            billed_request(0x533, "free"),
+            None,
+            check("requests_dispatch_billing_check"),
+        ),
     ]
 }
 
@@ -1329,12 +1365,20 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         claim.operation_id = Some(uuid(0x6f2));
         let mut admitted = claim.clone();
         admitted.outcome = some("admitted");
+        // 0018: the billing is written with the admission. The claim that
+        // follows names none, and the stored word is kept as it was.
+        admitted.dispatch_billing = some(if organization.is_some() {
+            "team_settled"
+        } else {
+            "subscription_only"
+        });
         assert_eq!(
             store.claim_admitted_request(&claim),
             Err(StoreError::Refused(Refusal::NotFound))
         );
         store.insert_request(&admitted, None, None)?;
         store.claim_admitted_request(&claim)?;
+        claim.dispatch_billing = admitted.dispatch_billing.clone();
         assert_eq!(
             store.request(organization, &claim.request_id)?,
             Some(claim.clone())
@@ -1602,12 +1646,20 @@ async fn observe_postgres(
         claim.operation_id = Some(uuid(0x6f2));
         let mut admitted = claim.clone();
         admitted.outcome = some("admitted");
+        // 0018, as in the SQLite half: the admission's billing is kept by
+        // the claim that follows.
+        admitted.dispatch_billing = some(if organization.is_some() {
+            "team_settled"
+        } else {
+            "subscription_only"
+        });
         assert_eq!(
             checks.claim_admitted_request(&claim).await,
             Err(StoreError::Refused(Refusal::NotFound))
         );
         checks.insert_request(&admitted, None, None).await?;
         checks.claim_admitted_request(&claim).await?;
+        claim.dispatch_billing = admitted.dispatch_billing.clone();
         assert_eq!(
             checks.request(organization, &claim.request_id).await?,
             Some(claim.clone())
