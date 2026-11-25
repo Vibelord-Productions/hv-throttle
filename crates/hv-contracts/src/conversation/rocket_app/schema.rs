@@ -55,9 +55,10 @@ use super::method::{
     ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult, ThreadResult,
     ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary, ThreadUpdateParams,
     TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams, TurnSteerParams,
-    TurnWaiting, UsageReadParams, WorkflowListParams, WorkflowListResult, WorkflowResult,
-    WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams,
-    WorkflowStatusParams,
+    TurnWaiting, UsageReadParams, WORKSPACE_PATH_MAX_BYTES, WorkflowListParams, WorkflowListResult,
+    WorkflowResult, WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult,
+    WorkflowStartParams, WorkflowStatusParams, WorkspaceFilesParams, WorkspaceFilesResult,
+    WorkspacePath,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -84,7 +85,7 @@ use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, NAME_MAX_BYTES, Name,
     Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText,
-    TABLE_COLUMNS_MAX,
+    TABLE_COLUMNS_MAX, Text,
 };
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
@@ -238,6 +239,10 @@ wire_enum_schemas!(
     super::request::WithdrawnCode,
     super::thread::TurnState,
     super::item::ToolOperation,
+    super::item::MessagePart,
+    super::item::ToolRefusalKind,
+    super::item::LeftOutReach,
+    crate::model::GrantScope,
     super::turn_instructions::InstructionSource,
     super::turn_instructions::NotAppliedReason,
     crate::ports::work::DispositionRefusal,
@@ -274,6 +279,7 @@ wire_enum_schemas!(
     ContextEditor,
     OmissionReason,
     crate::ports::inference::InferenceRefusal,
+    crate::ports::inference::RefusalCategory,
     crate::ports::inference::Control,
     crate::ports::inference::StripReason,
     crate::tools::effect::IsolationMechanism,
@@ -361,6 +367,7 @@ impl WireSchema for Item {
             required::<super::item::ItemStatus>("status"),
             required::<BoundedVec<ActionId, LIST_MAX>>("actions"),
             required::<ItemBody>("body"),
+            optional::<super::item::StretchSummary>("stretch_summary"),
         ])
     }
 }
@@ -390,6 +397,10 @@ impl WireSchema for ItemBody {
                 (ItemKind::Artifact.wire(), ArtifactBody::schema()),
                 (ItemKind::Result.wire(), ResultCard::schema()),
                 (ItemKind::Commission.wire(), CommissionCard::schema()),
+                (
+                    ItemKind::Explainer.wire(),
+                    super::item::ExplainerBody::schema(),
+                ),
             ],
         )
     }
@@ -405,6 +416,7 @@ impl WireSchema for MessageBody {
             optional::<
                 BoundedVec<crate::upload::UploadRef, { super::item::MESSAGE_ATTACHMENTS_MAX }>,
             >("attachments"),
+            optional::<super::item::MessagePart>("part"),
         ])
     }
 }
@@ -494,6 +506,74 @@ impl WireSchema for ToolBody {
             required_nullable::<AttemptOwner>("attempt_owner"),
             optional::<super::item::ToolOrigin>("origin"),
             optional::<super::item::ToolOperation>("operation"),
+            optional::<super::item::ToolTarget>("target"),
+            optional::<super::item::AdmittedBy>("admitted_by"),
+            optional::<super::item::ToolRefusal>("refusal"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::ToolTarget {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<Label>("path"),
+            required_nullable::<Label>("host"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::AdmittedBy {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("asked", empty()),
+                ("rule", object(vec![required::<Name>("rule")])),
+                (
+                    "grant",
+                    object(vec![required::<crate::model::GrantScope>("scope")]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for super::item::ToolRefusal {
+    fn schema() -> Value {
+        object(vec![
+            required::<super::item::ToolRefusalKind>("kind"),
+            required::<Content>("pattern"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::AllToolsCeiling {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<super::item::LeftOutReach, 5>>("except"),
+            required::<u64>("expires_at_unix_ms"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::StretchSummary {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("text"),
+            required::<ItemId>("first_item"),
+            required::<OperationId>("summary_call"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::ExplainerBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("title"),
+            required::<Content>("markup"),
+            required::<Content>("text_fallback"),
+            required::<u32>("height_max"),
         ])
     }
 }
@@ -652,6 +732,7 @@ impl WireSchema for ApprovalBody {
             required_nullable::<super::item::GrantCeiling>("always"),
             required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
             required_nullable::<super::item::ApprovalDecision>("decision"),
+            optional::<super::item::AllToolsCeiling>("all_tools"),
         ])
     }
 }
@@ -846,6 +927,16 @@ impl WireSchema for ErrorBody {
             required_nullable::<UnresolvedState>("unresolved"),
             required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
             required_nullable::<super::item::EffectChange>("effect_change"),
+            optional::<crate::ports::inference::ProviderRefusal>("declined"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::inference::ProviderRefusal {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ports::inference::RefusalCategory>("category"),
+            required_nullable::<ShortText>("explanation"),
         ])
     }
 }
@@ -1133,6 +1224,9 @@ fn server_request_schema(only: &[&str]) -> Value {
         required::<u64>("opened_at_unix_ms"),
         required::<DecisionFields>("decision"),
         required_schema("payload", server_request_payload_schema(only)),
+        optional::<BoundedVec<super::item::ApprovalDecision, { super::request::OFFERED_MAX }>>(
+            "offered",
+        ),
     ])
 }
 
@@ -1528,6 +1622,7 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListParams::schema(),
         MethodName::ModelCapabilities => ModelCapabilitiesParams::schema(),
         MethodName::UsageRead => UsageReadParams::schema(),
+        MethodName::WorkspaceFiles => WorkspaceFilesParams::schema(),
         MethodName::WorkPropose
         | MethodName::WorkAdmit
         | MethodName::WorkSubmit
@@ -1590,6 +1685,7 @@ fn result_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListResult::schema(),
         MethodName::ModelCapabilities => ModelCapabilities::schema(),
         MethodName::UsageRead => UsageReport::schema(),
+        MethodName::WorkspaceFiles => WorkspaceFilesResult::schema(),
         MethodName::WorkPropose
         | MethodName::WorkAdmit
         | MethodName::WorkSubmit
@@ -2061,6 +2157,34 @@ impl WireSchema for ThreadListResult {
         object(vec![
             required::<BoundedVec<ThreadSummary, PAGE_MAX_ITEMS>>("threads"),
             required_nullable::<ThreadId>("next"),
+        ])
+    }
+}
+
+impl WireSchema for WorkspacePath {
+    fn schema() -> Value {
+        Text::<WORKSPACE_PATH_MAX_BYTES>::schema()
+    }
+}
+
+impl WireSchema for WorkspaceFilesParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("query_id"),
+            required_nullable::<Text<256>>("query"),
+            required::<Limit<PAGE_MAX_ITEMS>>("limit"),
+            required_nullable::<Cursor>("cursor"),
+        ])
+    }
+}
+
+impl WireSchema for WorkspaceFilesResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("query_id"),
+            required::<BoundedVec<WorkspacePath, PAGE_MAX_ITEMS>>("rows"),
+            required_nullable::<Cursor>("next"),
+            required::<bool>("partial"),
         ])
     }
 }

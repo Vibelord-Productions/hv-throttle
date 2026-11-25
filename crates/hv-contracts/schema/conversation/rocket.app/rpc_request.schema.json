@@ -796,7 +796,9 @@
                                 "allow_once",
                                 "allow_always",
                                 "deny",
-                                "edit"
+                                "edit",
+                                "allow_tool",
+                                "allow_all_tools"
                               ],
                               "type": "string"
                             },
@@ -3797,6 +3799,21 @@
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
                     },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
                     "opened_at_unix_ms": {
                       "minimum": 0,
                       "type": "integer"
@@ -4063,6 +4080,21 @@
                       "type": "string",
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
+                    },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
                     },
                     "opened_at_unix_ms": {
                       "minimum": 0,
@@ -4334,6 +4366,21 @@
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
                     },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
                     "opened_at_unix_ms": {
                       "minimum": 0,
                       "type": "integer"
@@ -4585,6 +4632,21 @@
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
                     },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
                     "opened_at_unix_ms": {
                       "minimum": 0,
                       "type": "integer"
@@ -4828,6 +4890,21 @@
                       "type": "string",
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
+                    },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
                     },
                     "opened_at_unix_ms": {
                       "minimum": 0,
@@ -5101,6 +5178,21 @@
                       "type": "string",
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
+                    },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
                     },
                     "opened_at_unix_ms": {
                       "minimum": 0,
@@ -5897,6 +5989,21 @@
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
                     },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
                     "opened_at_unix_ms": {
                       "minimum": 0,
                       "type": "integer"
@@ -6137,6 +6244,97 @@
                 },
                 "method": {
                   "const": "work/commission"
+                }
+              },
+              "required": [
+                "method",
+                "body"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "workspace/files"
+        },
+        "params": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "body": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cursor": {
+                      "oneOf": [
+                        {
+                          "maxLength": 512,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 512
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "limit": {
+                      "maximum": 500,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "query": {
+                      "oneOf": [
+                        {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 256
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "query_id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "query_id",
+                    "query",
+                    "limit",
+                    "cursor"
+                  ],
+                  "type": "object"
+                },
+                "method": {
+                  "const": "workspace/files"
                 }
               },
               "required": [
