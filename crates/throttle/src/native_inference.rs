@@ -2983,6 +2983,53 @@ pub fn stream_response(
     response
 }
 
+/// What the route answers a dispatched call whose serve loop answered
+/// without a stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnservedAnswer {
+    /// The pool has no capacity now: the port's capacity answer, with the
+    /// operation's claim released. The caller may send the same operation
+    /// again, and the engine does.
+    Capacity,
+    /// A failed call: the attempts' lines and one `Failed` line under this
+    /// status. The engine sends nothing again on it.
+    Failed(StatusCode),
+}
+
+/// The answer for `status` after `attempts`: the serve loop's 429 (no
+/// account can take the call now) is the capacity answer, and every other
+/// status is a failed call.
+pub fn unserved_answer(status: StatusCode, attempts: &[NativeAttempt]) -> UnservedAnswer {
+    let _ = attempts;
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        UnservedAnswer::Capacity
+    } else {
+        UnservedAnswer::Failed(status)
+    }
+}
+
+/// Answer a dispatched call whose serve loop answered without a stream, and
+/// end its claim with that answer ([`unserved_answer`]): the capacity answer
+/// releases the claim as a refusal, a failed call releases it as known.
+pub fn answer_unserved(
+    claim: operations::OperationClaim,
+    status: StatusCode,
+    headers: &HeaderMap,
+    request: &InferenceRequest,
+    context: &NativeRouteContext,
+) -> Response {
+    match unserved_answer(status, &context.attempts()) {
+        UnservedAnswer::Capacity => {
+            claim.release_refused();
+            capacity_response(headers, "the pool has no capacity for this call now")
+        }
+        UnservedAnswer::Failed(status) => {
+            claim.release();
+            failed_response(status, request, context)
+        }
+    }
+}
+
 /// A dispatched request whose serve loop answered something other than a
 /// stream or a capacity refusal: the fact of every attempt it made, as
 /// `Attempt` lines (BEY-7675), then one `Failed` line.

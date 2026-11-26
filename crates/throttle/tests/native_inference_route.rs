@@ -79,8 +79,8 @@ use sha2::Digest as _;
 use throttle::config::Config;
 use throttle::native_inference::operations::NativeOperations;
 use throttle::native_inference::{
-    attempt_facts, HeaderStageEnd, NativeAttempt, NativeIdentity, NativePrincipal,
-    NativeRouteContext, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
+    attempt_facts, unserved_answer, HeaderStageEnd, NativeAttempt, NativeIdentity, NativePrincipal,
+    NativeRouteContext, UnservedAnswer, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
 };
 use throttle::reasoning_custody::ReasoningCustody;
 use throttle::state::StateStore;
@@ -2319,6 +2319,157 @@ fn stream_usage() -> Usage {
         output_tokens: Some(42),
         ..Usage::default()
     }
+}
+
+/// The attempts of one call as the route holds them, each reported at its
+/// header stage by the serve loop's own call (`observe_header_stage`).
+fn header_stage_attempts(ends: &[HeaderStageEnd<'static>]) -> Vec<NativeAttempt> {
+    let context = NativeRouteContext::new(
+        hv_contracts::ports::inference::ControlsReceipt::default(),
+        std::collections::HashMap::new(),
+        None,
+        test_identity(),
+    );
+    for end in ends {
+        context.observe_header_stage(end, 1_500);
+    }
+    context.attempts()
+}
+
+// A-METERED-ATTEMPT-SENT-AND-UNANSWERED-NEVER-ANSWERS-CAPACITY (VIBE-3834,
+// gap 1's road that today's engine meets): the capacity answer releases the
+// operation's claim and the engine sends the same operation again. After an
+// attempt on a METERED lane that was sent and never answered, that second
+// send may be billed a second time. So the serve loop's 429 is then answered
+// as a failed call, which the engine never sends again.
+#[test]
+fn a_capacity_answer_is_never_given_after_a_metered_attempt_that_was_sent_and_never_answered() {
+    let exhausted = axum::http::StatusCode::TOO_MANY_REQUESTS;
+    for (what, ends) in [
+        (
+            "an overflow attempt whose connection broke before its head",
+            vec![header_stage(0, true, None, false)],
+        ),
+        (
+            "an overflow attempt that timed out before its head",
+            vec![header_stage(0, true, None, true)],
+        ),
+        (
+            "a subscription attempt the provider refused, then an overflow attempt that broke",
+            vec![
+                header_stage(0, false, Some(529), false),
+                header_stage(1, true, None, false),
+            ],
+        ),
+    ] {
+        let answer = unserved_answer(exhausted, &header_stage_attempts(&ends));
+        assert!(
+            matches!(answer, UnservedAnswer::Failed(_)),
+            "OBSERVED {answer:?} for the serve loop's 429 after {what}; EXPECTED a failed call: \
+             the capacity answer lets the engine send the same operation again, and the first \
+             send may still be billed"
+        );
+    }
+    // The same for an attempt the serve loop replaced before any content
+    // reached the route: its head came and its body was given up.
+    let mut replaced = header_stage_attempts(&[header_stage(0, true, Some(200), false)]);
+    replaced[0].header_stage = None;
+    replaced[0].parked = true;
+    let answer = unserved_answer(exhausted, &replaced);
+    assert!(
+        matches!(answer, UnservedAnswer::Failed(_)),
+        "OBSERVED {answer:?} for the serve loop's 429 after a replaced overflow attempt; \
+         EXPECTED a failed call"
+    );
+}
+
+// The control: where no metered attempt is left unanswered, the capacity
+// answer and the retry it allows stay; and every other status is a failed
+// call, as before.
+#[test]
+fn the_capacity_answer_stays_where_no_metered_attempt_was_sent_and_never_answered() {
+    let exhausted = axum::http::StatusCode::TOO_MANY_REQUESTS;
+    for (what, ends) in [
+        ("no attempt at all", vec![]),
+        (
+            "a subscription attempt whose connection broke before its head",
+            vec![header_stage(0, false, None, false)],
+        ),
+        (
+            "a subscription attempt that timed out before its head",
+            vec![header_stage(0, false, None, true)],
+        ),
+        (
+            "an overflow attempt the provider answered with a status",
+            vec![header_stage(0, true, Some(529), false)],
+        ),
+    ] {
+        assert_eq!(
+            unserved_answer(exhausted, &header_stage_attempts(&ends)),
+            UnservedAnswer::Capacity,
+            "after {what}"
+        );
+    }
+    let gateway = axum::http::StatusCode::BAD_GATEWAY;
+    assert_eq!(
+        unserved_answer(
+            gateway,
+            &header_stage_attempts(&[header_stage(0, true, None, false)])
+        ),
+        UnservedAnswer::Failed(gateway)
+    );
+}
+
+/// A provider stand-in that reads the start of a request and closes its
+/// connection with no response head, counting the requests it read.
+fn start_closing_upstream() -> (String, Arc<AtomicUsize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counted = seen.clone();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                return;
+            };
+            let mut bytes = [0u8; 4096];
+            if matches!(stream.read(&mut bytes), Ok(read) if read > 0) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            // Dropped here: the connection ends with nothing written.
+        }
+    });
+    (url, seen)
+}
+
+// The control through the handler itself: on a subscription account, the one
+// a personal install has, an attempt whose connection breaks before its head
+// still ends in the capacity answer (no other account can take the call), so
+// the engine's own wait sends the call again. Nothing here is metered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_attempt_that_breaks_before_its_head_still_answers_capacity() {
+    let (url, seen) = start_closing_upstream();
+    let handle = throttle::test_support::daemon::start_daemon(
+        throttle::test_support::daemon::DaemonSpec::new().upstream(url),
+    )
+    .await;
+    let daemon = daemon_from_handle(handle, Upstream::default());
+    let call = under_a_fresh_operation(&attributed(&daemon, "list files"));
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    let error = serde_json::from_slice::<InferenceError>(&reply.body);
+    assert!(
+        reply.status == 503 && matches!(error, Ok(InferenceError::Capacity { .. })),
+        "OBSERVED status {} and {error:?} ({}); EXPECTED the capacity answer after a \
+         subscription attempt that broke before its head",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        1,
+        "the serve loop sent the call once: its one account was tried"
+    );
 }
 
 #[test]
