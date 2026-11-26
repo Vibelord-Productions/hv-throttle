@@ -1,0 +1,38 @@
+{
+  "rule": "lane agent id",
+  "grammar": "@ then a W15 lane address <board>.<slug>: two segments, each [a-z0-9] then at most 63 of [a-z0-9-]; the whole id at most 128 bytes (the Id bound)",
+  "sources": [
+    "crates/hv-contracts/src/ports/messaging.rs (LaneAddress::parse, SEGMENT_MAX_CHARS)",
+    "crates/hv-contracts/src/identity.rs (is_lane_agent_id, PrincipalRef::lane_agent, GrantSubject::lane_agent)"
+  ],
+  "note": "BW8825-Q1 (integration, 25 November 2026): a grant that compares lane_agent ids by bytes meets only ids of this form, built by the checked constructors from a parsed LaneAddress. PrincipalRef::new does not check it yet: Work's run_principal stores a session id under the lane_agent kind (hv-control work/commission.rs), so new() turns strict only after a Work producer-identity row with its store migration. A lane id or an address names a lane while it is registered; it is reused, so it is not a stable identity on its own. Read by hv-contracts' tests/identity.rs.",
+  "accept": [
+    "@hypervibe.rocket",
+    "@desk.rocket",
+    "@hypervibe.lanes-web-work",
+    "@ensemble.x-ens-clarity-330d870cf1",
+    "@a.b",
+    "@0.9",
+    "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ],
+  "refuse": [
+    "",
+    "@",
+    "@@hypervibe.rocket",
+    "hypervibe.rocket",
+    "@hypervibe",
+    "@a.b.c",
+    "@.rocket",
+    "@desk.",
+    "@Desk.rocket",
+    "@desk.Rocket",
+    "@desk.ro_cket",
+    "@desk.-rocket",
+    "@-desk.rocket",
+    "@hv.graph:lake",
+    "agent-1",
+    "@desk rocket",
+    "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b"
+  ]
+}

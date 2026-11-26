@@ -742,3 +742,291 @@ pub struct RejectReason {
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub text: Option<ShortText>,
 }
+
+/// The external case a trial ran: an outside runner's task, pinned by the
+/// dataset package's digest (VIBE-2084, VIBE-3730). The runner's own names
+/// are kept verbatim; they identify the case and grant nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalCase {
+    /// The runner, for example `harbor`.
+    pub runner: Name,
+    /// The runner's version, as its lock pins it.
+    pub runner_version: ShortText,
+    /// The dataset, as the runner names it.
+    pub dataset: Name,
+    /// The dataset's version.
+    pub dataset_version: ShortText,
+    /// The digest of the dataset package the case was resolved from.
+    pub package: Digest,
+    /// The task, as the dataset names it.
+    pub task: Name,
+}
+
+/// Work's ids of the attempt a trial executes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkAttemptRef {
+    /// The Work task.
+    pub task: Id,
+    /// The run (the commission) under the task.
+    pub run: Id,
+    /// The attempt.
+    pub attempt: Id,
+}
+
+/// The outside runner's ids of one trial.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerTrialRef {
+    /// The runner's job.
+    pub job: Id,
+    /// The runner's trial inside the job.
+    pub trial: Id,
+}
+
+wire_enum! {
+    /// Why a trial stopped, from the runner's and the agent's own records.
+    /// A timeout is not an error: a timed-out trial is graded on what it
+    /// left behind.
+    pub enum TrialStop {
+        /// The agent ended its run.
+        Completed = "completed",
+        /// The trial's deadline passed.
+        Timeout = "timeout",
+        /// The agent failed: it is scored, as a failure.
+        AgentError = "agent_error",
+        /// The runner's or the host's failure, under the runner's rule: the
+        /// trial is replaced, not scored.
+        Infrastructure = "infrastructure",
+        /// The trial could not start before any model request: a missing
+        /// release, helper or sandbox feature.
+        Unavailable = "unavailable",
+        /// The trial was cancelled.
+        Cancelled = "cancelled",
+    }
+}
+
+/// The trial's trajectory file and what its validator said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Trajectory {
+    /// The pinned validator passed the file.
+    Valid {
+        /// The file's digest.
+        digest: Digest,
+        /// The format and version the validator checked it against.
+        format: ShortText,
+    },
+    /// The validator refused the file: the trial is not auditable.
+    Invalid {
+        /// The file's digest.
+        digest: Digest,
+        /// The format and version the validator checked it against.
+        format: ShortText,
+    },
+    /// No file was written.
+    Missing,
+}
+
+impl Trajectory {
+    /// Whether the trial's events can be audited from its trajectory.
+    pub fn auditable(&self) -> bool {
+        matches!(self, Trajectory::Valid { .. })
+    }
+}
+
+wire_enum! {
+    /// An optional member of a [`TrialEnvelope`] that evidence fills. An
+    /// absent one is named in the envelope's `missing` list, so no such
+    /// member is absent without a word. `replaces` is not one of them: its
+    /// absence means a first execution.
+    pub enum EnvelopeField {
+        /// `started_at_unix_ms`.
+        StartedAt = "started_at",
+        /// `verified_at_unix_ms`.
+        VerifiedAt = "verified_at",
+        /// `exit_code`.
+        ExitCode = "exit_code",
+        /// `external_reward`.
+        ExternalReward = "external_reward",
+        /// `workspace_output`.
+        WorkspaceOutput = "workspace_output",
+    }
+}
+
+/// The typed evidence envelope of one trial an outside runner executed
+/// (VIBE-2084's Harbor adapter, the VIBE-3730 campaign): which case, which
+/// agent release, which Work attempt, when, how it stopped and what it left.
+///
+/// The runner's reward is diagnostic only: it is kept verbatim and decides
+/// nothing. The independent native [`Verdict`] and the receiver's
+/// [`Disposition`] govern acceptance; the cost is the run's receipt.
+///
+/// The three times are the service's clock, in milliseconds since the Unix
+/// epoch (integration's word, 23 November 2026): `queued_at_unix_ms` when
+/// Work admitted the attempt; `started_at_unix_ms`, absent if the trial never
+/// started; `verified_at_unix_ms`, absent until the independent verifier's
+/// verdict exists. Every optional member has one spelling of "none":
+/// absence. A present `null` is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrialEnvelope {
+    /// This execution: one physical run of the trial.
+    pub execution: Id,
+    /// The execution this one replaces after an infrastructure failure.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub replaces: Option<Id>,
+    /// Work's attempt.
+    pub work: WorkAttemptRef,
+    /// The outside runner's ids.
+    pub runner: RunnerTrialRef,
+    /// The external case.
+    pub case: ExternalCase,
+    /// The configuration arm the trial ran under.
+    pub arm: Name,
+    /// The repetition block (task x repetition), from 1.
+    pub block: u32,
+    /// The digest of the agent's release bundle the trial installed.
+    pub agent_release: Digest,
+    /// The digest of the adapter that launched it.
+    pub adapter: Digest,
+    /// When Work admitted the attempt.
+    pub queued_at_unix_ms: u64,
+    /// When the trial started.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub started_at_unix_ms: Option<u64>,
+    /// When the independent verifier's verdict came to exist.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub verified_at_unix_ms: Option<u64>,
+    /// Why the trial stopped.
+    pub stop: TrialStop,
+    /// The agent process's exit status.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub exit_code: Option<i64>,
+    /// The runner's reward, verbatim. Diagnostic only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub external_reward: Option<ShortText>,
+    /// The trajectory file.
+    pub trajectory: Trajectory,
+    /// The digest of what the trial left in its workspace.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub workspace_output: Option<Digest>,
+    /// Every absent member that evidence fills, each named once
+    /// (`replaces` is never named: its absence means a first execution).
+    pub missing: BoundedVec<EnvelopeField, LIST_MAX>,
+}
+
+/// Why a [`TrialEnvelope`] is refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EnvelopeRefusal {
+    /// The execution names itself as the one it replaces.
+    #[error("an execution cannot replace itself")]
+    ReplacesItself,
+    /// The repetition block is 0; blocks count from 1.
+    #[error("the repetition block counts from 1")]
+    BlockZero,
+    /// A later time is earlier than the one before it.
+    #[error("{later} is earlier than {earlier}")]
+    TimeOrder {
+        /// The member that should be earlier.
+        earlier: &'static str,
+        /// The member that is earlier than it.
+        later: &'static str,
+    },
+    /// A verdict time on a trial that never started.
+    #[error("a trial that never started has no verdict time")]
+    VerifiedNeverStarted,
+    /// An optional member is absent and `missing` does not name it.
+    #[error("{0} is absent and not named missing")]
+    AbsentUnnamed(EnvelopeField),
+    /// `missing` names a member that is present.
+    #[error("{0} is named missing but is present")]
+    PresentNamedMissing(EnvelopeField),
+    /// `missing` names a member twice.
+    #[error("{0} is named missing twice")]
+    NamedTwice(EnvelopeField),
+}
+
+impl TrialEnvelope {
+    /// Whether an optional member is present.
+    pub fn has(&self, field: EnvelopeField) -> bool {
+        match field {
+            EnvelopeField::StartedAt => self.started_at_unix_ms.is_some(),
+            EnvelopeField::VerifiedAt => self.verified_at_unix_ms.is_some(),
+            EnvelopeField::ExitCode => self.exit_code.is_some(),
+            EnvelopeField::ExternalReward => self.external_reward.is_some(),
+            EnvelopeField::WorkspaceOutput => self.workspace_output.is_some(),
+        }
+    }
+
+    /// The envelope's own rules: an execution never replaces itself, blocks
+    /// count from 1, the times keep their order, a trial that never started
+    /// has no verdict time, and every member that evidence fills (each
+    /// [`EnvelopeField`]) is either present or named in `missing`, never
+    /// both and never twice.
+    pub fn check(&self) -> Result<(), EnvelopeRefusal> {
+        if self.replaces.as_ref() == Some(&self.execution) {
+            return Err(EnvelopeRefusal::ReplacesItself);
+        }
+        if self.block == 0 {
+            return Err(EnvelopeRefusal::BlockZero);
+        }
+        if let Some(started) = self.started_at_unix_ms
+            && started < self.queued_at_unix_ms
+        {
+            return Err(EnvelopeRefusal::TimeOrder {
+                earlier: "queued_at_unix_ms",
+                later: "started_at_unix_ms",
+            });
+        }
+        match (self.started_at_unix_ms, self.verified_at_unix_ms) {
+            (None, Some(_)) => return Err(EnvelopeRefusal::VerifiedNeverStarted),
+            (Some(started), Some(verified)) if verified < started => {
+                return Err(EnvelopeRefusal::TimeOrder {
+                    earlier: "started_at_unix_ms",
+                    later: "verified_at_unix_ms",
+                });
+            }
+            _ => {}
+        }
+        for (index, field) in self.missing.iter().enumerate() {
+            if self.missing[..index].contains(field) {
+                return Err(EnvelopeRefusal::NamedTwice(*field));
+            }
+        }
+        for field in <EnvelopeField as crate::model::WireEnum>::ALL {
+            let named = self.missing.contains(field);
+            match (self.has(*field), named) {
+                (true, true) => return Err(EnvelopeRefusal::PresentNamedMissing(*field)),
+                (false, false) => return Err(EnvelopeRefusal::AbsentUnnamed(*field)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}

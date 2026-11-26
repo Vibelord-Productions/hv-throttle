@@ -8,10 +8,12 @@ use serde_json::{Value, json};
 
 use super::{
     CONFIG_SHOW_SETTINGS_MAX, ConfigShowAnswer, ConfigShowArguments, ConfigShowSetting,
-    OperationAuthority, OperationOutcome, OperationShowArguments, OperationStatus, StoredLayers,
+    NOT_USED_MAX, NotUsedLayer, NotUsedReason, OperationAuthority, OperationOutcome,
+    OperationShowArguments, OperationStatus, StoredLayers,
 };
 use crate::ident::{BoundedVec, Id, Name, OperationId};
 use crate::model::WireEnum;
+use crate::relay_documents::{AppliesAt, AppliesTo};
 use crate::schema::{
     WireDocument, WireSchema, document, enum_schema, nullable, object, optional, optional_schema,
     required, required_nullable, required_schema,
@@ -47,6 +49,29 @@ impl WireSchema for Scope {
     }
 }
 
+impl WireSchema for NotUsedReason {
+    fn schema() -> Value {
+        enum_schema::<Self>()
+    }
+}
+
+impl WireSchema for NotUsedLayer {
+    fn schema() -> Value {
+        object(vec![
+            required::<Scope>("scope"),
+            required::<NotUsedReason>("reason"),
+        ])
+    }
+}
+
+/// The relay document's `Applies`, as the configuration answer carries it.
+fn applies() -> Value {
+    object(vec![
+        required_schema("to", enum_schema::<AppliesTo>()),
+        required_schema("at", enum_schema::<AppliesAt>()),
+    ])
+}
+
 impl WireSchema for ConfigShowSetting {
     fn schema() -> Value {
         object(vec![
@@ -54,6 +79,8 @@ impl WireSchema for ConfigShowSetting {
             required_schema("value", json!({})),
             required_nullable::<Scope>("scope"),
             required_schema("revision", unsigned()),
+            optional_schema("applies", applies()),
+            optional::<BoundedVec<NotUsedLayer, NOT_USED_MAX>>("not_used"),
         ])
     }
 }
