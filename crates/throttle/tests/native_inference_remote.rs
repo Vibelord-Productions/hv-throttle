@@ -1852,7 +1852,6 @@ fn with_cache_intent(mut request: InferenceRequest) -> InferenceRequest {
 }
 
 // req: THR-FR-17
-// req: THR-FR-142
 /// A trial's worst case is worked out on the body the call sends. A call
 /// the route marks sends its marked twin, and the provider may bill that
 /// prompt at the cache-write rate, above plain input. So the same call is
