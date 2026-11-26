@@ -87,9 +87,32 @@ impl NativeTool {
     }
 
     /// Where the tool stands under the no-asking default ([`DefaultAsking`]).
+    /// Exhaustive, with no catch-all arm: a new native tool is placed here
+    /// before it builds.
     pub const fn default_asking(self) -> DefaultAsking {
-        let _ = self;
-        DefaultAsking::Asked
+        match self {
+            NativeTool::Read
+            | NativeTool::Ls
+            | NativeTool::Glob
+            | NativeTool::Grep
+            | NativeTool::Edit
+            | NativeTool::Write
+            | NativeTool::ApplyPatch
+            | NativeTool::ListAgents => DefaultAsking::Unasked,
+            NativeTool::Shell
+            | NativeTool::ShellPoll
+            | NativeTool::ShellInput
+            | NativeTool::ShellStop
+            | NativeTool::WebFetch
+            | NativeTool::SpawnAgent
+            | NativeTool::SendMessage
+            | NativeTool::WaitAgent
+            | NativeTool::InterruptAgent => DefaultAsking::Asked,
+            NativeTool::AskUser
+            | NativeTool::Todo
+            | NativeTool::ContextEdit
+            | NativeTool::MemoryWrite => DefaultAsking::EngineServed,
+        }
     }
 }
 
