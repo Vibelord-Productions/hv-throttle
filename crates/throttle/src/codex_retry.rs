@@ -976,4 +976,188 @@ mod tests {
         assert_eq!(failure, None);
         drop(response);
     }
+
+    /// One preamble event of `kind` whose response object is padded to about
+    /// `bytes`: the provider repeats the request's instructions and tools in
+    /// `response.created` and again in `response.in_progress`.
+    fn padded_preamble(kind: &str, bytes: usize) -> String {
+        format!(
+            "event: {kind}\ndata: {{\"type\":\"{kind}\",\"response\":{{\"status\":\"in_progress\",\"instructions\":\"{}\",\"output\":[]}}}}\n\n",
+            "i".repeat(bytes)
+        )
+    }
+
+    /// A capacity failure before output, with its response object padded the
+    /// same way: the provider's `response.failed` carries the object too.
+    fn padded_failure(bytes: usize) -> String {
+        format!(
+            "event: response.failed\ndata: {{\"type\":\"response.failed\",\"response\":{{\"status\":\"failed\",\"instructions\":\"{}\",\"output\":[],\"error\":{{\"code\":\"server_is_overloaded\"}}}}}}\n\n",
+            "i".repeat(bytes)
+        )
+    }
+
+    /// FLE-438 member 3 (the twin of bw-tools' COMMIT-POINT-3). The
+    /// provider's preamble repeats the request's instructions and tools:
+    /// `response.created` and `response.in_progress` each carry the response
+    /// object, and so does `response.failed`. Three such events of about
+    /// 40 KiB each are 120 KiB of stream with no output in it, and a capacity
+    /// failure behind them is as replayable as one behind a short preamble:
+    /// no byte has reached the client. The control is the same preamble
+    /// followed by output: it is handed on, every byte kept.
+    #[tokio::test]
+    async fn a_preamble_larger_than_the_small_bound_then_a_capacity_failure_is_replayable() {
+        const OBJECT: usize = 40 * 1024;
+        let preamble = format!(
+            "{}{}",
+            padded_preamble("response.created", OBJECT),
+            padded_preamble("response.in_progress", OBJECT)
+        );
+        assert!(
+            preamble.len() > 2 * PREFIX_BYTES,
+            "the fixture is the large one it claims"
+        );
+        let overload = REAL_ERROR.replace("server_error", "server_is_overloaded");
+        let wire = format!("{preamble}{overload}{}", padded_failure(OBJECT));
+
+        // Whole, and in chunks of about a kilobyte as a socket delivers it.
+        let whole = Body::from(wire.clone());
+        let chunked = Body::from_stream(futures_util::stream::iter(
+            wire.as_bytes()
+                .chunks(1024)
+                .map(|chunk| Ok::<_, std::io::Error>(Bytes::copy_from_slice(chunk)))
+                .collect::<Vec<_>>(),
+        ));
+        for (delivery, body) in [("whole", whole), ("in chunks", chunked)] {
+            let (response, failure) = inspect(Response::new(body)).await;
+            assert_eq!(
+                failure,
+                Some(ResponseFailureCode::ServerIsOverloaded),
+                "OBSERVED the verdict for a 120 KiB preamble and failure delivered {delivery}; \
+                 EXPECTED the capacity failure read to the stream's end"
+            );
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+                wire,
+                "every byte is retained for a caller that does not replay ({delivery})"
+            );
+        }
+
+        // The control: output behind the same preamble commits.
+        let delta = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"text\"}\n\n";
+        let wire = format!("{preamble}{delta}{}", padded_failure(OBJECT));
+        let (response, failure) = inspect(Response::new(Body::from(wire.clone()))).await;
+        assert_eq!(
+            failure, None,
+            "output behind a large preamble is never replayed"
+        );
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+            wire
+        );
+    }
+
+    /// The inspection of a lane-shaped attempt holds the same large preamble:
+    /// the serve path has two entries to the inspection, and each takes the
+    /// bound of the whole prefix. A capacity failure behind a preamble larger
+    /// than the small bound is the capacity verdict in lane mode too, for a
+    /// replayable request and for one with hosted tools.
+    #[tokio::test]
+    async fn a_lane_shaped_attempt_holds_the_same_large_preamble() {
+        const OBJECT: usize = 40 * 1024;
+        let overload = REAL_ERROR.replace("server_error", "server_is_overloaded");
+        let wire = format!(
+            "{}{}{overload}{}",
+            padded_preamble("response.created", OBJECT),
+            padded_preamble("response.in_progress", OBJECT),
+            padded_failure(OBJECT)
+        );
+        assert!(wire.len() > 3 * PREFIX_BYTES);
+        for replayable in [true, false] {
+            let (response, verdict) =
+                inspect_shaped(Response::new(Body::from(wire.clone())), replayable).await;
+            assert_eq!(
+                verdict,
+                Some(EarlyTerminal::Failure(
+                    ResponseFailureCode::ServerIsOverloaded
+                )),
+                "OBSERVED the verdict in lane mode, replayable={replayable}; EXPECTED the \
+                 capacity failure read to the stream's end"
+            );
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+                wire,
+                "every byte is retained (replayable={replayable})"
+            );
+        }
+    }
+
+    /// An event that names itself, by its `event:` line, as a kind the
+    /// inspection does not hold is handed on at its name: the inspection
+    /// does not wait for the event's data, which may be output of any size.
+    /// The stream here goes silent right after the name; with a wait bound
+    /// of ten seconds the inspection answers at once.
+    #[tokio::test]
+    async fn an_event_named_as_a_kind_the_inspection_does_not_hold_commits_on_its_name() {
+        for name in ["response.output_text.delta", "codex.something_new"] {
+            let head = format!("{START}event: {name}\n");
+            let stream =
+                futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(head.clone()))])
+                    .chain(futures_util::stream::pending());
+            let started = tokio::time::Instant::now();
+            let (response, failure) = inspect_with_bounds(
+                Response::new(Body::from_stream(stream)),
+                PREFIX_BYTES,
+                Duration::from_secs(10),
+            )
+            .await;
+            assert_eq!(failure, None);
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "OBSERVED the inspection held an event named {name} for {:?}; EXPECTED the \
+                 commit on its name, before the wait bound",
+                started.elapsed()
+            );
+            let mut stream = response.into_body().into_data_stream();
+            assert_eq!(stream.next().await.unwrap().unwrap(), head);
+        }
+    }
+
+    /// An event with no `event:` line has no name until its data has parsed,
+    /// so it could be output. It is held for at most the small bound of its
+    /// own data, whatever the bound on the whole prefix: a stream that sends
+    /// more than that of one unnamed event is handed on, every byte kept.
+    #[tokio::test]
+    async fn an_event_with_no_name_is_held_for_at_most_the_small_bound_of_its_own_data() {
+        let unnamed = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}",
+            "t".repeat(PREFIX_BYTES + 1024)
+        );
+        let head = format!("{START}{unnamed}\n");
+        let stream =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(head.clone()))])
+                .chain(futures_util::stream::pending());
+        let started = tokio::time::Instant::now();
+        let (response, failure) = inspect_with_bounds(
+            Response::new(Body::from_stream(stream)),
+            16 * PREFIX_BYTES,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(failure, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "OBSERVED the inspection held one unnamed event past the small bound for {:?} under \
+             a whole-prefix bound sixteen times as large; EXPECTED the commit on that event's \
+             own size, before the wait bound",
+            started.elapsed()
+        );
+        let mut stream = response.into_body().into_data_stream();
+        assert_eq!(stream.next().await.unwrap().unwrap(), head);
+    }
 }
