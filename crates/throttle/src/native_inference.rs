@@ -2999,12 +2999,32 @@ pub enum UnservedAnswer {
 /// The answer for `status` after `attempts`: the serve loop's 429 (no
 /// account can take the call now) is the capacity answer, and every other
 /// status is a failed call.
+///
+/// One 429 is a failed call too: the one that follows an attempt on a
+/// metered lane (the overflow lane, or a key billed per call) that was sent
+/// and never answered: its header stage ended by a timeout or a transport
+/// end, or the serve loop replaced it before any content reached the route.
+/// That attempt may still be billed, and the capacity answer would have the
+/// engine send the same operation again, to be billed a second time. It is
+/// answered as the transport end it was (502), which the engine never sends
+/// again. On a prepaid subscription account nothing is billed twice, so the
+/// capacity answer and the retry it allows stay.
 pub fn unserved_answer(status: StatusCode, attempts: &[NativeAttempt]) -> UnservedAnswer {
-    let _ = attempts;
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        UnservedAnswer::Capacity
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        return UnservedAnswer::Failed(status);
+    }
+    let metered_and_unanswered = attempts.iter().any(|attempt| {
+        (attempt.paid || attempt.api_key)
+            && (attempt.parked
+                || matches!(
+                    attempt.header_stage.as_deref(),
+                    Some("timeout" | "transport")
+                ))
+    });
+    if metered_and_unanswered {
+        UnservedAnswer::Failed(StatusCode::BAD_GATEWAY)
     } else {
-        UnservedAnswer::Failed(status)
+        UnservedAnswer::Capacity
     }
 }
 
