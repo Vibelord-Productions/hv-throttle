@@ -49,6 +49,143 @@ pub const RELAY_LABELS_MAX: usize = 200;
 /// The most characters of a beta project label.
 pub const PROJECT_NAME_MAX_CHARS: u32 = 64;
 
+/// Whether `c` is trimmed from the edges of a project label: Unicode
+/// White_Space (Rust's [`char::is_whitespace`]) and U+FEFF. Together they
+/// hold every character JavaScript's `String.prototype.trim` removes, so a
+/// label this crate admits is equal to its own `trim()` in a browser
+/// (ONE-PROJECT-LABEL-RULE, VIBE-3817: Rust's trim kept U+FEFF, the page's
+/// trim removed it, and one such label made the whole session list
+/// unavailable).
+pub fn is_project_label_edge(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// A beta project label: the one rule for what a label holds, read by the
+/// service when it admits a label and by every document that carries one
+/// (ONE-PROJECT-LABEL-RULE, integration keeps the rule, 26 November 2026).
+///
+/// A label is 1 to [`PROJECT_NAME_MAX_CHARS`] characters, starts and ends
+/// with no [edge character](is_project_label_edge), and holds no control
+/// character and no direction control ([`ident::is_direction_control`]);
+/// case is kept, and an edge character inside the label stays.
+///
+/// [`ProjectLabel::admit`] takes text a person typed and trims its edges
+/// first; decoding (and [`TryFrom<String>`]) is strict and refuses any text
+/// that `admit` would change, so a document never carries a form a reader
+/// refuses. The shared cases are `conformance/project-label/cases.json`,
+/// which `HV_SCHEMA_BLESS=1 cargo test -p hv-contracts --test project_label`
+/// writes from this type.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ProjectLabel(String);
+
+/// Why text is not a project label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectLabelInvalid {
+    /// Nothing is left once the edges are trimmed.
+    Empty,
+    /// More than [`PROJECT_NAME_MAX_CHARS`] characters.
+    TooLong,
+    /// A control character.
+    ControlCharacter,
+    /// A direction control.
+    DirectionControl,
+    /// The text starts or ends with an edge character: [`ProjectLabel::admit`]
+    /// would trim it, so a decoder refuses it. `admit` never answers this.
+    EdgeCharacter,
+}
+
+impl ProjectLabelInvalid {
+    /// The refusal's code.
+    pub fn code(self) -> &'static str {
+        match self {
+            ProjectLabelInvalid::Empty => "empty",
+            ProjectLabelInvalid::TooLong => "too_long",
+            ProjectLabelInvalid::ControlCharacter => "control_character",
+            ProjectLabelInvalid::DirectionControl => "direction_control",
+            ProjectLabelInvalid::EdgeCharacter => "edge_character",
+        }
+    }
+}
+
+impl std::fmt::Display for ProjectLabelInvalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let words = match self {
+            ProjectLabelInvalid::Empty => "a project label is empty",
+            ProjectLabelInvalid::TooLong => "a project label is longer than 64 characters",
+            ProjectLabelInvalid::ControlCharacter => "a project label holds a control character",
+            ProjectLabelInvalid::DirectionControl => "a project label holds a direction control",
+            ProjectLabelInvalid::EdgeCharacter => {
+                "a project label starts or ends with a space or an invisible character"
+            }
+        };
+        f.write_str(words)
+    }
+}
+
+impl std::error::Error for ProjectLabelInvalid {}
+
+impl ProjectLabel {
+    /// The label `raw` names: its edges trimmed, then checked. The service
+    /// calls this when it admits a label, and on a label it stored before
+    /// this rule, so a stored edge character is read in the normal form.
+    pub fn admit(raw: &str) -> Result<Self, ProjectLabelInvalid> {
+        let label = raw.trim_matches(is_project_label_edge);
+        check_project_label(label)?;
+        Ok(ProjectLabel(label.to_owned()))
+    }
+
+    /// The label's text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The label's text, owned.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+fn check_project_label(label: &str) -> Result<(), ProjectLabelInvalid> {
+    if label.is_empty() {
+        return Err(ProjectLabelInvalid::Empty);
+    }
+    if label.chars().any(char::is_control) {
+        return Err(ProjectLabelInvalid::ControlCharacter);
+    }
+    if label.chars().any(ident::is_direction_control) {
+        return Err(ProjectLabelInvalid::DirectionControl);
+    }
+    if label.chars().count() > PROJECT_NAME_MAX_CHARS as usize {
+        return Err(ProjectLabelInvalid::TooLong);
+    }
+    Ok(())
+}
+
+impl TryFrom<String> for ProjectLabel {
+    type Error = ProjectLabelInvalid;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if !text.is_empty() && text.trim_matches(is_project_label_edge).len() != text.len() {
+            return Err(ProjectLabelInvalid::EdgeCharacter);
+        }
+        check_project_label(&text)?;
+        Ok(ProjectLabel(text))
+    }
+}
+
+impl From<ProjectLabel> for String {
+    fn from(label: ProjectLabel) -> Self {
+        label.0
+    }
+}
+
+impl std::fmt::Display for ProjectLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 wire_enum! {
     /// What a setting applies to.
     pub enum AppliesTo {
@@ -342,7 +479,7 @@ pub struct SessionsRelayRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "ident::present"
     )]
-    pub project: Option<String>,
+    pub project: Option<ProjectLabel>,
     /// When the session was archived; absent when it is not.
     #[serde(
         default,
@@ -369,7 +506,7 @@ pub struct SessionsRelayDocument {
     /// The rows, at most [`PAGE_MAX_ITEMS`].
     pub rows: BoundedVec<SessionsRelayRow, PAGE_MAX_ITEMS>,
     /// The distinct labels, in code-point order, at most [`RELAY_LABELS_MAX`].
-    pub labels: BoundedVec<String, RELAY_LABELS_MAX>,
+    pub labels: BoundedVec<ProjectLabel, RELAY_LABELS_MAX>,
     /// `true` when more labels exist than `labels` lists.
     pub labels_cut: bool,
     /// The cursor of the next page; absent at the end.
@@ -383,7 +520,7 @@ struct SessionsRelayWire {
     observed_at_unix_ms: u64,
     project_name_max_chars: u32,
     rows: BoundedVec<SessionsRelayRow, PAGE_MAX_ITEMS>,
-    labels: BoundedVec<String, RELAY_LABELS_MAX>,
+    labels: BoundedVec<ProjectLabel, RELAY_LABELS_MAX>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
