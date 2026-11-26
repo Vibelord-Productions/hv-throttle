@@ -449,7 +449,7 @@ fn every_registry_reason_and_code_has_a_variant() {
         .copied()
         .filter(|word| *word != "cancelled")
         .collect();
-    assert_eq!(reasons.len(), 19, "the registry has nineteen reasons");
+    assert_eq!(reasons.len(), 20, "the registry has twenty reasons");
     assert_eq!(
         outcome_exits.len(),
         8,
