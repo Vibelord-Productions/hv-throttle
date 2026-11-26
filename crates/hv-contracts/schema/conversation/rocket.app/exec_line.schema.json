@@ -21956,7 +21956,8 @@
                             "session_live",
                             "writer_fenced",
                             "registry_disabled",
-                            "cancelled"
+                            "cancelled",
+                            "service_unreachable"
                           ],
                           "type": "string"
                         },

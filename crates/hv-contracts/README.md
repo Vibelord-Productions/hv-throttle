@@ -332,6 +332,13 @@ contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
 `LeasePort::list` takes the shared bounded page limit and an optional opaque
 continuation from the preceding page.
 
+`ports::check_job` asks how a check's job stands at the build service, for a
+holder of the Work store about to give the check once more (M35):
+`CheckJobPort` takes an attempt id and a bound and answers one of the four
+words of `CheckJobState`, and only "waiting or running" spares a try. The
+caller names the bound; each holder defines its own. No wire type: nothing
+of it crosses a socket or is kept.
+
 ## Package identities and the run pin
 
 `package::RunPin` is the one identity of what a run pins (AR-3): one
@@ -562,6 +569,18 @@ and fails on any difference. To regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
+
+`run_receipt::record` is `hypervibe.run-record/1`: the run record, the Work
+half of a receipt and the first input of `run_receipt::assemble`, as one
+strict, bounded document. The store's owner answers it at one cut, and the
+program that composes the receipt reads it. An attempt is written by its
+number; the sums of model-call operations and of jobs over all attempts are
+bounded by the lines a receipt holds, by the decoder, not by the schema, and
+a document that decodes always has a record. Its schema is
+`schema/run-receipt/run_record.schema.json`, beside the receipt's, and its
+golden documents are `conformance/run-record/`. The same test file
+regenerates them; `HV_CONFORMANCE_OUT_RECORD=$BUILD_ARTIFACT_DIR/conformance-record`
+names the copy of the golden documents.
 
 ## The graph contracts
 

@@ -44,6 +44,8 @@ const TABLE: &[Row] = &[
     (ExitReason::Cancelled, 130, Axis::Execution),
     // Ruled: a capacity refusal whose cause is `budget`.
     (ExitReason::BudgetRefused, 77, Axis::Execution),
+    // Ruled with the word (row (d)): the Work service could not be reached.
+    (ExitReason::ServiceUnreachable, 69, Axis::Execution),
     // Proposed.
     (ExitReason::UnresolvedEffects, 77, Axis::Effects),
     (ExitReason::SessionNameTaken, 77, Axis::Execution),
@@ -70,6 +72,7 @@ const PROPOSED: [ExitReason; 5] = [
 /// amendments overlay and the code from the ruling.
 const RULED: &[ExitReason] = &[
     ExitReason::BudgetRefused,
+    ExitReason::ServiceUnreachable,
     ExitReason::MessagesTooMany,
     ExitReason::ToolsTooMany,
     ExitReason::ToolSpecTooLarge,
