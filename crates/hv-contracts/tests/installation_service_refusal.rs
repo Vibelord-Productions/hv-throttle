@@ -189,6 +189,10 @@ fn bytes_other_than_the_writers_are_no_record() {
         "hv-service serve-local refused {{\"code\":\"store_missing\"{}}}",
         " ".repeat(LINE_MAX_BYTES)
     );
+    let spaced = format!("{GOOD} ");
+    let tabbed = format!("{GOOD}\t");
+    let twice_ended = format!("{GOOD}\n\n");
+    let spaced_then_ended = format!("{GOOD} \n");
     let refused = [
         // No line, and a line of another kind.
         "",
@@ -222,12 +226,19 @@ fn bytes_other_than_the_writers_are_no_record() {
         "hv-service serve-local refused {\"code\":\"key\"}\nhv-service serve-local refused {\"code\":\"store_missing\"}",
         // Over the bound.
         padded.as_str(),
+        // Anything but the one line end after the record: a space, a tab, a
+        // second line end, a space before the line end.
+        spaced.as_str(),
+        tabbed.as_str(),
+        twice_ended.as_str(),
+        spaced_then_ended.as_str(),
     ];
     for line in refused {
-        assert_ne!(
-            line.trim_end(),
-            GOOD,
-            "a refused form must differ from the control line"
+        assert!(
+            line != GOOD
+                && line.strip_suffix('\n') != Some(GOOD)
+                && line.strip_suffix("\r\n") != Some(GOOD),
+            "a refused form must differ from the control line, with and without its line end"
         );
         let read_back = read(line, exited(HOLD_EXIT));
         assert_eq!(
