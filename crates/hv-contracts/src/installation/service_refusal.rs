@@ -59,7 +59,7 @@
 //! document: it carries no schema id. This module holds no path, no clock
 //! and no I/O.
 
-use crate::model::wire_enum;
+use crate::model::{WireEnum, wire_enum};
 
 /// The program that prints the line: the file name of the local service's
 /// role program.
@@ -71,7 +71,8 @@ pub const VERB: &str = "serve-local";
 /// What stands before the record on the line.
 pub const LINE_PREFIX: &str = "hv-service serve-local refused ";
 
-/// The most bytes a line may hold; a longer one is no record.
+/// The most bytes a line may hold. No word's line is longer, so a longer
+/// line is no record; a reader may bound its read of the log's end by it.
 pub const LINE_MAX_BYTES: usize = 256;
 
 /// The exit beside a word of [`RefusalClass::Hold`]: the service's refused
@@ -196,10 +197,8 @@ impl ServiceRefusalWord {
     }
 
     /// The whole line, without its newline: [`LINE_PREFIX`] and the record.
-    ///
-    /// Red first: not written yet.
     pub fn to_line(self) -> String {
-        String::new()
+        format!("{LINE_PREFIX}{{\"code\":\"{}\"}}", self.wire())
     }
 }
 
@@ -226,9 +225,12 @@ pub struct ServiceRefusal {
 /// word this build does not know, bytes other than the ones
 /// [`ServiceRefusalWord::to_line`] writes, and a word whose class's exit is
 /// not `exit`.
-///
-/// Red first: not written yet.
 pub fn read(last_line: &str, exit: RoleExit) -> Option<ServiceRefusal> {
-    let _ = (last_line, exit);
-    None
+    let line = last_line.trim_end();
+    let word = ServiceRefusalWord::ALL
+        .iter()
+        .copied()
+        .find(|word| word.to_line() == line)?;
+    let class = word.class();
+    (exit == RoleExit::Code(class.exit_code())).then_some(ServiceRefusal { word, class })
 }
