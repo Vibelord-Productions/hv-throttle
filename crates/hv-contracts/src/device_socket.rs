@@ -781,11 +781,11 @@ pub const SETTINGS_PATH: &str = "/api/device/v1/settings";
 
 /// The sessions read's answer on a road that leaves this computer: `hypervibe.sessions-relay/1`, the sessions page
 /// without `workspace_root` (registry 0.17.16, `command.session.history`'s row). Spelled as the registry row does.
-pub const SESSIONS_RELAY_MEDIA_TYPE: &str = "application/vnd.hypervibe.sessions-relay.v1+json";
+pub use crate::relay_documents::SESSIONS_RELAY_MEDIA_TYPE;
 
 /// The settings read's answer on a road that leaves this computer: `hypervibe.settings-relay/1`, which never carries
 /// a setting whose guard is credential or account (registry 0.17.20, `command.config.show`'s row).
-pub const SETTINGS_RELAY_MEDIA_TYPE: &str = "application/vnd.hypervibe.settings-relay.v1+json";
+pub use crate::relay_documents::SETTINGS_RELAY_MEDIA_TYPE;
 
 /// The service's refusal document on `hv-device.sock`, the one other answer the relay carries on a read route
 /// (with a 4xx or 5xx status), so the phone says the service's reason.
