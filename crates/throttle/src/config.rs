@@ -11408,6 +11408,65 @@ mod tests {
         assert_eq!(whole.to_line(), former_line(&whole));
     }
 
+    /// VIBE-3816: the largest record this loader can make is within the
+    /// shared definition's bound on a line and is read back whole. A path is
+    /// at most 4,095 bytes here, and the two paths that cost the most bytes
+    /// in the record are one of control characters (text, so six bytes a
+    /// character in the record and nothing beside) and one of bytes that are
+    /// no text (three bytes a byte as text and two more as its own bytes).
+    /// The reason is the loader's own at its bound, of characters the record
+    /// writes as two bytes each. Both lines are larger than 16 KiB, the size
+    /// a reader of this line once stopped at.
+    #[cfg(unix)]
+    #[test]
+    fn the_largest_refusal_record_the_loader_can_make_is_within_the_line_bound_and_read_back_whole()
+    {
+        use hv_contracts::installation::config_refusal::{
+            ConfigRefusal as SharedRefusal, LINE_MAX_BYTES, REFUSAL_TEXT_MAX_BYTES,
+        };
+        use std::os::unix::ffi::OsStrExt as _;
+        // The system's bound on a path, without its closing NUL.
+        const PATH_BYTES: usize = 4095;
+        let reason = drawn_on_one_line(&"\"".repeat(2 * REFUSAL_TEXT_MAX_BYTES));
+        assert_eq!(
+            reason.len(),
+            REFUSAL_TEXT_MAX_BYTES,
+            "the loader cuts a reason at the shared text bound, its mark inside it"
+        );
+        for (case, byte, record_bytes_a_path_byte) in [
+            ("control characters", 0x01_u8, 6_usize),
+            ("bytes that are no text", 0xff_u8, 5_usize),
+        ] {
+            let mut path = vec![b'/'];
+            path.resize(PATH_BYTES, byte);
+            let refusal = ConfigRefusal {
+                path: PathBuf::from(std::ffi::OsStr::from_bytes(&path)),
+                line: Some(usize::MAX),
+                reason: reason.clone(),
+            };
+            let line = refusal.to_line();
+            let least = record_bytes_a_path_byte * (PATH_BYTES - 1) + 2 * (reason.len() - 3);
+            assert!(
+                least > 16 * 1024 && line.len() >= least && line.len() <= LINE_MAX_BYTES,
+                "OBSERVED a line of {} bytes for a path of {case}; EXPECTED at least {least} \
+                 (the case is the large one it claims) and at most {LINE_MAX_BYTES}",
+                line.len()
+            );
+            let read = SharedRefusal::from_line(&line).unwrap_or_else(|| {
+                panic!("OBSERVED the shared reader refusing the loader's largest line ({case})")
+            });
+            assert_eq!(
+                (
+                    read.path_bytes(),
+                    read.reason.as_str(),
+                    read.line.map(|line| line.to_string())
+                ),
+                (path, reason.as_str(), Some(usize::MAX.to_string())),
+                "OBSERVED (path, reason, line) read back ({case}); EXPECTED each whole"
+            );
+        }
+    }
+
     /// The ruled words (rocket-ux-mockup, vibe3641 record r5 and r6): a parse
     /// refusal names the key and the kinds in TOML's words; a word outside a
     /// closed list says the list; each sentence that repeated a value is
