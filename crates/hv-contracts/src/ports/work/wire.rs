@@ -250,8 +250,9 @@ pub struct WorkTasksRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkProjectCreateRequest {
-    /// The Project's name.
-    pub name: crate::ident::PersonLabel,
+    /// The Project's name: a project label, strict on the wire; whoever
+    /// takes a person's typed name calls `ProjectLabel::admit` before sending.
+    pub name: crate::relay_documents::ProjectLabel,
 }
 
 /// `command.work.project.rename` (S1 member 2): a new name at the next
@@ -263,8 +264,8 @@ pub struct WorkProjectRenameRequest {
     pub project: ProjectId,
     /// The revision the caller read; another answers `revision_conflict`.
     pub revision: u64,
-    /// The new name.
-    pub name: crate::ident::PersonLabel,
+    /// The new name: a project label, strict on the wire.
+    pub name: crate::relay_documents::ProjectLabel,
 }
 
 /// `command.work.project.archive` (S1 member 2): the Project reads

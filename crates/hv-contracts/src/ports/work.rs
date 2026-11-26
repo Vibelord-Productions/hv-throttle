@@ -1124,6 +1124,10 @@ wire_enum! {
     }
 }
 
+/// A Work Project's name is the one project label type, re-exported here
+/// (integration's form for S1, 26 Nov 2026), never a second definition.
+pub use crate::relay_documents::ProjectLabel;
+
 /// One Work Project as Work answers it (S1 member 2; Master §4.1: personal
 /// 0.7 holds one Work Project in one workspace, the owner its sole
 /// principal). Work alone writes it: the owner creates, renames and
@@ -1134,8 +1138,9 @@ wire_enum! {
 pub struct ProjectView {
     /// The stable id.
     pub project: ProjectId,
-    /// The name a person gave it: one line, not blank.
-    pub name: crate::ident::PersonLabel,
+    /// The name a person gave it: one project label, the one rule for a
+    /// Project's name wherever it is drawn (ONE-PROJECT-LABEL-RULE).
+    pub name: ProjectLabel,
     /// Active or archived.
     pub state: ProjectState,
     /// The record revision: 1 at create, one more for each rename or
@@ -1177,7 +1182,9 @@ pub const PROJECT_NOT_FOUND: &str = "project_not_found";
 /// A task revision that names another Project than the task's: no move
 /// between Projects in 0.7 (VIBE-3729 D5).
 pub const PROJECT_MOVE_NOT_SERVED: &str = "project_move_not_served";
-/// A Project name that is blank or more than one line.
+/// A Project name that is not a project label
+/// ([`crate::relay_documents::ProjectLabel`]); the service names the label
+/// rule's own code as the detail.
 pub const PROJECT_NAME_INVALID: &str = "project_name_invalid";
 
 /// The verification of the candidate ended failed: the executor refused the

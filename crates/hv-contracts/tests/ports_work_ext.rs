@@ -3403,6 +3403,11 @@ fn a_project_view_page_and_its_requests_have_one_strict_form() {
         ("state", json!("deleted")),
         ("name", json!("left\u{202e}right")),
         ("name", json!("")),
+        ("name", json!("Docs\t")),
+        ("name", json!("two\nlines")),
+        ("name", json!(" Docs")),
+        ("name", json!("Docs\u{feff}")),
+        ("name", json!("x".repeat(65))),
         ("project", json!("task-1")),
     ] {
         let mut bad = view.clone();
@@ -3429,6 +3434,19 @@ fn a_project_view_page_and_its_requests_have_one_strict_form() {
     let create: WorkProjectCreateRequest =
         serde_json::from_value(json!({"name": "Hypervibe"})).unwrap();
     assert_eq!(create.name.as_str(), "Hypervibe");
+    // The name is the one project label, strict on the wire: a form that
+    // `ProjectLabel::admit` would change, or refuse, is refused here too.
+    for refused in ["Docs\t", "two\nlines", " Docs", "Docs\u{feff}", ""] {
+        assert!(
+            serde_json::from_value::<WorkProjectCreateRequest>(json!({ "name": refused })).is_err(),
+            "{refused:?}"
+        );
+    }
+    assert!(
+        serde_json::from_value::<WorkProjectCreateRequest>(json!({ "name": "x".repeat(64) }))
+            .is_ok(),
+        "64 characters is a label"
+    );
     assert!(
         serde_json::from_value::<WorkProjectCreateRequest>(
             json!({"name": "Hypervibe", "scope": "org-1"})
