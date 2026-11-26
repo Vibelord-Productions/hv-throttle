@@ -195,6 +195,13 @@ impl TrialHold {
         self.reserve_micros
     }
 
+    /// What the team hold reserves for the route's call: a trial's worst
+    /// case, and `team`, the team path's own estimate, for a call that is
+    /// no trial's.
+    pub fn reserve_or(hold: Option<&Self>, team: u64) -> u64 {
+        hold.map_or(team, Self::reserve_micros)
+    }
+
     /// The ledger key the call's fact is written under.
     pub fn key(&self) -> &str {
         &self.key
@@ -514,6 +521,46 @@ pub fn stamp_claim(attribution: &mut Attribution, ticket_key: Option<&str>) {
         Some(key) => attribution.commission = CommissionId::new(key).ok(),
         None if reserved => attribution.commission = None,
         None => {}
+    }
+}
+
+/// The route's hold on a call's campaign trial grant (VIBE-3730): the ticket
+/// the remote admission put in the request's extensions, or none for a call
+/// that is no trial's. The handler takes it once, before it reads the body,
+/// and asks it twice; the rules are [`claim`] and [`admit_call`].
+pub struct Trial(Option<TrialTicket>);
+
+impl Trial {
+    /// The grant of `request`, as the remote admission read it.
+    pub fn of<B>(request: &axum::http::Request<B>) -> Self {
+        Self(request.extensions().get::<TrialTicket>().cloned())
+    }
+
+    /// [`claim`] with this call's grant.
+    pub fn claim(&self, request: &mut InferenceRequest) -> Option<Response> {
+        claim(self.0.as_ref(), request)
+    }
+
+    /// [`admit_call`] with this call's grant, on the gate `connection`
+    /// mounts, for the team its principal speaks for and under the call's
+    /// request id.
+    pub fn admit(
+        &self,
+        connection: &super::NativeConnection,
+        config: &crate::config::Config,
+        request: &InferenceRequest,
+        identity: &super::NativeIdentity,
+        reserve_micros: impl FnOnce() -> u64,
+    ) -> Result<Option<TrialHold>, Box<Response>> {
+        admit_call(
+            connection.services.trial_budget.as_ref(),
+            self.0.as_ref(),
+            config,
+            request,
+            connection.principal.organization.as_deref(),
+            &identity.request_id,
+            reserve_micros,
+        )
     }
 }
 

@@ -507,6 +507,19 @@ impl TeamHold {
         }
     }
 
+    /// The hold of the route's call: [`Self::new`], then [`Self::for_trial`]
+    /// with the trial gate's reservation (none for a call that is no
+    /// trial's). The handler builds its hold through this one call.
+    pub fn of_call(
+        gate: Arc<dyn TeamBudgetGate>,
+        hold: Hold,
+        context: Arc<NativeRouteContext>,
+        call: SettledCall,
+        trial: Option<super::trial_budget::TrialHold>,
+    ) -> Self {
+        Self::new(gate, hold, context, call).for_trial(trial)
+    }
+
     /// This hold as a campaign trial's, when `trial` is its reservation: a
     /// cost the team path cannot price is unknown
     /// ([`super::trial_budget::cost`]) and is written at the hold's reserved

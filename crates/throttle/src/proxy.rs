@@ -8543,6 +8543,34 @@ fn reserve_overflow_budget_for_attempt(
     }
 }
 
+/// VIBE-3025 (FLE-217): the overflow attempt's hold settled at a KNOWN zero.
+/// An upstream 5xx or 529 answered before any content byte charged nothing:
+/// the provider refused to serve, so the price of that attempt is not unknown
+/// (the conservative-hold rule for a cut or missing terminal AFTER dispatch
+/// stays with `missing_or_failed_anthropic_terminal_retains_failure_and_paid_hold`)
+/// but exactly zero. Settling the guard here, under the attempt's own
+/// settlement key, means a replayed request never stacks one full hold per
+/// pre-content fault; before this, the next attempt's guard replaced this one
+/// and `Drop` booked the hold in full (`SettlementSite::GuardDrop`).
+fn settle_known_zero_before_content(
+    budget_guard: &mut Option<BudgetGuard>,
+    model: &str,
+    fast: bool,
+) -> Option<BudgetSettlement> {
+    let guard = budget_guard.take()?;
+    guard.settle(Some(crate::state::BudgetActualUsage {
+        model,
+        fast,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_creation_1h_tokens: 0,
+        output_tokens: 0,
+        pricing: crate::state::PricingDecision::Exact,
+        observed: [false; 4],
+    }))
+}
+
 /// The single typed classification of an upstream HTTP status (arch #6). Both
 /// serve loops previously dispatched their status ladder off raw
 /// `response.status().as_u16()` numeric matches; this names the categories once
@@ -16496,6 +16524,10 @@ impl Dialect for AnthropicDialect {
                         // ultimately fails with AllAccountsUnavailable.
                         s.state.record_throughput_5xx(&s.pool_name);
                         warn!(account = %account_name, "529 overloaded — cooling 30s");
+                        // VIBE-3025 (FLE-217): a 529 before content served
+                        // nothing; the overflow attempt's hold settles at a
+                        // known zero (see `settle_known_zero_before_content`).
+                        settle_known_zero_before_content(&mut budget_guard, &log_model, speed_fast);
                         if let Some(info) = account.provider.parse_rate_limits(response.headers()) {
                             s.state.update_rate_limits(&account_name, info);
                         }
@@ -16937,6 +16969,12 @@ impl Dialect for AnthropicDialect {
                             request_budget_left = ?upstream_budget,
                             "upstream server error before content"
                         );
+                        // VIBE-3025 (FLE-217): no content byte was served, so
+                        // this attempt's overflow hold settles at a known
+                        // zero now, whether the request rotates or returns
+                        // the provider's answer; it is never booked by the
+                        // next attempt's guard replacing it.
+                        settle_known_zero_before_content(&mut budget_guard, &log_model, speed_fast);
                         if !may_redispatch {
                             return Ok(response);
                         }
@@ -21571,11 +21609,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .extensions()
         .get::<native::remote::RemoteRequestId>()
         .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
-    // A campaign trial's grant, as the remote admission read it (VIBE-3730).
-    let trial = req
-        .extensions()
-        .get::<native::remote::TrialTicket>()
-        .cloned();
+    let trial = native::trial_budget::Trial::of(&req);
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21641,7 +21675,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             }
         };
     drop(body);
-    if let Some(refusal) = native::trial_budget::claim(trial.as_ref(), &mut request) {
+    if let Some(refusal) = trial.claim(&mut request) {
         return refusal;
     }
     let now = now_ms();
@@ -21787,17 +21821,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
     // mounted for a team principal refuses, fail closed.
-    // A campaign trial's call passes its ceiling and its campaign's cap
-    // first, at its worst case; its team hold then reserves that amount.
-    let trial_hold = match native::trial_budget::admit_call(
-        connection.services.trial_budget.as_ref(),
-        trial.as_ref(),
-        &s.config,
-        &request,
-        principal.organization.as_deref(),
-        &identity.request_id,
-        || native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body),
-    ) {
+    let worst = || native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+    let trial_hold = match trial.admit(&connection, &s.config, &request, &identity, worst) {
         Ok(hold) => hold,
         Err(refusal) => return *refusal,
     };
@@ -21814,10 +21839,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 ),
             );
         };
-        let reserve = trial_hold.as_ref().map_or_else(
-            || native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body),
-            native::trial_budget::TrialHold::reserve_micros,
-        );
+        let reserve =
+            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let reserve = native::trial_budget::TrialHold::reserve_or(trial_hold.as_ref(), reserve);
         let lists_model: native::team_budget::ModelListing = {
             let cached = cached.clone();
             Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
@@ -21837,15 +21861,13 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             .await;
         match admitted {
             Ok(hold) => {
-                team_hold = Some(
-                    native::team_budget::TeamHold::new(
-                        gate,
-                        hold,
-                        context.clone(),
-                        native::team_budget::SettledCall::of(&request),
-                    )
-                    .for_trial(trial_hold),
-                );
+                team_hold = Some(native::team_budget::TeamHold::of_call(
+                    gate,
+                    hold,
+                    context.clone(),
+                    native::team_budget::SettledCall::of(&request),
+                    trial_hold,
+                ));
             }
             Err(refusal) => return native::team_budget::refusal_response(&refusal),
         }
@@ -21926,21 +21948,13 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // requests racing get one dispatch. The claim ends with the call: settled
     // with the stream's outcome, released when the serve loop answers without
     // a stream, and its effect unknown when the caller hangs up first.
-    let claim = match native::claim_before_dispatch(
-        &s.state,
-        &operations,
-        &request,
-        &identity,
-        native::run_budget::PoolBilling::of(&context),
-        now,
-    )
-    .await
-    {
-        Ok(claim) => claim,
-        Err(decision) => {
-            return native::operation_response(&s.state, &request, &identity, decision, now);
-        }
-    };
+    let claim =
+        match native::claim_before_dispatch(&s.state, &operations, &request, &context, now).await {
+            Ok(claim) => claim,
+            Err(decision) => {
+                return native::operation_response(&s.state, &request, &identity, decision, now);
+            }
+        };
     // Until the serve loop answers the head, a caller that hangs up leaves
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.
@@ -22114,6 +22128,8 @@ async fn openai_models_handler(
     Ok(axum::Json(json!({
         "object": "list",
         "data": [
+            { "id": "claude-fable-5-2",            "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-mythos-5-2",           "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5-1",            "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5",              "object": "model", "owned_by": "anthropic" },
             { "id": "claude-mythos-5",             "object": "model", "owned_by": "anthropic" },
@@ -27359,6 +27375,76 @@ mod tests {
                 .unwrap(),
             ))
             .unwrap()
+    }
+
+    /// VIBE-3025 (FLE-217): a paid 503 BEFORE CONTENT through the REAL Claude
+    /// serve loop settles the attempt's hold at a known zero, under the
+    /// attempt's own settlement key, instead of the dropped guard booking the
+    /// hold in full. The doctrine for a cut or missing terminal AFTER dispatch
+    /// is unchanged (`missing_or_failed_anthropic_terminal_retains_failure_and_paid_hold`),
+    /// and so is the paid 429 header refusal (`q18_...`), which still books
+    /// its hold.
+    #[tokio::test]
+    async fn a_paid_503_before_content_releases_the_hold_at_a_known_zero() {
+        use crate::usage_fact::{SettlementBasis, SettlementSite};
+        for status in [503u16, 529] {
+            let (upstream, paid_hits, server) = spawn_paid_refusal_upstream(status).await;
+            let recorder = Arc::new(SettlementRecorder::default());
+            let s = compose_with_sink(
+                paid_refusal_config(&upstream),
+                StateStore::new_empty(),
+                &recorder,
+            );
+            let _ = run_pipeline(
+                s.clone(),
+                sec06_messages_request(),
+                AnthropicDialect::CLAUDE,
+            )
+            .await;
+            server.abort();
+
+            assert!(
+                paid_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "status {status}: the paid lane was dispatched"
+            );
+            let evidences = recorder.settlements();
+            assert!(
+                !evidences.is_empty(),
+                "status {status}: every dispatched paid attempt settles: {evidences:#?}"
+            );
+            for evidence in &evidences {
+                assert_eq!(
+                    evidence.site,
+                    SettlementSite::GuardSettle,
+                    "status {status}: a pre-content fault settles explicitly, never at GuardDrop: {evidence:#?}"
+                );
+                assert_ne!(
+                    evidence.basis,
+                    SettlementBasis::Held,
+                    "status {status}: a known zero is not a hold: {evidence:#?}"
+                );
+                assert_eq!(
+                    evidence.amount_micros,
+                    Some(0),
+                    "status {status}: nothing was served, nothing is charged: {evidence:#?}"
+                );
+            }
+            assert_eq!(
+                s.state.savings_snapshot().all_time_paid_usd,
+                0.0,
+                "status {status}: the ledger counts no spend for a pre-content fault"
+            );
+            assert_eq!(
+                s.state.account_spend_today_usd("claude/api-overflow"),
+                0.0,
+                "status {status}: spend_today stays at zero"
+            );
+            assert_eq!(
+                s.state.reserved_today_usd("claude/api-overflow"),
+                0.0,
+                "status {status}: no reservation is left open"
+            );
+        }
     }
 
     /// Q18 (SEC-06, D6; DEF-1609): a PAID header-stage refusal through the
@@ -36657,6 +36743,8 @@ credential_id = "claude/connected"
             .filter_map(|m| m["id"].as_str())
             .collect();
         for id in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
             "claude-fable-5-1",
             "claude-opus-5",
             "claude-sonnet-5",
