@@ -57,6 +57,10 @@ pub const ADMISSION_VERDICTS: [&str; 4] = [
 /// One request record. `None` is "not known for this request": SQL NULL.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRow {
+    /// The billing of the pool the call was admitted under (0018): the
+    /// server's own word, written with a claim and never changed. `None` on
+    /// a row that is no claim and on every row written before 0018.
+    pub dispatch_billing: Option<String>,
     /// `admitted` is listener evidence, `terminal` releases custody, and
     /// NULL retains a running or unknown effect when a digest is present.
     pub outcome: Option<String>,
@@ -144,6 +148,7 @@ impl RequestRow {
             ("request_class", text(&self.request_class)),
             ("catalog_revision", text(&self.catalog_revision)),
             ("outcome", text(&self.outcome)),
+            ("dispatch_billing", text(&self.dispatch_billing)),
         ]
     }
 

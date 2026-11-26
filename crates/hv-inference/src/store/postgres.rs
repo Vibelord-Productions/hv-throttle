@@ -320,6 +320,56 @@ impl PgStore {
         RunLedger::from_sums(sums)
     }
 
+    /// Fold the facts of every commission whose id begins with `prefix` in
+    /// one organization scope: the seven sums of [`Self::commission_ledger`]
+    /// over the range from `prefix` up to its successor, with no day bound
+    /// (VIBE-3730: the trials of one benchmark campaign share the prefix
+    /// `ct/<campaign>/`). The range is compared in the `C` collation, so it
+    /// is the byte range SQLite reads whatever the database's locale.
+    /// `prefix` is refused before the statement as on SQLite.
+    pub async fn commission_prefix_ledger(
+        &mut self,
+        organization_id: &str,
+        prefix: &str,
+    ) -> Result<RunLedger, StoreError> {
+        require_uuid("organization", organization_id)?;
+        let end = super::fact::commission_prefix_end(prefix)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let row = tx
+            .query_one(
+                "SELECT coalesce(sum(settled_cost_micros), 0)::bigint,
+                        coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                           AND coalesce(basis, '') <> 'subscription'
+                                          THEN list_cost_micros END), 0)::bigint,
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NOT NULL
+                                   OR (coalesce(basis, '') <> 'subscription'
+                                       AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription'
+                                  AND list_cost_micros IS NULL
+                                  AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                        count(*)
+                   FROM hv_inference.usage_facts
+                  WHERE scope_key = $1
+                    AND commission_id COLLATE \"C\" >= $2
+                    AND commission_id COLLATE \"C\" < $3",
+                &[&organization_id, &prefix, &end],
+            )
+            .await
+            .map_err(map_err)?;
+        let mut sums = [0i64; 7];
+        for (index, sum) in sums.iter_mut().enumerate() {
+            *sum = row.get::<_, Option<i64>>(index).unwrap_or_default();
+        }
+        tx.commit().await.map_err(map_err)?;
+        RunLedger::from_sums(sums)
+    }
+
     /// Fold the facts of one session in one organization scope: the seven
     /// sums of [`Self::commission_ledger`] over every fact that carries the
     /// session, a commission's facts inside it included (VIBE-3289).
@@ -757,7 +807,8 @@ impl PgStore {
                         ingress, route, refusal, principal_kind, principal_id,
                         organization_id::text, machine_id, session_method, key_thumbprint,
                         actor_kind, actor_id, role, lane, attribution, settings_revision,
-                        capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome
+                        capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome,
+                        dispatch_billing
                    FROM hv_inference.requests
                   WHERE request_id = $1::text::uuid
                     AND organization_id IS NOT DISTINCT FROM $2::text::uuid",
@@ -791,6 +842,7 @@ impl PgStore {
             request_class: row.get(21),
             catalog_revision: row.get(22),
             outcome: row.get(23),
+            dispatch_billing: row.get(24),
         }))
     }
 

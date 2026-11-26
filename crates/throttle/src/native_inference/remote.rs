@@ -322,6 +322,30 @@ pub struct RemoteAdmitted {
     pub stamp: RemoteStamp,
     /// The person's concurrency permit, held until the response body ends.
     pub hold: Option<Box<dyn Any + Send + Sync>>,
+    /// The grant of a campaign trial session, `None` for every other
+    /// session. The gate hands it to the route as a request extension.
+    pub trial: Option<TrialTicket>,
+}
+
+/// The session method's wire word of a benchmark campaign's trial session
+/// (hv-contracts `SessionMethod::CampaignTrial`). The stamp carries the
+/// method as its wire word, and what a trial may do keys on this word,
+/// never on the principal's kind: `machine` is shared with other sessions.
+pub const CAMPAIGN_TRIAL_METHOD: &str = "campaign_trial";
+
+/// What the admission hands the inference route of a campaign trial's grant
+/// (VIBE-3730): the key its spend is summed under, the one model it may
+/// call, and its ceiling. It carries no session id, no bearer and no proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrialTicket {
+    /// The ledger key: `ct/<campaign>/<execution>`, each part 32 hex digits
+    /// of the SHA-256 of the campaign principal's id and of the execution's
+    /// id. Server-assigned; no request names it.
+    pub key: String,
+    /// The one model the grant names.
+    pub model: hv_contracts::model::ModelRef,
+    /// The trial's spend ceiling, micro-dollars.
+    pub ceiling_micros: u64,
 }
 
 /// A refused request.
@@ -393,6 +417,9 @@ pub struct RemoteInferenceMount {
     pub admission: Arc<dyn RemoteAdmission>,
     /// The team daily budget authority (PR 6).
     pub team_budget: Option<super::team_budget::TeamBudgetMount>,
+    /// What the campaign trial gate is built from (VIBE-3730): the daemon
+    /// adds its own claim rows. `None` refuses every trial call.
+    pub trial_budget: Option<super::trial_budget::TrialBudgetParts>,
     /// The directory that holds `reasoning-custody.sqlite`.
     pub store_root: std::path::PathBuf,
     /// What the binder holds for the socket's lifetime.
@@ -560,14 +587,25 @@ impl Pending {
             RemoteRoute::Served => ("served", None, None),
             RemoteRoute::Refused { code, capacity } => ("refused", Some(code.clone()), *capacity),
         };
+        // A campaign trial is stamped as its machine, by its METHOD
+        // (VIBE-3730; migration 0017 ties the method to both kinds). Every
+        // other session is a person's, as before: a machine actor beside
+        // another method is never a remote inference stamp (HV-30).
+        let trial = stamp.session_method.as_deref() == Some(CAMPAIGN_TRIAL_METHOD);
+        let kind = if trial { "machine" } else { "person" };
         let actor_id = stamp.actor.as_ref().and_then(|actor| match actor.kind {
-            LeaseActorKind::Human => actor.id().map(str::to_owned),
-            // v1 stamps persons only (HV-30): a machine actor is never a
-            // remote inference stamp.
-            LeaseActorKind::Machine => None,
+            LeaseActorKind::Human if !trial => actor.id().map(str::to_owned),
+            LeaseActorKind::Machine if trial => actor.id().map(str::to_owned),
+            LeaseActorKind::Human | LeaseActorKind::Machine => None,
         });
         let row = RequestRow {
             outcome: Some("admitted".to_owned()),
+            // A remote call is a team's: the team budget settles it.
+            dispatch_billing: Some(
+                crate::native_inference::run_budget::PoolBilling::TeamSettled
+                    .wire()
+                    .to_owned(),
+            ),
             payload_digest: self.payload_digest.clone(),
             request_class: self.request_class.clone(),
             catalog_revision: self.catalog_revision.clone(),
@@ -577,13 +615,13 @@ impl Pending {
             ingress: "remote".to_owned(),
             route: route_word.to_owned(),
             refusal,
-            principal_kind: stamp.principal_id.as_ref().map(|_| "person".to_owned()),
+            principal_kind: stamp.principal_id.as_ref().map(|_| kind.to_owned()),
             principal_id: stamp.principal_id.clone(),
             organization_id: stamp.organization_id.clone(),
             machine_id: stamp.machine_id.clone(),
             session_method: stamp.session_method.clone(),
             key_thumbprint: stamp.key_thumbprint.clone(),
-            actor_kind: actor_id.as_ref().map(|_| "person".to_owned()),
+            actor_kind: actor_id.as_ref().map(|_| kind.to_owned()),
             actor_id,
             role: stamp.role.clone(),
             lane: self.lane.clone(),
@@ -814,6 +852,7 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
         principal,
         stamp,
         hold,
+        trial,
     } = match gate.admission.admit(call).await {
         Ok(admitted) => admitted,
         Err(refused) => return gate.refuse(&pending, &refused).await,
@@ -827,6 +866,12 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
         principal,
         services: gate.services.clone(),
     });
+    // A campaign trial's grant goes to the route with the request, as the
+    // admission read it from the live session; no header carries it.
+    let trial_key = trial.as_ref().map(|ticket| ticket.key.clone());
+    if let Some(ticket) = trial {
+        parts.extensions.insert(ticket);
+    }
     parts
         .extensions
         .insert(RemoteRequestId(pending.request_id.clone()));
@@ -844,8 +889,12 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
                     .await;
             }
         };
-        if let Ok(claims) = serde_json::from_slice::<Claims>(&bytes) {
+        if let Ok(mut claims) = serde_json::from_slice::<Claims>(&bytes) {
             pending.operation_id = Some(claims.operation_id.as_str().to_owned());
+            // The record names a trial by its ledger key, never by its
+            // body's claim, and never by another call's claim of the
+            // trials' reserved prefix.
+            super::trial_budget::stamp_claim(&mut claims.attribution, trial_key.as_deref());
             pending.attribution = serde_json::to_string(&claims.attribution).ok();
         }
         pending.payload_digest = Some(super::payload_digest(&bytes));
