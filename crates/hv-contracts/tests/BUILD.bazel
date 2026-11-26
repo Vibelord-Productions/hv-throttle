@@ -175,6 +175,8 @@ exports_files(
         "presentation.rs",
         "record_word4.rs",
         "record_word5.rs",
+        "record_word6.rs",
+        "record_word8.rs",
         "record_word_answers.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
@@ -1932,6 +1934,48 @@ hv_integration_test(
     crate_name = "record_word5",
     crate_root = "record_word5.rs",
     srcs = ["record_word5.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "record_word6",
+    package = "crates/hv-contracts",
+    crate_name = "record_word6",
+    crate_root = "record_word6.rs",
+    srcs = [
+        "common/mod.rs",
+        "record_word6.rs",
+    ],
+    compile_data = ["fixtures/workspace/enrollment.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "record_word8",
+    package = "crates/hv-contracts",
+    crate_name = "record_word8",
+    crate_root = "record_word8.rs",
+    srcs = ["record_word8.rs"],
     features = [
         "conformance",
         "conv-rocket-app",

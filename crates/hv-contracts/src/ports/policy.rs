@@ -554,8 +554,10 @@ wire_enum! {
 /// `policy.refusal_reasons`, in variant order.
 pub const REFUSAL_REASONS: &[&str] = &["human_only_requires_person"];
 
-/// A decision and where it came from (SPEC-TOOLS decision D-T3). The
-/// engine journals the source and shows it beside every refusal.
+/// A decision and where it came from (SPEC-TOOLS decision D-T3, narrowed to
+/// refusals). The engine shows the source beside every refusal: the refused
+/// tool item carries it (`ToolBody.refused_by`, record word 6). An allow's
+/// source is not journaled.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admission {

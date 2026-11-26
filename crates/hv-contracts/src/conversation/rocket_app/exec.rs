@@ -26,6 +26,8 @@
 //! while the causes `pool` and `concurrency` stay `pool_refused` at 75
 //! (coordinator ruling, 9 November 2026). Its word is ahead of the bw-tools
 //! registry, as `inference_refused` and `tool_call_too_large` are.
+//! `model_declined` is also an execution-axis refusal. It exits 77, like
+//! `inference_refused`, and its word distinguishes the provider's refusal.
 //!
 //! Two of these words have a second producer, the engine (coordinator
 //! ruling R148, 17 November 2026): `tool_call_too_large` and
@@ -118,6 +120,9 @@ wire_enum! {
         /// the message that holds it under the conversation body bound. The
         /// answer is left out of the conversation and the turn fails.
         EventTooLarge = "event_too_large",
+        /// The model provider declined the call. The engine does not resend
+        /// it, so a person must change the request.
+        ModelDeclined = "model_declined",
 
         /// Throttle does not admit this client's class (T9, a typed 403).
         ClientNotAdmitted = "client_not_admitted",
@@ -192,6 +197,7 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         | R::ToolsTooMany
         | R::ToolSpecTooLarge
         | R::EventTooLarge
+        | R::ModelDeclined
         | R::ClientNotAdmitted
         | R::CompositionRefused
         | R::PinnedRouteUnavailable
@@ -238,6 +244,9 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             // Coordinator ruling, 9 November 2026: a spent budget needs a
             // person, so it exits at once instead of waiting out the bound.
             R::BudgetRefused => EXIT_NO_PERMISSION,
+            // A provider decline needs a changed request, so it uses the
+            // same person-action code as `inference_refused`.
+            R::ModelDeclined => EXIT_NO_PERMISSION,
             R::OutputSchemaUnmet => EXIT_VALIDATION_FAILED,
             // Proposed code, owner Rocket! (PRD RKT-OD-38): the same call
             // would write the same arguments, and no person can widen the
