@@ -122,28 +122,30 @@ restore_and_rebuild() {
 }
 trap restore_and_rebuild EXIT
 
-# The named tests: four of the throttle library, two of the model service's
+# The named tests: four of the throttle library, three of the model service's
 # boot program (each starts the real program and reads its last line; the
 # second on a home whose name holds a byte that is no text, held to the
-# shared definition's exact-form fixture).
+# shared definition's exact-form fixture; the third on two such homes whose
+# names differ in that one byte, VIBE-3814).
 census=a_refused_configurations_record_repeats_no_value_of_the_file
 arm=a_refusal_with_a_nul_or_an_overlong_text_still_prints_a_line_the_shared_reader_takes
 exact=the_refusal_record_carries_a_path_that_is_no_text_by_its_own_bytes
 cut=a_path_the_shared_record_refuses_is_still_said_as_its_cut_text
 boot=a_refused_configuration_ends_the_start_with_one_line_naming_the_file_the_line_and_the_reason
 stray=a_refused_file_under_a_home_with_a_stray_byte_prints_the_exact_form_line
+names=two_refused_files_whose_names_differ_in_a_byte_that_is_no_text_are_told_apart
 loader_tests=("$census" "$arm" "$exact" "$cut")
-boot_tests=("$boot" "$stray")
+boot_tests=("$boot" "$stray" "$names")
 
 # The tests a label turns red. Every other named test is expected green:
 # that is the plant's control.
 reds_of() {
     case "$1" in
         baseline | restored) echo "" ;;
-        V1 | V4) echo "$boot $stray" ;;
-        V2) echo "$census $arm $exact $cut $boot $stray" ;;
+        V1 | V4) echo "$boot $stray $names" ;;
+        V2) echo "$census $arm $exact $cut $boot $stray $names" ;;
         V3) echo "$arm $cut" ;;
-        V5) echo "$exact $stray" ;;
+        V5) echo "$exact $stray $names" ;;
         V6) echo "$cut" ;;
         *)
             echo "no expectation for $1" >&2
