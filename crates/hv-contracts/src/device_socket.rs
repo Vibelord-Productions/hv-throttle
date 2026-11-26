@@ -769,6 +769,28 @@ impl DeviceSocketRefusal {
 /// phone draws as already removed. An older service answers `route_unknown`.
 pub const UNPAIR_PATH: &str = "/api/device/v1/unpair";
 
+/// AV-G9 (hypervibe-service's handler half; the coordinator's ruling of 22 November 2026, the route shape taken
+/// on 23 November 2026): the paired phone's sessions read, `command.session.history` in its relay form. `POST`
+/// this path on `hv-device.sock`, through the relay, with a DPoP proof by the phone's bound key; the relay forwards
+/// it only while a pairing is live. The answer is [`SESSIONS_RELAY_MEDIA_TYPE`] or a refusal.
+pub const SESSIONS_PATH: &str = "/api/device/v1/sessions";
+
+/// AV-G9: the paired phone's settings read, `command.config.show` in its relay form (no argument; the paired
+/// person's profile chain). As [`SESSIONS_PATH`]; the answer is [`SETTINGS_RELAY_MEDIA_TYPE`] or a refusal.
+pub const SETTINGS_PATH: &str = "/api/device/v1/settings";
+
+/// The sessions read's answer on a road that leaves this computer: `hypervibe.sessions-relay/1`, the sessions page
+/// without `workspace_root` (registry 0.17.16, `command.session.history`'s row). Spelled as the registry row does.
+pub use crate::relay_documents::SESSIONS_RELAY_MEDIA_TYPE;
+
+/// The settings read's answer on a road that leaves this computer: `hypervibe.settings-relay/1`, which never carries
+/// a setting whose guard is credential or account (registry 0.17.20, `command.config.show`'s row).
+pub use crate::relay_documents::SETTINGS_RELAY_MEDIA_TYPE;
+
+/// The service's refusal document on `hv-device.sock`, the one other answer the relay carries on a read route
+/// (with a 4xx or 5xx status), so the phone says the service's reason.
+pub const DEVICE_REFUSAL_MEDIA_TYPE: &str = "application/vnd.throttle.refusal.v1+json";
+
 /// The most an unpair's answer says the phone's live stream may run on, in milliseconds.
 pub const UNPAIR_CLOSES_WITHIN_MAX_MS: u32 = 60_000;
 
