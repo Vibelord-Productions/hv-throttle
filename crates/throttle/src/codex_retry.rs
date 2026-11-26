@@ -21,9 +21,36 @@ pub(crate) const MAX_PARKED: usize = 32;
 // runtime-wide 32-owner bound still fence side effects and amplification. A
 // 1 MiB cap excluded essentially all real traffic from the retry (DEF-700).
 pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+/// The most bytes of ONE event with no name the inspection holds. An event
+/// that carries no `event:` line has no kind until its data has parsed, so
+/// it may be output; it is held this far and no further.
 const PREFIX_BYTES: usize = 32 * 1024;
+/// The most bytes of prefix the inspection holds in all (FLE-438 member 3).
+/// The provider repeats the response object, with the request's instructions
+/// and tools in it, in `response.created`, in `response.in_progress` and in
+/// `response.failed`: a failure before output is about three such objects of
+/// stream, far over [`PREFIX_BYTES`], with no output in it. Only kinds the
+/// inspection holds are ever counted against this bound: any other kind
+/// commits on its name ([`HELD_KINDS`]). The prefix is kept in memory for
+/// the replay, the chunks and the text of the event being read, so the cost
+/// of the bound is about twice its value for each stream held at once.
+///
+/// The value is the donor's final one (bw-tools b677662c632a, FLE-438), set
+/// without measured relay figures. A count showing streams handed on at this
+/// bound before any output would move it.
+const PREAMBLE_PREFIX_BYTES: usize = 512 * 1024;
 const PREFIX_WAIT: Duration = Duration::from_secs(5);
 const PREFIX_CHUNKS: usize = 4_096;
+
+/// The event kinds the inspection holds: the two preamble kinds, which carry
+/// no output, and the two that say a failure. An event that names itself as
+/// any other kind is handed on at its name, before its data arrives.
+const HELD_KINDS: [&str; 4] = [
+    "response.created",
+    "response.in_progress",
+    "error",
+    "response.failed",
+];
 
 /// Hosted tools can have external effects before visible output. Only local
 /// function/custom tools (executed by the client after output) are replayable.
@@ -233,10 +260,22 @@ impl Prefix {
                 if self.event.is_some() {
                     return false;
                 }
-                self.event = Some(value.strip_prefix(b" ").unwrap_or(value).to_vec());
+                let name = value.strip_prefix(b" ").unwrap_or(value);
+                // An event that names itself as a kind the inspection does
+                // not hold is handed on here, at its name: its data may be
+                // output of any size and is never buffered to its end.
+                if !HELD_KINDS.iter().any(|held| held.as_bytes() == name) {
+                    return false;
+                }
+                self.event = Some(name.to_vec());
             } else {
                 return false;
             }
+        }
+        // An event with no name so far may be of any kind: it is held for at
+        // most the small bound of its own data, the line being read counted.
+        if self.event.is_none() && self.data.len() + self.line.len() > PREFIX_BYTES {
+            return false;
         }
         true
     }
@@ -355,7 +394,7 @@ pub(crate) enum EarlyTerminal {
 }
 
 pub(crate) async fn inspect(response: Response) -> (Response, Option<ResponseFailureCode>) {
-    inspect_with_bounds(response, PREFIX_BYTES, PREFIX_WAIT).await
+    inspect_with_bounds(response, PREAMBLE_PREFIX_BYTES, PREFIX_WAIT).await
 }
 
 /// Lane bus T3: [`inspect`] for a streamed `/responses` attempt that carried
@@ -381,7 +420,7 @@ pub(crate) async fn inspect_shaped(
     } else {
         LaneMode::ContextOnly
     };
-    inspect_prefix(response, PREFIX_BYTES, PREFIX_WAIT, lane).await
+    inspect_prefix(response, PREAMBLE_PREFIX_BYTES, PREFIX_WAIT, lane).await
 }
 
 async fn inspect_with_bounds(
