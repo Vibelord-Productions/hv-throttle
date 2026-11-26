@@ -1,9 +1,118 @@
 #!/usr/bin/env bash
+# plant-anchors: yes
 # Managed crypto-init sabotage legs. Each plant has one anchor and one named
 # detector; a plant that cannot find its anchor refuses to run.
+# `--anchors` only counts each plant's anchor in its file (build/plant-anchors.mjs).
 set -euo pipefail
 
+# The plants, one definition: name, file, anchor, planted text. An anchor is a
+# text that stands exactly once in its file, or a pattern that matches exactly
+# once and whose second group is what the plant replaces. `plants plant NAME`
+# puts one in; `plants anchors` only counts every anchor.
+plants() {
+  python3 -I - "$@" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+MODULE = "crates/hv-sys/src/crypto_init.rs"
+SQLITE = "crates/hv-inference/src/store/sqlite.rs"
+SKIP = "let _ = (); // PLANT-SKIP: no crypto init"
+GATE_CASES = "  // The OpenSSL gate (VIBE-3092 option A)"
+PLANTS = {
+    "path": (
+        MODULE,
+        'const PROVIDER_SEARCH_PATH_C: &CStr = c"/dev/null/hypervibe-openssl-modules";',
+        'const PROVIDER_SEARCH_PATH_C: &CStr = c"/tmp/hypervibe-openssl-modules";',
+    ),
+    "state-true": (MODULE, "    INITIALIZED.get().is_some()", "    true"),
+    "skip-hv-sys": (
+        MODULE,
+        '            ensure().expect("crypto initialization");',
+        "            " + SKIP,
+    ),
+    "no-load-config": (
+        MODULE,
+        "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0x0000_0080;",
+        "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0;",
+    ),
+    "skip-inference": (
+        SQLITE,
+        re.compile(
+            r'(    pub fn open\(path: &Path\) -> Result<Self, StoreError> \{\n)'
+            r'(        ensure\(\)\.map_err\(\|error\| StoreError::Backend\(format!\("crypto_init: \{error\}"\)\)\)\?;)'
+        ),
+        "    " + SKIP + "\n",
+    ),
+    "skip-rc": (
+        "apps/throttle-rc/src/edge.rs",
+        '        ensure().map_err(|error| EdgeError::Storage(format!("crypto_init: {error}")))?;',
+        "        " + SKIP,
+    ),
+    "skip-observatory": (
+        "crates/throttle-observatory/src/spool.rs",
+        '            ensure().map_err(|error| SpoolError::Index(format!("crypto_init: {error}")))?;',
+        "            " + SKIP,
+    ),
+    "skip-open-in-memory": (
+        SQLITE,
+        '        ensure().map_err(|error| StoreError::Backend(format!("crypto_init: {error}")))?;\n'
+        "        Ok(SqliteStore {\n            conn: Connection::open_in_memory()",
+        "        " + SKIP + "\n        Ok(SqliteStore {\n            conn: Connection::open_in_memory()",
+    ),
+    "self-test-early-return": (
+        "build/cargo-check.mjs",
+        GATE_CASES,
+        "  return { cases: 0, failures };\n" + GATE_CASES,
+    ),
+}
+
+
+def found(text, anchor):
+    if isinstance(anchor, str):
+        return text.count(anchor)
+    return len(anchor.findall(text))
+
+
+mode = sys.argv[1]
+if mode == "anchors":
+    bad = []
+    for name, (path, anchor, _) in PLANTS.items():
+        file = Path(path)
+        count = found(file.read_text(), anchor) if file.is_file() else 0
+        if count != 1:
+            bad.append(f"{name}: the anchor in {path} occurs {count} times, not once")
+    print("; ".join(bad))
+    sys.exit(1 if bad else 0)
+elif mode == "plant":
+    name = sys.argv[2]
+    path, anchor, planted = PLANTS[name]
+    file = Path(path)
+    text = file.read_text()
+    if found(text, anchor) != 1:
+        raise SystemExit(f"{name}: expected one anchor in {path}, found {found(text, anchor)}")
+    if isinstance(anchor, str):
+        file.write_text(text.replace(anchor, planted, 1))
+    else:
+        match = anchor.search(text)
+        file.write_text(text[: match.start(2)] + planted + text[match.end(2) :])
+else:
+    raise SystemExit(f"unknown mode {mode}")
+PY
+}
+
+if [ "${1:-}" = "--anchors" ]; then
+  if problems=$(plants anchors); then
+    echo "ANCHORS $0 ok"
+    exit 0
+  fi
+  echo "ANCHORS $0 cannot be planted: $problems"
+  exit 1
+fi
+
 out="${BUILD_ARTIFACT_DIR:?}/crypto-init-sabotage"
+# Every leg that showed its detector red and left the tree as it was.
+legs=0
 mkdir -p "$out"
 module=crates/hv-sys/src/crypto_init.rs
 inference=crates/hv-inference/src/store/sqlite.rs
@@ -102,15 +211,7 @@ run_green_path "$out/baseline-path.log"
 # Plant 0a: the C literal OpenSSL receives moved under a world-writable parent
 # must red the fixed absolute path witness by its parent message. The Rust
 # constant is derived from this literal, so one plant moves the path everywhere.
-python3 -I - <<'PY_PLANT_PATH'
-from pathlib import Path
-p = Path("crates/hv-sys/src/crypto_init.rs")
-s = p.read_text()
-needle = 'const PROVIDER_SEARCH_PATH_C: &CStr = c"/dev/null/hypervibe-openssl-modules";'
-if s.count(needle) != 1:
-    raise SystemExit("expected one provider search path anchor")
-p.write_text(s.replace(needle, 'const PROVIDER_SEARCH_PATH_C: &CStr = c"/tmp/hypervibe-openssl-modules";', 1))
-PY_PLANT_PATH
+plants plant path
 path_message="OBSERVED the provider search path's parent is not /dev/null"
 set +e
 cargo test --locked -p hv-sys --features crypto-init --lib "$path_detector" -- --exact >"$out/path.red.log" 2>&1
@@ -124,53 +225,33 @@ if [ "$path_status" -eq 0 ] || ! grep -Fq 'running 1 test' "$out/path.red.log" \
 fi
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_path "$out/path.restored.log"
 
 # Plant 0b: the state read always answers true and must fail its fresh-process witness.
-python3 -I - <<'PY_PLANT_STATE'
-from pathlib import Path
-p = Path("crates/hv-sys/src/crypto_init.rs")
-s = p.read_text()
-needle = "    INITIALIZED.get().is_some()"
-if s.count(needle) != 1:
-    raise SystemExit("expected one initialised cache read")
-p.write_text(s.replace(needle, "    true", 1))
-PY_PLANT_STATE
+plants plant state-true
 run_red hv-sys '--features crypto-init --lib' "$hv_sys_detector" "$hv_sys_message" "$out/state.red.log"
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_hv_sys "$out/state.restored.log"
 
-python3 -I - <<'PY_SKIP_HV_SYS'
-from pathlib import Path
-p = Path("crates/hv-sys/src/crypto_init.rs")
-s = p.read_text()
-needle = '            ensure().expect("crypto initialization");'
-if s.count(needle) != 1:
-    raise SystemExit("expected hv-sys ensure anchor")
-p.write_text(s.replace(needle, "            let _ = (); // PLANT-SKIP: no crypto init", 1))
-PY_SKIP_HV_SYS
+plants plant skip-hv-sys
 run_red hv-sys '--features crypto-init --lib' "$hv_sys_detector" 'OBSERVED missing crypto_init state after the hv-sys opener' "$out/skip-hv-sys.red.log"
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_hv_sys "$out/skip-hv-sys.restored.log"
 
 # Plant-TRUE: every witness binary must reject a state that starts true.
-python3 -I - <<'PY_PLANT_TRUE'
-from pathlib import Path
-p = Path("crates/hv-sys/src/crypto_init.rs")
-s = p.read_text()
-needle = "    INITIALIZED.get().is_some()"
-if s.count(needle) != 1:
-    raise SystemExit("expected one initialised cache read")
-p.write_text(s.replace(needle, "    true", 1))
-PY_PLANT_TRUE
+plants plant state-true
 run_red hv-sys '--features crypto-init --lib' "$hv_sys_detector" "$hv_sys_message" "$out/true-hv-sys.red.log"
 run_red hv-inferenced '--test crypto_init_unit' "$inference_detector" "$inference_message" "$out/true-hv-inferenced.red.log"
 run_red throttle-rc '--test crypto_init' "$rc_detector" "$rc_message" "$out/true-throttle-rc.red.log"
 run_red throttle-observatory '--features host --test crypto_init' "$observatory_detector" "$observatory_message" "$out/true-observatory.red.log"
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_hv_sys "$out/true-hv-sys.restored.log"
 run_green_inference "$out/true-hv-inferenced.restored.log"
 run_green_rc "$out/true-throttle-rc.restored.log"
@@ -178,74 +259,37 @@ run_green_observatory "$out/true-observatory.restored.log"
 
 # Plant-TRUE path: removing the no-load-config flag must make the applied
 # provider configuration observable in the hv-inferenced witness.
-python3 -I - <<'PY_PLANT_CONFIG'
-from pathlib import Path
-p = Path("crates/hv-sys/src/crypto_init.rs")
-s = p.read_text()
-needle = "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0x0000_0080;"
-if s.count(needle) != 1:
-    raise SystemExit("expected one no-load-config anchor")
-p.write_text(s.replace(needle, "const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0;", 1))
-PY_PLANT_CONFIG
+plants plant no-load-config
 run_red hv-inferenced '--test crypto_init_unit' hv_inferenced_store_opens_with_observable_config_plant 'crypto_init did not suppress the plant' "$out/no-config.red.log"
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_inference_config "$out/no-config.restored.log"
 
 # Plant-SKIP: remove each opener's ensure call and require the true-after
 # witness to fail by name.
-python3 -I - <<'PY_SKIP_INFERENCE'
-from pathlib import Path
-import re
-p = Path("crates/hv-inference/src/store/sqlite.rs")
-s = p.read_text()
-match = re.search(r'(    pub fn open\(path: &Path\) -> Result<Self, StoreError> \{\n)(        ensure\(\)\.map_err\(\|error\| StoreError::Backend\(format!\("crypto_init: \{error\}"\)\)\)\?;)', s)
-if not match:
-    raise SystemExit("expected hv-inference open ensure anchor")
-p.write_text(s[:match.start(2)] + "    let _ = (); // PLANT-SKIP: no crypto init\n" + s[match.end(2):])
-PY_SKIP_INFERENCE
+plants plant skip-inference
 run_red hv-inferenced '--test crypto_init_unit' "$inference_detector" 'OBSERVED missing crypto_init state after the hv-inferenced provider opener' "$out/skip-hv-inferenced.red.log"
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_inference "$out/skip-hv-inferenced.restored.log"
 
-python3 -I - <<'PY_SKIP_RC'
-from pathlib import Path
-p = Path("apps/throttle-rc/src/edge.rs")
-s = p.read_text()
-needle = "        ensure().map_err(|error| EdgeError::Storage(format!(\"crypto_init: {error}\")))?;"
-if s.count(needle) != 1:
-    raise SystemExit("expected throttle-rc ensure anchor")
-p.write_text(s.replace(needle, "        let _ = (); // PLANT-SKIP: no crypto init", 1))
-PY_SKIP_RC
+plants plant skip-rc
 run_red throttle-rc '--test crypto_init' "$rc_detector" 'OBSERVED missing crypto_init state after the throttle-rc opener' "$out/skip-throttle-rc.red.log"
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_rc "$out/skip-throttle-rc.restored.log"
 
-python3 -I - <<'PY_SKIP_OBSERVATORY'
-from pathlib import Path
-p = Path("crates/throttle-observatory/src/spool.rs")
-s = p.read_text()
-needle = "            ensure().map_err(|error| SpoolError::Index(format!(\"crypto_init: {error}\")))?;"
-if s.count(needle) != 1:
-    raise SystemExit("expected observatory ensure anchor")
-p.write_text(s.replace(needle, "            let _ = (); // PLANT-SKIP: no crypto init", 1))
-PY_SKIP_OBSERVATORY
+plants plant skip-observatory
 run_red throttle-observatory '--features host --test crypto_init' "$observatory_detector" 'OBSERVED missing crypto_init state after the throttle-observatory opener' "$out/skip-observatory.red.log"
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_observatory "$out/skip-observatory.restored.log"
 
-python3 -I - <<'PY_SKIP_SCAN'
-from pathlib import Path
-p = Path("crates/hv-inference/src/store/sqlite.rs")
-s = p.read_text()
-needle = "        ensure().map_err(|error| StoreError::Backend(format!(\"crypto_init: {error}\")))?;\n        Ok(SqliteStore {\n            conn: Connection::open_in_memory()"
-if s.count(needle) != 1:
-    raise SystemExit("expected open_in_memory ensure anchor")
-p.write_text(s.replace(needle, "        let _ = (); // PLANT-SKIP: no crypto init\n        Ok(SqliteStore {\n            conn: Connection::open_in_memory()", 1))
-PY_SKIP_SCAN
+plants plant skip-open-in-memory
 set +e
 node build/cargo-check.mjs --crypto-init-scan >"$out/scan-memory.red.log" 2>&1
 scan_status=$?
@@ -256,24 +300,20 @@ if [ "$scan_status" -eq 0 ] || ! grep -Fq 'crates/hv-inference/src/store/sqlite.
 fi
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 run_green_inference "$out/scan-memory.restored.log"
 node build/cargo-check.mjs --crypto-init-scan >"$out/scan.restored.log" 2>&1
 grep -Fq '0 problems' "$out/scan.restored.log"
 
 # Self-test count pin (integration, gate-tool rule): an early return before the
 # OpenSSL gate's cases must change the pinned self-test count.
-self_test_cases=240
+# The count is read from the baseline run of this tree. A number written here
+# went stale as the gate grew cases (240 here while the gate ran 429), and the
+# script then stopped at its own baseline.
 node build/cargo-check.mjs --self-test >"$out/self-test.baseline.log" 2>&1
-grep -Fq "$self_test_cases self-test cases, 0 failures" "$out/self-test.baseline.log"
-python3 -I - <<'PY_PLANT_SELFTEST'
-from pathlib import Path
-p = Path("build/cargo-check.mjs")
-s = p.read_text()
-needle = "  // The OpenSSL gate (VIBE-3092 option A)"
-if s.count(needle) != 1:
-    raise SystemExit("expected one OpenSSL gate anchor")
-p.write_text(s.replace(needle, "  return { cases: 0, failures };\n" + needle, 1))
-PY_PLANT_SELFTEST
+self_test_cases=$(grep -o -E '[0-9]+ self-test cases, 0 failures' "$out/self-test.baseline.log" | head -1 | grep -o -E '^[0-9]+')
+[ "${self_test_cases:-0}" -gt 0 ]
+plants plant self-test-early-return
 cmp -s "$gate_original" "$gate" && { echo "self-test plant was not applied"; exit 1; }
 set +e
 node build/cargo-check.mjs --self-test >"$out/self-test.red.log" 2>&1
@@ -284,7 +324,16 @@ if grep -Fq "$self_test_cases self-test cases" "$out/self-test.red.log"; then
 fi
 restore_all
 git diff --exit-code
+legs=$((legs + 1))
 node build/cargo-check.mjs --self-test >"$out/self-test.restored.log" 2>&1
 grep -Fq "$self_test_cases self-test cases, 0 failures" "$out/self-test.restored.log"
 
 echo "RESTORED crypto-init sabotage legs"
+
+# Ten legs over nine plants (the state-true plant runs twice). A leg that does
+# not show its detector red ends the script above, so every counted leg was
+# red: eight by a test's name and its message (the second state-true leg by
+# four tests), one by the crypto-init scan naming the file, one by the gate
+# self-test's changed count.
+echo "SUMMARY $(basename "$0"): PLANTS $legs, RED BY NAME $legs"
+test "$legs" = 10
