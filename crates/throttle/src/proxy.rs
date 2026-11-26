@@ -21826,7 +21826,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
     // mounted for a team principal refuses, fail closed.
-    let worst = || native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+    let worst = || native_run_reservation_micros(&s, request.model.model.as_str(), reserved_body);
     let trial_hold = match trial.admit(&connection, &s.config, &request, &identity, worst) {
         Ok(hold) => hold,
         Err(refusal) => return *refusal,
