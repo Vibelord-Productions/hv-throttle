@@ -1822,6 +1822,91 @@ async fn a_campaign_trials_ceiling_counts_its_open_hold_and_then_its_settled_wor
     );
 }
 
+/// The provider's five-minute cache mark, as the route writes it (THR-FR-17).
+const CACHE_MARK: &[u8] = br#""cache_control":{"type":"ephemeral"}"#;
+
+fn cache_marks_in(body: &[u8]) -> usize {
+    body.windows(CACHE_MARK.len())
+        .filter(|window| *window == CACHE_MARK)
+        .count()
+}
+
+/// `request` with the cache intent the engine sends on a main call.
+fn with_cache_intent(mut request: InferenceRequest) -> InferenceRequest {
+    request.cache_intent = Some(
+        serde_json::from_value(serde_json::json!({
+            "segment_ids": ["tools@d1", "history@t1", "turn@u1"],
+            "segment_revisions": [1, 2, 1],
+            "block_boundaries": [0, 1],
+            "stability_class": ["frozen", "session", "turn"],
+            "reuse_horizon": "turn",
+            "remaining_reuse": null,
+            "scope": "session",
+            "retention_ceiling": "inherit_strictest",
+            "deadline": null,
+            "permitted_profile": null
+        }))
+        .unwrap(),
+    );
+    request
+}
+
+// req: THR-FR-17
+// req: THR-FR-142
+/// A trial's worst case is worked out on the body the call sends. A call
+/// the route marks sends its marked twin, and the provider may bill that
+/// prompt at the cache-write rate, above plain input. So the same call is
+/// held for more when it is marked than when it is not: a worst case worked
+/// out on the plain body would let a marked call spend past its trial's
+/// ceiling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_campaign_trials_marked_call_is_held_at_the_worst_case_of_its_marked_body() {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+
+    // The same call twice: as it is, then with the engine's cache intent.
+    let plain = numbered(daemon.revision, 0xe1, "list files");
+    let reply = infer_as(&daemon, TRIAL, &plain).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    daemon.double.until_settled(1).await;
+    let marked = with_cache_intent(numbered(daemon.revision, 0xe2, "list files"));
+    let reply = infer_as(&daemon, TRIAL, &marked).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    daemon.double.until_settled(2).await;
+
+    // The control: the first call went to the provider with no mark, the
+    // second with at least one. Without it the two holds could differ, or be
+    // equal, for a reason that is not the mark.
+    let sent = daemon.upstream.bodies.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "each call reached the provider once");
+    assert_eq!(
+        (cache_marks_in(&sent[0]), cache_marks_in(&sent[1]) > 0),
+        (0, true),
+        "OBSERVED (marks in the plain call's body, the marked call's body carries a mark); \
+         EXPECTED the route to mark only the call with a cache intent"
+    );
+
+    let reserved = daemon.double.reserved();
+    assert_eq!(reserved.len(), 2, "each call held the team's budget once");
+    assert!(
+        reserved[1] > reserved[0],
+        "OBSERVED the marked call held at {} and the same call unmarked at {}; EXPECTED the \
+         marked call's worst case above the unmarked call's: its prompt may be billed at the \
+         cache-write rate",
+        reserved[1],
+        reserved[0]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_campaigns_cap_refuses_a_trial_with_the_cap_and_the_sum_so_far() {
     let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
