@@ -1411,6 +1411,33 @@ mod tests {
         shutdown.cancel();
     }
 
+    /// VIBE-3664: the owner's liveness look connects to this socket, sends
+    /// nothing and closes at once. Such a peer holds a waiting place only
+    /// until its close: here the head's time is a minute, so nothing expires,
+    /// and after each of sixteen such peers no place is taken. The next
+    /// request is served.
+    #[tokio::test]
+    async fn a_connection_closed_with_no_byte_gives_its_waiting_place_back() {
+        let counters = Arc::new(NativeServeCounters::default());
+        let (_dir, path, shutdown) = start_with_config(
+            Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+            Arc::new(NativeServices::default()),
+            ServeLimits {
+                head_within: Duration::from_secs(60),
+                ..test_limits()
+            },
+            counters.clone(),
+        )
+        .await;
+        for _ in 0..16 {
+            drop(tokio::net::UnixStream::connect(&path).await.unwrap());
+            wait_until(|| counters.waiting() == 0).await;
+        }
+        let answered = exchange(&path, CATALOG_REQUEST).await;
+        assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
+        shutdown.cancel();
+    }
+
     #[tokio::test]
     async fn a_silent_connection_expires_and_releases_its_waiting_place() {
         let counters = Arc::new(NativeServeCounters::default());
