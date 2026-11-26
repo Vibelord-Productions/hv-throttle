@@ -76,6 +76,7 @@
                     "store_unavailable",
                     "thread_archived",
                     "thread_not_found",
+                    "threads_full",
                     "turn_active",
                     "turn_not_active",
                     "work_refused",
