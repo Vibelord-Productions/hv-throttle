@@ -1111,6 +1111,23 @@ pub const VERIFICATION_PENDING: &[&str] = &[VERIFICATION_RECORDED, VERIFICATION_
 /// refusals use for the same fact ([`DispositionRefusal::CandidateMismatch`]).
 pub const OFFER_CANDIDATE_MISMATCH: &str = "candidate_mismatch";
 
+/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
+/// verdict because it names a verifier other than the one the commission
+/// sealed: hv-control's `Refusal::NotVerifier`, whose `reason()` is this word.
+/// It is answered once, to the call that drives the check to its end
+/// ([`WorkPort::status`]), and the attempt then reads the
+/// `verification_verdict_refused` end (VERIFY-SAYS-REFUSED). Of the verdict's
+/// Final refusals only this one and [`NOT_INDEPENDENT`] reach the wire as a
+/// word; the others travel as typed variants ([`DispositionRefusal`],
+/// [`CommissionRefusal`]) or as [`WorkError::NotFound`].
+pub const NOT_VERIFIER: &str = "not_verifier";
+
+/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
+/// verdict because its verifier is the candidate's producer: hv-control's
+/// `Refusal::NotIndependent`, whose `reason()` is this word. Answered as
+/// [`NOT_VERIFIER`] is.
+pub const NOT_INDEPENDENT: &str = "not_independent";
+
 /// The reason of [`WorkError::Refused`] when the asking session's executor
 /// did not take the verification attempt an offer handed it
 /// ([`WorkPort::offer_verification`]). One word of Work's own: the
@@ -1713,6 +1730,27 @@ pub trait WorkPort {
     ) -> Result<RunAttemptEnding, WorkError> {
         let _ = (scope, commission, begun_by, operation, ending);
         Err(WorkError::Unavailable)
+    }
+
+    /// Whether the last call on this port was sent and its answer was not
+    /// read.
+    ///
+    /// `true` says: the last call on this port went out whole to the Work
+    /// store's keeper, and no answer came that says what the keeper did.
+    /// The call may have been applied. Such an end is "not known", never
+    /// "not done": a caller reads this before it tells a person that
+    /// nothing was recorded, and before it calls again. The call itself
+    /// answered [`WorkError::Unavailable`].
+    ///
+    /// The answer is of the last call alone: it is reset at the start of
+    /// the next call on the same port, and a call that was never sent
+    /// answers `false`.
+    ///
+    /// The default answers `false`: a port that reaches its Work in its own
+    /// process has no call that is sent and not answered. A port that
+    /// carries its calls to another process answers from its own mark.
+    fn last_call_ended_unanswered(&self) -> bool {
+        false
     }
 
     /// One page of the tasks the caller's record scope holds, in task id

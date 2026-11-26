@@ -41,6 +41,7 @@ exports_files(
         "engine_token_wire.rs",
         "env_scrub.rs",
         "eval.rs",
+        "eval_envelope.rs",
         "exec.rs",
         "execution_handoff.rs",
         "execution_handoff_codec.rs",
@@ -65,6 +66,11 @@ exports_files(
         "fixtures/ports/work/offer/request_names_a_principal.json",
         "fixtures/ports/work/offer/request_names_an_executor.json",
         "fixtures/ports/work/offer/request_without_a_candidate.json",
+        "fixtures/ports/work/verdict/refused_already_decided.json",
+        "fixtures/ports/work/verdict/refused_candidate_mismatch.json",
+        "fixtures/ports/work/verdict/refused_commission_closed.json",
+        "fixtures/ports/work/verdict/refused_not_independent.json",
+        "fixtures/ports/work/verdict/refused_not_verifier.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/rocket.app/word4/enum-snapshot-43e3cc2152.json",
         "fixtures/rocket.app/word4/message_body.attachments.absent.json",
@@ -142,6 +148,7 @@ exports_files(
         "identity_introspection.rs",
         "input_status_lookup.rs",
         "installation.rs",
+        "installation_config_refusal.rs",
         "installation_probe_rows.rs",
         "installation_version.rs",
         "lanes_settings_bundle.rs",
@@ -170,6 +177,7 @@ exports_files(
         "ports_work_admission.rs",
         "ports_work_ext.rs",
         "ports_work_offer.rs",
+        "ports_work_verdict_refusals.rs",
         "presentation.rs",
         "record_word4.rs",
         "record_word5.rs",
@@ -851,6 +859,29 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "eval_envelope",
+    package = "crates/hv-contracts",
+    crate_name = "eval_envelope",
+    crate_root = "eval_envelope.rs",
+    srcs = ["eval_envelope.rs"],
+    compile_data = [
+        "fixtures/eval_envelope/finished.json",
+        "fixtures/eval_envelope/never_started.json",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "exec",
     package = "crates/hv-contracts",
     crate_name = "exec",
@@ -1157,6 +1188,25 @@ hv_integration_test(
         "//:docs/operations/examples/node-bootstrap.toml.example",
         "//:docs/operations/examples/release-set-internal.json.example",
         "//:docs/operations/examples/release-set.toml.example",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "installation_config_refusal",
+    package = "crates/hv-contracts",
+    crate_name = "installation_config_refusal",
+    crate_root = "installation_config_refusal.rs",
+    srcs = ["installation_config_refusal.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
     ],
@@ -1837,6 +1887,32 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "ports_work_verdict_refusals",
+    package = "crates/hv-contracts",
+    crate_name = "ports_work_verdict_refusals",
+    crate_root = "ports_work_verdict_refusals.rs",
+    srcs = ["ports_work_verdict_refusals.rs"],
+    compile_data = [
+        "fixtures/ports/work/verdict/refused_already_decided.json",
+        "fixtures/ports/work/verdict/refused_candidate_mismatch.json",
+        "fixtures/ports/work/verdict/refused_commission_closed.json",
+        "fixtures/ports/work/verdict/refused_not_independent.json",
+        "fixtures/ports/work/verdict/refused_not_verifier.json",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "presentation",
     package = "crates/hv-contracts",
     crate_name = "presentation",
@@ -2189,6 +2265,7 @@ hv_integration_test(
     crate_root = "schema_subset.rs",
     srcs = [
         "common/mod.rs",
+        "contract_values/mod.rs",
         "schema_subset.rs",
     ],
     compile_data = [
@@ -2209,6 +2286,9 @@ hv_integration_test(
         "//crates/hv-contracts:package_files",
         "//crates/hv-contracts:schema/device-grants/device_grants.schema.json",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
