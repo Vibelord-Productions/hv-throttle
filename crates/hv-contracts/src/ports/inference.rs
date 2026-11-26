@@ -3248,6 +3248,28 @@ pub trait InferenceStream {
     fn cut_cause(&self) -> Option<StreamCut> {
         None
     }
+
+    /// Where the call ended that this stream refused before any event: read
+    /// by the engine at the [`StreamStep::Refused`] it returned, before the
+    /// stream is dropped, to tell a call of which nothing was sent from one
+    /// the service answered. Off the wire: nothing stored or sent names it.
+    /// `None`, the default, says nothing: a reader takes it as an outcome it
+    /// does not know and never sends the request again on it. A stream that
+    /// wraps another answers what the inner one does.
+    fn refused_at(&self) -> Option<RefusedAt> {
+        None
+    }
+}
+
+/// Where a refused call ended, as [`InferenceStream::refused_at`] answers
+/// it. In-process only: never sent and never stored. Closed: an end no
+/// build knows cannot be answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusedAt {
+    /// No byte of the request was written: nothing reached the service.
+    BeforeSend,
+    /// The request was written and the service's answer is the refusal.
+    Answered,
 }
 
 /// A cut by one of the transport's time limits (VIBE-3629): the cause, the
