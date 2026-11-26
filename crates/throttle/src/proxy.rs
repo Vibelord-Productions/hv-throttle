@@ -22118,6 +22118,8 @@ async fn openai_models_handler(
     Ok(axum::Json(json!({
         "object": "list",
         "data": [
+            { "id": "claude-fable-5-2",            "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-mythos-5-2",           "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5-1",            "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5",              "object": "model", "owned_by": "anthropic" },
             { "id": "claude-mythos-5",             "object": "model", "owned_by": "anthropic" },
@@ -36731,6 +36733,8 @@ credential_id = "claude/connected"
             .filter_map(|m| m["id"].as_str())
             .collect();
         for id in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
             "claude-fable-5-1",
             "claude-opus-5",
             "claude-sonnet-5",
