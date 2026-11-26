@@ -796,7 +796,9 @@
                                 "allow_once",
                                 "allow_always",
                                 "deny",
-                                "edit"
+                                "edit",
+                                "allow_tool",
+                                "allow_all_tools"
                               ],
                               "type": "string"
                             },
@@ -3797,6 +3799,21 @@
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
                     },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
                     "opened_at_unix_ms": {
                       "minimum": 0,
                       "type": "integer"
@@ -4063,6 +4080,21 @@
                       "type": "string",
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
+                    },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
                     },
                     "opened_at_unix_ms": {
                       "minimum": 0,
@@ -4334,6 +4366,21 @@
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
                     },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
                     "opened_at_unix_ms": {
                       "minimum": 0,
                       "type": "integer"
@@ -4585,6 +4632,21 @@
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
                     },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
                     "opened_at_unix_ms": {
                       "minimum": 0,
                       "type": "integer"
@@ -4828,6 +4890,21 @@
                       "type": "string",
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
+                    },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
                     },
                     "opened_at_unix_ms": {
                       "minimum": 0,
@@ -5101,6 +5178,21 @@
                       "type": "string",
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
+                    },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
                     },
                     "opened_at_unix_ms": {
                       "minimum": 0,
@@ -5896,6 +5988,21 @@
                       "type": "string",
                       "x-lanes-alphabet": "token",
                       "x-lanes-max-bytes": 128
+                    },
+                    "offered": {
+                      "items": {
+                        "enum": [
+                          "allow_once",
+                          "allow_always",
+                          "deny",
+                          "edit",
+                          "allow_tool",
+                          "allow_all_tools"
+                        ],
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
                     },
                     "opened_at_unix_ms": {
                       "minimum": 0,

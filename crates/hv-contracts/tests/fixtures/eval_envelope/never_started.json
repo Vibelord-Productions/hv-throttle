@@ -1,0 +1,22 @@
+{
+  "execution": "e-0004-B-1",
+  "replaces": "e-0004-B-0",
+  "work": {"task": "task-vibe3730-1", "run": "run-vibe3730-2", "attempt": "run-vibe3730-2#2"},
+  "runner": {"job": "job-made-up-1", "trial": "trial-made-up-2"},
+  "case": {
+    "runner": "harbor",
+    "runner_version": "0.0.0-made-up",
+    "dataset": "made-up-dataset",
+    "dataset_version": "0.0.0",
+    "package": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "task": "made-up-task"
+  },
+  "arm": "B",
+  "block": 3,
+  "agent_release": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "adapter": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "queued_at_unix_ms": 1700000000000,
+  "stop": "unavailable",
+  "trajectory": {"state": "missing"},
+  "missing": ["started_at", "verified_at", "exit_code", "external_reward", "workspace_output"]
+}
