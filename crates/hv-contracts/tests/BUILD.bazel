@@ -41,6 +41,7 @@ exports_files(
         "engine_token_wire.rs",
         "env_scrub.rs",
         "eval.rs",
+        "eval_envelope.rs",
         "exec.rs",
         "execution_handoff.rs",
         "execution_handoff_codec.rs",
@@ -838,6 +839,29 @@ hv_integration_test(
     crate_name = "eval",
     crate_root = "eval.rs",
     srcs = ["eval.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "eval_envelope",
+    package = "crates/hv-contracts",
+    crate_name = "eval_envelope",
+    crate_root = "eval_envelope.rs",
+    srcs = ["eval_envelope.rs"],
+    compile_data = [
+        "fixtures/eval_envelope/finished.json",
+        "fixtures/eval_envelope/never_started.json",
+    ],
     features = [
         "conformance",
         "conv-rocket-app",
