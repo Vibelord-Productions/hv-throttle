@@ -1860,6 +1860,25 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "project_label",
+    package = "crates/hv-contracts",
+    crate_name = "project_label",
+    crate_root = "project_label.rs",
+    srcs = ["project_label.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "record_word4",
     package = "crates/hv-contracts",
     crate_name = "record_word4",
