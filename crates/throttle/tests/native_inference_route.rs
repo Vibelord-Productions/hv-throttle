@@ -2381,6 +2381,15 @@ fn a_capacity_answer_is_never_given_after_a_metered_attempt_that_was_sent_and_ne
         "OBSERVED {answer:?} for the serve loop's 429 after a replaced overflow attempt; \
          EXPECTED a failed call"
     );
+    // A key billed per call is metered too, whatever its lane.
+    let mut keyed = header_stage_attempts(&[header_stage(0, false, None, false)]);
+    keyed[0].api_key = true;
+    let answer = unserved_answer(exhausted, &keyed);
+    assert!(
+        matches!(answer, UnservedAnswer::Failed(_)),
+        "OBSERVED {answer:?} for the serve loop's 429 after an attempt on a key billed per call \
+         that broke before its head; EXPECTED a failed call"
+    );
 }
 
 // The control: where no metered attempt is left unanswered, the capacity
