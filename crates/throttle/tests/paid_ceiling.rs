@@ -117,7 +117,7 @@ fn wall_ms() -> u64 {
 }
 
 /// A provider-complete four-class actual: 100 input and 10 output tokens of
-/// `claude-sonnet-5` ($3 / $15 per MTok) cost exactly 450 USD micros.
+/// `claude-sonnet-5` ($2 / $10 per MTok) cost exactly 300 USD micros.
 fn exact_actual() -> BudgetActualUsage<'static> {
     BudgetActualUsage {
         model: "claude-sonnet-5",
@@ -252,7 +252,7 @@ fn concurrent_overflow_attempts_and_unknown_outcomes_never_exceed_the_envelope()
         if actual.is_some() {
             assert!(!owner.held);
             let charge = usd_charge_to_micros(owner.cost_usd).expect("charge converts");
-            assert!(charge.micros >= 450, "never below the exact 450 micros");
+            assert!(charge.micros >= 300, "never below the exact 300 micros");
             assert_eq!(receipt.consumed_micros, charge.micros);
             assert_eq!(receipt.released_micros, HOLD - charge.micros);
             assert!(!receipt.consumed_full_hold);
