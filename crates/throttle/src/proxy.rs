@@ -21609,11 +21609,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .extensions()
         .get::<native::remote::RemoteRequestId>()
         .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
-    // A campaign trial's grant, as the remote admission read it (VIBE-3730).
-    let trial = req
-        .extensions()
-        .get::<native::remote::TrialTicket>()
-        .cloned();
+    let trial = native::trial_budget::Trial::of(&req);
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21679,7 +21675,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             }
         };
     drop(body);
-    if let Some(refusal) = native::trial_budget::claim(trial.as_ref(), &mut request) {
+    if let Some(refusal) = trial.claim(&mut request) {
         return refusal;
     }
     let now = now_ms();
@@ -21825,17 +21821,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
     // mounted for a team principal refuses, fail closed.
-    // A campaign trial's call passes its ceiling and its campaign's cap
-    // first, at its worst case; its team hold then reserves that amount.
-    let trial_hold = match native::trial_budget::admit_call(
-        connection.services.trial_budget.as_ref(),
-        trial.as_ref(),
-        &s.config,
-        &request,
-        principal.organization.as_deref(),
-        &identity.request_id,
-        || native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body),
-    ) {
+    let worst = || native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+    let trial_hold = match trial.admit(&connection, &s.config, &request, &identity, worst) {
         Ok(hold) => hold,
         Err(refusal) => return *refusal,
     };
@@ -21852,10 +21839,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 ),
             );
         };
-        let reserve = trial_hold.as_ref().map_or_else(
-            || native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body),
-            native::trial_budget::TrialHold::reserve_micros,
-        );
+        let reserve =
+            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let reserve = native::trial_budget::TrialHold::reserve_or(trial_hold.as_ref(), reserve);
         let lists_model: native::team_budget::ModelListing = {
             let cached = cached.clone();
             Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
@@ -21875,15 +21861,13 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             .await;
         match admitted {
             Ok(hold) => {
-                team_hold = Some(
-                    native::team_budget::TeamHold::new(
-                        gate,
-                        hold,
-                        context.clone(),
-                        native::team_budget::SettledCall::of(&request),
-                    )
-                    .for_trial(trial_hold),
-                );
+                team_hold = Some(native::team_budget::TeamHold::of_call(
+                    gate,
+                    hold,
+                    context.clone(),
+                    native::team_budget::SettledCall::of(&request),
+                    trial_hold,
+                ));
             }
             Err(refusal) => return native::team_budget::refusal_response(&refusal),
         }
@@ -21964,21 +21948,13 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // requests racing get one dispatch. The claim ends with the call: settled
     // with the stream's outcome, released when the serve loop answers without
     // a stream, and its effect unknown when the caller hangs up first.
-    let claim = match native::claim_before_dispatch(
-        &s.state,
-        &operations,
-        &request,
-        &identity,
-        native::run_budget::PoolBilling::of(&context),
-        now,
-    )
-    .await
-    {
-        Ok(claim) => claim,
-        Err(decision) => {
-            return native::operation_response(&s.state, &request, &identity, decision, now);
-        }
-    };
+    let claim =
+        match native::claim_before_dispatch(&s.state, &operations, &request, &context, now).await {
+            Ok(claim) => claim,
+            Err(decision) => {
+                return native::operation_response(&s.state, &request, &identity, decision, now);
+            }
+        };
     // Until the serve loop answers the head, a caller that hangs up leaves
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.

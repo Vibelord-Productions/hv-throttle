@@ -1168,6 +1168,18 @@ fn claim_row(
     }
 }
 
+/// The claim row of the call `context` serves: its identity, and the billing
+/// of the pool that serves it, both read from the route context, so the
+/// handler names neither.
+fn claim_row_of(
+    context: &NativeRouteContext,
+    catalog_revision: String,
+    now_ms: u64,
+) -> hv_inference::store::request::RequestRow {
+    let billing = run_budget::PoolBilling::of(context);
+    claim_row(context.identity(), catalog_revision, billing, now_ms)
+}
+
 /// Claim custody and acknowledge its durable row before the caller dispatches.
 /// The index serializes concurrent requests within this daemon. A dropped
 /// future retains custody; only a confirmed failure before commit releases it.
@@ -1175,10 +1187,10 @@ pub async fn claim_before_dispatch(
     state: &crate::state::StateStore,
     operations: &Arc<operations::NativeOperations>,
     request: &InferenceRequest,
-    identity: &NativeIdentity,
-    billing: run_budget::PoolBilling,
+    context: &NativeRouteContext,
     now_ms: u64,
 ) -> Result<operations::OperationClaim, operations::Decision> {
+    let identity = context.identity();
     let key = identity.operation_key();
     let claim = operations.claim(
         key.clone(),
@@ -1190,12 +1202,7 @@ pub async fn claim_before_dispatch(
     let lineage = display.lineage.as_mut().expect("native lineage");
     lineage.route = crate::inference_outcome::RouteReason::Unknown;
     identity.stamp(lineage, true);
-    let row = claim_row(
-        identity,
-        request.catalog_revision.0.to_string(),
-        billing,
-        now_ms,
-    );
+    let row = claim_row_of(context, request.catalog_revision.0.to_string(), now_ms);
     #[cfg(feature = "test-support")]
     if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
         return Ok(claim.defer_commit(state.clone(), row, display));
@@ -3011,6 +3018,55 @@ mod tests {
                 (Some(word), "served", None, true),
                 "OBSERVED (billing, route, outcome, a claim) of the claim row of a call \
                  admitted under {billing:?}; EXPECTED the word {word:?} on a served claim"
+            );
+        }
+    }
+
+    /// The route hands the claim its context and nothing else: the claim
+    /// row's billing is the context's own pool billing, and its identity the
+    /// context's. A team's call is team-settled whatever accounts the pool
+    /// holds.
+    #[test]
+    fn the_claim_row_of_a_call_takes_its_billing_and_its_identity_from_the_route_context() {
+        for (organization, api_key, word) in [
+            (None, false, "subscription_only"),
+            (None, true, "api_key_can_serve"),
+            (
+                Some("0192a4c2-7d3e-7a10-8b2c-0000000000aa"),
+                true,
+                "team_settled",
+            ),
+        ] {
+            let mut identity = identity();
+            identity.organization = organization.map(str::to_owned);
+            let mut context = NativeRouteContext::new(
+                ControlsReceipt::default(),
+                HashMap::new(),
+                None,
+                identity.clone(),
+            );
+            if api_key {
+                context = context.with_api_key_accounts(HashSet::from(["main".to_owned()]));
+            }
+            let row = claim_row_of(&context, "7".to_owned(), 5);
+            assert_eq!(
+                (
+                    row.dispatch_billing.as_deref(),
+                    row.request_id.as_str(),
+                    row.operation_id.as_deref(),
+                    row.organization_id.as_deref(),
+                    row.is_live_claim(),
+                ),
+                (
+                    Some(word),
+                    identity.request_id.as_str(),
+                    Some(identity.operation_id.as_str()),
+                    organization,
+                    true,
+                ),
+                "OBSERVED (billing, request id, operation id, organization, a claim) of the \
+                 claim row of a call with organization {organization:?} on a pool where an API \
+                 key can serve = {api_key}; EXPECTED the context's own"
             );
         }
     }

@@ -11,6 +11,7 @@
 #   B2 the unsettled read counts a subscription-only claim of an organization
 #   B3 the local claim row is written with no billing
 #   B4 the remote listener's request record is written with no billing
+#   B5 the claim row's billing is a fixed word, not the route context's
 set -euo pipefail
 
 called_as="$0"
@@ -43,6 +44,11 @@ PLANTS = {
            "        dispatch_billing: Some(billing.wire().to_owned()),\n",
            "        dispatch_billing: None,\n",
            "a_claim_row_carries_the_billing_its_call_was_admitted_under", LIB_RUN),
+    "B5": (CLAIM,
+           "    let billing = run_budget::PoolBilling::of(context);\n",
+           "    let billing = run_budget::PoolBilling::SubscriptionOnly;\n",
+           "the_claim_row_of_a_call_takes_its_billing_and_its_identity_from_the_route_context",
+           LIB_RUN),
     "B4": (REMOTE,
            "            dispatch_billing: Some(\n"
            "                crate::native_inference::run_budget::PoolBilling::TeamSettled\n"
