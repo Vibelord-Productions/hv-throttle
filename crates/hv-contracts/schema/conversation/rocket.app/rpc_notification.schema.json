@@ -18767,7 +18767,8 @@
                       "type": "string",
                       "x-hv-registered": [
                         "pool",
-                        "concurrency"
+                        "concurrency",
+                        "unreachable"
                       ]
                     },
                     "gives_up_in_ms": {
@@ -18787,7 +18788,8 @@
                       "type": "string",
                       "x-hv-registered": [
                         "team",
-                        "person"
+                        "person",
+                        "service"
                       ]
                     },
                     "turn": {
