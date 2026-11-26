@@ -52,6 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod config_refusal;
 pub mod engine_fact;
 pub mod engine_run;
 pub mod enrollment;
