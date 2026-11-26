@@ -500,6 +500,12 @@ wire_enum! {
         /// Allowed by a session grant with a scope ceiling: a tool, a
         /// specifier and an expiry ([`crate::ports::policy::SessionGrant`]).
         AllowAlways = "allow_always",
+        /// Allowed by a tool-wide session grant: this tool, any arguments, for
+        /// this session (VIBE-3724).
+        AllowTool = "allow_tool",
+        /// Allowed by an all-built-in-tools session grant: every contained
+        /// built-in call, for this session (VIBE-3724).
+        AllowAllTools = "allow_all_tools",
     }
 }
 
@@ -1167,6 +1173,23 @@ pub const VERIFICATION_PENDING: &[&str] = &[VERIFICATION_RECORDED, VERIFICATION_
 /// ([`WorkPort::offer_verification`]). The same word the disposition
 /// refusals use for the same fact ([`DispositionRefusal::CandidateMismatch`]).
 pub const OFFER_CANDIDATE_MISMATCH: &str = "candidate_mismatch";
+
+/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
+/// verdict because it names a verifier other than the one the commission
+/// sealed: hv-control's `Refusal::NotVerifier`, whose `reason()` is this word.
+/// It is answered once, to the call that drives the check to its end
+/// ([`WorkPort::status`]), and the attempt then reads the
+/// `verification_verdict_refused` end (VERIFY-SAYS-REFUSED). Of the verdict's
+/// Final refusals only this one and [`NOT_INDEPENDENT`] reach the wire as a
+/// word; the others travel as typed variants ([`DispositionRefusal`],
+/// [`CommissionRefusal`]) or as [`WorkError::NotFound`].
+pub const NOT_VERIFIER: &str = "not_verifier";
+
+/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
+/// verdict because its verifier is the candidate's producer: hv-control's
+/// `Refusal::NotIndependent`, whose `reason()` is this word. Answered as
+/// [`NOT_VERIFIER`] is.
+pub const NOT_INDEPENDENT: &str = "not_independent";
 
 /// The reason of [`WorkError::Refused`] when the asking session's executor
 /// did not take the verification attempt an offer handed it

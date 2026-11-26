@@ -24,6 +24,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::session_list::ThreadRef;
 use crate::ident::{BoundedVec, Generation, Opaque, PAGE_MAX_ITEMS};
 use crate::identity::introspection::{IntrospectionAnswer, IntrospectionRequest};
 use crate::ports::GrammarError;
@@ -368,8 +369,16 @@ pub struct SessionPage {
 
 /// A metadata-only observation of a session (DM-SESSION-OBSERVATION, T10).
 /// It has no field for content.
+///
+/// `turn` is the ordinal `n` of the engine's turn key `turn-<n>`, carried
+/// only by a `turn_started` observation (the turn ordinal of the project
+/// binding log's `after_turn`; the coordinator's form of record, 23 November
+/// 2026). It is absent when the engine does not send it, never `null`, and a
+/// decode refuses it on any other kind. The engine mints the ordinal from one
+/// counter per session that only rises, recovery included, so it orders a
+/// session's turns as a number, never as text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SessionObservationWire", into = "SessionObservationWire")]
 pub struct SessionObservation {
     /// The session.
     pub native_session_id: NativeSessionId,
@@ -379,6 +388,73 @@ pub struct SessionObservation {
     pub kind: ObservationKind,
     /// When, as the caller's time.
     pub at_unix_ms: u64,
+    /// The started turn's ordinal, on `turn_started` only.
+    pub turn: Option<u64>,
+}
+
+/// The wire form of [`SessionObservation`]: the same members, `turn`
+/// omitted when absent.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionObservationWire {
+    native_session_id: NativeSessionId,
+    generation: Generation,
+    kind: ObservationKind,
+    at_unix_ms: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    turn: Option<u64>,
+}
+
+impl TryFrom<SessionObservationWire> for SessionObservation {
+    type Error = String;
+
+    fn try_from(wire: SessionObservationWire) -> Result<Self, Self::Error> {
+        if wire.turn.is_some() && wire.kind != ObservationKind::TurnStarted {
+            return Err("a turn ordinal is carried by a turn_started observation only".to_owned());
+        }
+        Ok(Self {
+            native_session_id: wire.native_session_id,
+            generation: wire.generation,
+            kind: wire.kind,
+            at_unix_ms: wire.at_unix_ms,
+            turn: wire.turn,
+        })
+    }
+}
+
+impl From<SessionObservation> for SessionObservationWire {
+    fn from(observation: SessionObservation) -> Self {
+        Self {
+            native_session_id: observation.native_session_id,
+            generation: observation.generation,
+            kind: observation.kind,
+            at_unix_ms: observation.at_unix_ms,
+            turn: observation.turn,
+        }
+    }
+}
+
+/// One thread an engine minted in a session, as the engine reports it to the
+/// session registry (the engine's thread report: S2's reader, form B as the
+/// coordinator ruled on 23 November 2026). Every member is required.
+///
+/// The creation time identifies the thread for the life of its record: the
+/// same report replays, and the same thread with another creation time is
+/// refused. It is never shown to a person as a time and never orders
+/// threads across sessions (rocket-review's boundary 9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadReport {
+    /// The session the thread belongs to; the caller must have registered it.
+    pub native_session_id: NativeSessionId,
+    /// The thread's id as the engine minted it.
+    pub thread: ThreadRef,
+    /// When the engine started the thread: the time of its start event.
+    pub created_at_unix_ms: u64,
 }
 
 /// What an observation reports.
@@ -464,6 +540,23 @@ pub trait SessionRegistryPort {
         after: Option<&SessionCursor>,
         limit: u32,
     ) -> Result<SessionPage, IdentityError>;
+
+    /// Record the engine's report of one thread it minted in a registered
+    /// session ([`ThreadReport`], form B). The report is create-only and
+    /// keyed by the thread, as the registry's keeper rules: the same report
+    /// replays as `Ok`, and the same thread with another creation time is
+    /// refused [`IdentityError::Invalid`]. A session at the registry's
+    /// per-session thread bound is refused [`IdentityError::Invalid`] too,
+    /// since waiting does not clear it, and a session this registry did not
+    /// register is [`IdentityError::NotFound`]. No refusal's reason names
+    /// the thread or the session. `now_unix_ms` is the registry's record
+    /// time, never the thread's creation time. The engine counts a failure
+    /// and never stops a session over one.
+    fn record_thread(
+        &mut self,
+        report: ThreadReport,
+        now_unix_ms: u64,
+    ) -> Result<(), IdentityError>;
 }
 
 /// Why a caller got no session-introspection answer at all. An answer that
