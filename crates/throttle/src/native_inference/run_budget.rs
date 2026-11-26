@@ -1539,6 +1539,82 @@ mod tests {
         );
     }
 
+    /// THR-FR-17, m1 (the cache marks' money condition): a run's call is held,
+    /// before it is sent, with its whole prompt at the model's cache-WRITE
+    /// rate, the most a marked prompt can cost. So a run whose remaining
+    /// ceiling covers the call at the plain input price, and not the write
+    /// premium, is refused before the call; the same call under a ceiling
+    /// that covers the premium is admitted (the control: the refusal is the
+    /// premium's, not the gate's habit).
+    ///
+    /// A pin, not red first: the reservation priced the prompt at the write
+    /// rate before the route wrote any mark. The plant C1 of
+    /// `crates/throttle/tests/cache-marks-sabotage.sh` prices the prompt at
+    /// the plain input rate and this test goes red on it.
+    // req: THR-FR-17
+    #[test]
+    fn a_run_whose_ceiling_covers_plain_input_but_not_the_write_premium_is_refused_before_the_call()
+    {
+        const MODEL: &str = "claude-sonnet-4-6";
+        const BODY_BYTES: u64 = 4_000_000;
+        let rates = crate::pricing::strict_api_price_rates_at(MODEL, false)
+            .expect("the model has a price row");
+        let prompt_tokens = crate::pricing::reservation_prompt_tokens(BODY_BYTES);
+        // A rate is micro-dollars for a million tokens.
+        let at_input = prompt_tokens * rates.input / 1_000_000;
+        let at_write = prompt_tokens * rates.cache_creation / 1_000_000;
+        assert!(
+            at_write > at_input,
+            "the fixture needs a write rate above the input rate: {at_write} against {at_input}"
+        );
+        // No output limit: the reservation is the prompt's alone.
+        let reserve = reservation_micros(
+            MODEL,
+            false,
+            crate::pricing::RequestedCacheTtl::FiveMinute,
+            BODY_BYTES,
+            0,
+        );
+        assert_eq!(
+            reserve, at_write,
+            "OBSERVED a reservation of {reserve} micro-dollars for a prompt of {prompt_tokens} \
+             tokens; EXPECTED the prompt at the cache-write rate, {at_write} (at the plain input \
+             rate it is {at_input})"
+        );
+        let gate = || {
+            Arc::new(RunBudgetGate::new(Arc::new(TwoLedgers::new(
+                RunLedger::default(),
+                RunLedger::default(),
+            ))))
+        };
+        let between = (at_input + at_write) / 2;
+        let refused = gate().admit_keyed(
+            "local",
+            &session_key(),
+            &budget(between),
+            reserve,
+            PoolBilling::ApiKeyCanServe,
+        );
+        assert!(
+            refused.is_err(),
+            "OBSERVED the call admitted under a ceiling of {between} micro-dollars, which covers \
+             its prompt at the input rate ({at_input}) and not at the write rate ({at_write}); \
+             EXPECTED it refused before the call"
+        );
+        let admitted = gate().admit_keyed(
+            "local",
+            &session_key(),
+            &budget(at_write),
+            reserve,
+            PoolBilling::ApiKeyCanServe,
+        );
+        assert!(
+            admitted.is_ok(),
+            "OBSERVED the call refused under a ceiling of {at_write} micro-dollars, which covers \
+             its prompt at the write rate; EXPECTED it admitted"
+        );
+    }
+
     /// The claim rows of a home, for VIBE-3660a's tests: the served calls of
     /// any commission whose outcome is not recorded, or an unreadable store.
     #[derive(Debug, Default)]
@@ -2419,6 +2495,73 @@ mod tests {
             )
             .expect("the first call's reservation is kept: held, not unheld");
         drop((second, third));
+    }
+
+    /// THR-FR-17 (the coordinator's r4, rocket-review's m2c), both
+    /// directions on the gate. A run with a ceiling of 100 makes two marked
+    /// calls on an API-key pool, each held for 60. When the first call's fact
+    /// carries its amount (20), the ledger counts it and the hold is
+    /// released: the second call is served, not refused for a missing
+    /// amount. When the first call's fact carries no amount, its hold of 60
+    /// stays against the ceiling: the second call does not fit and is
+    /// refused by the ceiling; the first is never read as zero spend and its
+    /// reservation is never given back as unspent.
+    // req: THR-FR-17
+    #[test]
+    fn a_runs_second_marked_call_is_served_after_a_fact_with_its_amount_and_held_out_after_one_without(
+    ) {
+        let admit = |gate: &Arc<RunBudgetGate>| {
+            gate.admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                60,
+                PoolBilling::ApiKeyCanServe,
+            )
+        };
+        // With its amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            settled_micros: 20,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithAmount), true));
+        let second = admit(&gate).expect(
+            "OBSERVED the second marked call refused; EXPECTED it served: 20 spent and 60 held \
+             fit a ceiling of 100",
+        );
+        drop(second);
+
+        // With no amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithoutAmount), true));
+        let refusal = admit(&gate).expect_err(
+            "OBSERVED the second call admitted; EXPECTED it held out: the first call's 60 stays \
+             against the ceiling of 100",
+        );
+        assert!(
+            matches!(
+                refusal,
+                InferenceError::Capacity {
+                    cause: CapacityCause::CommissionBudget,
+                    ..
+                }
+            ),
+            "OBSERVED {refusal:?}; EXPECTED the ceiling's own refusal"
+        );
     }
 
     #[test]
