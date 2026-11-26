@@ -68,6 +68,11 @@ pub const EXIT_IO_ERROR: i32 = 74;
 /// Exit code of a configuration refusal: `exec.outcome_exits.config_invalid`
 /// and `registry_disabled` (sysexits `EX_CONFIG`).
 pub const EXIT_CONFIG: i32 = 78;
+/// Exit code of a run that was not started because this computer's Work
+/// service could not be reached (`service_unreachable`; sysexits
+/// `EX_UNAVAILABLE`). Ruled with the word (integration, 22 November 2026),
+/// not registered in `exec.exit_codes`.
+pub const EXIT_UNAVAILABLE: i32 = 69;
 
 wire_enum! {
     /// Why a `rocket exec` run did not succeed: the words of the
@@ -152,6 +157,12 @@ wire_enum! {
         RegistryDisabled = "registry_disabled",
         /// The run was cancelled.
         Cancelled = "cancelled",
+        /// The run was not started: this computer's Work service could not
+        /// be reached on its socket (absent, nobody listening, or the
+        /// connect did not complete within its bound), so nothing was sent
+        /// and nothing was recorded (row (d), integration's admission of 22
+        /// November 2026).
+        ServiceUnreachable = "service_unreachable",
     }
 }
 
@@ -203,7 +214,8 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         | R::SessionLive
         | R::WriterFenced
         | R::RegistryDisabled
-        | R::Cancelled => Axis::Execution,
+        | R::Cancelled
+        | R::ServiceUnreachable => Axis::Execution,
     }
 }
 
@@ -233,6 +245,9 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             R::DurabilityFailed | R::OutputFailed => EXIT_IO_ERROR,
             R::RunActive | R::SessionLive | R::WriterFenced => EXIT_TEMPFAIL,
             R::Cancelled => EXIT_CANCELLED,
+            // Ruled with the word (row (d)): asking again once the service
+            // runs can start the run; the step is a person's.
+            R::ServiceUnreachable => EXIT_UNAVAILABLE,
             // Proposed codes, owner rocket-cli (module documentation).
             R::UnresolvedEffects | R::SessionNameTaken | R::InferenceRefused => EXIT_NO_PERMISSION,
             // Coordinator ruling, 9 November 2026: a spent budget needs a
