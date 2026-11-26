@@ -587,6 +587,93 @@ fn a_stop_reason_outside_the_set_or_null_is_refused() {
     );
 }
 
+/// The provider's refusal categories, normalized (VIBE-3682 repair item 2):
+/// the provider's five words, `other` for a word outside them and
+/// `unstated` when the provider names none.
+const REFUSAL_CATEGORIES: [&str; 7] = [
+    "cyber",
+    "bio",
+    "frontier_llm",
+    "reasoning_extraction",
+    "general_harms",
+    "other",
+    "unstated",
+];
+
+/// VIBE-3682 repair item 2: a call the provider declined names why, one
+/// golden per category, decoded and re-encoded byte for byte. The
+/// explanation is the provider's text, carried as bounded text; a refusal
+/// without one carries `null`.
+#[test]
+fn a_declined_call_names_its_category() {
+    for category in REFUSAL_CATEGORIES {
+        let name = format!("outcome.refusal.{category}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the refusal `{category}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], "refused", "{name}");
+        assert_eq!(value["refusal"]["category"], category, "{name}");
+    }
+    let name = "outcome.refusal.no_explanation.json";
+    let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(name));
+    assert!(
+        decoded.is_ok(),
+        "OBSERVED {name} refused ({:?})",
+        decoded.err()
+    );
+    let outcome: InferenceOutcome = round_trip(name);
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value["refusal"]["explanation"].is_null(), "{value}");
+}
+
+/// VIBE-3682 repair item 2, the mixed-version case: a declined call whose
+/// writer reported no category (chain 22's outcome with `stop: refused`
+/// and no `refusal`) still decodes, and carries no refusal member.
+#[test]
+fn a_refused_stop_without_a_refusal_member_decodes() {
+    let outcome: InferenceOutcome = round_trip("outcome.stop.refused.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("refusal").is_none(), "{value}");
+}
+
+/// VIBE-3682 repair item 2: the refusal is present only when the reply
+/// stopped as refused. It is refused beside another stop reason, without a
+/// stop reason, as a present `null`, with a category outside the set, and
+/// with a member the type does not have.
+#[test]
+fn a_refusal_outside_a_refused_stop_is_refused() {
+    for name in [
+        "outcome.refusal_beside_end_turn.json",
+        "outcome.refusal_without_stop.json",
+    ] {
+        let error = refused::<InferenceOutcome>(name);
+        assert!(
+            error.contains("a refusal is present only when the reply stopped as refused"),
+            "OBSERVED {error}; EXPECTED {name} refused by the refusal's own rule"
+        );
+    }
+    let null = refused::<InferenceOutcome>("outcome.refusal_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
+    let unknown = refused::<InferenceOutcome>("outcome.refusal_unknown_category.json");
+    assert!(
+        unknown.contains("unknown variant `violence`"),
+        "OBSERVED {unknown}; EXPECTED the closed category set to name the refused word"
+    );
+    let member = refused::<InferenceOutcome>("outcome.refusal_member_unknown.json");
+    assert!(
+        member.contains("unknown field `type`"),
+        "OBSERVED {member}; EXPECTED the refusal's own members only"
+    );
+}
+
 #[test]
 fn the_wrapped_disposition_is_refused() {
     // L11 ruling Q1: nothing produced `wrapped`, so the row is removed
@@ -1880,6 +1967,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         controls: largest_receipt(),
         replay: Vec::new(),
         stop: None,
+        refusal: None,
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);

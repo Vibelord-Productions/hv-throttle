@@ -1,0 +1,92 @@
+{
+  "key": {
+    "kind": "host",
+    "lane": {
+      "authority": "lanes",
+      "workspace_id": "hypervibe",
+      "lane_id": "rocket"
+    },
+    "prompt": "p-0001"
+  },
+  "revision": 3,
+  "lane": null,
+  "lane_label": "rocket",
+  "host_id": "host-a",
+  "kind": "permission",
+  "title": null,
+  "question_count": 1,
+  "options": [
+    {
+      "option_id": "allow_once",
+      "label": "Allow once",
+      "role": "approve"
+    },
+    {
+      "option_id": "allow_always",
+      "label": "Allow always",
+      "role": "approve"
+    },
+    {
+      "option_id": "deny",
+      "label": "Deny",
+      "role": "reject"
+    }
+  ],
+  "recommended": "allow_once",
+  "blocks": "The deploy of 4f2a91c waits on the answer.",
+  "undoable": false,
+  "effect": "If you approve: main moves to 4f2a91c",
+  "expires_at_unix_ms": 1762703600000,
+  "routing": {
+    "audience": {
+      "subject": {
+        "kind": "team",
+        "id": "core",
+        "org": "acme"
+      }
+    },
+    "deadline_unix_ms": 1762703600000,
+    "escalation": [
+      {
+        "audience": {
+          "role": "coordinator:hypervibe"
+        },
+        "after_s": 600
+      },
+      {
+        "audience": {
+          "role": "fleet"
+        },
+        "after_s": 1200
+      }
+    ],
+    "escalation_cap_s": 3600,
+    "fallback": {
+      "option": "deny"
+    },
+    "authority": {
+      "host": "host-a"
+    },
+    "link": {
+      "lane": {
+        "lane": {
+          "authority": "lanes",
+          "workspace_id": "hypervibe",
+          "lane_id": "rocket"
+        },
+        "host": "host-a"
+      }
+    },
+    "mirror": {
+      "issue": "BEY-7598"
+    }
+  },
+  "phase": "open",
+  "close_cause": null,
+  "answered_via": null,
+  "option_id": null,
+  "superseded_by": null,
+  "opened_at_unix_ms": 1762699000000,
+  "revision_at_unix_ms": 1762699500000,
+  "observed_at_unix_ms": 1762700000000
+}

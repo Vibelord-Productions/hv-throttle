@@ -138,11 +138,60 @@ pub fn continue_group(pgid: u32) -> std::io::Result<()> {
     }
 }
 
-/// The one `killpg(2)` behind [`kill_process_group`] and [`terminate_group`],
-/// so both refuse the same process groups and report the same errors. The
-/// two callers pass a fixed signal; nothing outside this module names one.
+/// A signal [`signal_group_found`] sends to a process group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupSignal {
+    /// `SIGTERM`: the catchable ending.
+    Terminate,
+    /// `SIGKILL`.
+    Kill,
+    /// Signal 0: nothing is sent; only whether the group has a member.
+    Probe,
+}
+
+/// Send `signal` to every process in the process group `pgid`, in-process,
+/// and say whether the group had a member to receive it: `Ok(true)` when it
+/// had, `Ok(false)` when it had none (`ESRCH`). It is the same `killpg(2)` as
+/// [`kill_process_group`] and [`terminate_group`], with the same refusals (a
+/// pgid of 0 or 1, or one outside `pid_t`, is `InvalidInput` and nothing is
+/// signalled), and no process is started for it. Any other failure, `EPERM`
+/// among them, is returned so the caller can say so. Non-unix: an
+/// `Unsupported` error.
+pub fn signal_group_found(pgid: u32, signal: GroupSignal) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let number = match signal {
+            GroupSignal::Terminate => libc::SIGTERM,
+            GroupSignal::Kill => libc::SIGKILL,
+            GroupSignal::Probe => 0,
+        };
+        killpg_found(pgid, number)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pgid, signal);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process groups are a unix facility",
+        ))
+    }
+}
+
+/// A group signal whose caller does not ask whether the group had a member:
+/// [`kill_process_group`], [`terminate_group`], [`continue_group`] and
+/// [`pass_on_to_group`]. A group that is already gone is success.
 #[cfg(unix)]
 fn signal_process_group(pgid: u32, signal: libc::c_int) -> std::io::Result<()> {
+    killpg_found(pgid, signal).map(drop)
+}
+
+/// The one `killpg(2)` of this module, behind every group signal it sends,
+/// so all of them refuse the same process groups and read the same errors.
+/// `Ok(true)` when the group had a member to receive the signal, `Ok(false)`
+/// when it had none (`ESRCH`). Every caller is in this module and passes a
+/// fixed signal; nothing outside it names a signal number.
+#[cfg(unix)]
+fn killpg_found(pgid: u32, signal: libc::c_int) -> std::io::Result<bool> {
     let pgid = libc::pid_t::try_from(pgid)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "pgid out of range"))?;
     // A pgid of 0 or 1 would signal this process's own group or init's;
@@ -154,15 +203,16 @@ fn signal_process_group(pgid: u32, signal: libc::c_int) -> std::io::Result<()> {
         ));
     }
     // SAFETY: killpg takes two integers, touches no memory, and signals only
-    // the named process group. `signal` is SIGKILL, SIGTERM, SIGCONT, or one
-    // of the three [`Ending`] signals, fixed by this module's callers.
+    // the named process group. `signal` is SIGKILL, SIGTERM, SIGCONT, one of
+    // the three [`Ending`] signals, or 0 (the probe, which sends nothing),
+    // fixed by this module's callers.
     let rc = unsafe { libc::killpg(pgid, signal) };
     if rc == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let error = std::io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
+        return Ok(false);
     }
     Err(error)
 }
@@ -1455,6 +1505,74 @@ mod tests {
         kill_process_group(child.id()).expect("signal the child's process group");
         let status = child.wait().expect("reap the child");
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+    }
+
+    #[test]
+    fn signal_group_found_refuses_this_group_init_and_out_of_range_ids() {
+        // The probe is asked first for every id. It sends nothing, so a
+        // refusal that was lost fails this test before a real signal is
+        // asked of this process's own group or of init's.
+        for signal in [
+            GroupSignal::Probe,
+            GroupSignal::Terminate,
+            GroupSignal::Kill,
+        ] {
+            // 1 << 31 is the first pgid outside pid_t; u32::MAX the last.
+            for pgid in [0, 1, 1 << 31, u32::MAX] {
+                let error = signal_group_found(pgid, signal).expect_err("never signalled");
+                #[cfg(unix)]
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "{pgid} {signal:?}"
+                );
+                #[cfg(not(unix))]
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::Unsupported,
+                    "{pgid} {signal:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_group_found_says_whether_the_group_had_a_member() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+        let mut child = crate::command::child_command("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .expect("sleep spawns in its own process group");
+        let group = child.id();
+        assert!(
+            signal_group_found(group, GroupSignal::Probe).expect("probe a group that runs"),
+            "a group that runs has a member"
+        );
+        assert!(
+            signal_group_found(group, GroupSignal::Kill).expect("kill a group that runs"),
+            "the kill had a member to reach"
+        );
+        let status = child.wait().expect("reap the child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+        // Reaped, the group has no member. That is an answer, not an error.
+        // Only the probe is asked of an id this test no longer holds.
+        assert!(
+            !signal_group_found(group, GroupSignal::Probe)
+                .expect("a group that is gone is no error"),
+            "a group that is gone has no member"
+        );
+    }
+
+    /// The module's note says its group signals share one `killpg(2)`, so a
+    /// refused group and a group that is gone are read in one place. A second
+    /// call would carry its own copy of both.
+    #[test]
+    fn every_group_signal_goes_through_the_one_killpg_call() {
+        let call = concat!("libc::", "killpg(");
+        let calls = include_str!("process.rs").matches(call).count();
+        assert_eq!(calls, 1, "{call} is written {calls} times in process.rs");
     }
 
     #[test]
