@@ -142,6 +142,7 @@ exports_files(
         "src/identity/device_grant/schema.rs",
         "src/identity/introspection.rs",
         "src/identity/run_subject.rs",
+        "src/installation/config_refusal.rs",
         "src/installation/engine_fact.rs",
         "src/installation/engine_run.rs",
         "src/installation/enrollment.rs",

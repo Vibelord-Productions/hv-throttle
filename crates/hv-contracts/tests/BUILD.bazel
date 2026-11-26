@@ -41,6 +41,7 @@ exports_files(
         "engine_token_wire.rs",
         "env_scrub.rs",
         "eval.rs",
+        "eval_envelope.rs",
         "exec.rs",
         "execution_handoff.rs",
         "execution_handoff_codec.rs",
@@ -147,6 +148,7 @@ exports_files(
         "identity_introspection.rs",
         "input_status_lookup.rs",
         "installation.rs",
+        "installation_config_refusal.rs",
         "installation_probe_rows.rs",
         "installation_version.rs",
         "lanes_settings_bundle.rs",
@@ -857,6 +859,29 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "eval_envelope",
+    package = "crates/hv-contracts",
+    crate_name = "eval_envelope",
+    crate_root = "eval_envelope.rs",
+    srcs = ["eval_envelope.rs"],
+    compile_data = [
+        "fixtures/eval_envelope/finished.json",
+        "fixtures/eval_envelope/never_started.json",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "exec",
     package = "crates/hv-contracts",
     crate_name = "exec",
@@ -1163,6 +1188,25 @@ hv_integration_test(
         "//:docs/operations/examples/node-bootstrap.toml.example",
         "//:docs/operations/examples/release-set-internal.json.example",
         "//:docs/operations/examples/release-set.toml.example",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "installation_config_refusal",
+    package = "crates/hv-contracts",
+    crate_name = "installation_config_refusal",
+    crate_root = "installation_config_refusal.rs",
+    srcs = ["installation_config_refusal.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
     ],

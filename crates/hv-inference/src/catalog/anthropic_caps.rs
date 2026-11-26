@@ -71,6 +71,11 @@ pub struct ModelCaps {
     /// `thinking:{"type":"disabled"}` is only valid at effort ≤ this bound
     /// (Opus 5 ⇒ `Some(High)`). `None` = no such constraint.
     pub disabled_thinking_max_effort: Option<Effort>,
+    /// `Some(bound)`: the model rejects `thinking:{"type":"disabled"}` in any
+    /// form and takes `thinking:{"type":"between_tools"}` in its place, valid
+    /// at effort ≤ `bound` (Sonnet 5.5 ⇒ `Some(High)`). `None`: the table
+    /// states no such rule; `between_tools` is forwarded as sent.
+    pub between_tools_instead_of_disabled: Option<Effort>,
     /// Accepts legacy `thinking:{"type":"enabled","budget_tokens":N}` (4.6 and
     /// older only; removed on every 4.7+ model).
     pub supports_enabled_thinking: bool,
@@ -108,6 +113,7 @@ impl ModelCaps {
         thinking_always_on: false,
         thinking_on_by_default: false,
         disabled_thinking_max_effort: None,
+        between_tools_instead_of_disabled: None,
         supports_enabled_thinking: true,
         supports_thinking_param: true,
         supports_effort: true,
@@ -127,6 +133,7 @@ const GEN_4_7: ModelCaps = ModelCaps {
     thinking_always_on: false,
     thinking_on_by_default: false,
     disabled_thinking_max_effort: None,
+    between_tools_instead_of_disabled: None,
     supports_enabled_thinking: false,
     supports_thinking_param: true,
     supports_effort: true,
@@ -158,6 +165,7 @@ const LEGACY_4_6: ModelCaps = ModelCaps {
     thinking_always_on: false,
     thinking_on_by_default: false,
     disabled_thinking_max_effort: None,
+    between_tools_instead_of_disabled: None,
     supports_enabled_thinking: true,
     supports_thinking_param: true,
     supports_effort: true,
@@ -175,6 +183,7 @@ const HAIKU: ModelCaps = ModelCaps {
     thinking_always_on: false,
     thinking_on_by_default: false,
     disabled_thinking_max_effort: None,
+    between_tools_instead_of_disabled: None,
     supports_enabled_thinking: false,
     supports_thinking_param: false,
     supports_effort: false,
@@ -200,6 +209,7 @@ const HAIKU_5: ModelCaps = ModelCaps {
     thinking_always_on: false,
     thinking_on_by_default: true,
     disabled_thinking_max_effort: Some(Effort::High),
+    between_tools_instead_of_disabled: None,
     supports_enabled_thinking: false,
     supports_thinking_param: true,
     supports_effort: true,
@@ -217,6 +227,7 @@ const ALWAYS_ON_5: ModelCaps = ModelCaps {
     thinking_always_on: true,
     thinking_on_by_default: true,
     disabled_thinking_max_effort: None,
+    between_tools_instead_of_disabled: None,
     supports_enabled_thinking: false,
     supports_thinking_param: true,
     supports_effort: true,
@@ -225,6 +236,57 @@ const ALWAYS_ON_5: ModelCaps = ModelCaps {
     sampling_params_allowed: false,
     // 5-generation models: accept mid-conversation system messages.
     supports_system_role_messages: true,
+};
+
+/// Fable 5.2 retains always-on adaptive thinking and adds fast mode.
+/// https://platform.claude.com/docs/en/models/fable-5-2/overview
+const FABLE_5_2: ModelCaps = ModelCaps {
+    supports_fast: true,
+    ..ALWAYS_ON_5
+};
+
+/// Mythos 5.2 shares Fable 5.2's surface: always-on thinking and fast mode,
+/// published at $16 / $80 in the fast table of
+/// https://platform.claude.com/docs/en/about-claude/pricing (retrieved
+/// 2026-11-13; the 2026-11-10 read listed Fable only, BEY-7887).
+const MYTHOS_5_2: ModelCaps = ModelCaps {
+    supports_fast: true,
+    ..ALWAYS_ON_5
+};
+
+/// Opus 5.5 (`claude-opus-5-5`). CITED from the provider's pages read on
+/// 2026-11-25, not measured against the endpoint.
+/// https://platform.claude.com/docs/en/build-with-claude/thinking: the
+/// per-model table reads "400 error" for `"enabled"`, `"between_tools"` and
+/// `"disabled"`, and "Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1,
+/// Claude Mythos 5.1, Claude Fable 5, Claude Mythos 5, Claude Opus 5.5, and
+/// Claude Mythos Preview reject `thinking: {type: "disabled"}`. Thinking
+/// can't be turned off on these models."
+/// https://platform.claude.com/docs/en/build-with-claude/effort: "Claude Opus
+/// 5.5 supports all five effort levels, and `medium` is the default."
+/// Fast mode: the pricing page lists its fast rate ($8 / $40). So the row is
+/// the always-on row with fast mode. Until this row the id took the Opus 5
+/// row by longest prefix (thinking off forwarded at effort ≤ high, `xhigh`
+/// lowered to `high`).
+const OPUS_5_5: ModelCaps = ModelCaps {
+    supports_fast: true,
+    ..ALWAYS_ON_5
+};
+
+/// Sonnet 5.5 (`claude-sonnet-5-5`). CITED from the same two pages read on
+/// 2026-11-25, not measured against the endpoint: "Claude Sonnet 5.5 also
+/// has thinking on by default, and it rejects `thinking: {type: "disabled"}`
+/// with a 400 error. To turn off up-front thinking, send `thinking: {type:
+/// "between_tools"}` instead. It's the lowest thinking setting on Claude
+/// Sonnet 5.5, and it's accepted at effort `high` or below."; the table
+/// reads "400 error" for `"enabled"`; "Claude Sonnet 5.5 supports all five
+/// effort levels, and `high` is the default on the Claude API"; a non-default
+/// sampling parameter is a 400. No fast rate is published for it. Until this
+/// row the id took the Sonnet 5 row by longest prefix (thinking off
+/// forwarded).
+const SONNET_5_5: ModelCaps = ModelCaps {
+    between_tools_instead_of_disabled: Some(Effort::High),
+    ..SONNET_5
 };
 
 /// Opus 5 (launched 2026-07-24): thinking ON by default, `disabled` only at
@@ -241,13 +303,14 @@ const OPUS_5: ModelCaps = ModelCaps {
     thinking_always_on: false,
     thinking_on_by_default: true,
     disabled_thinking_max_effort: Some(Effort::High),
+    between_tools_instead_of_disabled: None,
     supports_enabled_thinking: false,
     supports_thinking_param: true,
     supports_effort: true,
     supports_xhigh_effort: false,
     supports_fast: true,
     sampling_params_allowed: false,
-    // Opus 5 (and, by longest-prefix, `claude-opus-5-5`) accepts
+    // Opus 5 accepts
     // mid-conversation system messages — so a request served directly on Opus 5
     // keeps them; only a fallback to a pre-4.8 target folds.
     supports_system_role_messages: true,
@@ -267,9 +330,17 @@ const OPUS_4_8: ModelCaps = ModelCaps {
 /// crate's `pricing::API_PRICING_VERSION`. `2026-11-08`: the table moved from
 /// the root crate's `model_caps.rs` into `hv-inference::catalog` with every
 /// cell unchanged, was keyed by [`CapsRow`], and gained the effort-ladder and
-/// forced-tool-choice cells (BEY-7522). Bump it with any row or cell change;
-/// a catalogue published under an older value keeps that value.
-pub const MODEL_CAPS_VERSION: &str = "2026-11-15";
+/// forced-tool-choice cells (BEY-7522). `2026-11-25`: rows of their own for
+/// `claude-fable-5-2` and `claude-mythos-5-2`, as the donor table holds them
+/// (always-on thinking and fast mode); before it both resolved by longest
+/// prefix to the older family rows, without fast mode; and, the same day,
+/// rows of their own for `claude-opus-5-5` and `claude-sonnet-5-5` with the
+/// cell [`ModelCaps::between_tools_instead_of_disabled`], and the cited
+/// five-level ladders of those two and of the two 5.2 rows (the provider's
+/// thinking and effort pages read on 2026-11-25). Bump it with any row
+/// or cell change; a catalogue published under an older value keeps that
+/// value.
+pub const MODEL_CAPS_VERSION: &str = "2026-11-25";
 
 /// Generates [`CapsRow`] and `TABLE` from one row list
 /// (`Variant => "prefix", CAPS;`), so a variant cannot exist without its table
@@ -311,17 +382,22 @@ macro_rules! caps_rows {
 }
 
 caps_rows! {
-    /// Dated variants and, by longest prefix, `claude-opus-5-5`.
+    Opus5_5 => "claude-opus-5-5", OPUS_5_5;
+    /// Opus 5 and its dated variants.
     Opus5 => "claude-opus-5", OPUS_5;
     Opus4_8 => "claude-opus-4-8", OPUS_4_8;
     Opus4_7 => "claude-opus-4-7", GEN_4_7;
     /// 4.0 through 4.6 (4-1, 4-5, 4-6, dated variants) — legacy semantics.
     Opus4 => "claude-opus-4", LEGACY_4_6;
+    Sonnet5_5 => "claude-sonnet-5-5", SONNET_5_5;
     Sonnet5 => "claude-sonnet-5", SONNET_5;
     /// The 4.x Sonnet line, legacy semantics.
     Sonnet4 => "claude-sonnet-4", LEGACY_4_6;
+    Fable5_2 => "claude-fable-5-2", FABLE_5_2;
+    Mythos5_2 => "claude-mythos-5-2", MYTHOS_5_2;
     Fable5_1 => "claude-fable-5-1", ALWAYS_ON_5;
     Fable5 => "claude-fable-5", ALWAYS_ON_5;
+    /// Mythos 5 and, by longest prefix, `claude-mythos-5-1`.
     Mythos5 => "claude-mythos-5", ALWAYS_ON_5;
     /// Haiku 5.5 and, by longest prefix, every `claude-haiku-5*` id.
     Haiku5 => "claude-haiku-5", HAIKU_5;
@@ -379,8 +455,15 @@ const NO_EFFORT: &[Effort] = &[];
 /// - `Opus5`: `low/medium/high/max`. MEASURED upstream on `claude-opus-5`
 ///   ("This model does not support effort level 'xhigh'. Supported levels:
 ///   high, low, max, medium", observed fleet-wide 2026-07-26..28; the
-///   `OPUS_5` note above). `claude-opus-5-5` and dated variants inherit it by
-///   longest prefix and were not measured separately.
+///   `OPUS_5` note above). Dated variants inherit it by longest prefix and
+///   were not measured separately.
+/// - `Opus5_5`, `Sonnet5_5`, `Fable5_2`, `Mythos5_2`:
+///   `low/medium/high/xhigh/max`. CITED, not measured: the provider's effort
+///   page read on 2026-11-25 says "Claude Opus 5.5 supports all five effort
+///   levels", "Claude Sonnet 5.5 supports all five effort levels", "Claude
+///   Fable 5.2 supports all five effort levels" and "The same recommendations
+///   apply to Claude Mythos 5.2", and its level table names all four models
+///   for `xhigh` and for `max`.
 /// - `Opus4`, `Sonnet4`, `Claude3`: `low/medium/high/max`, the ≤4.6 ladder
 ///   the `LEGACY_4_6` note and `supports_xhigh_effort` state (`xhigh` arrived
 ///   with Opus 4.7). The statement covers the generation; the earlier 4.x
@@ -401,7 +484,11 @@ pub const fn effort_ladder(row: CapsRow) -> Option<&'static [Effort]> {
         CapsRow::Opus5 => Some(LADDER_WITHOUT_XHIGH),
         CapsRow::Opus4 | CapsRow::Sonnet4 | CapsRow::Claude3 => Some(LADDER_WITHOUT_XHIGH),
         CapsRow::Haiku | CapsRow::Claude3_5Haiku | CapsRow::Claude3Haiku => Some(NO_EFFORT),
-        CapsRow::Haiku5 => Some(LADDER_FULL),
+        CapsRow::Haiku5
+        | CapsRow::Opus5_5
+        | CapsRow::Sonnet5_5
+        | CapsRow::Fable5_2
+        | CapsRow::Mythos5_2 => Some(LADDER_FULL),
         CapsRow::Opus4_8
         | CapsRow::Opus4_7
         | CapsRow::Sonnet5
@@ -422,12 +509,16 @@ pub const fn effort_ladder(row: CapsRow) -> Option<&'static [Effort]> {
 /// citation; the match stays exhaustive, so a new row must decide too.
 pub const fn forced_tool_choice_allowed(row: CapsRow) -> Option<bool> {
     match row {
-        CapsRow::Opus5
+        CapsRow::Opus5_5
+        | CapsRow::Opus5
         | CapsRow::Opus4_8
         | CapsRow::Opus4_7
         | CapsRow::Opus4
+        | CapsRow::Sonnet5_5
         | CapsRow::Sonnet5
         | CapsRow::Sonnet4
+        | CapsRow::Fable5_2
+        | CapsRow::Mythos5_2
         | CapsRow::Fable5_1
         | CapsRow::Fable5
         | CapsRow::Mythos5
@@ -498,6 +589,12 @@ pub fn plan_thinking_injection(
         warn_once(model, "thinking-override-enabled-downgraded-adaptive");
         return Some("adaptive".to_owned());
     }
+    if mode == "disabled" && caps.between_tools_instead_of_disabled.is_some() {
+        // Thinking off is a 400 in any form on this model; the override does
+        // not choose `between_tools` for the operator.
+        warn_once(model, "thinking-override-disabled-unsupported");
+        return None;
+    }
     if mode == "disabled" {
         if let Some(max) = caps.disabled_thinking_max_effort {
             if effective_effort.is_some_and(|e| e > max) {
@@ -521,9 +618,9 @@ pub fn effort_injection_allowed(model: &str) -> bool {
 }
 
 /// D3: whether the SPEED OVERRIDE may inject `speed:"fast"` (+ the fast-mode
-/// beta) for `model` — Opus 5 / Opus 4.8 only; unknown/future models are
-/// permissive so an operator toggle keeps working on a model newer than the
-/// table.
+/// beta) for `model` — Fable 5.2, Mythos 5.2, Opus 5 and Opus 4.8;
+/// unknown/future models are permissive so an operator toggle keeps working
+/// on a model newer than the table.
 pub fn speed_injection_allowed(model: &str) -> bool {
     if model_caps(model).supports_fast {
         true
@@ -606,6 +703,21 @@ pub fn sanitize_body_for_model(model: &str, val: &mut serde_json::Value) -> bool
             );
             changed = true;
             warn_once(model, "thinking-enabled-downgraded-adaptive");
+        } else if let Some(max) = caps.between_tools_instead_of_disabled {
+            // `disabled` is a 400 in any form here, and `between_tools` is one
+            // above the bound. Keep the effort, drop the thinking config: the
+            // request proceeds with the model's own adaptive thinking.
+            if thinking_type.as_deref() == Some("disabled") {
+                obj.remove("thinking");
+                changed = true;
+                warn_once(model, "thinking-disabled-unsupported");
+            } else if thinking_type.as_deref() == Some("between_tools")
+                && effort.is_some_and(|e| e > max)
+            {
+                obj.remove("thinking");
+                changed = true;
+                warn_once(model, "thinking-between-tools-conflicts-effort");
+            }
         } else if thinking_type.as_deref() == Some("disabled") {
             if let Some(max) = caps.disabled_thinking_max_effort {
                 if effort.is_some_and(|e| e > max) {
@@ -771,13 +883,16 @@ fn extract_content_text(content: &serde_json::Value) -> String {
 
 /// D7: whether a throttle-built side-call body (the advisory classifier) may
 /// carry `thinking:{"type":"disabled"}` for `model`. Always-on models reject
-/// ANY explicit thinking config, and Haiku rejects the `thinking` parameter
-/// in any form, so the field must be omitted for both. Bodies built through
+/// ANY explicit thinking config, Haiku rejects the `thinking` parameter in
+/// any form, and Sonnet 5.5 rejects `disabled` itself, so the field must be
+/// omitted for all three. Bodies built through
 /// this helper carry no effort, so the Opus 5 `disabled ≤ high` bound cannot
 /// be violated.
 pub fn side_call_thinking_disabled_allowed(model: &str) -> bool {
     let caps = model_caps(model);
-    caps.supports_thinking_param && !caps.thinking_always_on
+    caps.supports_thinking_param
+        && !caps.thinking_always_on
+        && caps.between_tools_instead_of_disabled.is_none()
 }
 
 #[cfg(test)]
@@ -833,6 +948,8 @@ mod tests {
             ("claude-opus-4-1", false, true, true, false, true),
             ("claude-sonnet-5", false, false, true, false, false),
             ("claude-sonnet-4-6", false, true, true, false, true),
+            ("claude-fable-5-2", true, false, true, true, false),
+            ("claude-mythos-5-2", true, false, true, true, false),
             ("claude-fable-5-1", true, false, true, false, false),
             ("claude-fable-5", true, false, true, false, false),
             ("claude-mythos-5", true, false, true, false, false),
@@ -928,6 +1045,18 @@ mod tests {
             ("claude-opus-5", "disabled", Some("xhigh"), None),
             ("claude-opus-5", "disabled", Some("max"), None),
             ("claude-opus-5", "adaptive", Some("max"), Some("adaptive")),
+            // Opus 5.5 and Sonnet 5.5 (rows of their own from the provider's
+            // page): thinking off is never injected; on Sonnet 5.5 adaptive is.
+            ("claude-opus-5-5", "disabled", None, None),
+            ("claude-opus-5-5", "adaptive", None, None),
+            ("claude-sonnet-5-5", "disabled", None, None),
+            ("claude-sonnet-5-5", "disabled", Some("low"), None),
+            (
+                "claude-sonnet-5-5",
+                "adaptive",
+                Some("max"),
+                Some("adaptive"),
+            ),
             // Fable/Mythos: never inject.
             ("claude-fable-5-1", "adaptive", None, None),
             ("claude-fable-5-1", "disabled", Some("xhigh"), None),
@@ -976,6 +1105,8 @@ mod tests {
         assert!(effort_injection_allowed("claude-opus-5"));
         assert!(effort_injection_allowed("claude-sonnet-4-6"));
         assert!(!effort_injection_allowed("claude-haiku-4-5-20251001"));
+        assert!(speed_injection_allowed("claude-fable-5-2"));
+        assert!(speed_injection_allowed("claude-mythos-5-2"));
         assert!(speed_injection_allowed("claude-opus-5"));
         assert!(speed_injection_allowed("claude-opus-4-8"));
         assert!(!speed_injection_allowed("claude-opus-4-7"));
@@ -1067,7 +1198,13 @@ mod tests {
 
     #[test]
     fn sanitizer_strips_non_adaptive_thinking_on_always_on_models() {
-        for model in ["claude-fable-5-1", "claude-fable-5", "claude-mythos-5"] {
+        for model in [
+            "claude-fable-5-2",
+            "claude-fable-5-1",
+            "claude-fable-5",
+            "claude-mythos-5-2",
+            "claude-mythos-5",
+        ] {
             for bad in [
                 json!({"type": "disabled"}),
                 json!({"type": "enabled", "budget_tokens": 512}),
@@ -1126,6 +1263,139 @@ mod tests {
             ),
             "effort runs from low through max"
         );
+    }
+
+    /// All five levels, as the provider's effort page lists them.
+    const FIVE_LEVELS: &[Effort] = &[
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::Xhigh,
+        Effort::Max,
+    ];
+
+    /// MODEL-CAPS-FROM-PAGE. Claude Opus 5.5, as the provider's pages say on
+    /// 2026-11-25: the thinking page's table reads "400 error" for
+    /// `"disabled"`, for `"between_tools"` and for `"enabled"`, and "Claude
+    /// Fable 5.2, ..., Claude Opus 5.5, and Claude Mythos Preview reject
+    /// `thinking: {type: "disabled"}`"; the effort page reads "Claude Opus
+    /// 5.5 supports all five effort levels". Before this row the id took the
+    /// Opus 5 row by longest prefix: thinking off forwarded at effort high or
+    /// below, and `xhigh` lowered to `high`.
+    #[test]
+    fn opus_5_5_keeps_its_thinking_on_and_takes_all_five_effort_levels() {
+        const MODEL: &str = "claude-opus-5-5";
+        let caps = model_caps(MODEL);
+        assert!(caps.thinking_always_on, "thinking cannot be turned off");
+        assert_eq!(caps.disabled_thinking_max_effort, None);
+        assert!(caps.supports_effort && caps.supports_xhigh_effort);
+        assert!(caps.supports_fast, "the pricing page lists its fast rate");
+        assert!(!caps.sampling_params_allowed && !caps.supports_enabled_thinking);
+        assert!(caps.supports_system_role_messages);
+        assert_eq!(caps_row(MODEL).and_then(effort_ladder), Some(FIVE_LEVELS));
+        assert!(!side_call_thinking_disabled_allowed(MODEL));
+
+        // Thinking off is a 400 at every effort level: the sanitizer removes
+        // it and the call goes on with the model's own adaptive thinking.
+        for effort in ["low", "high", "max"] {
+            let mut body = json!({
+                "model": MODEL,
+                "thinking": {"type": "disabled"},
+                "output_config": {"effort": effort},
+            });
+            assert!(sanitize_body_for_model(MODEL, &mut body), "{effort}");
+            assert!(body.get("thinking").is_none(), "{effort}");
+            assert_eq!(body["output_config"]["effort"], effort);
+        }
+        // `xhigh` is a level of this model: it is not lowered.
+        let mut xhigh = json!({"model": MODEL, "output_config": {"effort": "xhigh"}});
+        assert!(!sanitize_body_for_model(MODEL, &mut xhigh));
+        assert_eq!(xhigh["output_config"]["effort"], "xhigh");
+
+        // The control: Claude Opus 5 itself keeps its own row.
+        assert_eq!(caps_row("claude-opus-5"), Some(CapsRow::Opus5));
+        assert!(!model_caps("claude-opus-5").thinking_always_on);
+        assert!(!model_caps("claude-opus-5").supports_xhigh_effort);
+    }
+
+    /// MODEL-CAPS-FROM-PAGE. Claude Sonnet 5.5, as the provider's pages say
+    /// on 2026-11-25: "Claude Sonnet 5.5 also has thinking on by default, and
+    /// it rejects `thinking: {type: "disabled"}` with a 400 error. To turn
+    /// off up-front thinking, send `thinking: {type: "between_tools"}`
+    /// instead. It's the lowest thinking setting on Claude Sonnet 5.5, and
+    /// it's accepted at effort `high` or below."; "At `xhigh` or `max` it
+    /// returns a 400 error"; "Claude Sonnet 5.5 supports all five effort
+    /// levels". Before this row the id took the Sonnet 5 row by longest
+    /// prefix: thinking off forwarded.
+    #[test]
+    fn sonnet_5_5_rejects_thinking_off_and_takes_between_tools_at_high_or_below() {
+        const MODEL: &str = "claude-sonnet-5-5";
+        let caps = model_caps(MODEL);
+        assert!(caps.thinking_on_by_default);
+        assert!(
+            !caps.thinking_always_on,
+            "`between_tools` is a legal thinking setting beside adaptive"
+        );
+        assert!(caps.supports_effort && caps.supports_xhigh_effort);
+        assert!(!caps.supports_fast && !caps.sampling_params_allowed);
+        assert_eq!(caps_row(MODEL).and_then(effort_ladder), Some(FIVE_LEVELS));
+        assert!(!side_call_thinking_disabled_allowed(MODEL));
+
+        // Thinking off is a 400: removed, with or without an effort.
+        for effort in [None, Some("low"), Some("max")] {
+            let mut body = json!({"model": MODEL, "thinking": {"type": "disabled"}});
+            if let Some(effort) = effort {
+                body["output_config"] = json!({"effort": effort});
+            }
+            assert!(sanitize_body_for_model(MODEL, &mut body), "{effort:?}");
+            assert!(body.get("thinking").is_none(), "{effort:?}");
+        }
+        // `between_tools` is forwarded as sent at effort high or below, and
+        // with no effort in the body (the model's default is high).
+        for effort in [None, Some("low"), Some("high")] {
+            let mut body = json!({"model": MODEL, "thinking": {"type": "between_tools"}});
+            if let Some(effort) = effort {
+                body["output_config"] = json!({"effort": effort});
+            }
+            assert!(!sanitize_body_for_model(MODEL, &mut body), "{effort:?}");
+            assert_eq!(body["thinking"]["type"], "between_tools", "{effort:?}");
+        }
+        // Above high it is a 400: the thinking setting is removed and the
+        // effort the caller asked for stays.
+        for effort in ["xhigh", "max"] {
+            let mut body = json!({
+                "model": MODEL,
+                "thinking": {"type": "between_tools"},
+                "output_config": {"effort": effort},
+            });
+            assert!(sanitize_body_for_model(MODEL, &mut body), "{effort}");
+            assert!(body.get("thinking").is_none(), "{effort}");
+            assert_eq!(body["output_config"]["effort"], effort);
+        }
+
+        // The control: Claude Sonnet 5 itself still forwards thinking off.
+        let mut sonnet5 = json!({"model": "claude-sonnet-5", "thinking": {"type": "disabled"}});
+        assert!(!sanitize_body_for_model("claude-sonnet-5", &mut sonnet5));
+        assert_eq!(sonnet5["thinking"]["type"], "disabled");
+        assert!(side_call_thinking_disabled_allowed("claude-sonnet-5"));
+    }
+
+    /// MODEL-CAPS-FROM-PAGE. The effort page on 2026-11-25: "Claude Fable 5.2
+    /// supports all five effort levels.", "The same recommendations apply to
+    /// Claude Mythos 5.2.", and its level table names both models for `xhigh`
+    /// and for `max`. The control: the older rows of the family stay uncited.
+    #[test]
+    fn fable_5_2_and_mythos_5_2_cite_all_five_effort_levels() {
+        for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            assert_eq!(
+                caps_row(model).and_then(effort_ladder),
+                Some(FIVE_LEVELS),
+                "{model}"
+            );
+        }
+        for model in ["claude-fable-5-1", "claude-fable-5", "claude-mythos-5"] {
+            assert_eq!(caps_row(model).and_then(effort_ladder), None, "{model}");
+        }
     }
 
     #[test]
@@ -1217,7 +1487,15 @@ mod tests {
             assert!(sanitize_body_for_model(model, &mut body), "{model}");
             assert!(body.get("speed").is_none(), "{model}");
         }
-        for model in ["claude-opus-5", "claude-opus-4-8", "claude-opus-6"] {
+        // Mythos 5.2 keeps `speed`: its fast mode is published (pricing page
+        // retrieved 2026-11-13), so the sanitizer forwards it like Fable 5.2.
+        for model in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-opus-5",
+            "claude-opus-4-8",
+            "claude-opus-6",
+        ] {
             let mut body = json!({"model": model, "speed": "fast"});
             assert!(!sanitize_body_for_model(model, &mut body), "{model}");
             assert_eq!(body["speed"], "fast", "{model}");
@@ -1427,12 +1705,16 @@ mod tests {
         // TABLE row: both come from the one list.
         fn named(row: CapsRow) -> &'static str {
             match row {
+                CapsRow::Opus5_5 => "claude-opus-5-5",
                 CapsRow::Opus5 => "claude-opus-5",
                 CapsRow::Opus4_8 => "claude-opus-4-8",
                 CapsRow::Opus4_7 => "claude-opus-4-7",
                 CapsRow::Opus4 => "claude-opus-4",
+                CapsRow::Sonnet5_5 => "claude-sonnet-5-5",
                 CapsRow::Sonnet5 => "claude-sonnet-5",
                 CapsRow::Sonnet4 => "claude-sonnet-4",
+                CapsRow::Fable5_2 => "claude-fable-5-2",
+                CapsRow::Mythos5_2 => "claude-mythos-5-2",
                 CapsRow::Fable5_1 => "claude-fable-5-1",
                 CapsRow::Fable5 => "claude-fable-5",
                 CapsRow::Mythos5 => "claude-mythos-5",
@@ -1456,7 +1738,13 @@ mod tests {
         // Longest prefix: specific rows beat their family row.
         assert_eq!(caps_row("claude-opus-4-8-20260101"), Some(CapsRow::Opus4_8));
         assert_eq!(caps_row("claude-opus-4-6"), Some(CapsRow::Opus4));
-        assert_eq!(caps_row("claude-opus-5-5"), Some(CapsRow::Opus5));
+        assert_eq!(caps_row("claude-opus-5-5"), Some(CapsRow::Opus5_5));
+        assert_eq!(caps_row("claude-opus-5-20260724"), Some(CapsRow::Opus5));
+        assert_eq!(caps_row("claude-sonnet-5-5"), Some(CapsRow::Sonnet5_5));
+        assert_eq!(caps_row("claude-sonnet-5-20260701"), Some(CapsRow::Sonnet5));
+        assert_eq!(caps_row("claude-mythos-5-1"), Some(CapsRow::Mythos5));
+        assert_eq!(caps_row("claude-mythos-5-2"), Some(CapsRow::Mythos5_2));
+        assert_eq!(caps_row("claude-fable-5-2"), Some(CapsRow::Fable5_2));
         assert_eq!(
             caps_row("claude-3-5-haiku-20241022"),
             Some(CapsRow::Claude3_5Haiku)
