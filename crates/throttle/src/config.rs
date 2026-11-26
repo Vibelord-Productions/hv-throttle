@@ -2138,6 +2138,8 @@ struct RawInferenceRemote {
     replay_keys_max: Option<u64>,
     #[serde(default)]
     replay_jtis_per_key_max: Option<u64>,
+    #[serde(default)]
+    campaign_cap_micro_usd: Option<u64>,
 }
 
 /// Raw `[inference.identity]`: the signer's session lease. Strict.
@@ -2217,6 +2219,17 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
     if enabled && raw.forward_peer_uid.is_none() {
         bail!("inference.remote.enabled = true needs inference.remote.forward_peer_uid");
     }
+    // No default: an unset cap stays unset, and every campaign trial call is
+    // refused. A value outside the range is refused here, never clamped.
+    let campaign_cap_micro_usd = match raw.campaign_cap_micro_usd {
+        Some(cap) => Some(ranged(
+            "campaign_cap_micro_usd",
+            Some(cap),
+            cap,
+            RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE,
+        )?),
+        None => None,
+    };
     Ok(RemoteInferenceConfig {
         enabled,
         socket_path: raw.socket_path.clone(),
@@ -2254,6 +2267,7 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
             defaults.replay_jtis_per_key_max,
             RemoteInferenceConfig::REPLAY_JTIS_PER_KEY_MAX_RANGE,
         )?,
+        campaign_cap_micro_usd,
     })
 }
 
@@ -5293,6 +5307,12 @@ pub struct RemoteInferenceConfig {
     /// `inference.remote.replay_jtis_per_key_max = 4096`: the most unexpired
     /// `jti`s one proving key may hold in the cache.
     pub replay_jtis_per_key_max: u64,
+    /// `inference.remote.campaign_cap_micro_usd` (unset): the most, in
+    /// micro-dollars, the trials of one benchmark campaign may spend on this
+    /// team server in all (VIBE-3730). It never resets. It is this machine's
+    /// setting only: no team document and no request carries it. Unset
+    /// refuses every campaign trial call; no default ships.
+    pub campaign_cap_micro_usd: Option<u64>,
 }
 
 impl RemoteInferenceConfig {
@@ -5306,6 +5326,9 @@ impl RemoteInferenceConfig {
     pub const REPLAY_KEYS_MAX_RANGE: (u64, u64) = (16, 1_048_576);
     /// `inference.remote.replay_jtis_per_key_max`'s range.
     pub const REPLAY_JTIS_PER_KEY_MAX_RANGE: (u64, u64) = (16, 65_536);
+    /// `inference.remote.campaign_cap_micro_usd`'s range: one micro-dollar
+    /// to one million dollars.
+    pub const CAMPAIGN_CAP_MICRO_USD_RANGE: (u64, u64) = (1, 1_000_000_000_000);
 }
 
 impl Default for RemoteInferenceConfig {
@@ -5322,6 +5345,7 @@ impl Default for RemoteInferenceConfig {
             settings_timeout_ms: 5_000,
             replay_keys_max: 65_536,
             replay_jtis_per_key_max: 4_096,
+            campaign_cap_micro_usd: None,
         }
     }
 }
@@ -6539,6 +6563,45 @@ pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
     let only: SocketOnly = toml::from_str(&text)
         .with_context(|| format!("Failed to parse config: {}", path.display()))?;
     Ok(only.inference.and_then(|inference| inference.socket_path))
+}
+
+/// `[inference.remote] campaign_cap_micro_usd` of the configuration at
+/// `path`, read as [`inference_socket_path_at`] reads its key: that one key,
+/// by the same bounded private read, and nothing else of the file
+/// (VIBE-3730). A caller that is not the daemon (hv-inferenced's `trial`
+/// verbs) reads the cap back with it. An absent file or key sets none; a
+/// value outside [`RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE`] is
+/// an error, as it is when the daemon loads the file.
+pub fn campaign_cap_micro_usd_at(path: &Path) -> Result<Option<u64>> {
+    #[derive(Deserialize)]
+    struct CapOnly {
+        #[serde(default)]
+        inference: Option<InferenceOnly>,
+    }
+    #[derive(Deserialize)]
+    struct InferenceOnly {
+        #[serde(default)]
+        remote: Option<RemoteOnly>,
+    }
+    #[derive(Deserialize)]
+    struct RemoteOnly {
+        #[serde(default)]
+        campaign_cap_micro_usd: Option<u64>,
+    }
+    let Some(text) = read_private_config_text_bounded(path, "configuration")? else {
+        return Ok(None);
+    };
+    let only: CapOnly = toml::from_str(&text)
+        .with_context(|| format!("Failed to parse config: {}", path.display()))?;
+    let cap = only
+        .inference
+        .and_then(|inference| inference.remote)
+        .and_then(|remote| remote.campaign_cap_micro_usd);
+    let (min, max) = RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE;
+    if let Some(cap) = cap.filter(|cap| *cap < min || *cap > max) {
+        bail!("inference.remote.campaign_cap_micro_usd = {cap} is outside [{min}, {max}]");
+    }
+    Ok(cap)
 }
 
 /// Load and resolve config, resolving `website-broker` credentials inline.
@@ -10657,7 +10720,7 @@ mod tests {
                       socket_path = \"/var/lib/hyper/run/hv-inferenced/remote.sock\"\n\
                       introspection_timeout = 2000\nsettings_poll_interval = 5\n\
                       settings_timeout = 1000\nreplay_keys_max = 16\n\
-                      replay_jtis_per_key_max = 16\n";
+                      replay_jtis_per_key_max = 16\ncampaign_cap_micro_usd = 250000000\n";
         let set = load_config_text(&path, &format!("{base}{remote}")).expect("the table resolves");
         let remote = &set.inference().remote;
         assert!(remote.enabled);
@@ -10671,6 +10734,9 @@ mod tests {
         assert_eq!(remote.settings_timeout_ms, 1_000);
         assert_eq!(remote.replay_keys_max, 16);
         assert_eq!(remote.replay_jtis_per_key_max, 16);
+        // VIBE-3730: the campaign cap has no default; it is set or absent.
+        assert_eq!(remote.campaign_cap_micro_usd, Some(250_000_000));
+        assert_eq!(inference.remote.campaign_cap_micro_usd, None);
         assert!(is_public_origin("https://team.example:8443"));
         assert!(!is_public_origin("https://user@team.example"));
         assert!(!is_public_origin("https://team.example?x=1"));
@@ -10715,6 +10781,14 @@ mod tests {
             (
                 "[inference.remote]\nreplay_jtis_per_key_max = 70000\n",
                 "replay_jtis_per_key_max",
+            ),
+            (
+                "[inference.remote]\ncampaign_cap_micro_usd = 0\n",
+                "campaign_cap_micro_usd",
+            ),
+            (
+                "[inference.remote]\ncampaign_cap_micro_usd = 1000000000001\n",
+                "campaign_cap_micro_usd",
             ),
             (
                 "[inference.remote]\npublic_base_url = \"http://team.example\"\n",
