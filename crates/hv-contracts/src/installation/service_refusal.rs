@@ -220,13 +220,18 @@ pub struct ServiceRefusal {
     pub class: RefusalClass,
 }
 
-/// The record of `last_line`, read with or without its newline, beside the
+/// The record of `last_line`, read with or without its one line end (a line
+/// feed, or a carriage return and a line feed), beside the
 /// role's `exit`. `None` for another line, a line over [`LINE_MAX_BYTES`], a
 /// word this build does not know, bytes other than the ones
 /// [`ServiceRefusalWord::to_line`] writes, and a word whose class's exit is
 /// not `exit`.
 pub fn read(last_line: &str, exit: RoleExit) -> Option<ServiceRefusal> {
-    let line = last_line.trim_end();
+    // Only the line's own end is taken off: a space or a tab after the record
+    // is another spelling, and one word has one spelling.
+    let line = last_line
+        .strip_suffix('\n')
+        .map_or(last_line, |line| line.strip_suffix('\r').unwrap_or(line));
     let word = ServiceRefusalWord::ALL
         .iter()
         .copied()

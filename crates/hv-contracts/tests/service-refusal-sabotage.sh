@@ -65,9 +65,17 @@ PLANTS = [
        '        format!("{LINE_PREFIX}{{\\"code\\":\\"{}\\",\\"detail\\":\\"\\"}}", self.wire())\n')],
      [EVERY, LINE_END]),
     ('line-end-kept', 'the line is read with its line end still on it',
-     [(RECORD, '    let line = last_line.trim_end();\n',
+     [(RECORD, '    let line = last_line\n'
+       '        .strip_suffix(\'\\n\')\n'
+       '        .map_or(last_line, |line| line.strip_suffix(\'\\r\').unwrap_or(line));\n',
        '    let line = last_line;\n')],
      [LINE_END]),
+    ('any-trailing-space-trimmed', 'a space or a tab after the record is trimmed and the line read',
+     [(RECORD, '    let line = last_line\n'
+       '        .strip_suffix(\'\\n\')\n'
+       '        .map_or(last_line, |line| line.strip_suffix(\'\\r\').unwrap_or(line));\n',
+       '    let line = last_line.trim_end();\n')],
+     [BYTES]),
     ('hold-exit-moved', 'the hold exit is another number than the service\'s refused code',
      [(RECORD, 'pub const HOLD_EXIT: i32 = 3;\n',
        'pub const HOLD_EXIT: i32 = 78;\n')],
