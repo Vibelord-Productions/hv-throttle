@@ -2141,4 +2141,77 @@ mod tests {
         disabled.pools.model_catalog.models[1].enabled = false;
         assert_eq!(listed(&disabled), ["claude-opus-5"]);
     }
+
+    /// MODEL-CAPS-NEWEST: a claude pool that reads only the bundled list
+    /// serves Claude Fable 5.2 and Claude Mythos 5.2, each with the cells of
+    /// its own table row: the speed option is among its controls. The
+    /// control beside it: Claude Fable 5.1, on the older row of the same
+    /// family, is served without that option.
+    // req: THR-FR-22
+    #[test]
+    fn the_served_catalogue_lists_fable_5_2_and_mythos_5_2_with_the_speed_option() {
+        let mut automatic = config(vec![account(Provider::Anthropic)]);
+        automatic.pools.model_catalog = ModelCatalogConfig::default();
+        let document = catalog_document(&snapshot(&automatic).unwrap()).unwrap();
+        let entry = |id: &str| {
+            document
+                .models
+                .as_slice()
+                .iter()
+                .find(|entry| entry.model.model.as_str() == id)
+                .unwrap_or_else(|| panic!("{id} is served"))
+        };
+        let takes_speed = |id: &str| {
+            entry(id)
+                .controls
+                .supported
+                .as_slice()
+                .contains(&port::Control::FamilyOptions)
+        };
+        for id in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            assert!(entry(id).admitted, "{id}");
+            assert_eq!(entry(id).context_window, Some(1_000_000), "{id}");
+            assert!(takes_speed(id), "{id} takes the speed option");
+        }
+        assert!(!takes_speed("claude-fable-5-1"));
+    }
+
+    /// MODEL-CAPS-FROM-PAGE: the served catalogue offers the effort control
+    /// with the provider's five levels on Claude Opus 5.5, Claude Sonnet 5.5,
+    /// Claude Fable 5.2 and Claude Mythos 5.2 (the effort page read on
+    /// 2026-11-25 names each for all five). The control beside it: Claude
+    /// Fable 5.1, whose row cites no ladder, is served with no level.
+    // req: THR-FR-22
+    #[test]
+    fn the_served_catalogue_offers_all_five_effort_levels_on_the_newest_models() {
+        let mut automatic = config(vec![account(Provider::Anthropic)]);
+        automatic.pools.model_catalog = ModelCatalogConfig::default();
+        let document = catalog_document(&snapshot(&automatic).unwrap()).unwrap();
+        let efforts = |id: &str| -> Vec<String> {
+            document
+                .models
+                .as_slice()
+                .iter()
+                .find(|entry| entry.model.model.as_str() == id)
+                .unwrap_or_else(|| panic!("{id} is served"))
+                .efforts
+                .as_slice()
+                .iter()
+                .map(|level| level.as_str().to_owned())
+                .collect()
+        };
+        for id in [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+        ] {
+            assert_eq!(
+                efforts(id),
+                ["low", "medium", "high", "xhigh", "max"],
+                "{id}"
+            );
+        }
+        assert!(efforts("claude-fable-5-1").is_empty());
+    }
 }

@@ -44,7 +44,7 @@
       "pool": "claude",
       "provider": "anthropic",
       "settled_cost_micros": 30000,
-      "tariff_version": "throttle.api-pricing.2026-11.v3"
+      "tariff_version": "throttle.api-pricing.2026-11.v4"
     },
     {
       "account": "claude/sub",
@@ -128,7 +128,7 @@
       "pool": "claude",
       "provider": "anthropic",
       "settled_cost_micros": 410,
-      "tariff_version": "throttle.api-pricing.2026-11.v3"
+      "tariff_version": "throttle.api-pricing.2026-11.v4"
     }
   ],
   "settlements": [
@@ -141,7 +141,7 @@
       "currency": "USD",
       "edge_version": "composed-fixture",
       "fact_event_id": "req-composed-terminal",
-      "pricing_version": "throttle.api-pricing.2026-11.v3",
+      "pricing_version": "throttle.api-pricing.2026-11.v4",
       "request_id": "req-composed-terminal",
       "reservation_id": "00000000-0000-4000-8000-000000000001",
       "settled_ms": 1790845260000,
@@ -162,7 +162,7 @@
       "currency": "USD",
       "edge_version": "composed-fixture",
       "fact_event_id": "req-composed-refusal/a1",
-      "pricing_version": "throttle.api-pricing.2026-11.v3",
+      "pricing_version": "throttle.api-pricing.2026-11.v4",
       "request_id": "req-composed-refusal",
       "reservation_id": "00000000-0000-4000-8000-000000000002",
       "settled_ms": 1790852400000,
@@ -183,7 +183,7 @@
       "currency": "USD",
       "edge_version": "composed-fixture",
       "fact_event_id": "req-composed-dropped",
-      "pricing_version": "throttle.api-pricing.2026-11.v3",
+      "pricing_version": "throttle.api-pricing.2026-11.v4",
       "request_id": "req-composed-dropped",
       "reservation_id": "00000000-0000-4000-8000-000000000003",
       "settled_ms": 1790865000000,
@@ -204,7 +204,7 @@
       "currency": "USD",
       "edge_version": "composed-fixture",
       "fact_event_id": "6f1c2d3e-0000-4000-8000-00000000c1a5",
-      "pricing_version": "throttle.api-pricing.2026-11.v3",
+      "pricing_version": "throttle.api-pricing.2026-11.v4",
       "reservation_id": "00000000-0000-4000-8000-000000000004",
       "settled_ms": 1790873100000,
       "site": "guard_settle",
