@@ -3804,8 +3804,9 @@ async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_dig
 }
 
 /// One arrival of an operation the service has never seen: one dispatch, one
-/// served record and one usage fact, counted at the provider stand-in, in the
-/// request record and at the usage sink.
+/// request id on the operation's records (one arrival leaves more than one row
+/// there, all under its one request id) and one usage fact, counted at the
+/// provider stand-in, in the request record and at the usage sink.
 async fn assert_a_first_arrival_is_one_of_each(daemon: &Daemon, body_text: &str) {
     let call = under_a_fresh_operation(&attributed(daemon, body_text));
     let operation = call.operation_id.as_str().to_owned();
@@ -3828,10 +3829,15 @@ async fn assert_a_first_arrival_is_one_of_each(daemon: &Daemon, body_text: &str)
         "OBSERVED {} calls at the provider stand-in for one arrival; EXPECTED 1",
         daemon.upstream.len() - calls
     );
-    let rows = rows_of_operation(daemon, &operation).len();
+    let ids: std::collections::BTreeSet<String> = rows_of_operation(daemon, &operation)
+        .iter()
+        .map(|row| row.lineage.as_ref().unwrap().request_id.clone())
+        .collect();
     assert_eq!(
-        rows, 1,
-        "OBSERVED {rows} request records for one arrival of the operation; EXPECTED 1"
+        ids.len(),
+        1,
+        "OBSERVED {} request ids on the operation's records for one arrival; EXPECTED 1: {ids:?}",
+        ids.len()
     );
     assert_eq!(
         daemon.sink.count(),
