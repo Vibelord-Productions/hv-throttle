@@ -3803,6 +3803,67 @@ async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_dig
     assert_eq!(daemon.sink.count(), facts, "no usage for a conflict");
 }
 
+/// One arrival of an operation the service has never seen: one dispatch, one
+/// served record and one usage fact, counted at the provider stand-in, in the
+/// request record and at the usage sink.
+async fn assert_a_first_arrival_is_one_of_each(daemon: &Daemon, body_text: &str) {
+    let call = under_a_fresh_operation(&attributed(daemon, body_text));
+    let operation = call.operation_id.as_str().to_owned();
+    assert!(
+        rows_of_operation(daemon, &operation).is_empty(),
+        "the service has never seen this operation"
+    );
+    let calls = daemon.upstream.len();
+    let facts = daemon.sink.count();
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(reply.status, 200);
+    completed(&decode_events(&reply));
+    wait_until("the call's row and its fact", || {
+        !rows_of_operation(daemon, &operation).is_empty() && daemon.sink.count() > facts
+    })
+    .await;
+    assert_eq!(
+        daemon.upstream.len(),
+        calls + 1,
+        "OBSERVED {} calls at the provider stand-in for one arrival; EXPECTED 1",
+        daemon.upstream.len() - calls
+    );
+    let rows = rows_of_operation(daemon, &operation).len();
+    assert_eq!(
+        rows, 1,
+        "OBSERVED {rows} request records for one arrival of the operation; EXPECTED 1"
+    );
+    assert_eq!(
+        daemon.sink.count(),
+        facts + 1,
+        "OBSERVED {} usage facts for one arrival; EXPECTED 1",
+        daemon.sink.count() - facts
+    );
+}
+
+// What the engine's re-send after "nothing was sent" rests on, at the
+// service: the request a client held back because no byte of it was written
+// arrives here ONCE, as any first arrival does. The client's half is hv-agent's
+// `a_call_that_never_reached_the_daemon_and_is_started_again_reaches_it_once_with_the_same_frame`.
+// req: THR-FR-120
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_operation_the_service_never_saw_arrives_once_as_one_dispatch_one_record_one_fact() {
+    let daemon = start_daemon().await;
+    assert_a_first_arrival_is_one_of_each(&daemon, "list files").await;
+}
+
+// The same with nothing of any earlier operation in memory, as after a
+// restart: the route keeps no resolved operation (`keeping(0)`), and the store
+// already holds another operation's rows. Not a process restart: the child
+// process tests of native_inference_durability.rs drive those.
+// req: THR-FR-120
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_operation_kept_in_memory_a_never_seen_operation_still_arrives_once() {
+    let daemon = start_daemon_keeping(0).await;
+    assert_a_first_arrival_is_one_of_each(&daemon, "list files").await;
+    assert_a_first_arrival_is_one_of_each(&daemon, "list other files").await;
+}
+
 // CP17: the provider reads the committed database through an independent,
 // read-only connection at arrival, before it sends any response. A later
 // terminal write or background flush cannot repair this observation.
