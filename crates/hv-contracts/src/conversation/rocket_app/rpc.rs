@@ -38,6 +38,9 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// receiver, before it reaches Work (RK2; Work's own word for the rule).
 /// `queue_full` refuses a `turn/queue` when the thread already holds the
 /// most follow-ups the setting `engine.queue_max_per_thread` allows.
+/// `threads_full` refuses a `thread/start` when the session already holds the
+/// most conversations the setting `engine.threads_max_per_session` allows,
+/// counting every thread it has started; nothing of the start is recorded.
 /// `store_unavailable` refuses a mutating call while the journal cannot
 /// commit: new effects wait for the store, never run unjournaled (PRD
 /// section 5B.20; SPEC-TURN T3).
@@ -81,6 +84,7 @@ pub const ERROR_REASONS: &[&str] = &[
     "store_unavailable",
     "thread_archived",
     "thread_not_found",
+    "threads_full",
     "turn_active",
     "turn_not_active",
     "work_refused",
