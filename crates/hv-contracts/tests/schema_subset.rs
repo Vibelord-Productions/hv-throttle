@@ -986,12 +986,13 @@ fn the_turn_waiting_words_keep_unknown_words_open_and_refuse_malformed_words() {
     // The registered words: the port's waiting causes and its scope words.
     let cause = &properties["cause"];
     let scope = &properties["scope"];
-    assert_eq!(TURN_WAITING_CAUSES, ["pool", "concurrency"]);
+    assert_eq!(TURN_WAITING_CAUSES, ["pool", "concurrency", "unreachable"]);
     assert_eq!(
         TURN_WAITING_CAUSES,
         [
             CapacityCause::Pool.wire(),
-            CapacityCause::Concurrency.wire()
+            CapacityCause::Concurrency.wire(),
+            TURN_WAITING_UNREACHABLE,
         ]
     );
     for budget in [CapacityCause::Budget, CapacityCause::CommissionBudget] {
@@ -1005,9 +1006,14 @@ fn the_turn_waiting_words_keep_unknown_words_open_and_refuse_malformed_words() {
         serde_json::json!(TURN_WAITING_CAUSES)
     );
     assert_eq!(wires::<CapacityScope>(), ["team", "person"]);
+    // The scopes: the port's two words, then the model service's own, which
+    // is nobody's limit and goes only with the cause `unreachable`.
+    assert_eq!(TURN_WAITING_SCOPES, ["team", "person", "service"]);
+    assert_eq!(TURN_WAITING_SCOPES[..2], wires::<CapacityScope>()[..]);
+    assert_eq!(TURN_WAITING_SCOPE_SERVICE, "service");
     assert_eq!(
         scope["x-hv-registered"],
-        serde_json::json!(wires::<CapacityScope>())
+        serde_json::json!(TURN_WAITING_SCOPES)
     );
     let widest = "w".repeat(64);
     let too_long = "w".repeat(65);
