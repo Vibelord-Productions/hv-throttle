@@ -90,6 +90,7 @@ pub mod run_budget;
 pub mod socket;
 mod stream;
 pub mod team_budget;
+pub mod trial_budget;
 pub mod usage;
 mod validate;
 
@@ -714,6 +715,9 @@ pub struct NativeServices {
     /// The team budget authority (team wave PR 6). A call of a team
     /// principal is refused, fail closed, when the composition mounted none.
     pub team_budget: Option<team_budget::TeamBudgetMount>,
+    /// The campaign trial gate (VIBE-3730). A campaign trial's call is
+    /// refused, fail closed, when the composition mounted none.
+    pub trial_budget: Option<trial_budget::TrialBudgetMount>,
     /// The per-commission run-budget authority checked before upstream bytes.
     pub run_budget: Option<run_budget::RunBudgetMount>,
     /// The operation index (L24 A02): one dispatch per operation while its
@@ -855,6 +859,7 @@ impl NativeServices {
         Self {
             custody,
             team_budget: None,
+            trial_budget: None,
             run_budget: None,
             operations: Arc::new(operations::NativeOperations::new(
                 config.operations.settled_max,
@@ -904,6 +909,29 @@ impl std::fmt::Debug for NativeInferenceMount {
     }
 }
 
+/// The provider's token counts for one attempt, as the serve loop's row
+/// states them (VIBE-3730, the metered settlement of a campaign trial).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttemptUsage {
+    /// Uncached prompt tokens.
+    pub input: u64,
+    /// Output tokens the provider generated.
+    pub output: u64,
+    /// Cache-read prompt tokens.
+    pub cache_read: u64,
+    /// Cache-write prompt tokens: one figure, with no five-minute or
+    /// one-hour split.
+    pub cache_creation: u64,
+    /// The attempt was dispatched at the fast speed, which bills at the fast
+    /// rate.
+    pub fast: bool,
+    /// The counts are whole: a provider terminal was observed with explicit
+    /// input and output counts. Counts that are not whole (a stream cut
+    /// before its end, no usage stated, a malformed usage) understate what
+    /// the provider bills, and are never priced.
+    pub whole: bool,
+}
+
 /// One attempt the serve loop recorded for a native-route request. Its
 /// utilisation readings are floats, so it is `PartialEq` only.
 #[derive(Clone, Debug, PartialEq)]
@@ -949,6 +977,9 @@ pub struct NativeAttempt {
     /// `transport`). The body tap never measured it, so its cost basis is
     /// `unknown`.
     pub header_stage: Option<String>,
+    /// The provider's token counts, when the serve loop's row carries them;
+    /// `None` for an attempt that ended at the header stage.
+    pub usage: Option<AttemptUsage>,
 }
 
 impl NativeAttempt {
@@ -1110,6 +1141,47 @@ pub fn durable_match(
         .map_err(|error| error.to_string())
 }
 
+/// The claim row of a served call on the local socket: its identity, its
+/// frame digest, and the billing of the pool it was admitted under.
+fn claim_row(
+    identity: &NativeIdentity,
+    catalog_revision: String,
+    billing: run_budget::PoolBilling,
+    now_ms: u64,
+) -> hv_inference::store::request::RequestRow {
+    hv_inference::store::request::RequestRow {
+        // The gate's own word for the pool the call was admitted under,
+        // written once with the claim (VIBE-3660, second part). After a
+        // restart it tells a cut subscription call, which nothing bills,
+        // from one an API key may have billed.
+        dispatch_billing: Some(billing.wire().to_owned()),
+        request_id: identity.request_id.clone(),
+        operation_id: Some(identity.operation_id.clone()),
+        principal_id: Some(identity.principal.clone()),
+        organization_id: identity.organization.clone(),
+        payload_digest: Some(identity.payload_digest.clone()),
+        request_class: Some(identity.request_class.clone()),
+        catalog_revision: Some(catalog_revision),
+        received_at_us: i64::try_from(now_ms.saturating_mul(1000)).unwrap_or(i64::MAX),
+        ingress: "uds".to_owned(),
+        route: "served".to_owned(),
+        attribution: serde_json::to_string(&identity.attribution).ok(),
+        ..Default::default()
+    }
+}
+
+/// The claim row of the call `context` serves: its identity, and the billing
+/// of the pool that serves it, both read from the route context, so the
+/// handler names neither.
+fn claim_row_of(
+    context: &NativeRouteContext,
+    catalog_revision: String,
+    now_ms: u64,
+) -> hv_inference::store::request::RequestRow {
+    let billing = run_budget::PoolBilling::of(context);
+    claim_row(context.identity(), catalog_revision, billing, now_ms)
+}
+
 /// Claim custody and acknowledge its durable row before the caller dispatches.
 /// The index serializes concurrent requests within this daemon. A dropped
 /// future retains custody; only a confirmed failure before commit releases it.
@@ -1117,9 +1189,10 @@ pub async fn claim_before_dispatch(
     state: &crate::state::StateStore,
     operations: &Arc<operations::NativeOperations>,
     request: &InferenceRequest,
-    identity: &NativeIdentity,
+    context: &NativeRouteContext,
     now_ms: u64,
 ) -> Result<operations::OperationClaim, operations::Decision> {
+    let identity = context.identity();
     let key = identity.operation_key();
     let claim = operations.claim(
         key.clone(),
@@ -1131,20 +1204,7 @@ pub async fn claim_before_dispatch(
     let lineage = display.lineage.as_mut().expect("native lineage");
     lineage.route = crate::inference_outcome::RouteReason::Unknown;
     identity.stamp(lineage, true);
-    let row = hv_inference::store::request::RequestRow {
-        request_id: identity.request_id.clone(),
-        operation_id: Some(identity.operation_id.clone()),
-        principal_id: Some(identity.principal.clone()),
-        organization_id: identity.organization.clone(),
-        payload_digest: Some(identity.payload_digest.clone()),
-        request_class: Some(identity.request_class.clone()),
-        catalog_revision: Some(request.catalog_revision.0.to_string()),
-        received_at_us: i64::try_from(now_ms.saturating_mul(1000)).unwrap_or(i64::MAX),
-        ingress: "uds".to_owned(),
-        route: "served".to_owned(),
-        attribution: serde_json::to_string(&identity.attribution).ok(),
-        ..Default::default()
-    };
+    let row = claim_row_of(context, request.catalog_revision.0.to_string(), now_ms);
     #[cfg(feature = "test-support")]
     if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
         return Ok(claim.defer_commit(state.clone(), row, display));
@@ -1868,6 +1928,16 @@ impl NativeRouteContext {
             after,
             parked: lineage.parked,
             header_stage: None,
+            usage: Some(AttemptUsage {
+                input: log.input_tokens,
+                output: log.output_tokens,
+                cache_read: log.cache_read_tokens,
+                cache_creation: log.cache_creation_tokens,
+                fast: log.fast,
+                whole: log.outcome.as_ref().is_some_and(|outcome| {
+                    outcome.usage_completeness == crate::quota::UsageCompleteness::Definitive
+                }),
+            }),
         };
         self.push(attempt);
     }
@@ -1899,6 +1969,7 @@ impl NativeRouteContext {
             after: (None, None),
             parked: false,
             header_stage: Some(reason),
+            usage: None,
         });
     }
 
@@ -3003,6 +3074,7 @@ mod tests {
             after: (Some(0.12), None),
             parked: false,
             header_stage: None,
+            usage: None,
         }
     }
 
@@ -3024,6 +3096,82 @@ mod tests {
             pool: Name::new("claude").unwrap(),
             model: Name::new("claude-sonnet-4-6").unwrap(),
             effort: None,
+        }
+    }
+
+    /// VIBE-3660, second part: the claim row says under which billing the
+    /// call was admitted, in the store's own three words, so a restarted
+    /// service can tell a cut subscription call from one an API key may
+    /// have billed. The value is the gate's own, never the caller's.
+    #[test]
+    fn a_claim_row_carries_the_billing_its_call_was_admitted_under() {
+        use run_budget::PoolBilling;
+        for (billing, word) in [
+            (PoolBilling::SubscriptionOnly, "subscription_only"),
+            (PoolBilling::ApiKeyCanServe, "api_key_can_serve"),
+            (PoolBilling::TeamSettled, "team_settled"),
+        ] {
+            let row = claim_row(&identity(), "7".to_owned(), billing, 5);
+            assert_eq!(
+                (
+                    row.dispatch_billing.as_deref(),
+                    row.route.as_str(),
+                    row.outcome.as_deref(),
+                    row.is_live_claim(),
+                ),
+                (Some(word), "served", None, true),
+                "OBSERVED (billing, route, outcome, a claim) of the claim row of a call \
+                 admitted under {billing:?}; EXPECTED the word {word:?} on a served claim"
+            );
+        }
+    }
+
+    /// The route hands the claim its context and nothing else: the claim
+    /// row's billing is the context's own pool billing, and its identity the
+    /// context's. A team's call is team-settled whatever accounts the pool
+    /// holds.
+    #[test]
+    fn the_claim_row_of_a_call_takes_its_billing_and_its_identity_from_the_route_context() {
+        for (organization, api_key, word) in [
+            (None, false, "subscription_only"),
+            (None, true, "api_key_can_serve"),
+            (
+                Some("0192a4c2-7d3e-7a10-8b2c-0000000000aa"),
+                true,
+                "team_settled",
+            ),
+        ] {
+            let mut identity = identity();
+            identity.organization = organization.map(str::to_owned);
+            let mut context = NativeRouteContext::new(
+                ControlsReceipt::default(),
+                HashMap::new(),
+                None,
+                identity.clone(),
+            );
+            if api_key {
+                context = context.with_api_key_accounts(HashSet::from(["main".to_owned()]));
+            }
+            let row = claim_row_of(&context, "7".to_owned(), 5);
+            assert_eq!(
+                (
+                    row.dispatch_billing.as_deref(),
+                    row.request_id.as_str(),
+                    row.operation_id.as_deref(),
+                    row.organization_id.as_deref(),
+                    row.is_live_claim(),
+                ),
+                (
+                    Some(word),
+                    identity.request_id.as_str(),
+                    Some(identity.operation_id.as_str()),
+                    organization,
+                    true,
+                ),
+                "OBSERVED (billing, request id, operation id, organization, a claim) of the \
+                 claim row of a call with organization {organization:?} on a pool where an API \
+                 key can serve = {api_key}; EXPECTED the context's own"
+            );
         }
     }
 
@@ -3607,6 +3755,7 @@ mod tests {
             "inference.recorded.max_account_record_bytes",
             "inference.recorded.max_bytes",
             "inference.recorded.recordings_directory",
+            "inference.remote.campaign_cap_micro_usd",
             "inference.remote.enabled",
             "inference.remote.forward_peer_uid",
             "inference.remote.introspection_socket",
@@ -3821,9 +3970,22 @@ mod tests {
             "inference.remote.public_base_url",
             "inference.remote.introspection_socket",
             "inference.remote.service_socket",
+            "inference.remote.campaign_cap_micro_usd",
         ] {
             assert!(descriptor(key).default.is_null(), "{key}");
         }
+        // VIBE-3730: the campaign cap is this machine's setting only (no
+        // team document carries it), with no default and the code's range.
+        assert_eq!(remote.campaign_cap_micro_usd, None);
+        assert_eq!(
+            integer("inference.remote.campaign_cap_micro_usd"),
+            widen(crate::config::RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE)
+        );
+        assert_eq!(
+            descriptor("inference.remote.campaign_cap_micro_usd").scopes,
+            vec![hv_contracts::settings::Scope::Machine],
+            "the campaign cap is settable on the team server's machine only"
+        );
         for (key, default, range) in [
             (
                 "inference.remote.introspection_timeout",
