@@ -511,6 +511,8 @@ fn no_realization_field_in_the_request() {
         turn_key: Some("turn-1".to_owned()),
         controls: ControlsReceipt::default(),
         replay: Vec::new(),
+        stop: None,
+        refusal: None,
     };
     let outcome = serde_json::to_value(&outcome).unwrap();
     assert_eq!(

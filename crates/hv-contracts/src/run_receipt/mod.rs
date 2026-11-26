@@ -1274,7 +1274,7 @@ pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
         Some(Outcome::Pass) => ("pass", "\u{2713}", "+"),
         Some(Outcome::Fail) => ("fail", "\u{d7}", "x"),
         Some(Outcome::Inconclusive) => ("inconclusive", "?", "?"),
-        Some(Outcome::Error) => ("error", "\u{26a0}", "!"),
+        Some(Outcome::Error) => ("error", "\u{26a0}", "^"),
         None => ("not checked", "\u{b7}", "."),
     };
     Shown { word, glyph, ascii }
@@ -1869,6 +1869,13 @@ fn check_lines<'a>(
                                 "usage fact {fact_seq} is marked as missing"
                             )));
                         }
+                        // A call refused before any byte reached the provider
+                        // has no usage fact (R14-03, VIBE-3669).
+                        if matches!(cost, LineCost::NotSent { .. }) {
+                            return Err(invalid(format!(
+                                "usage fact {fact_seq}: a call that was not sent has no usage fact"
+                            )));
+                        }
                     }
                     (None, cost) => {
                         if *tokens != Usage::default() {
@@ -1909,9 +1916,23 @@ fn check_lines<'a>(
                                     stand_in = true;
                                 }
                             }
+                            // Refused at the head before it reached the
+                            // provider: it names its operation (its one source
+                            // is that operation's stored refusal), no request,
+                            // and no outcome but a refusal (R14-03).
+                            LineCost::NotSent { .. } => {
+                                if operation_id.is_none()
+                                    || request_id.is_some()
+                                    || matches!(sent, Some(outcome) if *outcome != SentOutcome::Refused)
+                                {
+                                    return Err(invalid(
+                                        "a line not sent names its operation, no request, and no outcome but refused",
+                                    ));
+                                }
+                            }
                             _ => {
                                 return Err(invalid(
-                                    "a line without a usage fact must be pending_fact or no_usage_fact",
+                                    "a line without a usage fact must be pending_fact, no_usage_fact or not_sent",
                                 ));
                             }
                         }

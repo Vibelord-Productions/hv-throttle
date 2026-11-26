@@ -93,7 +93,7 @@ pub mod usage;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
-pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StreamLimits};
+pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StopDetails, StreamLimits};
 pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
 
 /// A test-only guard that disables the native stream's aggregate retention
@@ -130,10 +130,10 @@ use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
     AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
     Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
-    QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
-    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
-    INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
+    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, ProviderRefusal,
+    QuotaMovement, QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent,
+    RefusalCategory, RefusedControl, ReplayDisposition, ServedRoute, Settlement, SettlementStatus,
+    StopReason, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -796,6 +796,25 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         Err("commission ledger reader is unavailable".to_owned())
     }
 
+    /// The ledger of one commission and scope AND which of `request_ids`
+    /// have a usage fact of that commission, read in ONE snapshot
+    /// (VIBE-3660a). The default refuses, so a gate that asks it fails
+    /// closed on a reader that cannot answer.
+    fn commission_ledger_with_facts(
+        &self,
+        _scope: &str,
+        _commission_id: &str,
+        _request_ids: &[String],
+    ) -> Result<
+        (
+            hv_inference::store::fact::RunLedger,
+            std::collections::BTreeSet<String>,
+        ),
+        String,
+    > {
+        Err("commission ledger with facts reader is unavailable".to_owned())
+    }
+
     /// Read the facts of one session and scope, where a budgeted request
     /// names no commission (VIBE-3289). `session_id` is the native session
     /// id's 128 bits in canonical UUID text, the form the writer stores.
@@ -1348,6 +1367,9 @@ pub fn reconciled_response(
 /// serve loop as a request extension.
 #[derive(Debug)]
 pub struct NativeRouteContext {
+    /// What the body sent to the provider held (VIBE-3682), for the terminal
+    /// log line; zeros until the route sets it.
+    request_shape: Mutex<RequestShape>,
     ledger: StripLedger,
     base: ControlsReceipt,
     capability_epoch: Option<u64>,
@@ -1370,6 +1392,111 @@ pub struct NativeRouteContext {
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
     identity: NativeIdentity,
+}
+
+/// What the body sent to the provider held, counted (VIBE-3682): the
+/// request's replayed reasoning blocks, forwarded and refused, and its
+/// messages by role as sent. No content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RequestShape {
+    /// Reasoning blocks replayed byte for byte.
+    pub reasoning_forwarded: u64,
+    /// Reasoning parts not replayed (custody did not hold them).
+    pub reasoning_refused: u64,
+    /// `user` messages in the body.
+    pub user_messages: u64,
+    /// `assistant` messages in the body.
+    pub assistant_messages: u64,
+}
+
+/// The [`RequestShape`] of a planned and rendered request (VIBE-3682).
+pub fn request_shape(plan: &Plan, rendered: &Rendered) -> RequestShape {
+    let mut shape = RequestShape {
+        user_messages: rendered.user_messages,
+        assistant_messages: rendered.assistant_messages,
+        ..RequestShape::default()
+    };
+    for disposition in &plan.reasoning {
+        match disposition {
+            ReasoningDisposition::ForwardedVerbatim { .. } => {
+                shape.reasoning_forwarded = shape.reasoning_forwarded.saturating_add(1);
+            }
+            ReasoningDisposition::Refused { .. } => {
+                shape.reasoning_refused = shape.reasoning_refused.saturating_add(1);
+            }
+        }
+    }
+    shape
+}
+
+/// VIBE-3682 part 1a: the provider's refusal categories (its refusal page,
+/// read 23 Nov 2026). An unknown category is logged as `other` and never as
+/// itself.
+const STOP_CATEGORIES: &[&str] = &[
+    "cyber",
+    "bio",
+    "frontier_llm",
+    "reasoning_extraction",
+    "general_harms",
+];
+
+/// The category of a stop as a closed word for the "native call ended"
+/// line: a provider category, `other` for an unknown one, `uncategorized`
+/// when stop_details named none, `no_details` when stop_details was null and
+/// `absent` when none was read. The explanation never reaches the line.
+fn stop_category_word(details: &StopDetails) -> &'static str {
+    match details {
+        StopDetails::Absent => "absent",
+        StopDetails::Null => "no_details",
+        StopDetails::Category(None) => "uncategorized",
+        StopDetails::Category(Some(word)) => STOP_CATEGORIES
+            .iter()
+            .copied()
+            .find(|known| *known == word)
+            .unwrap_or("other"),
+    }
+}
+
+/// The provider's stop words the terminal line names as they are
+/// (VIBE-3682). Any other word is logged as `other`.
+const STOP_WORDS: &[&str] = &[
+    "end_turn",
+    "max_tokens",
+    "tool_use",
+    "stop_sequence",
+    "refusal",
+    "pause_turn",
+    "model_context_window_exceeded",
+];
+
+/// How many characters of an unknown stop word the line keeps.
+const STOP_RAW_CHARS: usize = 64;
+
+/// The stop word the terminal line logs, from a closed set (VIBE-3682
+/// review, class C). The provider's string is never written raw into a
+/// person-read log: a known word is logged as itself, an absent one as
+/// `none`, and any other as `other` with the word itself beside it, cut to
+/// [`STOP_RAW_CHARS`] characters (a cut word ends in `~`) and escaped so
+/// it holds printable ASCII and no space.
+fn stop_word(raw: Option<&str>) -> (&'static str, Option<String>) {
+    let Some(word) = raw else {
+        return ("none", None);
+    };
+    if let Some(known) = STOP_WORDS.iter().copied().find(|known| *known == word) {
+        return (known, None);
+    }
+    let mut shown = String::new();
+    for c in word.chars().take(STOP_RAW_CHARS) {
+        if c == ' ' {
+            shown.push_str("\\u{20}");
+        } else {
+            shown.extend(c.escape_default());
+        }
+    }
+    if word.chars().nth(STOP_RAW_CHARS).is_some() {
+        shown.push('~');
+    }
+    ("other", Some(shown))
 }
 
 /// One opaque block held for this request. The scope is the token carried by
@@ -1419,6 +1546,7 @@ impl NativeRouteContext {
         identity: NativeIdentity,
     ) -> Self {
         Self {
+            request_shape: Mutex::new(RequestShape::default()),
             ledger: StripLedger::new(),
             base,
             capability_epoch,
@@ -1499,6 +1627,16 @@ impl NativeRouteContext {
     pub fn with_api_key_accounts(mut self, names: HashSet<String>) -> Self {
         self.api_key_accounts = names;
         self
+    }
+
+    /// Record what the body sent to the provider held (VIBE-3682).
+    pub fn set_request_shape(&self, shape: RequestShape) {
+        *self.request_shape.lock() = shape;
+    }
+
+    /// What the body sent to the provider held; zeros until set.
+    pub fn request_shape(&self) -> RequestShape {
+        *self.request_shape.lock()
     }
 
     /// Attach the request's held opaque blocks before the serve loop starts.
@@ -1852,6 +1990,51 @@ pub fn attempt_facts(
 /// The outcome of a completed call: the served model and usage the stream
 /// reported, the serve loop's request id, the receipt and every recorded
 /// attempt with its cost basis.
+/// The provider's refusal for the outcome (VIBE-3682 part 1b; integration's
+/// contract member 050c66d7ef67): present only beside [`StopReason::Refused`],
+/// its category a closed word (an unknown word is [`RefusalCategory::Other`]
+/// and is never forwarded; none named, a null stop_details or none read is
+/// [`RefusalCategory::Unstated`]) and its explanation the decoder's cleaned,
+/// bounded text, absent when there is none.
+fn provider_refusal(decoder: &SseDecoder) -> Option<ProviderRefusal> {
+    if decoder.stop_reason().and_then(stop_reason_of) != Some(StopReason::Refused) {
+        return None;
+    }
+    let category = match decoder.stop_details() {
+        StopDetails::Category(Some(word)) => match word.as_str() {
+            "cyber" => RefusalCategory::Cyber,
+            "bio" => RefusalCategory::Bio,
+            "frontier_llm" => RefusalCategory::FrontierLlm,
+            "reasoning_extraction" => RefusalCategory::ReasoningExtraction,
+            "general_harms" => RefusalCategory::GeneralHarms,
+            _ => RefusalCategory::Other,
+        },
+        StopDetails::Category(None) | StopDetails::Null | StopDetails::Absent => {
+            RefusalCategory::Unstated
+        }
+    };
+    Some(ProviderRefusal {
+        category,
+        explanation: decoder
+            .refusal_explanation()
+            .and_then(|text| ShortText::new(text).ok()),
+    })
+}
+
+/// The closed [`StopReason`] for a provider's own stop word (VIBE-3682 item
+/// 2). A word this writer does not know claims nothing: the outcome's
+/// `stop` stays absent, never a guess.
+pub fn stop_reason_of(word: &str) -> Option<StopReason> {
+    match word {
+        "end_turn" => Some(StopReason::EndTurn),
+        "max_tokens" => Some(StopReason::OutputLimit),
+        "tool_use" => Some(StopReason::ToolUse),
+        "stop_sequence" => Some(StopReason::StopSequence),
+        "refusal" => Some(StopReason::Refused),
+        _ => None,
+    }
+}
+
 pub fn outcome(
     request: &InferenceRequest,
     decoder: &SseDecoder,
@@ -1916,6 +2099,8 @@ pub fn outcome(
         turn_key: request.attribution.turn_key.clone(),
         controls: receipt,
         replay: context.replay(),
+        stop: decoder.stop_reason().and_then(stop_reason_of),
+        refusal: provider_refusal(decoder),
     }
 }
 
@@ -2587,6 +2772,31 @@ pub fn stream_response(
         // The outcome is recorded before its line is sent: a caller that
         // hangs up now is answered with it on an identical repeat.
         record.extend_from_slice(&last);
+        // VIBE-3682: one line for every call that ends, with the provider's
+        // stop reason as a closed word (`stop_word`) and what its stream
+        // held by kind. No content: a turn that ended with no answer says
+        // from here whether text was sent and why the provider stopped.
+        let seen = decoder.seen();
+        let sent = context.request_shape();
+        let (stop, stop_raw) = stop_word(decoder.stop_reason());
+        tracing::info!(
+            request_id = %context.request_id(),
+            stop_reason = %stop,
+            stop_raw = stop_raw.as_deref().map(tracing::field::display),
+            stop_category = %stop_category_word(decoder.stop_details()),
+            thinking = seen.thinking,
+            redacted = seen.redacted,
+            text = seen.text,
+            text_bytes = seen.text_bytes,
+            tool_use = seen.tool_use,
+            other = seen.other,
+            skipped = seen.skipped,
+            req_reasoning_forwarded = sent.reasoning_forwarded,
+            req_reasoning_refused = sent.reasoning_refused,
+            req_user_messages = sent.user_messages,
+            req_assistant_messages = sent.assistant_messages,
+            "native call ended"
+        );
         claim.settle(record);
         yield Ok(Bytes::from(last));
     };
@@ -3662,6 +3872,323 @@ mod tests {
     /// that served the call, written once and noted on the call's context.
     /// The provider bills what it wrote before the cut, so the call must not
     /// be invisible to the receipt.
+    /// VIBE-3682: the request's shape counts the replayed reasoning by its
+    /// disposition and takes the rendered body's messages by role.
+    #[test]
+    fn the_request_shape_counts_replayed_reasoning_and_messages_by_role() {
+        let plan = Plan {
+            reasoning: vec![
+                ReasoningDisposition::ForwardedVerbatim {
+                    block_ref: hv_contracts::ident::Id::new("blk_forwarded").unwrap(),
+                },
+                ReasoningDisposition::Refused {
+                    block_ref: hv_contracts::ident::Id::new("blk_refused").unwrap(),
+                    reason: InferenceRefusal::ReasoningBlockUnavailable,
+                },
+                ReasoningDisposition::Refused {
+                    block_ref: hv_contracts::ident::Id::new("blk_refused_2").unwrap(),
+                    reason: InferenceRefusal::ReasoningBlockUnavailable,
+                },
+            ],
+            ..Plan::default()
+        };
+        let rendered = Rendered {
+            body: Vec::new(),
+            betas: Vec::new(),
+            user_messages: 2,
+            assistant_messages: 1,
+        };
+        assert_eq!(
+            request_shape(&plan, &rendered),
+            RequestShape {
+                reasoning_forwarded: 1,
+                reasoning_refused: 2,
+                user_messages: 2,
+                assistant_messages: 1,
+            },
+            "OBSERVED the request shape {:?}",
+            request_shape(&plan, &rendered)
+        );
+    }
+
+    /// A writer the test reads: what a scoped subscriber writes.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// VIBE-3682: a call that ends writes ONE log line with the provider's
+    /// stop reason and what its stream held by kind (thinking, text and its
+    /// bytes, tool use, skipped payloads), no content. With it a turn that
+    /// ended with no answer says whether text was sent and why it stopped.
+    #[tokio::test]
+    async fn a_completed_call_logs_its_stop_reason_and_block_counts_once() {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, context, feed) = cut_call(sink);
+        context.set_request_shape(RequestShape {
+            reasoning_forwarded: 1,
+            reasoning_refused: 0,
+            user_messages: 2,
+            assistant_messages: 1,
+        });
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Plan.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one line saying how the call ended",
+            lines.len()
+        );
+        for field in [
+            "stop_reason=end_turn",
+            "thinking=1",
+            "text=1",
+            "text_bytes=5",
+            "tool_use=0",
+            "skipped=0",
+            "req_reasoning_forwarded=1",
+            "req_reasoning_refused=0",
+            "req_user_messages=2",
+            "req_assistant_messages=1",
+        ] {
+            assert!(
+                lines[0].contains(field),
+                "OBSERVED the terminal line {:?}; EXPECTED it to carry {field}",
+                lines[0]
+            );
+        }
+        assert!(
+            !lines[0].contains("Done.") && !lines[0].contains("Plan."),
+            "OBSERVED content in the terminal line {:?}; EXPECTED counts only",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn the_logged_stop_word_is_closed_and_an_unknown_word_is_escaped_and_cut() {
+        for known in STOP_WORDS.iter().copied() {
+            assert_eq!(
+                stop_word(Some(known)),
+                (known, None),
+                "OBSERVED a known word not logged as itself; EXPECTED {known}"
+            );
+        }
+        assert_eq!(stop_word(None), ("none", None));
+        let (word, shown) = stop_word(Some("a b\n\u{1b}[2J\u{85}é"));
+        assert_eq!(word, "other");
+        let shown = shown.expect("an unknown word is kept beside other");
+        assert_eq!(shown, "a\\u{20}b\\n\\u{1b}[2J\\u{85}\\u{e9}");
+        let long = "x".repeat(STOP_RAW_CHARS * 4);
+        let (_, cut) = stop_word(Some(&long));
+        let cut = cut.expect("an unknown word is kept beside other");
+        assert_eq!(cut, format!("{}~", "x".repeat(STOP_RAW_CHARS)));
+        let (_, exact) = stop_word(Some(&long[..STOP_RAW_CHARS]));
+        assert_eq!(exact.as_deref(), Some(&long[..STOP_RAW_CHARS]));
+    }
+
+    #[tokio::test]
+    async fn a_stop_reason_holding_a_newline_and_an_escape_logs_one_line_with_neither_raw() {
+        // VIBE-3682 review (class C): the stop reason is the provider's
+        // string. A newline in it must not split the person-read line, and
+        // an ESC byte must not reach the log raw.
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, context, feed) = cut_call(sink);
+        context.set_request_shape(RequestShape {
+            reasoning_forwarded: 0,
+            reasoning_refused: 0,
+            user_messages: 1,
+            assistant_messages: 0,
+        });
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end\\nstop_reason=end_turn \\u001b[2J\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        assert!(
+            !text.contains('\u{1b}'),
+            "OBSERVED a raw ESC byte in the log {text:?}; EXPECTED none"
+        );
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one",
+            lines.len()
+        );
+        for field in [
+            "stop_reason=other",
+            "stop_raw=end\\nstop_reason=end_turn",
+            "req_user_messages=1",
+            "req_assistant_messages=0",
+        ] {
+            assert!(
+                lines[0].contains(field),
+                "OBSERVED the terminal line {:?} in {text:?}; EXPECTED it to carry {field}",
+                lines[0]
+            );
+        }
+        assert!(
+            !text.lines().any(|line| line.starts_with("stop_reason=")),
+            "OBSERVED a line the provider's word began in {text:?}; EXPECTED none"
+        );
+    }
+
+    /// The "native call ended" line of one call whose stream ends with
+    /// `delta` in its `message_delta` and no content block, as the empty
+    /// refusals of testing's s3i-t3682 did (VIBE-3682).
+    async fn ended_line_for(delta: &str) -> String {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from(format!(
+            "data: {{\"type\":\"message_delta\",\"delta\":{delta},\"usage\":{{\"output_tokens\":0}}}}\n\n\
+             data: {{\"type\":\"message_stop\"}}\n\n"
+        )))
+        .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one",
+            lines.len()
+        );
+        text
+    }
+
+    /// VIBE-3682 part 1a: a refusal's category reaches the "native call
+    /// ended" line as a closed word, and its explanation never does
+    /// (rocket-review's boundary condition 2). The provider sends the detail
+    /// on `message_delta.delta.stop_details` (the SDK's RawMessageDeltaEvent
+    /// Delta): `{type, category, explanation}`, a category of null when the
+    /// refusal maps to no named category, and `stop_details` null for other
+    /// stops. `no_details` (stop_details null) and `absent` (no stop_details
+    /// read) are told apart, so a paid reading can say where the detail came.
+    #[tokio::test]
+    async fn a_refusal_logs_its_category_as_a_closed_word_and_never_its_explanation() {
+        for (delta, word, never) in [
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"bio","explanation":"EXPLAIN-MARK \u001b[2J"}}"#,
+                "stop_category=bio",
+                Some("EXPLAIN-MARK"),
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"weird_new","explanation":"EXPLAIN-MARK"}}"#,
+                "stop_category=other",
+                Some("weird_new"),
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":null,"explanation":null}}"#,
+                "stop_category=uncategorized",
+                None,
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":null}"#,
+                "stop_category=no_details",
+                None,
+            ),
+            (r#"{"stop_reason":"refusal"}"#, "stop_category=absent", None),
+            (
+                r#"{"stop_reason":"end_turn"}"#,
+                "stop_category=absent",
+                None,
+            ),
+        ] {
+            let text = ended_line_for(delta).await;
+            assert!(
+                text.contains(word),
+                "OBSERVED {text:?} for the delta {delta}; EXPECTED the terminal line to carry {word}"
+            );
+            if let Some(never) = never {
+                assert!(
+                    !text.contains(never),
+                    "OBSERVED {never:?} in the log {text:?}; EXPECTED the explanation and an unknown category never logged"
+                );
+            }
+            assert!(
+                !text.contains('\u{1b}'),
+                "OBSERVED a raw ESC byte in the log {text:?}; EXPECTED none"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_stream_its_caller_drops_after_the_first_event_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());
@@ -3800,6 +4327,272 @@ mod tests {
     /// leaves: the served model and the usage the stream carried, the
     /// capacity that served the call, written once and noted on the call's
     /// context, and no completed fact.
+    /// VIBE-3682 item 2: the provider's own stop word maps onto the closed
+    /// set, and any other word, ours included, claims nothing.
+    #[test]
+    fn the_providers_stop_word_maps_onto_the_closed_set_and_an_unknown_word_claims_nothing() {
+        for (word, expected) in [
+            ("end_turn", Some(StopReason::EndTurn)),
+            ("max_tokens", Some(StopReason::OutputLimit)),
+            ("tool_use", Some(StopReason::ToolUse)),
+            ("stop_sequence", Some(StopReason::StopSequence)),
+            ("refusal", Some(StopReason::Refused)),
+            ("pause_turn", None),
+            ("model_context_window_exceeded", None),
+            ("output_limit", None),
+            ("END_TURN", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                stop_reason_of(word),
+                expected,
+                "OBSERVED the stop for the provider word {word:?}; EXPECTED {expected:?}"
+            );
+        }
+    }
+
+    /// VIBE-3682 item 2, through the route: a reply the provider stopped at
+    /// its output limit ends with a Completed outcome whose `stop` says so.
+    #[tokio::test]
+    async fn a_reply_stopped_at_its_output_limit_completes_with_stop_output_limit() {
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The first of\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":4}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let terminal = text
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str::<InferenceEvent>(line).ok());
+        let Some(InferenceEvent::Completed(outcome)) = terminal else {
+            panic!("OBSERVED the stream's last line in {text:?}; EXPECTED a Completed outcome");
+        };
+        assert_eq!(
+            outcome.stop,
+            Some(StopReason::OutputLimit),
+            "OBSERVED the outcome's stop {:?}; EXPECTED output_limit for a reply the provider \
+             stopped at max_tokens",
+            outcome.stop
+        );
+    }
+
+    /// The Completed outcome of one call whose stream ends with `delta` in
+    /// its `message_delta` and no content block, as testing's s3i-t3682
+    /// refusals did (VIBE-3682).
+    async fn completed_outcome_for(delta: &str) -> InferenceOutcome {
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from(format!(
+            "data: {{\"type\":\"message_delta\",\"delta\":{delta},\"usage\":{{\"output_tokens\":0}}}}\n\n\
+             data: {{\"type\":\"message_stop\"}}\n\n"
+        )))
+        .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let terminal = text
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str::<InferenceEvent>(line).ok());
+        let Some(InferenceEvent::Completed(outcome)) = terminal else {
+            panic!("OBSERVED the stream's last line in {text:?} for {delta}; EXPECTED a Completed outcome");
+        };
+        outcome
+    }
+
+    /// VIBE-3682 part 1b, the second shape (testing's F-c22-1 in C9's paid
+    /// look): the provider declines in a text-only turn after part of an
+    /// answer has streamed. The partial text is forwarded as it came, the
+    /// outcome still ends `refused` with the provider's refusal, and the call
+    /// line names the category. Nothing in the writer depends on what came
+    /// before the decline.
+    #[tokio::test]
+    async fn a_decline_after_answer_text_keeps_the_text_and_ends_refused() {
+        use hv_contracts::ports::inference::RefusalCategory;
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial answer\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":\"bio\",\"explanation\":\"Declined.\"}},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let events: Vec<InferenceEvent> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| serde_json::from_str::<InferenceEvent>(line).ok())
+            .collect();
+        let streamed: String = events
+            .iter()
+            .filter_map(|event| match event {
+                InferenceEvent::TextDelta { text } => Some(text.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            streamed, "Partial answer",
+            "OBSERVED the forwarded text {streamed:?} in {text:?}; EXPECTED the partial answer as it came"
+        );
+        let Some(InferenceEvent::Completed(outcome)) = events.last() else {
+            panic!("OBSERVED the last event in {text:?}; EXPECTED a Completed outcome");
+        };
+        assert_eq!(
+            (
+                outcome.stop,
+                outcome.refusal.as_ref().map(|refusal| refusal.category)
+            ),
+            (Some(StopReason::Refused), Some(RefusalCategory::Bio)),
+            "OBSERVED stop {:?} and refusal {:?} after a partial answer; EXPECTED refused with the provider's category",
+            outcome.stop,
+            outcome.refusal
+        );
+        let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        assert!(
+            log.lines().any(|line| line.contains("native call ended")
+                && line.contains("stop_reason=refusal")
+                && line.contains("stop_category=bio")
+                && line.contains("text=1")),
+            "OBSERVED the log {log:?}; EXPECTED one call line with stop_reason=refusal, stop_category=bio and text=1"
+        );
+    }
+
+    /// VIBE-3682 part 1b: a declined call hands the engine a typed declined
+    /// end. Beside stop `refused` the outcome carries the provider's refusal
+    /// (integration's contract member 050c66d7ef67): its category as a closed
+    /// word (an unknown word reads `other`; none named, a null stop_details or
+    /// none read reads `unstated`) and its explanation as bounded text, valid
+    /// for the contract's ShortText (no control character but newline and tab,
+    /// at most 4096 bytes), absent when the provider gave none or only
+    /// characters the contract refuses. No other stop carries a refusal.
+    #[tokio::test]
+    async fn a_declined_call_completes_with_the_providers_refusal() {
+        use hv_contracts::ports::inference::RefusalCategory;
+        let declined = |category: &str, explanation: &str| {
+            format!(
+                r#"{{"stop_reason":"refusal","stop_details":{{"type":"refusal","category":{category},"explanation":{explanation}}}}}"#
+            )
+        };
+        let long = "x".repeat(5000);
+        for (delta, category, explanation) in [
+            (
+                declined("\"bio\"", "\"This request was declined.\""),
+                RefusalCategory::Bio,
+                Some("This request was declined."),
+            ),
+            (
+                declined("\"weird_new\"", "\"Declined.\""),
+                RefusalCategory::Other,
+                Some("Declined."),
+            ),
+            (declined("null", "null"), RefusalCategory::Unstated, None),
+            (declined("\"cyber\"", "\"\""), RefusalCategory::Cyber, None),
+            (
+                r#"{"stop_reason":"refusal","stop_details":null}"#.to_owned(),
+                RefusalCategory::Unstated,
+                None,
+            ),
+            (
+                r#"{"stop_reason":"refusal"}"#.to_owned(),
+                RefusalCategory::Unstated,
+                None,
+            ),
+        ] {
+            let outcome = completed_outcome_for(&delta).await;
+            assert_eq!(
+                outcome.stop,
+                Some(StopReason::Refused),
+                "OBSERVED stop {:?} for {delta}; EXPECTED refused",
+                outcome.stop
+            );
+            let refusal = outcome.refusal.unwrap_or_else(|| {
+                panic!("OBSERVED no refusal on the outcome for {delta}; EXPECTED the provider's refusal")
+            });
+            assert_eq!(
+                (
+                    refusal.category,
+                    refusal.explanation.as_ref().map(|text| text.as_str())
+                ),
+                (category, explanation),
+                "OBSERVED the refusal for {delta}; EXPECTED its closed category and explanation"
+            );
+        }
+        let delta = declined(
+            "\"general_harms\"",
+            &serde_json::to_string(&format!("a\u{1b}[2Jb\u{7}c\nd\te {long}")).unwrap(),
+        );
+        let outcome = completed_outcome_for(&delta).await;
+        let refusal = outcome
+            .refusal
+            .expect("OBSERVED no refusal; EXPECTED one beside stop refused");
+        assert_eq!(refusal.category, RefusalCategory::GeneralHarms);
+        let shown = refusal
+            .explanation
+            .expect("OBSERVED no explanation; EXPECTED the bounded, cleaned text");
+        let shown = shown.as_str();
+        assert!(
+            shown.len() <= hv_contracts::ident::TEXT_MAX_BYTES
+                && shown.starts_with("a")
+                && shown.contains("c\nd\te ")
+                && !shown
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t'),
+            "OBSERVED the explanation {shown:?} ({} bytes); EXPECTED it within {} bytes, with no control character but newline and tab",
+            shown.len(),
+            hv_contracts::ident::TEXT_MAX_BYTES
+        );
+        let ended = completed_outcome_for(r#"{"stop_reason":"end_turn"}"#).await;
+        assert_eq!(
+            ended.refusal, None,
+            "OBSERVED a refusal beside stop {:?}; EXPECTED none beside any stop but refused",
+            ended.stop
+        );
+    }
+
     #[tokio::test]
     async fn a_stream_that_ends_with_its_own_failed_line_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());

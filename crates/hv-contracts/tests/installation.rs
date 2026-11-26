@@ -7,8 +7,8 @@ use hv_contracts::installation::{
     DoctorReport, DoctorState, Document, ExternalArtifact, FolderEntry, INSTALLER_NEED_MAX_BYTES,
     INSTALLER_NEED_STORE_CUTOVER, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
     Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SETTINGS_LAYER_SCHEMA, SettingsLayer,
-    SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED, check_settings_layer,
-    is_installer_need, sha256_digest,
+    SetupOutcome, SetupResult, StagedArtifact, TrustPolicy, UNRESOLVED, UNSIGNED,
+    check_settings_layer, is_installer_need, sha256_digest, staged_artifacts,
 };
 use serde::de::DeserializeOwned;
 
@@ -1680,11 +1680,16 @@ fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
 /// nothing.
 #[test]
 fn a_release_set_without_an_installer_need_is_written_without_the_member() {
-    let (_, example) = internal_release_set();
-    assert!(
-        example.installer_needs.is_empty(),
-        "the example needs nothing of its installer"
+    // The example offers integrated-local, whose activation cuts a store over, so it names
+    // `store-cutover` (build/release-set.mjs installerNeedsFor); the set with no need is
+    // the same example with the need taken away.
+    let (_, mut example) = internal_release_set();
+    assert_eq!(
+        example.installer_needs,
+        vec![INSTALLER_NEED_STORE_CUTOVER.to_owned()],
+        "the example names the cutover's need, as the recipe derives it"
     );
+    example.installer_needs.clear();
     let written = serde_json::to_value(&example).expect("serialize");
     assert!(
         written.get("installer_needs").is_none(),
@@ -1818,4 +1823,85 @@ fn the_check_holds_the_form_of_an_installer_need_and_refuses_a_word_twice() {
         matches!(&refused, ContractError::Invalid { detail, .. } if detail.contains("installer need") && detail.contains("store-cutover") && detail.contains("twice")),
         "OBSERVED {refused:?}; EXPECTED the word named as appearing twice"
     );
+}
+
+/// The closure set of [`set_with_one_artifact_outside_the_closure`], named
+/// as staging names them: `hyper` by its public executable, the others by
+/// their roles. The team server's build is outside the closure.
+fn staged_names_set() -> Vec<u8> {
+    let mut release = set_with_one_artifact_outside_the_closure();
+    for (artifact, (public, role)) in release.artifacts.iter_mut().zip([
+        (Some("hyper"), None),
+        (None, Some("hv-agent")),
+        (None, Some("lanes-host")),
+        (None, Some("hv-service")),
+    ]) {
+        artifact.public_executable = public.map(str::to_owned);
+        artifact.role = role.map(str::to_owned);
+        artifact.helper = None;
+    }
+    serde_json::to_vec(&release).expect("the set serializes")
+}
+
+fn names(list: &[&str]) -> std::collections::BTreeSet<String> {
+    list.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn ids(staged: &[StagedArtifact]) -> Vec<&str> {
+    staged.iter().map(|artifact| artifact.id.as_str()).collect()
+}
+
+/// The relay admission and the inventory read a generation through one
+/// rule: the profile's closure, staged in `bin/`, and nothing else.
+#[test]
+fn staged_artifacts_are_the_closures_artifacts_found_in_bin_and_nothing_else() {
+    let manifest = staged_names_set();
+    let every = names(&["hyper", "hv-agent", "lanes-host", "hv-service", "intruder"]);
+
+    let staged = staged_artifacts(&manifest, Some("integrated-local"), &every).expect("a set");
+    assert_eq!(
+        ids(&staged),
+        ["artifact:hyper", "artifact:agent", "artifact:inferenced"],
+        "OBSERVED a file outside the closure, or one no artifact names, read as staged"
+    );
+    let relay: Vec<&StagedArtifact> = staged
+        .iter()
+        .filter(|artifact| artifact.role.as_deref() == Some("lanes-host"))
+        .collect();
+    assert_eq!(relay.len(), 1);
+    assert_eq!(relay[0].digest, format!("sha256:{}", "c".repeat(64)));
+
+    // A closure artifact whose file is not in bin/ was not staged.
+    let without_relay = names(&["hyper", "hv-agent", "intruder"]);
+    let staged =
+        staged_artifacts(&manifest, Some("integrated-local"), &without_relay).expect("a set");
+    assert_eq!(
+        ids(&staged),
+        ["artifact:hyper", "artifact:agent"],
+        "OBSERVED an artifact read as staged with no file in bin/"
+    );
+
+    // No profile, or one the set has no closure for: every artifact, as the
+    // stager falls back, and still only those found in bin/.
+    for profile in [None, Some("team-server")] {
+        let staged = staged_artifacts(&manifest, profile, &every).expect("a set");
+        assert_eq!(
+            ids(&staged),
+            [
+                "artifact:hyper",
+                "artifact:agent",
+                "artifact:inferenced",
+                "artifact:service-team"
+            ],
+            "{profile:?}"
+        );
+    }
+    assert!(
+        staged_artifacts(&manifest, None, &names(&["intruder"]))
+            .expect("a set")
+            .is_empty()
+    );
+
+    // Bytes that are not a release set refuse; nothing is admitted.
+    assert!(staged_artifacts(b"{not a set", None, &every).is_err());
 }

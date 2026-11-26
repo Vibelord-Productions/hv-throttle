@@ -672,4 +672,35 @@ mod tests {
             "EXPECTED an over-long task id to refuse"
         );
     }
+
+    #[test]
+    fn the_task_list_record_unfit_word_is_pinned_letter_for_letter() {
+        // Mutation that must make this red (integration's ruling, 21 Nov
+        // 2026): any one character of the constant changed. The browser's
+        // Work area, the terminal and the phone match this word as a code;
+        // a respelt constant would still pass every test that names it only
+        // through `TASK_LIST_RECORD_UNFIT`.
+        assert_eq!(
+            crate::ports::work::TASK_LIST_RECORD_UNFIT,
+            "task_list_record_unfit",
+            "EXPECTED the wire word letter for letter"
+        );
+
+        let reply: WorkReply<crate::ports::work::TasksPage> =
+            WorkReply::from_result(Err(WorkError::Refused {
+                reason: format!(
+                    "{}: the stored scope of task \"task-1\" is not a contract value",
+                    crate::ports::work::TASK_LIST_RECORD_UNFIT
+                ),
+            }));
+        let text = serde_json::to_string(&reply).expect("encode");
+        assert_eq!(
+            text,
+            r#"{"kind":"error","body":{"error":{"refused":{"reason":"task_list_record_unfit: the stored scope of task \"task-1\" is not a contract value"}}}}"#,
+            "EXPECTED the refusal to cross the wire beginning with the pinned word"
+        );
+        let decoded: WorkReply<crate::ports::work::TasksPage> =
+            serde_json::from_str(&text).expect("decode");
+        assert_eq!(decoded, reply);
+    }
 }

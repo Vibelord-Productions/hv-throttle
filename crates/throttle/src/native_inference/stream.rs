@@ -129,6 +129,67 @@ enum Block {
     Other,
 }
 
+/// What a provider's stream held, counted by kind, for the native route's
+/// terminal log line (VIBE-3682). No content: counts and bytes only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeenBlocks {
+    /// Thinking blocks.
+    pub thinking: u64,
+    /// Redacted thinking blocks.
+    pub redacted: u64,
+    /// Text blocks.
+    pub text: u64,
+    /// Tool-use blocks.
+    pub tool_use: u64,
+    /// Blocks of any other kind.
+    pub other: u64,
+    /// Bytes of answer text, the opening text and every text delta.
+    pub text_bytes: u64,
+    /// Event payloads that were not JSON and so were skipped.
+    pub skipped: u64,
+}
+
+/// What the provider said of a stop beyond its stop reason, read from
+/// `message_delta.delta.stop_details` (VIBE-3682 part 1a; the provider's
+/// refusal page and its SDK's RawMessageDeltaEvent Delta). Only the
+/// category is kept, bounded; the explanation is outside text and is not
+/// read here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum StopDetails {
+    /// No `stop_details` key was read.
+    #[default]
+    Absent,
+    /// `stop_details` was null.
+    Null,
+    /// `stop_details` was an object: its category, or none when the
+    /// category is null or not a string.
+    Category(Option<String>),
+}
+
+/// The most characters of a stop category kept.
+const STOP_CATEGORY_MAX_CHARS: usize = 64;
+
+/// A refusal's explanation as the outcome may carry it (VIBE-3682 part 1b):
+/// each control character but newline and tab replaced by U+FFFD, cut at a
+/// character boundary to the contract's ShortText bound, and absent when
+/// nothing is left. It is outside text: it reaches the outcome only, never
+/// a log line, and the engine cleans it again where it is drawn.
+fn bounded_explanation(raw: &str) -> Option<String> {
+    let mut shown = String::new();
+    for c in raw.chars() {
+        let c = if c.is_control() && c != '\n' && c != '\t' {
+            '\u{fffd}'
+        } else {
+            c
+        };
+        if shown.len() + c.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+            break;
+        }
+        shown.push(c);
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
 /// The decoder of one stream.
 #[derive(Debug)]
 pub struct SseDecoder {
@@ -140,10 +201,13 @@ pub struct SseDecoder {
     message_id: Option<String>,
     usage: Usage,
     stop_reason: Option<String>,
+    stop_details: StopDetails,
+    refusal_explanation: Option<String>,
     stopped: bool,
     failed: bool,
     retained_bytes: usize,
     events: usize,
+    seen: SeenBlocks,
 }
 
 /// The longest one-line summary of a tool call.
@@ -161,10 +225,13 @@ impl SseDecoder {
             message_id: None,
             usage: Usage::default(),
             stop_reason: None,
+            stop_details: StopDetails::Absent,
+            refusal_explanation: None,
             stopped: false,
             failed: false,
             retained_bytes: 0,
             events: 0,
+            seen: SeenBlocks::default(),
         }
     }
 
@@ -321,6 +388,22 @@ impl SseDecoder {
         self.stop_reason.as_deref()
     }
 
+    /// What the provider said of the stop beyond its reason (VIBE-3682).
+    pub fn stop_details(&self) -> &StopDetails {
+        &self.stop_details
+    }
+
+    /// A refusal's explanation, cleaned and bounded (VIBE-3682 part 1b): for
+    /// the outcome only, never for a log line.
+    pub fn refusal_explanation(&self) -> Option<&str> {
+        self.refusal_explanation.as_deref()
+    }
+
+    /// What the stream held, by kind (VIBE-3682).
+    pub fn seen(&self) -> SeenBlocks {
+        self.seen
+    }
+
     /// The tokens the provider reported, unknown where it reported none.
     pub fn usage(&self) -> Usage {
         self.usage.clone()
@@ -362,6 +445,9 @@ impl SseDecoder {
             return;
         }
         let Ok(value) = serde_json::from_str::<Value>(data) else {
+            // Skipped, and counted for the route's terminal line (VIBE-3682),
+            // so a dropped event is never invisible.
+            self.seen.skipped = self.seen.skipped.saturating_add(1);
             return;
         };
         let index = value.get("index").and_then(Value::as_u64).unwrap_or(0);
@@ -382,9 +468,20 @@ impl SseDecoder {
             }
             "content_block_start" => {
                 let block = &value["content_block"];
-                let started = match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+                let counter = match kind {
+                    "thinking" => &mut self.seen.thinking,
+                    "redacted_thinking" => &mut self.seen.redacted,
+                    "text" => &mut self.seen.text,
+                    "tool_use" => &mut self.seen.tool_use,
+                    _ => &mut self.seen.other,
+                };
+                *counter = counter.saturating_add(1);
+                let started = match kind {
                     "text" => {
                         let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                        self.seen.text_bytes =
+                            self.seen.text_bytes.saturating_add(text.len() as u64);
                         if !text.is_empty() {
                             steps.extend(delta_steps(text, None));
                         }
@@ -428,7 +525,10 @@ impl SseDecoder {
                     self.blocks.get_mut(&index),
                 ) {
                     ("text_delta", _) => {
-                        steps.extend(delta_steps(text("text"), None));
+                        let chunk = text("text");
+                        self.seen.text_bytes =
+                            self.seen.text_bytes.saturating_add(chunk.len() as u64);
+                        steps.extend(delta_steps(chunk, None));
                     }
                     ("thinking_delta", Some(Block::Thinking { text: held, .. })) => {
                         let chunk = text("thinking");
@@ -492,6 +592,27 @@ impl SseDecoder {
                 }
                 if let Some(reason) = value["delta"].get("stop_reason").and_then(Value::as_str) {
                     self.stop_reason = Some(reason.to_owned());
+                }
+                match value["delta"].get("stop_details") {
+                    None => {}
+                    Some(Value::Null) => {
+                        self.stop_details = StopDetails::Null;
+                        self.refusal_explanation = None;
+                    }
+                    Some(details) => {
+                        self.refusal_explanation = details
+                            .get("explanation")
+                            .and_then(Value::as_str)
+                            .and_then(bounded_explanation);
+                        self.stop_details = StopDetails::Category(
+                            details
+                                .get("category")
+                                .and_then(Value::as_str)
+                                .map(|category| {
+                                    category.chars().take(STOP_CATEGORY_MAX_CHARS).collect()
+                                }),
+                        );
+                    }
                 }
             }
             "message_stop" => {
@@ -781,6 +902,44 @@ mod tests {
         }
         steps.extend(decoder.finish());
         (steps, decoder)
+    }
+
+    /// VIBE-3682: the decoder counts what the stream held by kind, and the
+    /// answer text's bytes, for the route's terminal log line: here one
+    /// thinking block, one text block of 8 bytes and one tool-use block.
+    #[test]
+    fn the_decoder_counts_each_block_kind_and_the_text_bytes() {
+        let (_, decoder) = decode_in(&[EXCHANGE.as_bytes()]);
+        assert_eq!(
+            decoder.seen(),
+            SeenBlocks {
+                thinking: 1,
+                text: 1,
+                tool_use: 1,
+                text_bytes: "Listing.".len() as u64,
+                ..SeenBlocks::default()
+            },
+            "OBSERVED the counts {:?}; EXPECTED one thinking, one text of 8 bytes and one tool use",
+            decoder.seen()
+        );
+    }
+
+    /// VIBE-3682 (rocket-review's ask): an event payload that is not JSON is
+    /// skipped, and counted, so a dropped event is never invisible. The
+    /// stream's own end marker is not counted.
+    #[test]
+    fn a_payload_that_is_not_json_is_counted_as_skipped() {
+        let (_, decoder) = decode_in(&[
+            b"data: {not json\n\n",
+            b"data: [DONE]\n\n",
+            EXCHANGE.as_bytes(),
+        ]);
+        assert_eq!(
+            decoder.seen().skipped,
+            1,
+            "OBSERVED {} skipped payloads; EXPECTED the one that is not JSON",
+            decoder.seen().skipped
+        );
     }
 
     #[test]

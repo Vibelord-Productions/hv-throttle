@@ -512,6 +512,168 @@ fn outcomes_carry_the_controls_receipt() {
     assert!(outcome.replay.is_empty());
 }
 
+/// The provider's stop reason, normalized (VIBE-3682 item 2): the five
+/// words of `StopReason`, in the order they are declared.
+const STOP_WORDS: [&str; 5] = [
+    "end_turn",
+    "output_limit",
+    "tool_use",
+    "stop_sequence",
+    "refused",
+];
+
+/// VIBE-3682 item 2: an outcome names why the reply stopped, one golden for
+/// each word of the closed set, decoded and re-encoded byte for byte. A
+/// reply cut at its output limit says `output_limit`; no other word means
+/// "cut".
+#[test]
+fn an_outcome_names_why_the_reply_stopped() {
+    for word in STOP_WORDS {
+        let name = format!("outcome.stop.{word}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the stop reason `{word}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], word, "{name}");
+    }
+}
+
+/// VIBE-3682 item 2: the test's word list is the closed set itself, and
+/// the turn reason a person reads is the stop word of the same name, so
+/// the engine and the view key on one constant.
+#[test]
+fn the_stop_words_are_the_closed_set_and_output_limit_is_one_word() {
+    let words: Vec<&str> = StopReason::ALL.iter().map(|w| w.wire()).collect();
+    assert_eq!(words, STOP_WORDS);
+    // The turn reason lives in the engine's body protocol, behind its feature.
+    #[cfg(feature = "conv-rocket-app")]
+    assert_eq!(
+        hv_contracts::conversation::rocket_app::outcome::OUTPUT_LIMIT,
+        StopReason::OutputLimit.wire()
+    );
+}
+
+/// VIBE-3682 item 2, the mixed-version case a new decoder meets: an outcome
+/// written before the member (every golden above it) decodes with no stop
+/// reason, reads as "not reported", and re-encodes byte for byte. The other
+/// direction (an older decoder meeting `stop`) refuses, because the outcome
+/// is `deny_unknown_fields`: the engine's reader lands with or before the
+/// writer (decisions.md, the amendment row).
+#[test]
+fn an_outcome_without_a_stop_reason_reads_as_not_reported() {
+    let outcome: InferenceOutcome = round_trip("outcome.receipt.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("stop").is_none(), "{value}");
+}
+
+/// VIBE-3682 item 2: the set is closed and the member has one spelling of
+/// "not reported", its absence. A provider word outside the set and a
+/// present `null` are refused.
+#[test]
+fn a_stop_reason_outside_the_set_or_null_is_refused() {
+    let unknown = refused::<InferenceOutcome>("outcome.stop_unknown.json");
+    assert!(
+        unknown.contains("unknown variant `max_tokens`"),
+        "OBSERVED {unknown}; EXPECTED the closed set to name the refused word"
+    );
+    let null = refused::<InferenceOutcome>("outcome.stop_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
+}
+
+/// The provider's refusal categories, normalized (VIBE-3682 repair item 2):
+/// the provider's five words, `other` for a word outside them and
+/// `unstated` when the provider names none.
+const REFUSAL_CATEGORIES: [&str; 7] = [
+    "cyber",
+    "bio",
+    "frontier_llm",
+    "reasoning_extraction",
+    "general_harms",
+    "other",
+    "unstated",
+];
+
+/// VIBE-3682 repair item 2: a call the provider declined names why, one
+/// golden per category, decoded and re-encoded byte for byte. The
+/// explanation is the provider's text, carried as bounded text; a refusal
+/// without one carries `null`.
+#[test]
+fn a_declined_call_names_its_category() {
+    for category in REFUSAL_CATEGORIES {
+        let name = format!("outcome.refusal.{category}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the refusal `{category}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], "refused", "{name}");
+        assert_eq!(value["refusal"]["category"], category, "{name}");
+    }
+    let name = "outcome.refusal.no_explanation.json";
+    let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(name));
+    assert!(
+        decoded.is_ok(),
+        "OBSERVED {name} refused ({:?})",
+        decoded.err()
+    );
+    let outcome: InferenceOutcome = round_trip(name);
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value["refusal"]["explanation"].is_null(), "{value}");
+}
+
+/// VIBE-3682 repair item 2, the mixed-version case: a declined call whose
+/// writer reported no category (chain 22's outcome with `stop: refused`
+/// and no `refusal`) still decodes, and carries no refusal member.
+#[test]
+fn a_refused_stop_without_a_refusal_member_decodes() {
+    let outcome: InferenceOutcome = round_trip("outcome.stop.refused.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("refusal").is_none(), "{value}");
+}
+
+/// VIBE-3682 repair item 2: the refusal is present only when the reply
+/// stopped as refused. It is refused beside another stop reason, without a
+/// stop reason, as a present `null`, with a category outside the set, and
+/// with a member the type does not have.
+#[test]
+fn a_refusal_outside_a_refused_stop_is_refused() {
+    for name in [
+        "outcome.refusal_beside_end_turn.json",
+        "outcome.refusal_without_stop.json",
+    ] {
+        let error = refused::<InferenceOutcome>(name);
+        assert!(
+            error.contains("a refusal is present only when the reply stopped as refused"),
+            "OBSERVED {error}; EXPECTED {name} refused by the refusal's own rule"
+        );
+    }
+    let null = refused::<InferenceOutcome>("outcome.refusal_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
+    let unknown = refused::<InferenceOutcome>("outcome.refusal_unknown_category.json");
+    assert!(
+        unknown.contains("unknown variant `violence`"),
+        "OBSERVED {unknown}; EXPECTED the closed category set to name the refused word"
+    );
+    let member = refused::<InferenceOutcome>("outcome.refusal_member_unknown.json");
+    assert!(
+        member.contains("unknown field `type`"),
+        "OBSERVED {member}; EXPECTED the refusal's own members only"
+    );
+}
+
 #[test]
 fn the_wrapped_disposition_is_refused() {
     // L11 ruling Q1: nothing produced `wrapped`, so the row is removed
@@ -1804,6 +1966,8 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         turn_key: None,
         controls: largest_receipt(),
         replay: Vec::new(),
+        stop: None,
+        refusal: None,
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);
