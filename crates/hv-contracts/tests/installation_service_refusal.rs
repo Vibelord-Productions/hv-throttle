@@ -212,7 +212,7 @@ fn bytes_other_than_the_writers_are_no_record() {
         r#"hv-service serve-local refused {"code":["store_missing"]}"#,
         // The same value in other bytes: spaces, an escape, text after it.
         r#"hv-service serve-local refused { "code": "store_missing" }"#,
-        r#"hv-service serve-local refused {"code":"store_missing"}"#,
+        r#"hv-service serve-local refused {"code":"store\u005fmissing"}"#,
         r#"hv-service serve-local refused {"code":"store_missing"} and more"#,
         r#"hv-service serve-local refused "store_missing""#,
         // Text before the prefix: the record is the whole line.
@@ -224,6 +224,11 @@ fn bytes_other_than_the_writers_are_no_record() {
         padded.as_str(),
     ];
     for line in refused {
+        assert_ne!(
+            line.trim_end(),
+            GOOD,
+            "a refused form must differ from the control line"
+        );
         let read_back = read(line, exited(HOLD_EXIT));
         assert_eq!(
             read_back, None,
