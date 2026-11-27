@@ -150,6 +150,7 @@ exports_files(
         "installation.rs",
         "installation_config_refusal.rs",
         "installation_probe_rows.rs",
+        "installation_service_refusal.rs",
         "installation_version.rs",
         "lanes_settings_bundle.rs",
         "local_file.rs",
