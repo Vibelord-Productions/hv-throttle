@@ -104,6 +104,9 @@ const EXCHANGE: &str = concat!(
 /// A user text that makes the mock provider hold the call before its head.
 const HOLD_BEFORE_HEAD: &str = "hold the call before the head";
 
+/// The team gate's admissions: each call's request id and what it reserved.
+type TeamAdmissions = Vec<(String, u64)>;
+
 #[derive(Clone, Default)]
 struct Upstream {
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -111,7 +114,7 @@ struct Upstream {
     rows_at_dispatch: Arc<Mutex<Vec<Vec<RequestRow>>>>,
     /// What the team budget had been asked when each call reached the
     /// provider: every call's request id and what it reserved.
-    team_admissions_at_dispatch: Arc<Mutex<Vec<Vec<(String, u64)>>>>,
+    team_admissions_at_dispatch: Arc<Mutex<Vec<TeamAdmissions>>>,
 }
 
 impl Upstream {
@@ -266,7 +269,7 @@ struct Double {
     reserved: Mutex<Vec<u64>>,
     /// The team gate's admissions as the route asked them: each call's
     /// request id and what it reserved.
-    team_admissions: Mutex<Vec<(String, u64)>>,
+    team_admissions: Mutex<TeamAdmissions>,
     /// Every settlement the team gate was handed.
     settled: Mutex<Vec<(Hold, Cost, SettledCall)>>,
     /// The ceiling of [`TRIAL_ONE_CALL`]'s grant, micro-dollars.
@@ -546,7 +549,9 @@ impl TeamBudgetGate for Double {
             .lock()
             .unwrap()
             .push((context.request_id, reserve_micros));
-        self.admit(organization_id, reserve_micros, lists_model)
+        // By its trait: the double is also the route's admission, whose
+        // `admit` is another function.
+        TeamBudgetGate::admit(self, organization_id, reserve_micros, lists_model)
     }
 
     fn settle(&self, hold: Hold, cost: Cost, call: SettledCall) -> GateFuture<'_, ()> {
