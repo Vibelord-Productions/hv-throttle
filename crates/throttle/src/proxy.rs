@@ -22011,9 +22011,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             now,
             now_ms(),
         ));
-        if let Some(hold) = team_hold {
-            hold.settle(true).await;
-        }
+        // The team settlement writes the call's fact where one is owed; a
+        // campaign trial's reservation is kept until the claim is closed
+        // below, so no sibling trial meets this call as one a stop cut
+        // (VIBE-3831, the reader's P1).
+        let settled_trial = match team_hold {
+            Some(hold) => Some(hold.settle_keeping_trial(true).await),
+            None => None,
+        };
         // The run's reservation. A provider that answered with a status
         // generated nothing and bills nothing, and a call the serve loop
         // refused was never sent: released. A call that was SENT and never
@@ -22028,7 +22033,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 hold.release();
             }
         }
-        return native::answer_unserved(claim, status, response.headers(), &request, &context);
+        let answer = native::answer_unserved(claim, status, response.headers(), &request, &context);
+        // The claim is closed: the trial's reservation goes back now.
+        drop(settled_trial);
+        return answer;
     }
     let run_context = context.clone();
     let streamed = native::stream_response(

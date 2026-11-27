@@ -373,10 +373,15 @@ impl TrialBudgetGate {
     /// and no reservation in this process, each with the worst case its
     /// admission recorded. `calls` is the lock of the open reservations,
     /// held by the caller: a claim row is written only after its call's
-    /// reservation is held, and a settlement writes its fact before it
-    /// gives the reservation back under that lock, so under it one read
-    /// tells a cut call from one in flight or settled. The trial `own` is
-    /// left out: its own cut call has already refused it.
+    /// reservation is held, and a settlement writes its fact, and the call's
+    /// claim is closed, before it gives the reservation back under that lock
+    /// (VIBE-3831, the reader's P1: the road that answers without a stream
+    /// keeps the reservation until the claim is closed). A call cut short
+    /// gives its reservation back with its claim still open, and it is then
+    /// read here at its hold, or at its fact where one was written. So under
+    /// that lock one read tells a cut call from one in flight or settled,
+    /// and no call is ever counted nowhere. The trial `own` is left out: its
+    /// own cut call has already refused it.
     ///
     /// More than [`CUT_CALLS_MAX`] rows is an error, never a sum over a
     /// part of them; so is any read that fails.
