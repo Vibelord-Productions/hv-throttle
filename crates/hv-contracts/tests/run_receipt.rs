@@ -2989,7 +2989,7 @@ fn a_call_refused_before_sending_reads_not_sent_with_its_cause() {
     assert_eq!(to_value(&cost), wire);
     for refused in [
         json!({"state": "not_sent"}),
-        json!({"state": "not_sent", "cause": "budget"}),
+        json!({"state": "not_sent", "cause": "guessed"}),
         json!({"state": "not_sent", "cause": "commission_budget", "micros": 0}),
         json!({"state": "not_sent", "cause": "commission_budget", "reason": "not_priced"}),
     ] {
@@ -3014,5 +3014,8 @@ fn a_line_not_sent_keeps_the_total_complete_and_is_counted_apart() {
     assert_eq!(totals.settled_micros, Some(MicroDollars(30)));
     assert_eq!(totals.unknown_lines, 0);
     assert!(to_value(&totals).get("not_sent_lines").is_none());
-    assert_eq!(NotSentCause::ALL, [NotSentCause::CommissionBudget]);
+    assert_eq!(
+        NotSentCause::ALL,
+        [NotSentCause::CommissionBudget, NotSentCause::Budget]
+    );
 }

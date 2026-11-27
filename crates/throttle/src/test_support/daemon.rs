@@ -315,6 +315,7 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
             Arc::new(NativeServices {
                 custody: Some(serve_custody),
                 team_budget: None,
+                trial_budget: None,
                 run_budget: None,
                 operations: serve_operations,
                 usage: None,

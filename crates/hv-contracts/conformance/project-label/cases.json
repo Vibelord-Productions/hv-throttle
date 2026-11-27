@@ -1,0 +1,196 @@
+{
+  "cases": [
+    {
+      "admit": {
+        "label": "work"
+      },
+      "decode": "ok",
+      "input": "work",
+      "name": "an ordinary label"
+    },
+    {
+      "admit": {
+        "label": "wo\ufeffrk"
+      },
+      "decode": "ok",
+      "input": "wo\ufeffrk",
+      "name": "U+FEFF inside the label"
+    },
+    {
+      "admit": {
+        "label": "work"
+      },
+      "decode": "edge_character",
+      "input": "\ufeffwork",
+      "name": "U+FEFF at the start"
+    },
+    {
+      "admit": {
+        "label": "work"
+      },
+      "decode": "edge_character",
+      "input": "work\ufeff",
+      "name": "U+FEFF at the end"
+    },
+    {
+      "admit": {
+        "label": "Docs"
+      },
+      "decode": "edge_character",
+      "input": "  Docs  ",
+      "name": "spaces at both edges"
+    },
+    {
+      "admit": {
+        "label": "Docs"
+      },
+      "decode": "edge_character",
+      "input": "\u00a0Docs",
+      "name": "a no-break space at the start"
+    },
+    {
+      "admit": {
+        "label": "Docs"
+      },
+      "decode": "edge_character",
+      "input": "Docs\u3000",
+      "name": "an ideographic space at the end"
+    },
+    {
+      "admit": {
+        "label": "Docs"
+      },
+      "decode": "edge_character",
+      "input": "Docs\u2028",
+      "name": "a line separator at the end"
+    },
+    {
+      "admit": {
+        "label": "Docs"
+      },
+      "decode": "edge_character",
+      "input": "\u0085Docs",
+      "name": "a next-line control at the start"
+    },
+    {
+      "admit": {
+        "label": "release notes"
+      },
+      "decode": "ok",
+      "input": "release notes",
+      "name": "a space inside the label"
+    },
+    {
+      "admit": {
+        "label": "\u00dcberblick \u00c9t\u00e9"
+      },
+      "decode": "ok",
+      "input": "\u00dcberblick \u00c9t\u00e9",
+      "name": "case and letters beyond ASCII"
+    },
+    {
+      "admit": {
+        "label": "a\u200eb"
+      },
+      "decode": "ok",
+      "input": "a\u200eb",
+      "name": "a left-to-right mark inside"
+    },
+    {
+      "admit": {
+        "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "decode": "ok",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "64 characters"
+    },
+    {
+      "admit": {
+        "label": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+      },
+      "decode": "edge_character",
+      "input": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9 ",
+      "name": "64 characters and an edge space"
+    },
+    {
+      "admit": {
+        "refused": "too_long"
+      },
+      "decode": "too_long",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "65 characters"
+    },
+    {
+      "admit": {
+        "refused": "empty"
+      },
+      "decode": "empty",
+      "input": "",
+      "name": "empty"
+    },
+    {
+      "admit": {
+        "refused": "empty"
+      },
+      "decode": "edge_character",
+      "input": "   ",
+      "name": "only spaces"
+    },
+    {
+      "admit": {
+        "refused": "empty"
+      },
+      "decode": "edge_character",
+      "input": "\ufeff",
+      "name": "only U+FEFF"
+    },
+    {
+      "admit": {
+        "refused": "control_character"
+      },
+      "decode": "control_character",
+      "input": "a\tb",
+      "name": "a tab inside"
+    },
+    {
+      "admit": {
+        "refused": "control_character"
+      },
+      "decode": "control_character",
+      "input": "a\nb",
+      "name": "a newline inside"
+    },
+    {
+      "admit": {
+        "refused": "control_character"
+      },
+      "decode": "control_character",
+      "input": "a\u0085b",
+      "name": "a next-line control inside"
+    },
+    {
+      "admit": {
+        "refused": "direction_control"
+      },
+      "decode": "direction_control",
+      "input": "a\u202eb",
+      "name": "a right-to-left override inside"
+    },
+    {
+      "admit": {
+        "refused": "direction_control"
+      },
+      "decode": "direction_control",
+      "input": "a\u2068b",
+      "name": "a first-strong isolate inside"
+    }
+  ],
+  "grammar": "1 to 64 characters (Unicode scalar values); no control character; no direction control (U+202A to U+202E, U+2066 to U+2069); no edge character at the start or the end. Edge characters are Unicode White_Space and U+FEFF, which hold every character JavaScript's String.prototype.trim removes.",
+  "how_to_read": "admit is what the service does with text a person typed: the label it stores, or the refusal code. decode is what a reader of a document does with the text as it stands: ok, or the refusal code. A reader accepts exactly the cases whose decode is ok, byte for byte; it never trims.",
+  "note": "ONE-PROJECT-LABEL-RULE (VIBE-3817, 26 November 2026): the service admitted a label with U+FEFF at an edge because Rust's trim keeps it, and the page refused the whole session list because JavaScript's trim removes it. Integration keeps the rule; the service's admission and every reader take it from here.",
+  "rule": "beta project label",
+  "sources": [
+    "crates/hv-contracts/src/relay_documents.rs (ProjectLabel, is_project_label_edge, PROJECT_NAME_MAX_CHARS)",
+    "crates/hv-contracts/tests/project_label.rs (writes this file)"
+  ]
+}

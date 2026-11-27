@@ -3159,11 +3159,184 @@ pub const COMMISSION_BUDGET_REFUSED_SENTENCE: &str =
 /// The refusal detail of a [`CapacityCause::CommissionBudget`] refusal whose
 /// call would take the run past its sealed ceiling: the model service's
 /// own word on the wire (throttle `run_budget::REFUSED_DETAIL`). The same
-/// cause also carries `commission_budget_unpriced` (a route with no price)
-/// and `commission_budget_unread` (the run's spending could not be read);
-/// only this detail means the budget did not cover the call, so only it
-/// takes [`COMMISSION_BUDGET_REFUSED_SENTENCE`].
+/// cause carries four more details, each with one meaning (throttle-runtime's
+/// split, 25 Nov 2026): [`COMMISSION_CALL_UNSETTLED_DETAIL`] (an earlier call
+/// was cut off when the model service stopped),
+/// [`COMMISSION_CALL_NO_AMOUNT_DETAIL`] (an earlier API-key call ended with no
+/// recorded amount), [`COMMISSION_BUDGET_UNREAD_DETAIL`] (the run's spending
+/// could not be read) and [`COMMISSION_BUDGET_UNPRICED_DETAIL`] (the call's own
+/// model has no price). Only this detail means the budget did not cover the
+/// call, so only it takes [`COMMISSION_BUDGET_REFUSED_SENTENCE`]; the others
+/// take their own lines ([`commission_refusal_message`]).
 pub const COMMISSION_BUDGET_REFUSED_DETAIL: &str = "commission_budget_refused";
+
+/// The detail of a commission's refusal when an earlier call of the run was
+/// cut off when the model service stopped, so its cost is not known (throttle
+/// `run_budget::CALL_UNSETTLED_DETAIL`).
+pub const COMMISSION_CALL_UNSETTLED_DETAIL: &str = "commission_call_unsettled";
+
+/// The detail of a commission's refusal when an earlier API-key call of the
+/// run ended with no recorded amount, so its cost is not known (throttle
+/// `run_budget::CALL_NO_AMOUNT_DETAIL`).
+pub const COMMISSION_CALL_NO_AMOUNT_DETAIL: &str = "commission_call_no_amount";
+
+/// The detail of a commission's refusal when the run's spending could not be
+/// read (throttle `run_budget::UNREAD_DETAIL`).
+pub const COMMISSION_BUDGET_UNREAD_DETAIL: &str = "commission_budget_unread";
+
+/// The detail of a commission's refusal when the call's own model has no
+/// price (throttle `run_budget::UNPRICED_DETAIL`).
+pub const COMMISSION_BUDGET_UNPRICED_DETAIL: &str = "commission_budget_unpriced";
+
+// The refusal family's words (CAD-3612, the design master's ruling, final
+// on the wording lane's confirmation of 25 Nov 2026). A message is its lines
+// joined by a newline, the sentence first: a row draws the first line, an
+// expanded view the rest. A view tells the family apart only through
+// [`commission_refusal`], never by a copy of these words.
+
+/// The sentence for a call refused because an earlier call's cost is not
+/// known, on either road.
+pub const COST_UNKNOWN_SENTENCE: &str =
+    "The cost of an earlier model call of this run is not known · the call was not sent";
+
+/// The road line for [`COMMISSION_CALL_UNSETTLED_DETAIL`], printed only for it.
+pub const COST_UNKNOWN_UNSETTLED_ROAD: &str =
+    "The model service stopped while that call was under way.";
+
+/// The road line for [`COMMISSION_CALL_NO_AMOUNT_DETAIL`], printed only for it.
+pub const COST_UNKNOWN_NO_AMOUNT_ROAD: &str = "That call ended with no recorded amount.";
+
+/// The way out after [`COST_UNKNOWN_SENTENCE`] and its road line.
+pub const COST_UNKNOWN_WAY_OUT: &str = "This run sends no further model call. Commission the work again with hyper run code --commission ‹file›. A larger budget does not change this.";
+
+/// The sentence for [`COMMISSION_BUDGET_UNREAD_DETAIL`].
+pub const COST_NOT_READ_SENTENCE: &str =
+    "This run's cost so far could not be read · the call was not sent";
+
+/// The way out after [`COST_NOT_READ_SENTENCE`].
+pub const COST_NOT_READ_WAY_OUT: &str =
+    "The run can go on once its cost can be read. A larger budget does not change this.";
+
+/// What follows the model's name in the sentence for
+/// [`COMMISSION_BUDGET_UNPRICED_DETAIL`] ([`model_not_priced_sentence`]).
+pub const MODEL_NOT_PRICED_AFTER_NAME: &str =
+    " is not priced, so this run's budget cannot count the call · the call was not sent";
+
+/// The sentence for [`COMMISSION_BUDGET_UNPRICED_DETAIL`] where the engine has
+/// no model name.
+pub const MODEL_NOT_PRICED_UNNAMED: &str =
+    "This model is not priced, so this run's budget cannot count the call · the call was not sent";
+
+/// The way out after the unpriced sentence.
+pub const MODEL_NOT_PRICED_WAY_OUT: &str =
+    "Change the model setting to a model that is priced. A larger budget does not change this.";
+
+/// The one line for a detail of the cause that the engine does not know: never
+/// one of the family's sentences and never the refusal's raw machine line.
+pub const COMMISSION_CHECK_GENERAL_LINE: &str =
+    "The next model call was not sent · the check against this run's budget did not pass";
+
+/// The unpriced sentence with the call's own model named (`pool/model`), or
+/// [`MODEL_NOT_PRICED_UNNAMED`] without a name. No refusal carries a model's
+/// name: the engine gives the call's own.
+pub fn model_not_priced_sentence(model: Option<&str>) -> String {
+    match model {
+        Some(name) => format!("{name}{MODEL_NOT_PRICED_AFTER_NAME}"),
+        None => MODEL_NOT_PRICED_UNNAMED.to_owned(),
+    }
+}
+
+/// The message the engine writes on the error item of a call refused for
+/// [`CapacityCause::CommissionBudget`] with `detail`: its own lines for each of
+/// the five details, and [`COMMISSION_CHECK_GENERAL_LINE`] alone for any other.
+/// `model` is the call's own model (`pool/model`), named in the unpriced
+/// sentence.
+pub fn commission_refusal_message(detail: &str, model: Option<&str>) -> String {
+    match detail {
+        COMMISSION_BUDGET_REFUSED_DETAIL => COMMISSION_BUDGET_REFUSED_SENTENCE.to_owned(),
+        COMMISSION_CALL_UNSETTLED_DETAIL => {
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_UNSETTLED_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            )
+        }
+        COMMISSION_CALL_NO_AMOUNT_DETAIL => {
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_NO_AMOUNT_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            )
+        }
+        COMMISSION_BUDGET_UNREAD_DETAIL => {
+            format!("{COST_NOT_READ_SENTENCE}\n{COST_NOT_READ_WAY_OUT}")
+        }
+        COMMISSION_BUDGET_UNPRICED_DETAIL => format!(
+            "{}\n{MODEL_NOT_PRICED_WAY_OUT}",
+            model_not_priced_sentence(model)
+        ),
+        _ => COMMISSION_CHECK_GENERAL_LINE.to_owned(),
+    }
+}
+
+/// Which road made a call's earlier cost unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CostUnknownRoad {
+    /// [`COMMISSION_CALL_UNSETTLED_DETAIL`]: the model service stopped.
+    ModelServiceStopped,
+    /// [`COMMISSION_CALL_NO_AMOUNT_DETAIL`]: no recorded amount.
+    NoRecordedAmount,
+}
+
+/// The case of the refusal family an error item shows
+/// ([`commission_refusal`]). The over-budget sentence is not one of them: it
+/// keeps its own reading ([`COMMISSION_BUDGET_REFUSED_SENTENCE`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommissionRefusal {
+    /// An earlier call's cost is not known, by `road`.
+    CostUnknown {
+        /// The road the message's second line names.
+        road: CostUnknownRoad,
+    },
+    /// The run's cost so far could not be read.
+    CostNotRead,
+    /// The call's own model is not priced.
+    ModelNotPriced,
+    /// A detail the engine does not know: the general line.
+    General,
+}
+
+/// The family case of an error item with `code` and `message`, or `None` for
+/// anything else (another code, a daily budget, the over-budget sentence). It
+/// reads the message's first line exactly, and for the unknown cost its road
+/// line; the named unpriced sentence by its fixed words after a non-empty
+/// single-line name.
+pub fn commission_refusal(code: &str, message: &str) -> Option<CommissionRefusal> {
+    if code != "budget_refused" {
+        return None;
+    }
+    let mut lines = message.split('\n');
+    let first = lines.next()?;
+    if first == COST_UNKNOWN_SENTENCE {
+        let road = match lines.next()? {
+            COST_UNKNOWN_UNSETTLED_ROAD => CostUnknownRoad::ModelServiceStopped,
+            COST_UNKNOWN_NO_AMOUNT_ROAD => CostUnknownRoad::NoRecordedAmount,
+            _ => return None,
+        };
+        return Some(CommissionRefusal::CostUnknown { road });
+    }
+    if first == COST_NOT_READ_SENTENCE {
+        return Some(CommissionRefusal::CostNotRead);
+    }
+    if first == MODEL_NOT_PRICED_UNNAMED {
+        return Some(CommissionRefusal::ModelNotPriced);
+    }
+    if let Some(name) = first.strip_suffix(MODEL_NOT_PRICED_AFTER_NAME)
+        && !name.is_empty()
+    {
+        return Some(CommissionRefusal::ModelNotPriced);
+    }
+    if first == COMMISSION_CHECK_GENERAL_LINE {
+        return Some(CommissionRefusal::General);
+    }
+    None
+}
 
 wire_enum! {
     /// Whose limit refused a call ([`InferenceError::Capacity`]). A Just me
@@ -3248,6 +3421,28 @@ pub trait InferenceStream {
     fn cut_cause(&self) -> Option<StreamCut> {
         None
     }
+
+    /// Where the call ended that this stream refused before any event: read
+    /// by the engine at the [`StreamStep::Refused`] it returned, before the
+    /// stream is dropped, to tell a call of which nothing was sent from one
+    /// the service answered. Off the wire: nothing stored or sent names it.
+    /// `None`, the default, says nothing: a reader takes it as an outcome it
+    /// does not know and never sends the request again on it. A stream that
+    /// wraps another answers what the inner one does.
+    fn refused_at(&self) -> Option<RefusedAt> {
+        None
+    }
+}
+
+/// Where a refused call ended, as [`InferenceStream::refused_at`] answers
+/// it. In-process only: never sent and never stored. Closed: an end no
+/// build knows cannot be answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusedAt {
+    /// No byte of the request was written: nothing reached the service.
+    BeforeSend,
+    /// The request was written and the service's answer is the refusal.
+    Answered,
 }
 
 /// A cut by one of the transport's time limits (VIBE-3629): the cause, the
