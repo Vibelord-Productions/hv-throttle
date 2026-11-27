@@ -3313,3 +3313,43 @@ fn the_tool_role_flag_is_typed_and_written_when_set() {
         r#"{"tool":{"call_id":"toolu_01"}}"#
     );
 }
+
+/// CAD-3765's FINAL line for the end of a wait for the model service, and
+/// its opening words, are the letters a program copied from the ticket's
+/// comment 50845426 (updatedAt 2026-11-27T00:31:22.941Z) into the fixture:
+/// one source for the engine's error item and the row's key.
+#[test]
+fn the_model_service_away_ending_is_cad_3765s_final_line() {
+    use hv_contracts::ports::inference::{MODEL_SERVICE_AWAY_ENDING, MODEL_SERVICE_AWAY_OPENING};
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cad-3765-final-50845426.json"))
+            .expect("the FINAL fixture");
+    assert_eq!(fixture["comment"], "50845426-3355-493a-85a8-777887322ed0");
+    assert_eq!(
+        MODEL_SERVICE_AWAY_ENDING,
+        fixture["line"].as_str().expect("line")
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING,
+        fixture["opening"].as_str().expect("opening")
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_ENDING.starts_with(&format!("{MODEL_SERVICE_AWAY_OPENING} \u{b7} "))
+    );
+    assert!(
+        !MODEL_SERVICE_AWAY_ENDING.contains('\u{2019}'),
+        "OBSERVED the typographic apostrophe U+2019; EXPECTED the plain apostrophe, byte 0x27"
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_OPENING.is_ascii(),
+        "the opening is ASCII"
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING
+            .bytes()
+            .filter(|byte| *byte == 0x27)
+            .count(),
+        1,
+        "one plain apostrophe, byte 0x27"
+    );
+}

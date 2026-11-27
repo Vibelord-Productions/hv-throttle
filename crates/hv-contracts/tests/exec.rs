@@ -26,6 +26,7 @@ type Row = (ExitReason, i32, Axis);
 /// of 9 November 2026 as its source.
 const TABLE: &[Row] = &[
     (ExitReason::ThrottleUnreachable, 75, Axis::Execution),
+    (ExitReason::ThrottleCallFailed, 75, Axis::Execution),
     (ExitReason::PoolRefused, 75, Axis::Execution),
     (ExitReason::PinnedRouteUnavailable, 75, Axis::Execution),
     (ExitReason::StreamInterrupted, 75, Axis::Execution),
@@ -446,7 +447,7 @@ fn every_registry_reason_and_code_has_a_variant() {
         .copied()
         .filter(|word| *word != "cancelled")
         .collect();
-    assert_eq!(reasons.len(), 18, "the registry has eighteen reasons");
+    assert_eq!(reasons.len(), 19, "the registry has nineteen reasons");
     assert_eq!(
         outcome_exits.len(),
         8,

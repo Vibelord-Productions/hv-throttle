@@ -3031,7 +3031,8 @@ pub struct Usage {
 
 /// Why a call could not start (PRD section 5B.17). Unreachable, Capacity,
 /// Refused and NotAdmitted map to a reason of the contract value
-/// `exec.exit_reasons`: `throttle_unreachable`;
+/// `exec.exit_reasons`: `throttle_unreachable` when the turn waited for the
+/// model service to its bound, `throttle_call_failed` for every end at once;
 /// `pool_refused` or `budget_refused`, by the capacity refusal's
 /// [`CapacityCause`]; `inference_refused`; and `client_not_admitted`. The last
 /// three each map to an error item code of their own snake_case name;
@@ -3145,6 +3146,20 @@ wire_enum! {
         CommissionBudget = "commission_budget",
     }
 }
+
+/// The end of a turn that waited for the model service and reached its
+/// bound, a deadline that cut a try in flight included (VIBE-3832): the
+/// one meaning of the code `throttle_unreachable`. CAD-3765's FINAL line
+/// (comment 50845426, updatedAt 2026-11-27T00:31:22.941Z), copied by a program
+/// from the ticket: the engine writes its error item from it, with the time
+/// waited in the place of ‹waited›.
+pub const MODEL_SERVICE_AWAY_ENDING: &str = "Can't reach the model service · stopped waiting after ‹waited› · the prompt stays in the conversation";
+
+/// The opening words of [`MODEL_SERVICE_AWAY_ENDING`], the row's key: a
+/// view keys this ending's form on the code `throttle_unreachable`
+/// together with these words (CAD-3765), so the row cannot drift from the
+/// sentence. Copied by the same program.
+pub const MODEL_SERVICE_AWAY_OPENING: &str = "Can't reach the model service";
 
 /// The message a person reads on the error item of a model call that the
 /// commission's own budget refused before it was sent
