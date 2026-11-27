@@ -40,6 +40,9 @@ pub enum OpenPart {
     KeyFile,
     /// The folder that holds it (`keys/`).
     KeyFolder,
+    /// The installation's home, writable by others, so another user could
+    /// swap `keys/` (a whole home widened at once).
+    Home,
 }
 
 /// Which reader saw it.
