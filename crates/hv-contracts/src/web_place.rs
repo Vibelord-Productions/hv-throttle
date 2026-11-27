@@ -125,11 +125,6 @@ impl WebPlace {
     pub fn into_string(self) -> String {
         self.0
     }
-
-    /// The place's first segment: the area of the page it names.
-    pub fn area(&self) -> &str {
-        self.0.split('/').next().unwrap_or_default()
-    }
 }
 
 /// Whether `segment` is one segment of a place:
@@ -208,8 +203,6 @@ mod tests {
         println!("OBSERVED {observed:?}");
         assert_eq!(at_bound.len(), PLACE_MAX_BYTES);
         assert_eq!(observed, wanted);
-        assert_eq!(WebPlace::admit("h/rk_1").unwrap().area(), "h");
-        assert_eq!(WebPlace::admit("work").unwrap().area(), "work");
     }
 
     #[test]
