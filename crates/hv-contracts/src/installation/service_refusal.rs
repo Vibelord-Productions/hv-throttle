@@ -49,11 +49,15 @@
 //! refused a stale owner epoch is [`RefusalClass::EpochMoved`], with the
 //! supervisor's bounded window, never the ordinary delays.
 //!
-//! The four words of the page's listener are spelled as the service's page
-//! module spells its own refusals, so one cause has one spelling in the
-//! service's log and on this line. The page's listener binds before the
-//! command socket and its refusal ends the whole start: none of the four
-//! words says that only the page is affected.
+//! Three of the four words of the page's listener are the words the
+//! service's page module already gives its bind refusals
+//! (`web_bind_not_loopback`, `web_port_taken`, `web_bind_failed`), so one
+//! cause has one spelling in the service's log and on this line. The
+//! fourth, `web_port_file_not_private`, is this record's own: the page
+//! module names every port file cause `web_bind_failed`, a word that cannot
+//! carry a hold, so the line's writer names this cause apart. The page's
+//! listener binds before the command socket and its refusal ends the whole
+//! start: none of the four words says that only the page is affected.
 //!
 //! # Mixed versions
 //!

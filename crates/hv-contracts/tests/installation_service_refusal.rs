@@ -13,9 +13,9 @@ use hv_contracts::model::WireEnum as _;
 
 /// Every word with its class, as the two lanes agreed them (hypervibe-service
 /// and Reactor, 26 November 2026; the four words of the page's listener, 27
-/// November 2026, spelled as the page's own module spells its refusals). The
-/// list is closed: a word added or moved changes this table in the same
-/// member.
+/// November 2026: three are the page module's own words for its bind
+/// refusals, the fourth is this record's). The list is closed: a word added
+/// or moved changes this table in the same member.
 const TABLE: [(&str, RefusalClass); 25] = [
     ("home", RefusalClass::Hold),
     ("record", RefusalClass::Hold),
