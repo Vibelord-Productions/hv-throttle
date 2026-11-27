@@ -3149,7 +3149,7 @@ wire_enum! {
 
 /// The text of a model call that ended at once, under the code
 /// `throttle_call_failed` (VIBE-3832): refused, or not made, at its start.
-/// CAD-3768's FINAL line (comment f1862ba1, updatedAt 2026-11-27T00:53:09.644Z),
+/// CAD-3768's FINAL line (comment f1862ba1, updatedAt 2026-11-27T00:55:33.500Z),
 /// copied by a program from the ticket.
 pub const MODEL_CALL_FAILED_SENTENCE: &str =
     "The model call was refused or could not be made · the prompt stays in the conversation";

@@ -3356,7 +3356,7 @@ fn the_model_service_away_ending_is_cad_3765s_final_line() {
 
 /// CAD-3768's FINAL line for a model call that ended at once is the letters
 /// a program copied from the ticket's comment f1862ba1 (updatedAt
-/// 2026-11-27T00:53:09.644Z) into the fixture.
+/// 2026-11-27T00:55:33.500Z) into the fixture.
 #[test]
 fn the_model_call_failed_sentence_is_cad_3768s_final_line() {
     use hv_contracts::ports::inference::MODEL_CALL_FAILED_SENTENCE;
