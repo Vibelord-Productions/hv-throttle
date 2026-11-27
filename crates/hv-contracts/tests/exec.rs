@@ -74,6 +74,8 @@ const PROPOSED: [ExitReason; 5] = [
 const RULED: &[ExitReason] = &[
     ExitReason::BudgetRefused,
     ExitReason::ServiceUnreachable,
+    // The coordinator's ruling of 27 November 2026 (VIBE-3832): exit 75.
+    ExitReason::ThrottleCallFailed,
     ExitReason::MessagesTooMany,
     ExitReason::ToolsTooMany,
     ExitReason::ToolSpecTooLarge,
