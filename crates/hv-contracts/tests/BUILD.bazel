@@ -46,6 +46,7 @@ exports_files(
         "execution_handoff.rs",
         "execution_handoff_codec.rs",
         "fixtures/cad-3765-final-50845426.json",
+        "fixtures/cad-3768-final-f1862ba1.json",
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
@@ -1615,6 +1616,7 @@ hv_integration_test(
         "//crates/hv-contracts:src/ports/inference.rs",
         "//crates/hv-contracts:src/ports/inference/artefact.rs",
         "fixtures/cad-3765-final-50845426.json",
+        "fixtures/cad-3768-final-f1862ba1.json",
     ],
     features = [
         "conformance",
