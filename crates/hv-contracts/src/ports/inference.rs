@@ -3147,6 +3147,13 @@ wire_enum! {
     }
 }
 
+/// The text of a model call that ended at once, under the code
+/// `throttle_call_failed` (VIBE-3832): refused, or not made, at its start.
+/// CAD-3768's FINAL line (comment f1862ba1, updatedAt 2026-11-27T00:53:09.644Z),
+/// copied by a program from the ticket.
+pub const MODEL_CALL_FAILED_SENTENCE: &str =
+    "The model call was refused or could not be made · the prompt stays in the conversation";
+
 /// The end of a turn that waited for the model service and reached its
 /// bound, a deadline that cut a try in flight included (VIBE-3832): the
 /// one meaning of the code `throttle_unreachable`. CAD-3765's FINAL line
