@@ -3013,19 +3013,36 @@ pub fn unserved_answer(status: StatusCode, attempts: &[NativeAttempt]) -> Unserv
     if status != StatusCode::TOO_MANY_REQUESTS {
         return UnservedAnswer::Failed(status);
     }
-    let metered_and_unanswered = attempts.iter().any(|attempt| {
+    if metered_attempt_unanswered(attempts) {
+        UnservedAnswer::Failed(StatusCode::BAD_GATEWAY)
+    } else {
+        UnservedAnswer::Capacity
+    }
+}
+
+/// The reason word of a call that ended failed after an attempt on an
+/// account billed per call was sent and never answered (CAD-3799): the
+/// engine prints its own sentence for it, and the call is marked not
+/// retryable, because sending the same call again is what can be billed
+/// twice.
+pub const METERED_UNANSWERED_REASON: &str = "metered_attempt_unanswered";
+
+/// Whether one of `attempts` was on an account billed per call (the paid
+/// overflow lane, or a key billed per call) and was sent and never
+/// answered: its header stage ended by a timeout or a transport end, or the
+/// serve loop replaced it before any content reached the route. Such an
+/// attempt may still be billed. An attempt on a subscription account never
+/// counts, so a call whose attempts were all on subscription accounts never
+/// carries [`METERED_UNANSWERED_REASON`].
+pub fn metered_attempt_unanswered(attempts: &[NativeAttempt]) -> bool {
+    attempts.iter().any(|attempt| {
         (attempt.paid || attempt.api_key)
             && (attempt.parked
                 || matches!(
                     attempt.header_stage.as_deref(),
                     Some("timeout" | "transport")
                 ))
-    });
-    if metered_and_unanswered {
-        UnservedAnswer::Failed(StatusCode::BAD_GATEWAY)
-    } else {
-        UnservedAnswer::Capacity
-    }
+    })
 }
 
 /// Answer a dispatched call whose serve loop answered without a stream, and
@@ -3052,7 +3069,13 @@ pub fn answer_unserved(
 
 /// A dispatched request whose serve loop answered something other than a
 /// stream or a capacity refusal: the fact of every attempt it made, as
-/// `Attempt` lines (BEY-7675), then one `Failed` line.
+/// `Attempt` lines (BEY-7675), then one `Failed` line. Its reason is the
+/// status's (`upstream_status_<status>`, retryable for a server error),
+/// except after an attempt on an account billed per call that was sent and
+/// never answered ([`metered_attempt_unanswered`]): then it is
+/// [`METERED_UNANSWERED_REASON`], not retryable, whichever of the three roads
+/// (the serve loop's "no capacity", a transport end, the request's time
+/// spent) ended the call.
 pub fn failed_response(
     status: StatusCode,
     request: &InferenceRequest,
@@ -3069,6 +3092,11 @@ pub fn failed_response(
                 retryable: false,
             }
         }
+        None if metered_attempt_unanswered(&context.attempts()) => InferenceEvent::Failed {
+            reason: hv_contracts::ident::Name::new(METERED_UNANSWERED_REASON)
+                .expect("static reason word"),
+            retryable: false,
+        },
         None => InferenceEvent::Failed {
             reason: hv_contracts::ident::Name::new(&format!("upstream_status_{}", status.as_u16()))
                 .expect("HTTP status is a bounded integer"),
