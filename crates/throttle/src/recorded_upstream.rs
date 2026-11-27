@@ -167,8 +167,9 @@ impl RecordedUpstream {
     /// beside the recording ([`place_path`]): one line holding the
     /// recording's digest and the count of responses already claimed.
     ///
-    /// `fresh` is a new connect of the recording: the place is written as
-    /// nothing claimed before anything is served. Otherwise the replay goes
+    /// `fresh` is a new connect of the recording: it starts at nothing
+    /// claimed, writes nothing before it serves, and removes a place left at
+    /// that path; the first claim writes the place. Otherwise the replay goes
     /// on from the place, so a restarted process answers the next response
     /// in file order. A place written for other bytes reads as nothing
     /// claimed, and a place past the recording's end refuses the start as
@@ -186,7 +187,13 @@ impl RecordedUpstream {
         // nothing.
         let start = tokio::task::spawn_blocking(move || {
             if fresh {
-                write_place(&place_for_read, &digest_for_read, 0).map(|()| 0)
+                // A fresh connect writes nothing before it serves: a place
+                // left at this path goes, and the first claim writes one.
+                match std::fs::remove_file(&place_for_read) {
+                    Ok(()) => Ok(0),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+                    Err(error) => Err(error),
+                }
             } else {
                 read_place(&place_for_read, &digest_for_read)
             }
@@ -505,12 +512,21 @@ async fn request_body_read(body: Body) -> bool {
         .unwrap_or(true)
 }
 
-/// The place a recording's replay keeps across a restart: the recording's
-/// path with `.served` after it, in the same folder.
+/// The folder of replay places, beside the recordings folder: a place is
+/// never a file among the recordings, which their readers list.
+pub const PLACES_FOLDER: &str = "recording-places";
+
+/// The place a recording's replay keeps across a restart:
+/// `<recordings folder>/../recording-places/<recording file>.served`.
 pub fn place_path(recording: &Path) -> std::path::PathBuf {
-    let mut place = recording.as_os_str().to_owned();
-    place.push(".served");
-    std::path::PathBuf::from(place)
+    let folder = recording.parent().unwrap_or_else(|| Path::new("."));
+    let root = folder.parent().unwrap_or(folder);
+    let mut name = recording
+        .file_name()
+        .map(std::ffi::OsStr::to_owned)
+        .unwrap_or_default();
+    name.push(".served");
+    root.join(PLACES_FOLDER).join(name)
 }
 
 /// A place kept on disk, with the lock its writes take.
@@ -558,6 +574,9 @@ fn write_place(path: &Path, digest: &str, count: usize) -> std::io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = std::path::PathBuf::from(temporary);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     let mut file = std::fs::File::create(&temporary)?;
     file.write_all(format!("{digest} {count}\n").as_bytes())?;
     file.sync_all()?;
@@ -1455,7 +1474,7 @@ mod tests {
     async fn a_restarted_replay_that_keeps_its_place_answers_the_next_response_in_file_order() {
         let (two, expected) = two_turns();
         let folder = tempfile::tempdir().unwrap();
-        let place = place_path(&folder.path().join("recording.sse"));
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
         let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
             .await
             .unwrap();
@@ -1496,7 +1515,7 @@ mod tests {
     async fn a_fresh_connect_starts_its_replay_at_the_first_response() {
         let (two, expected) = two_turns();
         let folder = tempfile::tempdir().unwrap();
-        let place = place_path(&folder.path().join("recording.sse"));
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
         let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
             .await
             .unwrap();
@@ -1513,7 +1532,7 @@ mod tests {
     async fn a_place_kept_for_other_bytes_reads_as_nothing_claimed() {
         let (two, expected) = two_turns();
         let folder = tempfile::tempdir().unwrap();
-        let place = place_path(&folder.path().join("recording.sse"));
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
         let server = RecordedUpstream::start_keeping_place(expected[0].clone(), &place, true)
             .await
             .unwrap();
@@ -1531,8 +1550,9 @@ mod tests {
     async fn a_place_past_the_recordings_end_refuses_the_start() {
         let (two, _) = two_turns();
         let folder = tempfile::tempdir().unwrap();
-        let place = place_path(&folder.path().join("recording.sse"));
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
         let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&two));
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
         std::fs::write(&place, format!("{digest} 3\n")).unwrap();
         let started = RecordedUpstream::start_keeping_place(two, &place, false).await;
         assert_eq!(
