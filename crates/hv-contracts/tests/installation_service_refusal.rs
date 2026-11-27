@@ -12,9 +12,11 @@ use hv_contracts::installation::service_refusal::{
 use hv_contracts::model::WireEnum as _;
 
 /// Every word with its class, as the two lanes agreed them (hypervibe-service
-/// and Reactor, 26 November 2026). The list is closed: a word added or moved
-/// changes this table in the same member.
-const TABLE: [(&str, RefusalClass); 21] = [
+/// and Reactor, 26 November 2026; the four words of the page's listener, 27
+/// November 2026, spelled as the page's own module spells its refusals). The
+/// list is closed: a word added or moved changes this table in the same
+/// member.
+const TABLE: [(&str, RefusalClass); 25] = [
     ("home", RefusalClass::Hold),
     ("record", RefusalClass::Hold),
     ("owner_not_service_user", RefusalClass::Hold),
@@ -28,6 +30,8 @@ const TABLE: [(&str, RefusalClass); 21] = [
     ("store_mismatch", RefusalClass::Hold),
     ("installation", RefusalClass::Hold),
     ("composition", RefusalClass::Hold),
+    ("web_bind_not_loopback", RefusalClass::Hold),
+    ("web_port_file_not_private", RefusalClass::Hold),
     ("runtime", RefusalClass::Retry),
     ("uid", RefusalClass::Retry),
     ("store_held", RefusalClass::Retry),
@@ -35,6 +39,8 @@ const TABLE: [(&str, RefusalClass); 21] = [
     ("socket", RefusalClass::Retry),
     ("socket_occupied", RefusalClass::Retry),
     ("serve", RefusalClass::Retry),
+    ("web_port_taken", RefusalClass::Retry),
+    ("web_bind_failed", RefusalClass::Retry),
     ("epoch_moved", RefusalClass::EpochMoved),
 ];
 
@@ -97,7 +103,7 @@ fn the_closed_list_is_these_words_in_these_classes() {
         .iter()
         .filter(|(_, class)| *class == RefusalClass::Retry)
         .count();
-    assert_eq!((holds, retries, TABLE.len()), (13, 7, 21));
+    assert_eq!((holds, retries, TABLE.len()), (15, 9, 25));
     for word in ServiceRefusalWord::ALL {
         assert_eq!(word.exit_code(), word.class().exit_code());
     }
