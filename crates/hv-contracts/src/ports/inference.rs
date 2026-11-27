@@ -3328,12 +3328,14 @@ pub trait InferencePort {
     /// ([`StreamStep::Refused`]). A failure after the start arrives as an
     /// event.
     ///
-    /// An error returned HERE says that no byte of the request was written.
-    /// The engine reads it as [`RefusedAt::BeforeSend`], and on
-    /// [`InferenceError::Unreachable`] it sends the same request again
-    /// within the run's bound (VIBE-3832). A transport that may have written
-    /// any part of the request before it refuses must give that refusal
-    /// through the returned stream, with its [`InferenceStream::refused_at`].
+    /// An error returned HERE says nothing of where the refusal fell: the
+    /// engine never sends the request again on it. A transport that knows
+    /// the model service was not reached, and nothing of the request was
+    /// written, says so through the returned stream instead: its first step
+    /// is the refusal, and its [`InferenceStream::refused_at`] answers
+    /// [`RefusedAt::BeforeSend`]. Only then does the engine, on
+    /// [`InferenceError::Unreachable`], send the same request again within
+    /// the run's bound (VIBE-3832; rocket-review's F2).
     fn start(
         &mut self,
         request: InferenceRequest,
