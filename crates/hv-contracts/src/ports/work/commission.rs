@@ -137,6 +137,17 @@ pub struct TaskSpec {
         deserialize_with = "crate::ident::present"
     )]
     pub deadline_at_unix_ms: Option<u64>,
+    /// The Work Project this task names as its one accounting Project
+    /// (Master section 4.1, A41), or none. It is part of the specification,
+    /// so a commission keeps the Project of the revision it sealed; the task
+    /// keeps its own scope. Absent on a spec that names none, and absent is
+    /// its one spelling: a present `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub project: Option<super::ProjectId>,
 }
 
 /// The pin of a commission's recipe (EXP-FR-40): the sealed digest of the
