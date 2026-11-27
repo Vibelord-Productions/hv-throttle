@@ -1030,7 +1030,9 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
                 controls,
                 replay_rule: None,
                 binding_scope: None,
-                cache_mechanism: None,
+                // Every listed row is a row of the Claude table (it has
+                // controls): its provider takes cache marks in the request.
+                cache_mechanism: Some(crate::native_inference::cache_marks::mechanism()),
                 thinking_modes: None,
                 tool_choice_under_thinking: None,
                 tariff: None,
@@ -2101,6 +2103,44 @@ mod tests {
         assert!(!document.models.as_slice().is_empty());
         for entry in document.models.as_slice() {
             assert_eq!(entry.admitted, !dispatch_refuses, "{}", entry.model.model);
+        }
+    }
+
+    /// THR-FR-17: every model the document lists states how its provider
+    /// caches a prompt: marks in the request, at most four, with the
+    /// provider's two lifetimes. The native route's entry of the same row
+    /// states the same, so the route marks only what the catalogue cites.
+    // req: THR-FR-17
+    #[test]
+    fn a_listed_claude_model_states_the_providers_cache_mechanism() {
+        let expected = port::CacheMechanism::ExplicitBreakpoints {
+            max: 4,
+            ttls: hv_contracts::ident::BoundedVec::new(vec![300, 3600]).unwrap(),
+        };
+        let snapshot = snapshot(&claude_config()).unwrap();
+        let document = catalog_document(&snapshot).unwrap();
+        assert!(!document.models.as_slice().is_empty());
+        for listed in document.models.as_slice() {
+            assert_eq!(
+                listed.cache_mechanism,
+                Some(expected.clone()),
+                "OBSERVED the cache mechanism {:?} on the listed model {}",
+                listed.cache_mechanism,
+                listed.model.model
+            );
+            let entry = crate::native_inference::catalog::entry(
+                &snapshot,
+                listed.model.pool.as_str(),
+                listed.model.model.as_str(),
+            )
+            .expect("a listed model has its entry");
+            assert_eq!(
+                entry.cache_mechanism,
+                Some(expected.clone()),
+                "OBSERVED the cache mechanism {:?} on the native entry of {}",
+                entry.cache_mechanism,
+                listed.model.model
+            );
         }
     }
 

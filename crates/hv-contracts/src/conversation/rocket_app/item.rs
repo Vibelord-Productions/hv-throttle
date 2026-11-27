@@ -476,6 +476,12 @@ pub fn completed_amendment(prev: &Item, next: &Item) -> bool {
 }
 
 /// An item's kind and body, adjacently tagged (`kind`, `body`).
+///
+/// A tool item is the most common kind and the largest since record word 6
+/// (`ToolBody.refused_by` and `.mention`); boxing it would add an allocation
+/// to every tool item decoded, folded and stored, so the size is kept, as
+/// the crate's other wire enums keep theirs (`contribution`, `session_list`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -815,6 +821,25 @@ pub struct ToolBody {
         skip_serializing_if = "Option::is_none"
     )]
     pub refusal: Option<ToolRefusal>,
+    /// What refused the call, when policy, a hook, the sandbox or a
+    /// person's answer refused it (record word 6). Absent for a call that was
+    /// not refused, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refused_by: Option<ToolDecisionSource>,
+    /// The provider resource this call resolved, from the provider's resolve
+    /// answer at this call (record word 6, G24). Never taken from the model's
+    /// arguments or words. Absent for a call that resolved no provider
+    /// resource, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mention: Option<crate::mention::MentionRef>,
 }
 
 /// What a call touched (VIBE-3724): a resolved path, a network host, or
@@ -930,6 +955,108 @@ wire_enum! {
         Fetch = "fetch",
         /// It starts, messages, waits for or interrupts an agent.
         Agent = "agent",
+    }
+}
+
+/// What decided a tool call's refusal (record word 6): the bounded twin of
+/// [`crate::ports::policy::DecisionSource`] on the conversation wire, with
+/// the same kind words. It carries no policy layer because that layer is not
+/// part of the rocket.app/1 document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ToolDecisionSource {
+    /// A protected-floor entry.
+    ProtectedFloor { pattern: Label },
+    /// A rule.
+    Rule {
+        id: Id,
+        effect: crate::ports::policy::RuleEffect,
+    },
+    /// A session grant from `allow_always`.
+    Grant { request: Id },
+    /// A session grant that matched but had expired.
+    GrantExpired {
+        request: Id,
+        expires_at_unix_ms: u64,
+    },
+    /// The permission mode.
+    Mode {
+        mode: crate::ports::policy::PermissionMode,
+    },
+    /// The workspace's trust.
+    Trust {
+        trust: crate::ports::policy::WorkspaceTrust,
+    },
+    /// A hook.
+    Hook {
+        id: Id,
+        class: crate::ports::hooks::HookClass,
+    },
+    /// The executor's sandbox refused.
+    Sandbox {},
+    /// The command parser could not account for the command.
+    Opaque {},
+    /// A person's answer to an approval.
+    Approval {
+        request: Id,
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        answered_via: Option<Name>,
+    },
+    /// An approval expired. The fallback is deny.
+    Expiry { request: Id },
+}
+
+impl TryFrom<&crate::ports::policy::DecisionSource> for ToolDecisionSource {
+    type Error = crate::ident::BoundError;
+
+    fn try_from(source: &crate::ports::policy::DecisionSource) -> Result<Self, Self::Error> {
+        use crate::ports::policy::DecisionSource as S;
+        Ok(match source {
+            S::ProtectedFloor { pattern, layer: _ } => Self::ProtectedFloor {
+                pattern: Label::new(pattern)?,
+            },
+            S::Rule {
+                id,
+                layer: _,
+                effect,
+            } => Self::Rule {
+                id: Id::new(id)?,
+                effect: *effect,
+            },
+            S::Grant { request } => Self::Grant {
+                request: Id::new(request)?,
+            },
+            S::GrantExpired {
+                request,
+                expires_at_unix_ms,
+            } => Self::GrantExpired {
+                request: Id::new(request)?,
+                expires_at_unix_ms: *expires_at_unix_ms,
+            },
+            S::Mode { mode } => Self::Mode { mode: *mode },
+            S::Trust { trust } => Self::Trust { trust: *trust },
+            S::Hook { id, class } => Self::Hook {
+                id: Id::new(id)?,
+                class: *class,
+            },
+            S::Sandbox => Self::Sandbox {},
+            S::Opaque => Self::Opaque {},
+            S::Approval {
+                request,
+                answered_via,
+            } => Self::Approval {
+                request: Id::new(request)?,
+                answered_via: answered_via.as_deref().map(Name::new).transpose()?,
+            },
+            S::Expiry { request } => Self::Expiry {
+                request: Id::new(request)?,
+            },
+        })
     }
 }
 
@@ -1143,6 +1270,23 @@ pub struct ApprovalBody {
         skip_serializing_if = "Option::is_none"
     )]
     pub all_tools: Option<AllToolsCeiling>,
+    /// Whether `summary` was cut to its bound (record word 6). A word-6
+    /// writer writes it on every approval, true or false. Absent in a record
+    /// written before word 6, and never `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub summary_cut: Option<bool>,
+    /// Where the committed answer was given (record word 6). Absent while
+    /// there is no answer, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answered_via: Option<crate::conversation::index::AnsweredVia>,
 }
 
 wire_enum! {
@@ -1248,6 +1392,21 @@ pub struct EffectChange {
     pub current: Digest,
 }
 
+/// One error code's closed detail words (record word 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorDetails {
+    /// The error item's code.
+    pub code: &'static str,
+    /// The detail words it admits.
+    pub details: &'static [&'static str],
+}
+
+/// Every code that takes a detail, with its words.
+pub const ERROR_DETAILS: &[ErrorDetails] = &[ErrorDetails {
+    code: "budget_refused",
+    details: &["daily_own", "daily_team", "commission"],
+}];
+
 /// An error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, try_from = "ErrorBodyWire")]
@@ -1291,6 +1450,26 @@ pub struct ErrorBody {
         deserialize_with = "crate::ident::present"
     )]
     pub declined: Option<crate::ports::inference::ProviderRefusal>,
+    /// A closed word that refines `code`, from the code's row of
+    /// [`ERROR_DETAILS`]. Absent when the code has no row or the writer knows
+    /// no word, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub detail: Option<Name>,
+}
+
+impl ErrorBody {
+    /// Whether `detail` is one of the words [`ERROR_DETAILS`] lists for
+    /// `code`.
+    pub fn detail_admitted(code: &str, detail: &str) -> bool {
+        ERROR_DETAILS
+            .iter()
+            .find(|row| row.code == code)
+            .is_some_and(|row| row.details.contains(&detail))
+    }
 }
 
 /// The decoded members of an [`ErrorBody`] before the declined member's rule
@@ -1337,17 +1516,28 @@ struct ErrorBodyWire {
         deserialize_with = "crate::ident::present"
     )]
     declined: Option<crate::ports::inference::ProviderRefusal>,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    detail: Option<Name>,
 }
 
 /// The sentence of an error that carries `declined` under another code.
 pub const DECLINED_OUTSIDE_ITS_END: &str = "declined is present only on the model_declined error";
 
 impl TryFrom<ErrorBodyWire> for ErrorBody {
-    type Error = &'static str;
+    type Error = String;
 
     fn try_from(wire: ErrorBodyWire) -> Result<Self, Self::Error> {
         if wire.declined.is_some() && wire.code.as_str() != super::outcome::MODEL_DECLINED {
-            return Err(DECLINED_OUTSIDE_ITS_END);
+            return Err(DECLINED_OUTSIDE_ITS_END.to_owned());
+        }
+        if let Some(detail) = &wire.detail
+            && !ErrorBody::detail_admitted(wire.code.as_str(), detail.as_str())
+        {
+            return Err(format!(
+                "error item: detail {} is not a word of code {}",
+                detail.as_str(),
+                wire.code.as_str()
+            ));
         }
         Ok(Self {
             code: wire.code,
@@ -1356,6 +1546,7 @@ impl TryFrom<ErrorBodyWire> for ErrorBody {
             inference_refusal: wire.inference_refusal,
             effect_change: wire.effect_change,
             declined: wire.declined,
+            detail: wire.detail,
         })
     }
 }
@@ -1982,4 +2173,19 @@ pub struct ArtifactBody {
     /// `table` reference; `None` when it is missing.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub content: Option<ContentRef>,
+    /// Display text the turn produced for it (record word 6, G25).
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title: Option<Label>,
+    /// The provider resource it shows, from the provider's resolve answer
+    /// at the call (record word 6, G25).
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mention: Option<crate::mention::MentionRef>,
 }

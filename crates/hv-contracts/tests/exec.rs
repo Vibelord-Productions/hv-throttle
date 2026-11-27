@@ -56,6 +56,7 @@ const TABLE: &[Row] = &[
     (ExitReason::ToolSpecTooLarge, 1, Axis::Execution),
     (ExitReason::EventTooLarge, 1, Axis::Execution),
     (ExitReason::ToolCallTooLarge, 1, Axis::Execution),
+    (ExitReason::ModelDeclined, 77, Axis::Execution),
 ];
 
 /// The reasons whose code is proposed, not registered.
@@ -151,9 +152,7 @@ fn a_sabotaged_row_is_caught() {
         "{problems:?}"
     );
     sabotaged.pop();
-    assert!(
-        table_problems(&sabotaged).contains(&"tool_call_too_large is not in the table".to_owned())
-    );
+    assert!(table_problems(&sabotaged).contains(&"model_declined is not in the table".to_owned()));
 }
 
 #[test]
@@ -246,7 +245,7 @@ fn the_overlay_reads_pool_budget_inference_tool_call_over_both_pinned_copies() {
             .position(|word| word == "pool_refused")
             .expect("pool_refused");
         assert_eq!(
-            amended[pool..pool + 8],
+            amended[pool..pool + 9],
             [
                 "pool_refused",
                 "budget_refused",
@@ -255,12 +254,13 @@ fn the_overlay_reads_pool_budget_inference_tool_call_over_both_pinned_copies() {
                 "messages_too_many",
                 "tools_too_many",
                 "tool_spec_too_large",
-                "event_too_large"
+                "event_too_large",
+                "model_declined"
             ],
             "{file}"
         );
         // The pinned word after them still follows them.
-        assert_eq!(amended[pool + 8], "client_not_admitted", "{file}");
+        assert_eq!(amended[pool + 9], "client_not_admitted", "{file}");
         // The order agrees with `ExitReason`'s declaration order.
         let declared: Vec<&str> = ExitReason::ALL
             .iter()
@@ -449,7 +449,7 @@ fn every_registry_reason_and_code_has_a_variant() {
         .copied()
         .filter(|word| *word != "cancelled")
         .collect();
-    assert_eq!(reasons.len(), 19, "the registry has nineteen reasons");
+    assert_eq!(reasons.len(), 20, "the registry has twenty reasons");
     assert_eq!(
         outcome_exits.len(),
         8,

@@ -122,6 +122,9 @@ pub struct Plan {
     /// `None` when the request sets no control and the catalogue does not
     /// serve the model (the request's own model is sent).
     pub upstream_model: Option<String>,
+    /// The most cache marks the render writes into the body
+    /// ([`super::cache_marks::decide`]); `None` when it writes none.
+    pub cache_marks: Option<u32>,
 }
 
 /// The controls `controls` sets, in `Control` order.
@@ -236,6 +239,7 @@ pub fn plan(
     }
     let mut plan = Plan {
         upstream_model: entry.map(|entry| entry.upstream_model.clone()),
+        cache_marks: super::cache_marks::decide(request, entry),
         ..Plan::default()
     };
     if let Some(first) = set.first() {

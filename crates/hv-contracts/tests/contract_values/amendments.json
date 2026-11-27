@@ -134,6 +134,15 @@
       "value": "exec.exit_reasons"
     },
     {
+      "add": "model_declined",
+      "after": "event_too_large",
+      "authority": "Coordinator d2 ruling, 24 November 2026: a journalled ExecOutcome reason is a new closed execution value, and record-format's word-8 readers land before the writer.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "VIBE-3682 repair item 2",
+      "value": "exec.exit_reasons"
+    },
+    {
       "add": "service_unreachable",
       "after": "session_name_taken",
       "authority": "Row (d), integration's admission of 22 November 2026: a commissioned run whose Work service could not be reached on this computer's own socket was not started; rocket exec reports service_unreachable at exit 69 (EX_UNAVAILABLE) on the execution axis, never config_invalid.",

@@ -649,11 +649,15 @@ const OTHER_OPERATION: &str = "01890a5d-ac96-774b-bcce-b302099a8058";
 const PERSON: &str = "oidc-6b1e0c5a";
 /// RFC 7638's example thumbprint: 43 base64url characters.
 const THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
+/// A benchmark campaign's reserved machine principal (VIBE-3730), as the
+/// introspection answer of a campaign trial session names it.
+const CAMPAIGN: &str = "campaign-7c1d2e9f";
 
 /// A served remote request of `ORG`, stamped from a live answer.
 fn served_request(n: u32) -> RequestRow {
     RequestRow {
         outcome: some("admitted"),
+        dispatch_billing: None,
         payload_digest: Some(format!("sha256:{n:064x}")),
         request_class: Some("interactive".to_owned()),
         catalog_revision: Some("17".to_owned()),
@@ -678,6 +682,30 @@ fn served_request(n: u32) -> RequestRow {
         capacity_cause: None,
         capacity_scope: None,
     }
+}
+
+/// A served remote request of `ORG` under a campaign trial session (0017,
+/// VIBE-3730): the session method is `campaign_trial`, and its principal and
+/// its actor are the campaign's machine, never a person. Its operation is
+/// its own, so the retried operation's count stands.
+fn trial_request(n: u32) -> RequestRow {
+    let mut row = served_request(n);
+    row.operation_id = Some(uuid(0x1700 + n));
+    row.principal_kind = some("machine");
+    row.principal_id = some(CAMPAIGN);
+    row.session_method = some("campaign_trial");
+    row.actor_kind = some("machine");
+    row.actor_id = some(CAMPAIGN);
+    row
+}
+
+/// A served remote request of `ORG` with the billing its call was admitted
+/// under (0018), on an operation of its own.
+fn billed_request(n: u32, billing: &str) -> RequestRow {
+    let mut request = served_request(n);
+    request.operation_id = Some(uuid(n + 0x1000));
+    request.dispatch_billing = some(billing);
+    request
 }
 
 /// Claims exercise both the team key and the NULL organization key.
@@ -820,6 +848,18 @@ fn request_cases() -> Vec<RequestCase> {
     unstamped.actor_id = None;
     let mut machine = served_request(0x50a);
     machine.session_method = some("machine_standing");
+    // 0017's one row CHECK ties a campaign trial to its machine: each wrong
+    // pair is its own row, and each breaks that CHECK alone.
+    let mut person_as_machine_actor = served_request(0x521);
+    person_as_machine_actor.actor_kind = some("machine");
+    let mut trial_as_person_actor = trial_request(0x522);
+    trial_as_person_actor.actor_kind = some("person");
+    let mut trial_of_a_person = trial_request(0x523);
+    trial_of_a_person.principal_kind = some("person");
+    let mut person_of_a_machine = served_request(0x524);
+    person_of_a_machine.principal_kind = some("machine");
+    let mut trial_without_its_actor = refused_request(0x525, "not_live");
+    trial_without_its_actor.session_method = some("campaign_trial");
     let mut half_capacity = refused_request(0x50b, "concurrency");
     half_capacity.capacity_cause = some("concurrency");
     let mut half_actor = refused_request(0x50c, "not_live");
@@ -946,7 +986,43 @@ fn request_cases() -> Vec<RequestCase> {
             "a machine actor's session method",
             machine,
             None,
-            check("requests_session_method_check"),
+            check("requests_session_methods_check"),
+        ),
+        case(
+            "a campaign trial's request, stamped with its machine",
+            trial_request(0x520),
+            Some(verdict(0x520, Some(ORG), "live")),
+            Verdict::Accepted,
+        ),
+        case(
+            "a person's session with a machine actor",
+            person_as_machine_actor,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a campaign trial with a person actor",
+            trial_as_person_actor,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a campaign trial of a person principal",
+            trial_of_a_person,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a person's session of a machine principal",
+            person_of_a_machine,
+            None,
+            check("requests_trial_machine_check"),
+        ),
+        case(
+            "a campaign trial with no actor and no principal",
+            trial_without_its_actor,
+            None,
+            check("requests_trial_machine_check"),
         ),
         case(
             "a cause without its scope",
@@ -977,6 +1053,33 @@ fn request_cases() -> Vec<RequestCase> {
             refused_request(0x501, "proof_invalid"),
             None,
             unique(&["request_id"]),
+        ),
+        // 0018: the billing a claimed call was admitted under. Each of the
+        // three words is taken, a word outside the set is refused by name,
+        // and a row with none (every row above) stands.
+        case(
+            "a request admitted on a subscription-only pool",
+            billed_request(0x530, "subscription_only"),
+            None,
+            Verdict::Accepted,
+        ),
+        case(
+            "a request admitted where an API key can serve",
+            billed_request(0x531, "api_key_can_serve"),
+            None,
+            Verdict::Accepted,
+        ),
+        case(
+            "a request the team budget settles",
+            billed_request(0x532, "team_settled"),
+            None,
+            Verdict::Accepted,
+        ),
+        case(
+            "a request with a billing word outside the set",
+            billed_request(0x533, "free"),
+            None,
+            check("requests_dispatch_billing_check"),
         ),
     ]
 }
@@ -1262,12 +1365,20 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         claim.operation_id = Some(uuid(0x6f2));
         let mut admitted = claim.clone();
         admitted.outcome = some("admitted");
+        // 0018: the billing is written with the admission. The claim that
+        // follows names none, and the stored word is kept as it was.
+        admitted.dispatch_billing = some(if organization.is_some() {
+            "team_settled"
+        } else {
+            "subscription_only"
+        });
         assert_eq!(
             store.claim_admitted_request(&claim),
             Err(StoreError::Refused(Refusal::NotFound))
         );
         store.insert_request(&admitted, None, None)?;
         store.claim_admitted_request(&claim)?;
+        claim.dispatch_billing = admitted.dispatch_billing.clone();
         assert_eq!(
             store.request(organization, &claim.request_id)?,
             Some(claim.clone())
@@ -1535,12 +1646,20 @@ async fn observe_postgres(
         claim.operation_id = Some(uuid(0x6f2));
         let mut admitted = claim.clone();
         admitted.outcome = some("admitted");
+        // 0018, as in the SQLite half: the admission's billing is kept by
+        // the claim that follows.
+        admitted.dispatch_billing = some(if organization.is_some() {
+            "team_settled"
+        } else {
+            "subscription_only"
+        });
         assert_eq!(
             checks.claim_admitted_request(&claim).await,
             Err(StoreError::Refused(Refusal::NotFound))
         );
         checks.insert_request(&admitted, None, None).await?;
         checks.claim_admitted_request(&claim).await?;
+        claim.dispatch_billing = admitted.dispatch_billing.clone();
         assert_eq!(
             checks.request(organization, &claim.request_id).await?,
             Some(claim.clone())
