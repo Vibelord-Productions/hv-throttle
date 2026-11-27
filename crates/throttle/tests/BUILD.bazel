@@ -194,6 +194,7 @@ exports_files(
         "fixtures/tool_gateway/harvest/seta.json",
         "fixtures/wire_verdicts/proxy-entitlement-denial.body.json",
         "fixtures/wire_verdicts/proxy-rate-limit-diagnostic.body.json",
+        "fixtures/words/cad-3784-campaign-cap-gate.json",
         "fleet_snapshot_v1.rs",
         "forward_once_characterization.rs",
         "golden/in_anthropic_stream.sse",

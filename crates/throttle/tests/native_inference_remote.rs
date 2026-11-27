@@ -384,6 +384,13 @@ impl TrialLedger for Double {
             .cloned()
             .collect())
     }
+
+    /// The double keeps no admission by request id, so it records no worst
+    /// case for any call: a cut sibling call asked of it is one the gate
+    /// cannot count, and the gate refuses.
+    fn reserved(&self, _organization: &str, _request_id: &str) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
 }
 
 impl RemoteAdmission for Double {
@@ -1922,7 +1929,13 @@ async fn the_campaigns_cap_refuses_a_trial_with_the_cap_and_the_sum_so_far() {
     .await;
     assert_eq!(
         spent_detail(&reply, CapacityScope::Team),
-        spent_words(trial_budget::CAP, CAMPAIGN_CAP - 1, CAMPAIGN_CAP)
+        format!(
+            "{}: {} of {} {}",
+            trial_budget::CAP,
+            CAMPAIGN_CAP - 1,
+            CAMPAIGN_CAP,
+            trial_budget::CAP_TAIL
+        )
     );
     assert_eq!(daemon.upstream.len(), 0, "no upstream byte");
     assert!(
