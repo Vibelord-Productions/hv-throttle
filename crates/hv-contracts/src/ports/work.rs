@@ -1969,4 +1969,17 @@ pub struct TasksPage {
     /// records that it covers every task, and this is the last page. A
     /// short page never reads as whole on its own.
     pub complete: bool,
+    /// The serving owner's clock, in Unix milliseconds, when this page's
+    /// one read was taken (C3.1, the workspace track's work-view read): the
+    /// read basis a person sees beside the page. It is the source's time and
+    /// is shown as such. A reader takes a page's age on its own clock, from
+    /// when it received the answer, never by subtracting this from its own
+    /// clock. Absent, never `null`, from a writer that does not stamp it: the
+    /// reader then shows the age as unknown, never as fresh.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub read_at_unix_ms: Option<u64>,
 }
