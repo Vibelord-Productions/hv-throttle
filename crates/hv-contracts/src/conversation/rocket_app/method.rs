@@ -1358,10 +1358,27 @@ pub const REGISTERED_WORD_PATTERN: &str = "^[a-z][a-z0-9_]*$";
 
 /// The registered words of [`TurnWaiting::cause`]: the causes of a capacity
 /// refusal a turn waits through, by their words on the inference port
-/// (`CapacityCause` in `ports::inference`). A call refused for a budget does
-/// not wait, so the budget causes are not words of this member. The word
-/// `unknown` is never registered here.
-pub const TURN_WAITING_CAUSES: &[&str] = &["pool", "concurrency"];
+/// (`CapacityCause` in `ports::inference`), and [`TURN_WAITING_UNREACHABLE`]:
+/// the model service was not reached before any event, and nothing of the
+/// call was sent; the engine waits within the same bound and sends the same
+/// request again. A call refused for a budget does not wait, so the budget
+/// causes are not words of this member. The word `unknown` is never
+/// registered here.
+pub const TURN_WAITING_CAUSES: &[&str] = &["pool", "concurrency", TURN_WAITING_UNREACHABLE];
+
+/// The cause of a turn that waits for a model service it did not reach
+/// before any event ([`TURN_WAITING_CAUSES`]). It is always sent with the
+/// scope [`TURN_WAITING_SCOPE_SERVICE`].
+pub const TURN_WAITING_UNREACHABLE: &str = "unreachable";
+
+/// The scope of [`TURN_WAITING_UNREACHABLE`]: the model service itself, which
+/// is nobody's limit. It is never sent with a capacity cause.
+pub const TURN_WAITING_SCOPE_SERVICE: &str = "service";
+
+/// The registered words of [`TurnWaiting::scope`]: the inference port's
+/// `CapacityScope` words (`team`, `person`) and
+/// [`TURN_WAITING_SCOPE_SERVICE`].
+pub const TURN_WAITING_SCOPES: &[&str] = &["team", "person", TURN_WAITING_SCOPE_SERVICE];
 
 /// The body of a `turn_waiting` event ([`EventPayload::TurnWaiting`]): which
 /// turn waits, why, on whose limit, and how long from the moment the event
@@ -1381,9 +1398,11 @@ pub struct TurnWaiting {
     /// [`REGISTERED_WORD_PATTERN`] of at most 64 bytes.
     #[serde(deserialize_with = "registered_word")]
     pub cause: Name,
-    /// Whose limit refused it: from this writer a word of the inference
-    /// port's `CapacityScope` (`team` or `person`). A reader accepts any
-    /// word of [`REGISTERED_WORD_PATTERN`] of at most 64 bytes.
+    /// Whose limit refused it: from this writer one of
+    /// [`TURN_WAITING_SCOPES`]: a word of the inference port's
+    /// `CapacityScope` (`team` or `person`) with a capacity cause, and
+    /// `service` with the cause `unreachable`. A reader accepts any word of
+    /// [`REGISTERED_WORD_PATTERN`] of at most 64 bytes.
     #[serde(deserialize_with = "registered_word")]
     pub scope: Name,
     /// Milliseconds from the moment the event was made until the engine

@@ -88,8 +88,15 @@ wire_enum! {
         /// An effect's outcome is unknown after reconciliation (PRD section
         /// 5B.20).
         UnresolvedEffects = "unresolved_effects",
-        /// Throttle stayed unreachable past the wait bound.
+        /// The turn waited for the model service, which stayed unreachable,
+        /// to the wait bound (VIBE-3832): the one meaning of this word.
         ThrottleUnreachable = "throttle_unreachable",
+        /// The model call was refused, or could not be made, and was not
+        /// tried again: every end at once that is not a wait run out
+        /// (VIBE-3832, the coordinator's ruling of 27 November 2026). A
+        /// refusal `start` returned, one the service answered, one the
+        /// stream cannot place, and a catalogue read that could not be made.
+        ThrottleCallFailed = "throttle_call_failed",
         /// The binding was refused.
         BindingRefused = "binding_refused",
         /// The pool refused past the wait bound: a capacity refusal whose
@@ -199,6 +206,7 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         R::OutputFailed => Axis::Delivery,
         R::UnresolvedEffects => Axis::Effects,
         R::ThrottleUnreachable
+        | R::ThrottleCallFailed
         | R::BindingRefused
         | R::PoolRefused
         | R::BudgetRefused
@@ -239,6 +247,7 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
         Some(reason) => match reason {
             // PRD section 5B.17: wait within the bound, then exit 75.
             R::ThrottleUnreachable
+            | R::ThrottleCallFailed
             | R::PoolRefused
             | R::PinnedRouteUnavailable
             | R::StreamInterrupted => EXIT_TEMPFAIL,
