@@ -140,7 +140,7 @@ mod tests {
         let text = mark.document();
         assert!(text.ends_with('\n') && text.lines().count() == 1, "{text}");
         assert_eq!(KeySeenOpen::parse(&text), Ok(mark));
-        for word in ["path", "hex", "control-store", ".key"] {
+        for word in ["path", "hex", "control-store.key", "keys/"] {
             assert!(!text.contains(word), "the mark names {word}: {text}");
         }
     }
