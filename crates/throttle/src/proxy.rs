@@ -22028,15 +22028,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 hold.release();
             }
         }
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            claim.release_refused();
-            return native::capacity_response(
-                response.headers(),
-                "the pool has no capacity for this call now",
-            );
-        }
-        claim.release();
-        return native::failed_response(status, &request, &context);
+        return native::answer_unserved(claim, status, response.headers(), &request, &context);
     }
     let run_context = context.clone();
     let streamed = native::stream_response(
