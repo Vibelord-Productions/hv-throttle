@@ -1,0 +1,16 @@
+{
+ "ticket": "CAD-3768",
+ "comment": "f1862ba1-c361-44e8-ad6f-c2ae9180cb3c",
+ "updatedAt": "2026-11-27T00:55:33.500Z",
+ "heading": "**The design master's letters for a model call that ended at once: FINAL** (27 November 2026; marked final in place after three reads, each read whole by me: the engine's, Rocket!'s file fecc450c07428689, 61 lines, with its addition; and the model service's, throttle-runtime's file e19a379be7901e9d, 31 lines. Exactly one blockquote stands in this comment. The letters did not change after marking. One paragraph outside them was changed after marking, on the rows' keeper's fact: \"The row's form\", below.)",
+ "line": "The model call was refused or could not be made \u00b7 the prompt stays in the conversation",
+ "line_utf8_hex": "546865206d6f64656c2063616c6c207761732072656675736564206f7220636f756c64206e6f74206265206d61646520c2b7207468652070726f6d707420737461797320696e2074686520636f6e766572736174696f6e",
+ "line_sha256": "bede1f12b1b99f89a3d489a5d0402422e2c599219799c4a8fa6e6dd0a3b23ecd",
+ "opening": "The model call was refused or could not be made",
+ "opening_utf8_hex": "546865206d6f64656c2063616c6c207761732072656675736564206f7220636f756c64206e6f74206265206d616465",
+ "parts": [
+  "The model call was refused or could not be made",
+  "the prompt stays in the conversation"
+ ],
+ "apostrophes_0x27": 0
+}

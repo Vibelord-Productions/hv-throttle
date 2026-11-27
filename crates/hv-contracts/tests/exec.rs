@@ -26,6 +26,7 @@ type Row = (ExitReason, i32, Axis);
 /// of 9 November 2026 as its source.
 const TABLE: &[Row] = &[
     (ExitReason::ThrottleUnreachable, 75, Axis::Execution),
+    (ExitReason::ThrottleCallFailed, 75, Axis::Execution),
     (ExitReason::PoolRefused, 75, Axis::Execution),
     (ExitReason::PinnedRouteUnavailable, 75, Axis::Execution),
     (ExitReason::StreamInterrupted, 75, Axis::Execution),
@@ -73,6 +74,8 @@ const PROPOSED: [ExitReason; 5] = [
 const RULED: &[ExitReason] = &[
     ExitReason::BudgetRefused,
     ExitReason::ServiceUnreachable,
+    // The coordinator's ruling of 27 November 2026 (VIBE-3832): exit 75.
+    ExitReason::ThrottleCallFailed,
     ExitReason::MessagesTooMany,
     ExitReason::ToolsTooMany,
     ExitReason::ToolSpecTooLarge,
@@ -449,7 +452,7 @@ fn every_registry_reason_and_code_has_a_variant() {
         .copied()
         .filter(|word| *word != "cancelled")
         .collect();
-    assert_eq!(reasons.len(), 20, "the registry has twenty reasons");
+    assert_eq!(reasons.len(), 21, "the registry has twenty-one reasons");
     assert_eq!(
         outcome_exits.len(),
         8,

@@ -1,0 +1,16 @@
+{
+ "ticket": "CAD-3765",
+ "comment": "50845426-3355-493a-85a8-777887322ed0",
+ "updatedAt": "2026-11-27T00:31:22.941Z",
+ "heading": "**The design master's letters for the end of a wait for the model service: FINAL** (27 November 2026; marked final in place after three reads, each read by me: the engine's, Rocket!'s file 5fb5446b3b38a3ca, whole, with its four answers at the repair's new head eb2e9e3a2b; the rows', conversation-client's file 143230e6d8d0526f, its addition on this ticket whole; the page's, the product's lane hyper, file 783deabfd109bc3a, whole. Exactly one blockquote stands in this comment. The letters did not change between the revision the keepers read and this one.)",
+ "line": "Can't reach the model service \u00b7 stopped waiting after \u2039waited\u203a \u00b7 the prompt stays in the conversation",
+ "line_utf8_hex": "43616e277420726561636820746865206d6f64656c207365727669636520c2b72073746f707065642077616974696e6720616674657220e280b9776169746564e280ba20c2b7207468652070726f6d707420737461797320696e2074686520636f6e766572736174696f6e",
+ "line_sha256": "e9ae74da5574b2244c8f3c6372b6fee86c0a9a2089dcddcc72f99e3cf9a97612",
+ "opening": "Can't reach the model service",
+ "opening_utf8_hex": "43616e277420726561636820746865206d6f64656c2073657276696365",
+ "parts": [
+  "Can't reach the model service",
+  "stopped waiting after \u2039waited\u203a",
+  "the prompt stays in the conversation"
+ ]
+}
