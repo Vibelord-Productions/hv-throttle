@@ -12,6 +12,36 @@
       "items": {
         "additionalProperties": false,
         "properties": {
+          "applies": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "enum": [
+                  "start",
+                  "restart",
+                  "stage",
+                  "act",
+                  "hot"
+                ],
+                "type": "string"
+              },
+              "to": {
+                "enum": [
+                  "runs",
+                  "session",
+                  "exec_runs",
+                  "terminal_view",
+                  "not_yet"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "to",
+              "at"
+            ],
+            "type": "object"
+          },
           "key": {
             "description": "Registered setting key; the decoder checks segment and parameter grammar.",
             "maxLength": 160,
@@ -19,6 +49,47 @@
             "type": "string",
             "x-lanes-alphabet": "token",
             "x-lanes-max-bytes": 160
+          },
+          "not_used": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "reason": {
+                  "enum": [
+                    "credential_beyond_inherited",
+                    "guarded_key_from_file",
+                    "widens_inherited_bound",
+                    "allow_rule_from_file",
+                    "drops_inherited_rule"
+                  ],
+                  "type": "string"
+                },
+                "scope": {
+                  "enum": [
+                    "product",
+                    "organization",
+                    "machine",
+                    "account",
+                    "plugin",
+                    "workspace",
+                    "repository",
+                    "lane",
+                    "device",
+                    "run",
+                    "workflow",
+                    "child"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "scope",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "maxItems": 12,
+            "type": "array"
           },
           "revision": {
             "maximum": 18446744073709551615,

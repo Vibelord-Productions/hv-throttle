@@ -239,6 +239,10 @@ wire_enum_schemas!(
     super::request::WithdrawnCode,
     super::thread::TurnState,
     super::item::ToolOperation,
+    super::item::MessagePart,
+    super::item::ToolRefusalKind,
+    super::item::LeftOutReach,
+    crate::model::GrantScope,
     super::turn_instructions::InstructionSource,
     super::turn_instructions::NotAppliedReason,
     crate::ports::work::DispositionRefusal,
@@ -363,6 +367,7 @@ impl WireSchema for Item {
             required::<super::item::ItemStatus>("status"),
             required::<BoundedVec<ActionId, LIST_MAX>>("actions"),
             required::<ItemBody>("body"),
+            optional::<super::item::StretchSummary>("stretch_summary"),
         ])
     }
 }
@@ -392,6 +397,10 @@ impl WireSchema for ItemBody {
                 (ItemKind::Artifact.wire(), ArtifactBody::schema()),
                 (ItemKind::Result.wire(), ResultCard::schema()),
                 (ItemKind::Commission.wire(), CommissionCard::schema()),
+                (
+                    ItemKind::Explainer.wire(),
+                    super::item::ExplainerBody::schema(),
+                ),
             ],
         )
     }
@@ -407,6 +416,7 @@ impl WireSchema for MessageBody {
             optional::<
                 BoundedVec<crate::upload::UploadRef, { super::item::MESSAGE_ATTACHMENTS_MAX }>,
             >("attachments"),
+            optional::<super::item::MessagePart>("part"),
         ])
     }
 }
@@ -496,6 +506,74 @@ impl WireSchema for ToolBody {
             required_nullable::<AttemptOwner>("attempt_owner"),
             optional::<super::item::ToolOrigin>("origin"),
             optional::<super::item::ToolOperation>("operation"),
+            optional::<super::item::ToolTarget>("target"),
+            optional::<super::item::AdmittedBy>("admitted_by"),
+            optional::<super::item::ToolRefusal>("refusal"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::ToolTarget {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<Label>("path"),
+            required_nullable::<Label>("host"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::AdmittedBy {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("asked", empty()),
+                ("rule", object(vec![required::<Name>("rule")])),
+                (
+                    "grant",
+                    object(vec![required::<crate::model::GrantScope>("scope")]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for super::item::ToolRefusal {
+    fn schema() -> Value {
+        object(vec![
+            required::<super::item::ToolRefusalKind>("kind"),
+            required::<Content>("pattern"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::AllToolsCeiling {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<super::item::LeftOutReach, 5>>("except"),
+            required::<u64>("expires_at_unix_ms"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::StretchSummary {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("text"),
+            required::<ItemId>("first_item"),
+            required::<OperationId>("summary_call"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::ExplainerBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("title"),
+            required::<Content>("markup"),
+            required::<Content>("text_fallback"),
+            required::<u32>("height_max"),
         ])
     }
 }
@@ -654,6 +732,7 @@ impl WireSchema for ApprovalBody {
             required_nullable::<super::item::GrantCeiling>("always"),
             required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
             required_nullable::<super::item::ApprovalDecision>("decision"),
+            optional::<super::item::AllToolsCeiling>("all_tools"),
         ])
     }
 }
@@ -1145,6 +1224,9 @@ fn server_request_schema(only: &[&str]) -> Value {
         required::<u64>("opened_at_unix_ms"),
         required::<DecisionFields>("decision"),
         required_schema("payload", server_request_payload_schema(only)),
+        optional::<BoundedVec<super::item::ApprovalDecision, { super::request::OFFERED_MAX }>>(
+            "offered",
+        ),
     ])
 }
 
