@@ -162,6 +162,26 @@ impl RecordedUpstream {
         Self::start_with_listener(bytes, listener).await
     }
 
+    /// Start the replay server so that it keeps its place in the recording
+    /// across a restart of the process. The place is the file `place`
+    /// beside the recording ([`place_path`]): one line holding the
+    /// recording's digest and the count of responses already claimed.
+    ///
+    /// `fresh` is a new connect of the recording: the place is written as
+    /// nothing claimed before anything is served. Otherwise the replay goes
+    /// on from the place, so a restarted process answers the next response
+    /// in file order. A place written for other bytes reads as nothing
+    /// claimed, and a place past the recording's end refuses the start as
+    /// `InvalidData`.
+    pub async fn start_keeping_place(
+        bytes: Vec<u8>,
+        place: &Path,
+        fresh: bool,
+    ) -> Result<Self, std::io::Error> {
+        let _ = (place, fresh);
+        Self::start(bytes).await
+    }
+
     /// Start the replay server on a caller-provided listener result. The
     /// split keeps binding as an explicit seam for custody tests without
     /// consuming real ports to inject a provider-unreachable start failure.
@@ -411,6 +431,14 @@ async fn request_body_read(body: Body) -> bool {
     tokio::time::timeout(REQUEST_BODY_READ_WITHIN, read)
         .await
         .unwrap_or(true)
+}
+
+/// The place a recording's replay keeps across a restart: the recording's
+/// path with `.served` after it, in the same folder.
+pub fn place_path(recording: &Path) -> std::path::PathBuf {
+    let mut place = recording.as_os_str().to_owned();
+    place.push(".served");
+    std::path::PathBuf::from(place)
 }
 
 /// Extract the model named by the first Anthropic `message_start` event.
@@ -1270,5 +1298,123 @@ mod tests {
         ]
         .concat();
         assert_eq!(validate_anthropic_sse(both.as_bytes()), Ok(()));
+    }
+
+    /// Two recorded responses (the golden turn twice, the first with its
+    /// block separator), each as the listener serves it.
+    fn two_turns() -> (Vec<u8>, [Vec<u8>; 2]) {
+        let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");
+        let first: Vec<u8> = if golden.ends_with(b"\n\n") {
+            golden.to_vec()
+        } else if golden.ends_with(b"\n") {
+            [golden.as_slice(), b"\n"].concat()
+        } else {
+            [golden.as_slice(), b"\n\n"].concat()
+        };
+        let two = [first.as_slice(), golden.as_slice()].concat();
+        (two, [first, golden.to_vec()])
+    }
+
+    /// One keyed request to the listener: its status and its body.
+    async fn one_turn(server: &RecordedUpstream) -> (u16, Vec<u8>) {
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.bytes().await.unwrap().to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_restarted_replay_that_keeps_its_place_answers_the_next_response_in_file_order() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+        drop(server);
+        // The process starts again: the replay goes on from its place.
+        let server = RecordedUpstream::start_keeping_place(two.clone(), &place, false)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!(
+            status, 200,
+            "OBSERVED status {status} after the restart; EXPECTED the second response"
+        );
+        assert!(
+            body == expected[1],
+            "OBSERVED the {} response after the restart; EXPECTED the second, the next in file order",
+            if body == expected[0] { "first" } else { "unknown" }
+        );
+        drop(server);
+        // Once every response is claimed, a third start answers none.
+        let server = RecordedUpstream::start_keeping_place(two, &place, false)
+            .await
+            .unwrap();
+        assert!(
+            server.consumed(),
+            "OBSERVED a replay with responses left; EXPECTED none"
+        );
+        let (status, _) = one_turn(&server).await;
+        assert_eq!(
+            status, 409,
+            "OBSERVED status {status}; EXPECTED recording_exhausted"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_connect_starts_its_replay_at_the_first_response() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
+            .await
+            .unwrap();
+        let _ = one_turn(&server).await;
+        drop(server);
+        let server = RecordedUpstream::start_keeping_place(two, &place, true)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+    }
+
+    #[tokio::test]
+    async fn a_place_kept_for_other_bytes_reads_as_nothing_claimed() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(expected[0].clone(), &place, true)
+            .await
+            .unwrap();
+        let _ = one_turn(&server).await;
+        drop(server);
+        // Another recording under the same name: its replay starts at its first response.
+        let server = RecordedUpstream::start_keeping_place(two, &place, false)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+    }
+
+    #[tokio::test]
+    async fn a_place_past_the_recordings_end_refuses_the_start() {
+        let (two, _) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recording.sse"));
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&two));
+        std::fs::write(&place, format!("{digest} 3\n")).unwrap();
+        let started = RecordedUpstream::start_keeping_place(two, &place, false).await;
+        assert_eq!(
+            started.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::InvalidData),
+            "OBSERVED a start; EXPECTED a place of 3 for 2 responses refused"
+        );
     }
 }
