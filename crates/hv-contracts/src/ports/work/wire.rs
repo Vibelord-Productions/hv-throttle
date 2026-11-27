@@ -30,8 +30,8 @@ use crate::ports::execution::handoff::{
 use crate::ports::identity::NativeSessionId;
 use crate::ports::work::{
     AttemptControl, AttemptId, AttemptPayload, AttemptSpec, AttemptStatus, CandidateRef,
-    CandidateVerdict, CommissionAdmission, CommissionId, CommissionView, Lookup, Proposed,
-    RunAttemptEnding, VerificationOffer, WorkError,
+    CandidateVerdict, CommissionAdmission, CommissionId, CommissionView, Lookup, ProjectId,
+    Proposed, RunAttemptEnding, VerificationOffer, WorkError,
 };
 use crate::tools::effect::ExecutionContext;
 use crate::tools::footprint::RequestFootprint;
@@ -230,9 +230,78 @@ request!(WorkCommissionViewRequest {
 // by the service's `command.work.list` handler; no session socket method
 // carries it, so no older holder ever meets it. (The `request!` macro takes
 // no attributes, so this is a plain comment.)
-request!(WorkTasksRequest {
-    after: Option<Id>,
-});
+// `project`, when present, asks only that Work Project's tasks (S1); absent
+// is its one spelling, so a request written before it encodes unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkTasksRequest {
+    pub after: Option<Id>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub project: Option<ProjectId>,
+}
+
+/// `command.work.project.create` (S1 member 2): the owner creates the
+/// scope's Work Project. The operation id is the command's own; the scope
+/// and the principal are the admitted caller's, never the request's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectCreateRequest {
+    /// The Project's name: a project label, strict on the wire; whoever
+    /// takes a person's typed name calls `ProjectLabel::admit` before sending.
+    pub name: crate::relay_documents::ProjectLabel,
+}
+
+/// `command.work.project.rename` (S1 member 2): a new name at the next
+/// revision; the id never changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectRenameRequest {
+    /// The Project.
+    pub project: ProjectId,
+    /// The revision the caller read; another answers `revision_conflict`.
+    pub revision: u64,
+    /// The new name: a project label, strict on the wire.
+    pub name: crate::relay_documents::ProjectLabel,
+}
+
+/// `command.work.project.archive` (S1 member 2): the Project reads
+/// archived at the next revision; nothing is deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectArchiveRequest {
+    /// The Project.
+    pub project: ProjectId,
+    /// The revision the caller read; another answers `revision_conflict`.
+    pub revision: u64,
+}
+
+/// `command.work.project.show` (S1 member 2): one Project of the caller's
+/// record scope. A Project of another scope answers `not_found`, as one
+/// that does not exist does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectShowRequest {
+    /// The Project.
+    pub project: ProjectId,
+}
+
+/// `command.work.project.list` (S1 member 2): one page of the caller's
+/// Projects after `after`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProjectsRequest {
+    /// The last Project id of the page before; absent for the first page.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub after: Option<ProjectId>,
+}
 
 /// A control for a submitted attempt. `control` is read under the
 /// crate's object-enum name: an elicitation answer is a one-member object.
