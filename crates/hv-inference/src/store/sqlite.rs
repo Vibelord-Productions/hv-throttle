@@ -2040,6 +2040,18 @@ mod tests {
                 None,
             )
             .expect("an organization's claim");
+        // The gate's read on a team server is the organization's: the same
+        // row is left out there.
+        let mut organizations_on_subscription = claim_row(
+            "00000000-0000-4000-8000-0000000000c7",
+            Some(ORG),
+            TRIAL_A,
+            None,
+        );
+        organizations_on_subscription.dispatch_billing = Some("subscription_only".to_owned());
+        store
+            .insert_request(&organizations_on_subscription, None, None)
+            .expect("an organization's claim on a subscription-only pool");
 
         let found = store
             .unsettled_served_under_prefix(None, CAMPAIGN, 100)
