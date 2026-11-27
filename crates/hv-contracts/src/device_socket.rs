@@ -733,6 +733,8 @@ wire_enum! {
         /// The store refused, so nothing was recorded (DS-1 amend 3: an unpair that could not be recorded claims
         /// nothing removed). The board's existing word for it (hv-service's refusal.rs).
         StoreUnavailable = "store_unavailable",
+        /// The complete paired-read answer exceeds the relay document byte limit.
+        AnswerTooLarge = "answer_too_large",
     }
 }
 
@@ -749,6 +751,7 @@ impl DeviceSocketRefusal {
             Self::RateLimited => 429,
             Self::SessionUnknown => 404,
             Self::StoreUnavailable => 503,
+            Self::AnswerTooLarge => 500,
             Self::CodeUnknown
             | Self::CodeExpired
             | Self::CodeUsed

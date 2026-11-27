@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use hv_contracts::ident::Id;
@@ -242,6 +243,96 @@ impl DaemonHandle {
             self.task = None;
         }
     }
+
+    /// Kill the daemon within `bound` and assert what a killed daemon shows.
+    ///
+    /// When the kill returns, no descriptor of this process names the
+    /// listening socket (read on Linux, from `/proc`). Then a new connection
+    /// to the socket's path is refused within `bound`. The refusal is
+    /// awaited, not taken from one connect: a child that another test of
+    /// the same binary forked, and has not yet exec'd, holds a copy of the
+    /// listener, and a copy keeps the socket accepting until the child
+    /// execs or exits. That copy is another process's descriptor, so the
+    /// first check never sees it. A listener this process kept open would
+    /// fail the first check, and keep every connect accepted for the whole
+    /// bound.
+    pub async fn kill_and_assert_closed(&mut self, bound: Duration) {
+        #[cfg(target_os = "linux")]
+        let inode = listening_socket_inode(self.inferenced_socket())
+            .expect("the daemon's listening socket is in /proc/net/unix before the kill");
+        tokio::time::timeout(bound, self.kill())
+            .await
+            .expect("daemon kill must reap the socket task");
+        assert!(self.is_finished());
+        #[cfg(target_os = "linux")]
+        {
+            let holders = descriptors_naming_socket(inode);
+            assert!(
+                holders.is_empty(),
+                "OBSERVED descriptors {holders:?} of this process naming the listening socket \
+                 socket:[{inode}] after the kill returned; EXPECTED none"
+            );
+        }
+        let deadline = tokio::time::Instant::now() + bound;
+        loop {
+            match tokio::time::timeout_at(
+                deadline,
+                tokio::net::UnixStream::connect(self.inferenced_socket()),
+            )
+            .await
+            {
+                Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => return,
+                // Accepted by a copy of the listener held elsewhere, or not
+                // taken at once: ask again until the bound.
+                Ok(Ok(stream)) => drop(stream),
+                Ok(Err(_)) | Err(_) => {}
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a killed daemon must refuse new socket connections: no connect within {bound:?} \
+                 was refused"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// The flag of a listening socket in `/proc/net/unix` (`__SO_ACCEPTCON`).
+#[cfg(target_os = "linux")]
+const SOCKET_ACCEPTS_CONNECTIONS: u32 = 0x0001_0000;
+
+/// The inode of the socket listening at `path`, from `/proc/net/unix`
+/// (its columns: Num RefCount Protocol Flags Type St Inode Path).
+#[cfg(target_os = "linux")]
+fn listening_socket_inode(path: &Path) -> Option<u64> {
+    let table = std::fs::read_to_string("/proc/net/unix").ok()?;
+    let path = path.to_str()?;
+    table.lines().skip(1).find_map(|row| {
+        let columns: Vec<&str> = row.split_whitespace().collect();
+        if columns.len() < 8 || columns[7] != path {
+            return None;
+        }
+        let flags = u32::from_str_radix(columns[3], 16).ok()?;
+        if flags & SOCKET_ACCEPTS_CONNECTIONS == 0 {
+            return None;
+        }
+        columns[6].parse().ok()
+    })
+}
+
+/// The descriptors of this process that name the socket `inode`.
+#[cfg(target_os = "linux")]
+fn descriptors_naming_socket(inode: u64) -> Vec<String> {
+    let wanted = format!("socket:[{inode}]");
+    std::fs::read_dir("/proc/self/fd")
+        .expect("/proc/self/fd is readable")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            std::fs::read_link(entry.path())
+                .is_ok_and(|target| target.as_os_str() == wanted.as_str())
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 impl Drop for DaemonHandle {
@@ -514,7 +605,6 @@ impl Drop for ScratchHome {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     const DAEMON_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -546,19 +636,6 @@ mod tests {
             .expect("the seeded block is readable")
             .expect("the seeded block is held");
         assert_eq!(stored, fixture.bytes);
-        tokio::time::timeout(DAEMON_IO_TIMEOUT, handle.kill())
-            .await
-            .expect("daemon kill must reap the socket task");
-        assert!(handle.is_finished());
-        let connection = tokio::time::timeout(
-            DAEMON_IO_TIMEOUT,
-            tokio::net::UnixStream::connect(handle.inferenced_socket()),
-        )
-        .await
-        .expect("socket refusal must be observable within the stop timeout");
-        assert!(
-            connection.is_err(),
-            "a killed daemon must refuse new socket connections"
-        );
+        handle.kill_and_assert_closed(DAEMON_IO_TIMEOUT).await;
     }
 }

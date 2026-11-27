@@ -235,6 +235,7 @@ fn the_refusals_are_closed_words_in_this_order_with_their_status() {
             ("pairing_unconfirmed", 410),
             ("session_unknown", 404),
             ("store_unavailable", 503),
+            ("answer_too_large", 500),
         ]
     );
     assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
