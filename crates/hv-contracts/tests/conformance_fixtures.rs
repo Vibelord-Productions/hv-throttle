@@ -299,6 +299,7 @@ fn transcript() -> Built {
             declined: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
+            detail: None,
         }),
     );
     let mut stream = Stream::new();
@@ -1114,6 +1115,7 @@ fn runtime_facts() -> Built {
             inference_refusal: None,
             effect_change: None,
             declined: None,
+            detail: None,
         }),
     );
     stream.run(unresolved.clone());
@@ -1127,6 +1129,7 @@ fn runtime_facts() -> Built {
             inference_refusal: None,
             effect_change: None,
             declined: None,
+            detail: None,
         }),
     );
     stream.run(store.clone());
@@ -1254,6 +1257,8 @@ fn announced(tool: &str, summary: &str, call: &str) -> ToolBody {
         admitted_by: None,
         refusal: None,
         target: None,
+        refused_by: None,
+        mention: None,
     }
 }
 

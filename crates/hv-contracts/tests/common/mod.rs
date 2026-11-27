@@ -337,6 +337,8 @@ pub fn tool() -> ItemBody {
         admitted_by: None,
         refusal: None,
         target: None,
+        refused_by: None,
+        mention: None,
     })
 }
 
@@ -358,6 +360,8 @@ pub fn failed_tool() -> ItemBody {
         admitted_by: None,
         refusal: None,
         target: None,
+        refused_by: None,
+        mention: None,
     })
 }
 
@@ -400,6 +404,8 @@ pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision
         risk_flags: BoundedVec::new(vec![RiskFlag::Network]).expect("flags"),
         decision,
         all_tools: None,
+        summary_cut: None,
+        answered_via: None,
     })
 }
 
@@ -415,6 +421,7 @@ pub fn error_item() -> ItemBody {
         declined: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
+        detail: None,
     })
 }
 
@@ -757,6 +764,8 @@ pub fn artifact() -> ItemBody {
         source: Some(item_id(6)),
         exit_code: Some(-1),
         content: None,
+        title: None,
+        mention: None,
     })
 }
 

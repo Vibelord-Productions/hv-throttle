@@ -294,6 +294,7 @@ const REQUEST_COLUMNS: &[ColumnSpec] = &[
     col("request_class", Text, true, 11),
     col("catalog_revision", Text, true, 11),
     col("outcome", Text, true, 11),
+    col("dispatch_billing", Text, true, 18),
 ];
 
 const INTROSPECTION_VERDICT_COLUMNS: &[ColumnSpec] = &[
@@ -591,6 +592,11 @@ pub const TABLES: [TableSpec; 15] = [
             ("requests_capacity_pair_check", 5),
             ("requests_remote_stamp_check", 5),
             ("requests_outcome_check", 11),
+            ("requests_principal_kinds_check", 17),
+            ("requests_session_methods_check", 17),
+            ("requests_actor_kinds_check", 17),
+            ("requests_trial_machine_check", 17),
+            ("requests_dispatch_billing_check", 18),
         ],
     },
     TableSpec {
@@ -787,7 +793,15 @@ pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
 
 /// CHECKs retired by later pairs: table, name and removal version. The
 /// original declaration remains pinned for historical-schema validation.
-pub const CHECK_REMOVALS: &[(&str, &str, u64)] = &[("usage_facts", "facts_provider_check", 8)];
+pub const CHECK_REMOVALS: &[(&str, &str, u64)] = &[
+    ("usage_facts", "facts_provider_check", 8),
+    // 0017 (VIBE-3730): the request record admits a campaign trial's machine
+    // stamp. A name is pinned to the pair that declares it, so the three
+    // widened CHECKs come back under new names.
+    ("requests", "requests_principal_kind_check", 17),
+    ("requests", "requests_session_method_check", 17),
+    ("requests", "requests_actor_kind_check", 17),
+];
 
 /// Unique keys removed by a later rebuild, kept here so historical catalogue
 /// versions still describe the schema that their migration created.

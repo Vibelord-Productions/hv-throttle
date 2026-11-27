@@ -498,6 +498,7 @@ fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry(
         declined: None,
         code: common::name(EXECUTION_HOLDER_GONE),
         message: common::short("this session can no longer run commands"),
+        detail: None,
     };
     let json = serde_json::to_string(&error).expect("encode the error");
     assert!(json.contains(r#""code":"execution_holder_gone""#), "{json}");

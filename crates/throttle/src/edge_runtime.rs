@@ -1318,6 +1318,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                     let services = std::sync::Arc::new(crate::native_inference::NativeServices {
                         custody: base_services.custody,
                         team_budget: base_services.team_budget,
+                        trial_budget: base_services.trial_budget,
                         run_budget: local_usage
                             .clone()
                             .map(|usage| crate::native_inference::run_budget::RunBudgetMount(
@@ -1381,6 +1382,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             forwarder,
                             admission,
                             team_budget,
+                            trial_budget,
                             store_root: _,
                             path_lock,
                         } = mount;
@@ -1388,6 +1390,20 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             crate::native_inference::NativeServices {
                                 custody: services.custody.clone(),
                                 team_budget,
+                                // VIBE-3730: the trial gate reads this home's
+                                // claim rows, so a call cut by a stop refuses
+                                // its trial's next call.
+                                trial_budget: trial_budget.map(|parts| {
+                                    crate::native_inference::trial_budget::TrialBudgetMount(
+                                        crate::native_inference::trial_budget::TrialBudgetGate::new(
+                                            parts.ledger,
+                                            std::sync::Arc::new(crate::state::StateClaimRows(
+                                                state.clone(),
+                                            )),
+                                            parts.cap_micros,
+                                        ),
+                                    )
+                                }),
                                 run_budget: services.run_budget.clone(),
                                 operations: services.operations.clone(),
                                 usage: services.usage.clone(),

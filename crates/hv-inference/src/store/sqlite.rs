@@ -481,14 +481,66 @@ impl SqliteStore {
         commission_ledger_on(&self.conn, scope, commission_id)
     }
 
+    /// Fold the facts of every commission whose id begins with `prefix` in
+    /// one counting scope: the seven sums of [`Self::commission_ledger`] over
+    /// the range from `prefix` up to its successor, a range of the index
+    /// `facts_scope_commission_key`, with no day bound (VIBE-3730: the trials
+    /// of one benchmark campaign share the prefix `ct/<campaign>/`, and the
+    /// campaign's cap sums them all). `prefix` is 1 to 128 bytes of visible
+    /// ASCII, as a commission id is; anything else is refused before the
+    /// statement, so no prefix folds the whole scope.
+    pub fn commission_prefix_ledger(
+        &self,
+        scope: &str,
+        prefix: &str,
+    ) -> Result<RunLedger, StoreError> {
+        let scope = valid_scope(scope)?;
+        let end = super::fact::commission_prefix_end(prefix)?;
+        self.conn
+            .query_row(
+                "SELECT coalesce(sum(settled_cost_micros), 0),
+                    coalesce(sum(CASE WHEN settled_cost_micros IS NULL
+                                       AND coalesce(basis, '') <> 'subscription'
+                                      THEN list_cost_micros END), 0),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND coalesce(basis, '') <> 'subscription'
+                              AND list_cost_micros IS NULL THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND basis = 'subscription' THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NOT NULL
+                               OR (coalesce(basis, '') <> 'subscription'
+                                   AND list_cost_micros IS NOT NULL) THEN 1 ELSE 0 END),
+                    sum(CASE WHEN settled_cost_micros IS NULL
+                              AND coalesce(basis, '') <> 'subscription'
+                              AND list_cost_micros IS NULL
+                              AND capacity_class = 'api_key' THEN 1 ELSE 0 END),
+                    count(*)
+               FROM hv_inference_usage_facts
+              WHERE scope_key = ?1 AND commission_id >= ?2 AND commission_id < ?3",
+                params![scope, prefix, end],
+                |row| {
+                    let mut sums = [0i64; 7];
+                    for (index, sum) in sums.iter_mut().enumerate() {
+                        *sum = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+                    }
+                    Ok(sums)
+                },
+            )
+            .map_err(map_err)
+            .and_then(RunLedger::from_sums)
+    }
+
     /// The request ids of `commission_id`'s served calls whose outcome is not
     /// recorded (VIBE-3660a): claim rows of `organization` (none: this
     /// computer's own) with route `served`, outcome NULL and a payload digest,
     /// the live set the partial indexes of migration 0011 hold, filtered by
     /// the commission the row's `attribution` names. A call cut by a stop
     /// stays in this set; so does a call still in flight, which the caller
-    /// tells apart. No migration: the commission is read from the stored
-    /// attribution document.
+    /// tells apart. The commission is read from the stored attribution
+    /// document. A claim admitted on a pool that holds subscription accounts
+    /// only (`dispatch_billing`, 0018) is left out: nothing bills such a
+    /// call. Every other billing stays in, and so does a row with none
+    /// recorded, which is every claim written before 0018.
     pub fn unsettled_served_request_ids(
         &self,
         organization: Option<&str>,
@@ -499,6 +551,7 @@ impl SqliteStore {
                 "SELECT request_id FROM hv_inference_requests \
                  WHERE organization_id IS NULL AND route = 'served' AND outcome IS NULL \
                  AND payload_digest IS NOT NULL \
+                 AND dispatch_billing IS NOT 'subscription_only' \
                  AND json_extract(attribution, '$.commission') = ?1 \
                  ORDER BY request_id",
                 vec![commission_id.to_owned()],
@@ -509,6 +562,7 @@ impl SqliteStore {
                     "SELECT request_id FROM hv_inference_requests \
                      WHERE organization_id = ?2 AND route = 'served' AND outcome IS NULL \
                      AND payload_digest IS NOT NULL \
+                     AND dispatch_billing IS NOT 'subscription_only' \
                      AND json_extract(attribution, '$.commission') = ?1 \
                      ORDER BY request_id",
                     vec![commission_id.to_owned(), organization.to_owned()],
@@ -1522,6 +1576,7 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
         request_class: row.get(21)?,
         catalog_revision: row.get(22)?,
         outcome: row.get(23)?,
+        dispatch_billing: row.get(24)?,
     })
 }
 
@@ -1729,6 +1784,70 @@ mod tests {
             .unsettled_served_request_ids(None, "commission-none")
             .expect("empty read")
             .is_empty());
+    }
+
+    /// VIBE-3660, second part: a claim admitted on a pool that holds
+    /// subscription accounts only is left out of the unsettled calls, since
+    /// nothing bills such a call. Every other claim stays in: one an API key
+    /// can serve, a team's (the trial gate finds a trial's cut call through
+    /// these rows), and one with no billing recorded, which is every row
+    /// written before 0018.
+    #[test]
+    fn a_claim_admitted_on_a_subscription_only_pool_is_left_out_of_the_unsettled_calls() {
+        let mut store = migrated();
+        let cases = [
+            (
+                "00000000-0000-4000-8000-0000000000d1",
+                Some("subscription_only"),
+            ),
+            (
+                "00000000-0000-4000-8000-0000000000d2",
+                Some("api_key_can_serve"),
+            ),
+            ("00000000-0000-4000-8000-0000000000d3", Some("team_settled")),
+            ("00000000-0000-4000-8000-0000000000d4", None),
+        ];
+        for organization in [None, Some(ORG)] {
+            for (n, (request_id, billing)) in cases.into_iter().enumerate() {
+                // One row an organization, one row this computer: distinct ids.
+                let request_id = match organization {
+                    None => request_id.to_owned(),
+                    Some(_) => request_id.replace("-0000000000d", "-0000000000e"),
+                };
+                let mut row = claim_row(&request_id, organization, "commission-b", None);
+                row.received_at_us = i64::try_from(n).expect("a small index") + 1;
+                row.dispatch_billing = billing.map(str::to_owned);
+                store
+                    .insert_request(&row, None, None)
+                    .unwrap_or_else(|error| panic!("the claim {request_id}: {error:?}"));
+            }
+            let suffix = if organization.is_some() { "e" } else { "d" };
+            let expected: Vec<String> = [2, 3, 4]
+                .iter()
+                .map(|n| format!("00000000-0000-4000-8000-0000000000{suffix}{n}"))
+                .collect();
+            let unsettled = store
+                .unsettled_served_request_ids(organization, "commission-b")
+                .expect("the read");
+            assert_eq!(
+                unsettled, expected,
+                "OBSERVED the unsettled calls of {organization:?} over four claims (subscription \
+                 only, an API key can serve, team settled, no billing recorded); EXPECTED the \
+                 last three"
+            );
+        }
+        // The value is the store's to keep: a word outside the set is refused.
+        let mut invalid = claim_row(
+            "00000000-0000-4000-8000-0000000000d9",
+            None,
+            "commission-b",
+            None,
+        );
+        invalid.dispatch_billing = Some("free".to_owned());
+        assert!(
+            store.insert_request(&invalid, None, None).is_err(),
+            "a billing word outside the set is refused by the store"
+        );
     }
 
     /// VIBE-3660a: the ledger read with the fact check answers the same
