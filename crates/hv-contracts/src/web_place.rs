@@ -29,6 +29,16 @@ use serde::{Deserialize, Serialize};
 /// The most bytes a place holds, in the form that is sent and opened.
 pub const PLACE_MAX_BYTES: usize = 256;
 
+/// The code of the service's refusal of a place outside this form. The
+/// client refuses such a place itself and never sends one.
+pub const PLACE_MALFORMED: &str = "place_malformed";
+/// The code of the service's refusal of a place in form that is none of the
+/// places the page declares.
+pub const PLACE_NOT_SERVED: &str = "place_not_served";
+/// The code of the service's refusal of a place the page declares whose
+/// module the page being served does not carry.
+pub const PLACE_NOT_YET_SERVED: &str = "place_not_yet_served";
+
 /// A place of the local web page, in its one form (see the module
 /// documentation).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
