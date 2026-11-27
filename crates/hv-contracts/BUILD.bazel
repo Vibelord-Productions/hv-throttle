@@ -153,6 +153,7 @@ exports_files(
         "src/installation/mod.rs",
         "src/installation/readiness.rs",
         "src/installation/service_bootstrap.rs",
+        "src/installation/service_refusal.rs",
         "src/installation/version.rs",
         "src/installation_record.rs",
         "src/installation_record/sabotage-installation-record.sh",
