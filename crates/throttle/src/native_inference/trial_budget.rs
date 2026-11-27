@@ -1834,7 +1834,9 @@ mod tests {
 
     /// The sentences a refused trial reads, as the design board ruled them
     /// (24 November 2026): each whole, behind its code word. A sentence
-    /// outside this table is a change of words and wants a ruling.
+    /// outside this table is a change of words and wants a ruling. The
+    /// cap's was ruled again on 27 November 2026 (CAD-3784, line 1) and is
+    /// read from the ticket's fixture.
     #[test]
     fn each_refusal_reads_as_its_ruled_sentence() {
         let pilot = model("lab", "pilot");
@@ -1877,7 +1879,9 @@ mod tests {
                 &ticket(KEY, 5_000),
                 call(&pilot, 101)
             )),
-            "campaign_cap: 9900 of 10000 micro-dollars are settled or held"
+            ruled_line(1)
+                .replace("\u{2039}sum\u{203a}", "9900")
+                .replace("\u{2039}bound\u{203a}", "10000")
         );
     }
 
