@@ -580,6 +580,110 @@ impl SqliteStore {
         Ok(ids)
     }
 
+    /// The served claim rows with no recorded outcome whose commission
+    /// begins with `commission_prefix`, in `organization`'s scope (none:
+    /// this computer's own): each row's commission and request id, ordered
+    /// by commission, then request id, at most `limit` rows (VIBE-3831).
+    ///
+    /// The live set is [`Self::unsettled_served_request_ids`]'s, clause for
+    /// clause: route `served`, outcome NULL, a payload digest, and a billing
+    /// that is not `subscription_only`. Read only: one SELECT.
+    ///
+    /// The prefix is compared with the commission as stored, exactly, by
+    /// `substr`, never by LIKE: no character of it is a wildcard. An empty
+    /// prefix is refused before any statement. A row whose attribution names
+    /// no commission, or one that is not text (a number, an object, null),
+    /// is never a match and is no error. A row of the live set whose
+    /// attribution is not valid JSON cannot be told from a match, so the
+    /// whole read fails ([`StoreError::Backend`]) and answers no rows: a
+    /// caller that counts money by these rows must refuse, never count none.
+    /// Such a row sorts first, so the bound never hides it.
+    ///
+    /// The bound is the statement's own LIMIT under that order: a caller
+    /// that passes its bound plus one and gets that many rows knows there
+    /// are more than its bound.
+    pub fn unsettled_served_under_prefix(
+        &self,
+        organization: Option<&str>,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        if commission_prefix.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "an empty commission prefix; a prefix read names its prefix".to_owned(),
+            ));
+        }
+        let prefix = rusqlite::types::Value::Text(commission_prefix.to_owned());
+        let bound = rusqlite::types::Value::Integer(i64::from(limit));
+        // Two statements of fixed text, one a scope, as the exact reader has
+        // them: nothing is put into the SQL but its numbered parameters.
+        let (sql, values) = match organization {
+            None => (
+                "SELECT json_valid(attribution), \
+                 CASE WHEN json_valid(attribution) \
+                 THEN json_extract(attribution, '$.commission') END, \
+                 request_id \
+                 FROM hv_inference_requests \
+                 WHERE organization_id IS NULL AND route = 'served' AND outcome IS NULL \
+                 AND payload_digest IS NOT NULL \
+                 AND dispatch_billing IS NOT 'subscription_only' \
+                 AND attribution IS NOT NULL \
+                 AND CASE WHEN json_valid(attribution) \
+                 THEN json_type(attribution, '$.commission') = 'text' \
+                 AND substr(json_extract(attribution, '$.commission'), 1, length(?1)) = ?1 \
+                 ELSE 1 END \
+                 ORDER BY 1, 2, 3 LIMIT ?2",
+                vec![prefix, bound],
+            ),
+            Some(organization) => {
+                require_uuid("organization", organization)?;
+                (
+                    "SELECT json_valid(attribution), \
+                     CASE WHEN json_valid(attribution) \
+                     THEN json_extract(attribution, '$.commission') END, \
+                     request_id \
+                     FROM hv_inference_requests \
+                     WHERE organization_id = ?3 AND route = 'served' AND outcome IS NULL \
+                     AND payload_digest IS NOT NULL \
+                     AND dispatch_billing IS NOT 'subscription_only' \
+                     AND attribution IS NOT NULL \
+                     AND CASE WHEN json_valid(attribution) \
+                     THEN json_type(attribution, '$.commission') = 'text' \
+                     AND substr(json_extract(attribution, '$.commission'), 1, length(?1)) = ?1 \
+                     ELSE 1 END \
+                     ORDER BY 1, 2, 3 LIMIT ?2",
+                    vec![
+                        prefix,
+                        bound,
+                        rusqlite::types::Value::Text(organization.to_owned()),
+                    ],
+                )
+            }
+        };
+        let mut statement = self.conn.prepare(sql).map_err(map_err)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        let mut found = Vec::with_capacity(rows.len());
+        for (valid, commission, request_id) in rows {
+            let Some(commission) = commission.filter(|_| valid == 1) else {
+                return Err(StoreError::Backend(format!(
+                    "the attribution of the served claim row {request_id} is not valid JSON"
+                )));
+            };
+            found.push((commission, request_id));
+        }
+        Ok(found)
+    }
+
     /// The ledger of `commission_id` in `scope` AND which of `request_ids`
     /// have a usage fact of that commission, both read in ONE read
     /// transaction, so one snapshot (VIBE-3660a, rocket-review's condition):
@@ -1848,6 +1952,277 @@ mod tests {
             store.insert_request(&invalid, None, None).is_err(),
             "a billing word outside the set is refused by the store"
         );
+    }
+
+    /// One campaign's prefix, with its closing slash, and two of its trials.
+    const CAMPAIGN: &str = "ct/0123456789abcdef0123456789abcdef/";
+    const TRIAL_A: &str = "ct/0123456789abcdef0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TRIAL_B: &str = "ct/0123456789abcdef0123456789abcdef/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// A served claim row with no outcome whose attribution is `attribution`
+    /// as given, byte for byte.
+    fn claim_with_attribution(request_id: &str, attribution: Option<&str>) -> RequestRow {
+        let mut row = claim_row(request_id, None, "unused", None);
+        row.attribution = attribution.map(str::to_owned);
+        row
+    }
+
+    fn pairs(found: &[(String, String)]) -> Vec<(&str, &str)> {
+        found
+            .iter()
+            .map(|(commission, request_id)| (commission.as_str(), request_id.as_str()))
+            .collect()
+    }
+
+    /// VIBE-3831: the prefix read answers the open served claims whose
+    /// commission begins with the prefix, each with its commission, in
+    /// order. A commission that only begins the same way before the slash,
+    /// another campaign's, and another organization's are not in it. And the
+    /// live set is the exact reader's: a row that reader does not answer for
+    /// its own commission (a finished call, a refused request, a claim on a
+    /// subscription-only pool) is never answered by the prefix read either.
+    #[test]
+    fn unsettled_served_under_prefix_answers_the_prefixes_open_claims_and_no_row_the_exact_read_leaves_out(
+    ) {
+        let mut store = migrated();
+        let a1 = "00000000-0000-4000-8000-0000000000a1";
+        let a2 = "00000000-0000-4000-8000-0000000000a2";
+        let b1 = "00000000-0000-4000-8000-0000000000b1";
+        let near = "00000000-0000-4000-8000-0000000000c1";
+        let other_campaign = "00000000-0000-4000-8000-0000000000c2";
+        let finished = "00000000-0000-4000-8000-0000000000c3";
+        let refused = "00000000-0000-4000-8000-0000000000c4";
+        let subscription = "00000000-0000-4000-8000-0000000000c5";
+        let organizations = "00000000-0000-4000-8000-0000000000c6";
+        let near_commission =
+            "ct/0123456789abcdef0123456789abcdef0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let other_commission =
+            "ct/fedcba9876543210fedcba9876543210/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        // Inserted out of order: the read orders them.
+        for (request_id, commission) in [(b1, TRIAL_B), (a2, TRIAL_A), (a1, TRIAL_A)] {
+            store
+                .insert_request(&claim_row(request_id, None, commission, None), None, None)
+                .expect("an open claim of the campaign");
+        }
+        store
+            .insert_request(&claim_row(near, None, near_commission, None), None, None)
+            .expect("a commission that begins the same way before the slash");
+        store
+            .insert_request(
+                &claim_row(other_campaign, None, other_commission, None),
+                None,
+                None,
+            )
+            .expect("another campaign's claim");
+        store
+            .insert_request(
+                &claim_row(finished, None, TRIAL_A, Some("terminal")),
+                None,
+                None,
+            )
+            .expect("a finished call");
+        let mut refusal = claim_row(refused, None, TRIAL_A, None);
+        refusal.route = "refused".to_owned();
+        refusal.refusal = Some("request_invalid".to_owned());
+        refusal.payload_digest = None;
+        store
+            .insert_request(&refusal, None, None)
+            .expect("a refused request");
+        let mut on_subscription = claim_row(subscription, None, TRIAL_A, None);
+        on_subscription.dispatch_billing = Some("subscription_only".to_owned());
+        store
+            .insert_request(&on_subscription, None, None)
+            .expect("a claim on a subscription-only pool");
+        store
+            .insert_request(
+                &claim_row(organizations, Some(ORG), TRIAL_A, None),
+                None,
+                None,
+            )
+            .expect("an organization's claim");
+        // The gate's read on a team server is the organization's: the same
+        // row is left out there.
+        let mut organizations_on_subscription = claim_row(
+            "00000000-0000-4000-8000-0000000000c7",
+            Some(ORG),
+            TRIAL_A,
+            None,
+        );
+        organizations_on_subscription.dispatch_billing = Some("subscription_only".to_owned());
+        store
+            .insert_request(&organizations_on_subscription, None, None)
+            .expect("an organization's claim on a subscription-only pool");
+
+        let found = store
+            .unsettled_served_under_prefix(None, CAMPAIGN, 100)
+            .expect("this computer's read");
+        assert_eq!(
+            pairs(&found),
+            vec![(TRIAL_A, a1), (TRIAL_A, a2), (TRIAL_B, b1)],
+            "OBSERVED this computer's open claims under the campaign's prefix; EXPECTED the \
+             three open ones, by commission and then request id"
+        );
+        let of_organization = store
+            .unsettled_served_under_prefix(Some(ORG), CAMPAIGN, 100)
+            .expect("the organization's read");
+        assert_eq!(pairs(&of_organization), vec![(TRIAL_A, organizations)]);
+
+        // The live set is the exact reader's: what it leaves out for the
+        // row's own commission, the prefix read leaves out too.
+        let exact = store
+            .unsettled_served_request_ids(None, TRIAL_A)
+            .expect("the exact read");
+        assert_eq!(exact, vec![a1.to_owned(), a2.to_owned()]);
+        for left_out in [finished, refused, subscription] {
+            assert!(
+                !exact.iter().any(|id| id == left_out)
+                    && !found.iter().any(|(_, id)| id == left_out),
+                "OBSERVED {left_out} in one of the two reads; EXPECTED it in neither"
+            );
+        }
+        assert!(matches!(
+            store.unsettled_served_under_prefix(Some("not-a-uuid"), CAMPAIGN, 100),
+            Err(StoreError::InvalidInput(_))
+        ));
+    }
+
+    /// The owner's first condition: an empty prefix is an error of the
+    /// method, never a read of every commission. And the prefix is text,
+    /// compared exactly: a `%` or `_` in it is that character.
+    #[test]
+    fn unsettled_served_under_prefix_refuses_an_empty_prefix_and_takes_no_wildcard() {
+        let mut store = migrated();
+        let plain = "00000000-0000-4000-8000-0000000000d1";
+        let percent = "00000000-0000-4000-8000-0000000000d2";
+        store
+            .insert_request(&claim_row(plain, None, "ct/x", None), None, None)
+            .expect("a claim");
+        store
+            .insert_request(&claim_row(percent, None, "ct/%y", None), None, None)
+            .expect("a claim whose commission holds a percent sign");
+        assert!(
+            matches!(
+                store.unsettled_served_under_prefix(None, "", 100),
+                Err(StoreError::InvalidInput(_))
+            ),
+            "OBSERVED an empty prefix read; EXPECTED the method's own refusal"
+        );
+        for (prefix, expected) in [
+            ("ct/%", vec![("ct/%y", percent)]),
+            ("ct/_", vec![]),
+            ("ct/", vec![("ct/%y", percent), ("ct/x", plain)]),
+        ] {
+            let found = store
+                .unsettled_served_under_prefix(None, prefix, 100)
+                .expect("the read");
+            assert_eq!(pairs(&found), expected, "the prefix {prefix:?}");
+        }
+    }
+
+    /// The owner's second condition. A stored commission that is not text
+    /// (a number, an object, null), an attribution with no commission, and a
+    /// row with no attribution are never a match and are no error. A row of
+    /// the live set whose attribution is not valid JSON fails the whole
+    /// read; the same text on a row outside the live set does not.
+    #[test]
+    fn a_commission_that_is_not_text_never_matches_and_a_live_row_that_is_not_json_fails_the_read()
+    {
+        let mut store = migrated();
+        let matching = "00000000-0000-4000-8000-0000000000e1";
+        store
+            .insert_request(&claim_row(matching, None, "7/trial", None), None, None)
+            .expect("a claim whose commission is the text 7/trial");
+        for (n, attribution) in [
+            Some(r#"{"commission":7}"#),
+            Some(r#"{"commission":{"7":"7"}}"#),
+            Some(r#"{"commission":null}"#),
+            Some(r#"{"session":"7"}"#),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request_id = format!("00000000-0000-4000-8000-0000000000f{n}");
+            store
+                .insert_request(
+                    &claim_with_attribution(&request_id, attribution),
+                    None,
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("the row {attribution:?}: {error:?}"));
+        }
+        // Not valid JSON, and outside the live set (the call has finished).
+        let mut finished = claim_with_attribution(
+            "00000000-0000-4000-8000-0000000000e2",
+            Some("7 is not JSON here {"),
+        );
+        finished.outcome = Some("terminal".to_owned());
+        store
+            .insert_request(&finished, None, None)
+            .expect("a finished call with a broken attribution");
+        let found = store
+            .unsettled_served_under_prefix(None, "7", 100)
+            .expect("no row of the live set is broken");
+        assert_eq!(
+            pairs(&found),
+            vec![("7/trial", matching)],
+            "OBSERVED the rows under the prefix 7; EXPECTED the one whose commission is text"
+        );
+        // The same broken text on a row of the live set.
+        let broken = "00000000-0000-4000-8000-0000000000e3";
+        store
+            .insert_request(
+                &claim_with_attribution(broken, Some("7 is not JSON here {")),
+                None,
+                None,
+            )
+            .expect("an open claim with a broken attribution");
+        for limit in [1, 100] {
+            match store.unsettled_served_under_prefix(None, "7", limit) {
+                Err(StoreError::Backend(detail)) => {
+                    assert!(detail.contains(broken), "the error names the row: {detail}")
+                }
+                other => panic!(
+                    "OBSERVED {other:?} with an open claim whose attribution is not JSON (limit \
+                     {limit}); EXPECTED the whole read to fail"
+                ),
+            }
+        }
+    }
+
+    /// The owner's third condition: the bound is the statement's own, under
+    /// the read's order. Three rows match: a bound of three answers three, a
+    /// bound of two the first two, and a caller that asks for its bound plus
+    /// one learns whether there are more.
+    #[test]
+    fn unsettled_served_under_prefix_answers_at_most_its_bound_in_its_order() {
+        let mut store = migrated();
+        let ids = [
+            "00000000-0000-4000-8000-000000000a03",
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02",
+        ];
+        for request_id in ids {
+            store
+                .insert_request(&claim_row(request_id, None, TRIAL_A, None), None, None)
+                .expect("an open claim");
+        }
+        let read = |limit: u32| {
+            store
+                .unsettled_served_under_prefix(None, CAMPAIGN, limit)
+                .expect("the read")
+                .into_iter()
+                .map(|(_, request_id)| request_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(3), vec![ids[1], ids[2], ids[0]], "exactly the bound");
+        assert_eq!(
+            read(2),
+            vec![ids[1], ids[2]],
+            "above the bound: the first two"
+        );
+        assert_eq!(read(4).len(), 3, "the bound plus one: no more than three");
+        assert!(read(0).is_empty());
     }
 
     /// VIBE-3660a: the ledger read with the fact check answers the same

@@ -12,6 +12,11 @@
 #   B3 the local claim row is written with no billing
 #   B4 the remote listener's request record is written with no billing
 #   B5 the claim row's billing is a fixed word, not the route context's
+#   B6 the prefix read counts a subscription-only claim of this computer
+#   B7 the prefix read counts a subscription-only claim of an organization
+#
+# The exact read and the prefix read (VIBE-3831) hold the same clause, so each
+# anchor takes the line after it, which tells the two statements apart.
 set -euo pipefail
 
 called_as="$0"
@@ -26,6 +31,7 @@ STORE = "crates/hv-inference/src/store/sqlite.rs"
 CLAIM = "crates/throttle/src/native_inference.rs"
 REMOTE = "crates/throttle/src/native_inference/remote.rs"
 STORE_TEST = "a_claim_admitted_on_a_subscription_only_pool_is_left_out_of_the_unsettled_calls"
+PREFIX_TEST = "unsettled_served_under_prefix_answers_the_prefixes_open_claims_and_no_row_the_exact_read_leaves_out"
 STORE_RUN = "-p hv-inference --all-features --lib"
 LIB_RUN = "-p throttle --features sqlite --lib"
 REMOTE_RUN = "-p throttle --features sqlite --test native_inference_remote"
@@ -33,13 +39,25 @@ REMOTE_RUN = "-p throttle --features sqlite --test native_inference_remote"
 # label: (file, old, new, test, the cargo test arguments)
 PLANTS = {
     "B1": (STORE,
-           "\n                 AND dispatch_billing IS NOT 'subscription_only' \\\n",
-           "\n",
+           "\n                 AND dispatch_billing IS NOT 'subscription_only' \\\n"
+           "                 AND json_extract(attribution, '$.commission') = ?1 \\\n",
+           "\n                 AND json_extract(attribution, '$.commission') = ?1 \\\n",
            STORE_TEST, STORE_RUN),
     "B2": (STORE,
-           "\n                     AND dispatch_billing IS NOT 'subscription_only' \\\n",
-           "\n",
+           "\n                     AND dispatch_billing IS NOT 'subscription_only' \\\n"
+           "                     AND json_extract(attribution, '$.commission') = ?1 \\\n",
+           "\n                     AND json_extract(attribution, '$.commission') = ?1 \\\n",
            STORE_TEST, STORE_RUN),
+    "B6": (STORE,
+           "\n                 AND dispatch_billing IS NOT 'subscription_only' \\\n"
+           "                 AND attribution IS NOT NULL \\\n",
+           "\n                 AND attribution IS NOT NULL \\\n",
+           PREFIX_TEST, STORE_RUN),
+    "B7": (STORE,
+           "\n                     AND dispatch_billing IS NOT 'subscription_only' \\\n"
+           "                     AND attribution IS NOT NULL \\\n",
+           "\n                     AND attribution IS NOT NULL \\\n",
+           PREFIX_TEST, STORE_RUN),
     "B3": (CLAIM,
            "        dispatch_billing: Some(billing.wire().to_owned()),\n",
            "        dispatch_billing: None,\n",
