@@ -178,8 +178,33 @@ impl RecordedUpstream {
         place: &Path,
         fresh: bool,
     ) -> Result<Self, std::io::Error> {
-        let _ = (place, fresh);
-        Self::start(bytes).await
+        let digest = recording_digest(&bytes);
+        let place_for_read = place.to_path_buf();
+        let digest_for_read = digest.clone();
+        // The place is read, or written as nothing claimed, before the
+        // listener is bound: a start that cannot keep its place serves
+        // nothing.
+        let start = tokio::task::spawn_blocking(move || {
+            if fresh {
+                write_place(&place_for_read, &digest_for_read, 0).map(|()| 0)
+            } else {
+                read_place(&place_for_read, &digest_for_read)
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await;
+        Self::start_inner(
+            bytes,
+            listener,
+            Some(KeptPlace {
+                path: place.to_path_buf(),
+                digest,
+                lock: tokio::sync::Mutex::new(()),
+            }),
+            start,
+        )
+        .await
     }
 
     /// Start the replay server on a caller-provided listener result. The
@@ -188,6 +213,17 @@ impl RecordedUpstream {
     pub async fn start_with_listener(
         bytes: Vec<u8>,
         listener: Result<TcpListener, std::io::Error>,
+    ) -> Result<Self, std::io::Error> {
+        Self::start_inner(bytes, listener, None, 0).await
+    }
+
+    /// The one start: `place` is kept on disk when given, and the replay
+    /// begins after `claimed` responses.
+    async fn start_inner(
+        bytes: Vec<u8>,
+        listener: Result<TcpListener, std::io::Error>,
+        place: Option<KeptPlace>,
+        claimed: usize,
     ) -> Result<Self, std::io::Error> {
         let responses: Vec<Vec<u8>> = split_responses(&bytes)
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?
@@ -202,6 +238,12 @@ impl RecordedUpstream {
             .map(|response| head_delay(response))
             .collect::<Result<_, _>>()
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?;
+        if claimed > count {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "recording_place_invalid",
+            ));
+        }
         let listener = listener?;
         let addr = listener.local_addr()?;
         let url = format!("http://{addr}");
@@ -213,8 +255,9 @@ impl RecordedUpstream {
         let key_for_task = key.clone();
         let responses = Arc::new(responses);
         let delays = Arc::new(delays);
-        let served = Arc::new(AtomicUsize::new(0));
+        let served = Arc::new(AtomicUsize::new(claimed));
         let served_for_task = Arc::clone(&served);
+        let place = Arc::new(place);
         let stopped = tokio_util::sync::CancellationToken::new();
         let stopped_for_task = stopped.clone();
         let task = tokio::spawn(async move {
@@ -222,6 +265,7 @@ impl RecordedUpstream {
                 let responses = Arc::clone(&responses);
                 let delays = Arc::clone(&delays);
                 let served = Arc::clone(&served_for_task);
+                let place = Arc::clone(&place);
                 let stopped = stopped_for_task.clone();
                 let key = key_for_task.clone();
                 async move {
@@ -275,12 +319,40 @@ impl RecordedUpstream {
                             .expect("recorded 400");
                     }
                     // Claim the next response; a claim past the end stays
-                    // past the end, so exhaustion is permanent.
+                    // past the end, so exhaustion is permanent. A kept place
+                    // is written, under one lock so its count only grows,
+                    // before the response is sent: a restart never serves a
+                    // claimed response again. A place that cannot be
+                    // written answers 503, and its response stays claimed.
+                    let place_lock = match (*place).as_ref() {
+                        Some(kept) => Some(kept.lock.lock().await),
+                        None => None,
+                    };
                     let claimed = served
                         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |next| {
                             (next < responses.len()).then_some(next + 1)
                         })
                         .ok();
+                    if let (Some(index), Some(kept)) = (claimed, (*place).as_ref()) {
+                        let path = kept.path.clone();
+                        let digest = kept.digest.clone();
+                        let written = tokio::task::spawn_blocking(move || {
+                            write_place(&path, &digest, index + 1)
+                        })
+                        .await;
+                        if !matches!(written, Ok(Ok(()))) {
+                            return Response::builder()
+                                .status(StatusCode::SERVICE_UNAVAILABLE)
+                                .header("content-type", "application/json")
+                                .header("x-throttle-refusal", "recorded_place_unwritten")
+                                .body(Body::from(
+                                    br#"{"refusal":"recorded_place_unwritten","detail":"the replay could not keep its place in the recording"}"#
+                                        .as_slice(),
+                                ))
+                                .expect("recorded place response");
+                        }
+                    }
+                    drop(place_lock);
                     let Some(index) = claimed else {
                         return Response::builder()
                             .status(StatusCode::CONFLICT)
@@ -439,6 +511,58 @@ pub fn place_path(recording: &Path) -> std::path::PathBuf {
     let mut place = recording.as_os_str().to_owned();
     place.push(".served");
     std::path::PathBuf::from(place)
+}
+
+/// A place kept on disk, with the lock its writes take.
+struct KeptPlace {
+    path: std::path::PathBuf,
+    digest: String,
+    lock: tokio::sync::Mutex<()>,
+}
+
+/// The largest place file read: a digest, a space, a count and a newline.
+const MAX_PLACE_BYTES: usize = 128;
+
+/// The recording's digest, which names the bytes a place belongs to.
+fn recording_digest(bytes: &[u8]) -> String {
+    hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+/// The count a place holds for these bytes: none for an absent place or a
+/// place kept for other bytes; `InvalidData` for a place that does not read
+/// as a digest and a count.
+fn read_place(path: &Path, digest: &str) -> std::io::Result<usize> {
+    let invalid =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "recording_place_invalid");
+    let text = match read_bounded_file(path, MAX_PLACE_BYTES) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| invalid())?,
+        Err(BoundedReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(0)
+        }
+        Err(BoundedReadError::Io(error)) => return Err(error),
+        Err(BoundedReadError::NotRegular | BoundedReadError::OverBound { .. }) => {
+            return Err(invalid())
+        }
+    };
+    let (kept_digest, count) = text.trim_end().split_once(' ').ok_or_else(invalid)?;
+    if kept_digest != digest {
+        return Ok(0);
+    }
+    count.parse::<usize>().map_err(|_| invalid())
+}
+
+/// Write a place durably: a temporary file beside it, synced, then renamed
+/// over it.
+fn write_place(path: &Path, digest: &str, count: usize) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = std::path::PathBuf::from(temporary);
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(format!("{digest} {count}\n").as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, path)
 }
 
 /// Extract the model named by the first Anthropic `message_start` event.
