@@ -18,10 +18,11 @@
 //!
 //! # What this module does not hold
 //!
-//! Which places the page serves. The first segment ([`WebPlace::area`]) names
-//! an area of the page; the closed list of areas is the service's, since the
-//! client never needs it. This module holds no path on a disk, no origin and
-//! no I/O.
+//! Which places the page has. The page's shell declares them as one table of
+//! patterns, and the service checks a place against that table; the client
+//! never needs it. A {slot} of a pattern takes one segment of this form
+//! ([`place_segment`]). This module holds no path on a disk, no origin and no
+//! I/O.
 
 use serde::{Deserialize, Serialize};
 
@@ -121,8 +122,10 @@ impl WebPlace {
     }
 }
 
-/// One segment of a place: `^[A-Za-z0-9][A-Za-z0-9._~-]*$`.
-fn place_segment(segment: &str) -> bool {
+/// Whether `segment` is one segment of a place:
+/// `^[A-Za-z0-9][A-Za-z0-9._~-]*$`, the form the page's shell declares beside
+/// its table of places.
+pub fn place_segment(segment: &str) -> bool {
     let mut bytes = segment.bytes();
     bytes
         .next()
