@@ -91,6 +91,9 @@ const ADVANCE_FACT_SEQ: &str =
 
 // The numeric no-op on `fact_seq` keeps result order while preventing SQLite
 // from choosing the scope/order index and filtering operation ids row by row.
+// `?3` is the run receipt's line bound plus one (VIBE-3864): no more rows
+// than that are read or decoded, and the extra row says the read is over
+// the bound.
 const FACTS_FOR_OPERATIONS_SQL: &str = "SELECT fact_seq, operation_id, request_id, request_class,
                     coalesce(served_model, model), input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, settled_cost_micros,
@@ -99,7 +102,8 @@ const FACTS_FOR_OPERATIONS_SQL: &str = "SELECT fact_seq, operation_id, request_i
                FROM hv_inference_usage_facts
               WHERE scope_key = ?1
                 AND operation_id IN (SELECT value FROM json_each(?2))
-              ORDER BY fact_seq + 0";
+              ORDER BY fact_seq + 0
+              LIMIT ?3";
 
 const DELETE_REQUEST_CLASS_DAY: &str =
     "DELETE FROM hv_inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
@@ -456,16 +460,22 @@ impl SqliteStore {
             .conn
             .prepare(FACTS_FOR_OPERATIONS_SQL)
             .map_err(map_err)?;
+        // At most the bound plus one row is read and decoded (VIBE-3864):
+        // the store is held for this read, and a read over the bound is
+        // refused whole, so the rows past the extra one are never wanted.
+        let read_at_most = i64::try_from(RUN_RECEIPT_LINES_MAX + 1)
+            .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
         let rows = statement
-            .query_map(rusqlite::params![scope, operations_json], read_usage_record)
+            .query_map(
+                rusqlite::params![scope, operations_json, read_at_most],
+                read_usage_record,
+            )
             .map_err(map_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_err)?;
         if rows.len() > RUN_RECEIPT_LINES_MAX {
             return Err(StoreError::InvalidInput(format!(
-                "{} usage facts exceed the run receipt bound {}",
-                rows.len(),
-                RUN_RECEIPT_LINES_MAX
+                "more than {RUN_RECEIPT_LINES_MAX} usage facts exceed the run receipt bound {RUN_RECEIPT_LINES_MAX}"
             )));
         }
         Ok(rows)
@@ -2586,7 +2596,14 @@ mod tests {
         let explain = format!("EXPLAIN QUERY PLAN {FACTS_FOR_OPERATIONS_SQL}");
         let mut statement = store.conn.prepare(&explain).expect("explain");
         let details: Vec<String> = statement
-            .query_map(params!["local", operations_json], |row| row.get(3))
+            .query_map(
+                params![
+                    "local",
+                    operations_json,
+                    i64::try_from(RUN_RECEIPT_LINES_MAX + 1).unwrap()
+                ],
+                |row| row.get(3),
+            )
             .expect("plan")
             .collect::<Result<_, _>>()
             .expect("plan rows");
