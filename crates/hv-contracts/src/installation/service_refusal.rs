@@ -49,6 +49,16 @@
 //! refused a stale owner epoch is [`RefusalClass::EpochMoved`], with the
 //! supervisor's bounded window, never the ordinary delays.
 //!
+//! Three of the four words of the page's listener are the words the
+//! service's page module already gives its bind refusals
+//! (`web_bind_not_loopback`, `web_port_taken`, `web_bind_failed`), so one
+//! cause has one spelling in the service's log and on this line. The
+//! fourth, `web_port_file_not_private`, is this record's own: the page
+//! module names every port file cause `web_bind_failed`, a word that cannot
+//! carry a hold, so the line's writer names this cause apart. The page's
+//! listener binds before the command socket and its refusal ends the whole
+//! start: none of the four words says that only the page is affected.
+//!
 //! # Mixed versions
 //!
 //! Readers first. A word added later is a format change: a reader that does
@@ -140,8 +150,17 @@ wire_enum! {
         StoreMismatch = "store_mismatch",
         /// The installation could not be derived from the record.
         Installation = "installation",
-        /// The settings registry or a handler did not load.
+        /// The settings registry or a handler did not load, or the build's
+        /// own parts do not agree in another way no setting mends (the text
+        /// the page's listener writes for its own port, refused by the
+        /// build's own reader of it, is such a case).
         Composition = "composition",
+        /// The page's listener was given an address that is not the loopback
+        /// address.
+        WebBindNotLoopback = "web_bind_not_loopback",
+        /// The run directory or the page's port file is not the owner's
+        /// private one, or is a link.
+        WebPortFileNotPrivate = "web_port_file_not_private",
         /// The runtime could not start.
         Runtime = "runtime",
         /// This process's uid could not be read.
@@ -157,6 +176,12 @@ wire_enum! {
         SocketOccupied = "socket_occupied",
         /// Serving stopped with an error.
         Serve = "serve",
+        /// Another program holds the fixed port the page's listener was
+        /// given.
+        WebPortTaken = "web_port_taken",
+        /// The system refused the bind of the page's listener otherwise, or
+        /// the write of its port file.
+        WebBindFailed = "web_bind_failed",
         /// The serving store refused a stale owner epoch.
         EpochMoved = "epoch_moved",
     }
@@ -179,14 +204,18 @@ impl ServiceRefusalWord {
             | Self::StoreDamaged
             | Self::StoreMismatch
             | Self::Installation
-            | Self::Composition => RefusalClass::Hold,
+            | Self::Composition
+            | Self::WebBindNotLoopback
+            | Self::WebPortFileNotPrivate => RefusalClass::Hold,
             Self::Runtime
             | Self::Uid
             | Self::StoreHeld
             | Self::StoreFailed
             | Self::Socket
             | Self::SocketOccupied
-            | Self::Serve => RefusalClass::Retry,
+            | Self::Serve
+            | Self::WebPortTaken
+            | Self::WebBindFailed => RefusalClass::Retry,
             Self::EpochMoved => RefusalClass::EpochMoved,
         }
     }
