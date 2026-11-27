@@ -22,7 +22,10 @@
 //!   one Not found body for an unknown team and another organization's
 //!   (HV-31), decided before any store or ledger read.
 //! - `503`: the store cannot be read, or its watermark is below one already
-//!   served (`Unreachable`; a store inconsistency, never averaged away).
+//!   served (`Unreachable`; a store inconsistency, never averaged away), or
+//!   a fact that states a cost or a pool lacks its capacity or its holder.
+//!   A call whose cost is unknown is never a `503`: the document carries it
+//!   as an unknown line and its sums are a lower bound (VIBE-3752).
 
 pub mod allocation;
 pub mod assemble;
@@ -176,9 +179,11 @@ pub fn answer(
         .map_err(UsageRefusal::WatermarkBackwards)?;
     // A valuation basis cannot reconstruct capacity authority. Incomplete
     // historical provenance is unavailable rather than attributed to the
-    // reader or silently relabelled as overflow.
+    // reader or silently relabelled as overflow. A fact that states nothing
+    // of its cost or of where it was served is not that: it is a call whose
+    // cost could not be known, and it reads as an unknown line (VIBE-3752).
     if snapshot.facts.iter().any(|fact| {
-        fact.capacity_basis.is_none()
+        (fact.capacity_basis.is_none() && !states_nothing(fact))
             || ((fact.pool.is_some()
                 || fact.capacity_basis
                     == Some(hv_contracts::ports::inference::CapacityClass::Subscription))
@@ -197,6 +202,23 @@ pub fn answer(
             lines: Some(exceeded.lines),
         })
     })
+}
+
+/// Whether `fact` states nothing of its cost and nothing of where it was
+/// served: no basis, no amount, no pool, and a settlement recorded as
+/// unknown. It is what a settlement writes for a call whose cost it could
+/// not know and whose capacity nothing recorded (the caller went away after
+/// the call was sent). Such a fact may lack its capacity: its line reads
+/// unknown, and the sums it is in are a lower bound
+/// ([`document::OverflowListPrice`]: no complete figure, the known subtotal,
+/// one more unknown request). A fact that states any of these still needs
+/// its capacity.
+fn states_nothing(fact: &FactRecord) -> bool {
+    fact.basis.is_none()
+        && fact.pool.is_none()
+        && fact.list_micros.is_none()
+        && fact.settled_micros.is_none()
+        && fact.settlement == Some(document::Settlement::Unknown)
 }
 
 #[cfg(test)]

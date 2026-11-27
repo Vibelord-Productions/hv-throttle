@@ -1670,6 +1670,44 @@ fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
     );
 }
 
+/// The probe's refusal (A5-1; integration's ruling of 19 November 2026):
+/// its word's spelling, and each reader answers only its own word.
+#[test]
+fn a_cutover_refusal_by_the_probe_is_read_by_its_opening_word() {
+    assert_eq!(
+        CUTOVER_PEER_ADMISSION_UNAVAILABLE,
+        "peer_admission_unavailable"
+    );
+    for (detail, probe, ambiguous) in [
+        (
+            "peer_admission_unavailable: this host's kernel names no peer program",
+            true,
+            false,
+        ),
+        ("peer_admission_unavailable:", true, false),
+        (
+            "ambiguous_store: source and target have different heads",
+            false,
+            true,
+        ),
+        ("peer_admission_unavailable", false, false),
+        ("x peer_admission_unavailable: y", false, false),
+        ("peer_admission_unavailables: y", false, false),
+        ("", false, false),
+    ] {
+        assert_eq!(
+            cutover_refusal_is_peer_admission_unavailable(detail),
+            probe,
+            "the probe's reader of {detail:?}"
+        );
+        assert_eq!(
+            cutover_refusal_is_ambiguous_store(detail),
+            ambiguous,
+            "the ambiguous store's reader of {detail:?}"
+        );
+    }
+}
+
 #[test]
 fn a_cutover_refusal_past_the_fence_is_read_by_its_opening_word() {
     assert_eq!(CUTOVER_AMBIGUOUS_STORE, "ambiguous_store");

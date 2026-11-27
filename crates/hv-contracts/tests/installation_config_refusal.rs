@@ -324,6 +324,69 @@ fn the_exact_form_line_for_a_home_with_a_stray_byte_is_the_fixture_both_ways() {
     assert_eq!(written, read);
 }
 
+/// VIBE-3814. Two homes whose folder names differ in one byte that is no
+/// text (`h`, 0xFE, `x` and `h`, 0xFF, `x`) were ONE spelling under a writer
+/// that carried only the path's text: both read as the folder with the
+/// replacement mark, and a reader could not tell which file was refused.
+/// The fixture holds the two lines the real program printed for them
+/// (throttle-runtime's capture at c8afca2bcc51, one refused file under each
+/// home). Each line reads back to its own path byte for byte and is written
+/// back byte for byte; the two paths differ; and their texts are still the
+/// same string, so it is the bytes beside the text that tell them apart.
+#[test]
+fn the_lines_for_two_names_that_differ_in_one_stray_byte_read_as_two_paths_with_one_text() {
+    let two = fixture("config-refusal-line-two-names.txt");
+    let lines: Vec<&str> = two.split_inclusive('\n').collect();
+    assert_eq!(lines.len(), 2, "the fixture holds two captured lines");
+    let digests: Vec<String> = lines
+        .iter()
+        .map(|line| hex::encode(Sha256::digest(line.as_bytes())))
+        .collect();
+    assert_eq!(
+        digests,
+        [
+            "c7d1201da6a8c173e3f1d01c7997a4b004e38b9ae9627ace9760626e96999d44",
+            "179736d1f5e15a519595e965b6c78b4bcfa355c1d51394ea317424aa7fe22ac7",
+        ]
+    );
+    let homes: [&[u8]; 2] = [
+        b"/tmp/hvcap-names/h\xfex/config/throttle/config.toml",
+        b"/tmp/hvcap-names/h\xffx/config/throttle/config.toml",
+    ];
+    let mut read = Vec::new();
+    for (line, home) in lines.iter().zip(homes) {
+        let record = ConfigRefusal::from_line(line)
+            .unwrap_or_else(|| panic!("OBSERVED no record read from the captured line {line:?}"));
+        assert_eq!(record.path_bytes(), home, "the path itself, byte for byte");
+        assert_eq!(record.exact_path().as_deref(), Some(home));
+        assert_eq!(record.line, Some(6));
+        let written = record_of(record.line, home, record.reason.as_str());
+        assert_eq!(
+            format!("{}\n", written.to_line()),
+            *line,
+            "the writer makes the captured line from the path's bytes"
+        );
+        assert_eq!(written, record);
+        read.push(record);
+    }
+    assert_ne!(
+        read[0].path_bytes(),
+        read[1].path_bytes(),
+        "OBSERVED one path for two files"
+    );
+    assert_ne!(read[0], read[1], "OBSERVED one record for two files");
+    assert_eq!(
+        read[0].path_text(),
+        "/tmp/hvcap-names/h\u{fffd}x/config/throttle/config.toml"
+    );
+    assert_eq!(
+        read[0].path_text(),
+        read[1].path_text(),
+        "the text alone is one spelling for both; the bytes beside it differ"
+    );
+    assert_eq!(read[0].reason, read[1].reason);
+}
+
 /// A new reader meets an old line: three lines captured from the program as
 /// the builds before this member print it (throttle-runtime's reading
 /// 1deb972dcebe4969b7ec03cf6bca5fbf): a folder with a stray byte, one with a

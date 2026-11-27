@@ -84,6 +84,7 @@ use crate::ports::inference::Usage;
 use crate::ports::work::{AttemptStatus, RunAttemptId};
 
 pub mod join;
+pub mod record;
 pub mod schema;
 
 /// The receipt's encoding of [`RunReceipt::disposition`]: the one
@@ -1249,6 +1250,10 @@ wire_enum! {
     pub enum NotSentCause {
         /// The commission's sealed budget does not cover the call (row 5b-9).
         CommissionBudget = "commission_budget",
+        /// A daily budget, the person's own or the team's, does not cover
+        /// the call (record word 6's readers; the receipt is assembled at
+        /// read time, so the value is no record row).
+        Budget = "budget",
     }
 }
 

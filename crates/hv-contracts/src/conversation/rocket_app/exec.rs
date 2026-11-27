@@ -26,6 +26,8 @@
 //! while the causes `pool` and `concurrency` stay `pool_refused` at 75
 //! (coordinator ruling, 9 November 2026). Its word is ahead of the bw-tools
 //! registry, as `inference_refused` and `tool_call_too_large` are.
+//! `model_declined` is also an execution-axis refusal. It exits 77, like
+//! `inference_refused`, and its word distinguishes the provider's refusal.
 //!
 //! Two of these words have a second producer, the engine (coordinator
 //! ruling R148, 17 November 2026): `tool_call_too_large` and
@@ -68,6 +70,11 @@ pub const EXIT_IO_ERROR: i32 = 74;
 /// Exit code of a configuration refusal: `exec.outcome_exits.config_invalid`
 /// and `registry_disabled` (sysexits `EX_CONFIG`).
 pub const EXIT_CONFIG: i32 = 78;
+/// Exit code of a run that was not started because this computer's Work
+/// service could not be reached (`service_unreachable`; sysexits
+/// `EX_UNAVAILABLE`). Ruled with the word (integration, 22 November 2026),
+/// not registered in `exec.exit_codes`.
+pub const EXIT_UNAVAILABLE: i32 = 69;
 
 wire_enum! {
     /// Why a `rocket exec` run did not succeed: the words of the
@@ -125,6 +132,9 @@ wire_enum! {
         /// the message that holds it under the conversation body bound. The
         /// answer is left out of the conversation and the turn fails.
         EventTooLarge = "event_too_large",
+        /// The model provider declined the call. The engine does not resend
+        /// it, so a person must change the request.
+        ModelDeclined = "model_declined",
 
         /// Throttle does not admit this client's class (T9, a typed 403).
         ClientNotAdmitted = "client_not_admitted",
@@ -159,6 +169,12 @@ wire_enum! {
         RegistryDisabled = "registry_disabled",
         /// The run was cancelled.
         Cancelled = "cancelled",
+        /// The run was not started: this computer's Work service could not
+        /// be reached on its socket (absent, nobody listening, or the
+        /// connect did not complete within its bound), so nothing was sent
+        /// and nothing was recorded (row (d), integration's admission of 22
+        /// November 2026).
+        ServiceUnreachable = "service_unreachable",
     }
 }
 
@@ -200,6 +216,7 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         | R::ToolsTooMany
         | R::ToolSpecTooLarge
         | R::EventTooLarge
+        | R::ModelDeclined
         | R::ClientNotAdmitted
         | R::CompositionRefused
         | R::PinnedRouteUnavailable
@@ -211,7 +228,8 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         | R::SessionLive
         | R::WriterFenced
         | R::RegistryDisabled
-        | R::Cancelled => Axis::Execution,
+        | R::Cancelled
+        | R::ServiceUnreachable => Axis::Execution,
     }
 }
 
@@ -242,11 +260,17 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             R::DurabilityFailed | R::OutputFailed => EXIT_IO_ERROR,
             R::RunActive | R::SessionLive | R::WriterFenced => EXIT_TEMPFAIL,
             R::Cancelled => EXIT_CANCELLED,
+            // Ruled with the word (row (d)): asking again once the service
+            // runs can start the run; the step is a person's.
+            R::ServiceUnreachable => EXIT_UNAVAILABLE,
             // Proposed codes, owner rocket-cli (module documentation).
             R::UnresolvedEffects | R::SessionNameTaken | R::InferenceRefused => EXIT_NO_PERMISSION,
             // Coordinator ruling, 9 November 2026: a spent budget needs a
             // person, so it exits at once instead of waiting out the bound.
             R::BudgetRefused => EXIT_NO_PERMISSION,
+            // A provider decline needs a changed request, so it uses the
+            // same person-action code as `inference_refused`.
+            R::ModelDeclined => EXIT_NO_PERMISSION,
             R::OutputSchemaUnmet => EXIT_VALIDATION_FAILED,
             // Proposed code, owner Rocket! (PRD RKT-OD-38): the same call
             // would write the same arguments, and no person can widen the

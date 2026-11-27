@@ -1038,6 +1038,56 @@
                                         }
                                       ]
                                     },
+                                    "mention": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "context",
+                                            "address",
+                                            "route",
+                                            "invoke"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "maxLength": 256,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 256
+                                        },
+                                        "provider": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "revision": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "kind",
+                                        "id",
+                                        "revision",
+                                        "label"
+                                      ],
+                                      "type": "object"
+                                    },
                                     "operation": {
                                       "enum": [
                                         "read",
@@ -1145,6 +1195,352 @@
                                         "pattern"
                                       ],
                                       "type": "object"
+                                    },
+                                    "refused_by": {
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "pattern": {
+                                                  "maxLength": 256,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "text",
+                                                  "x-lanes-max-bytes": 256
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "protected_floor"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "effect": {
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "id": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "id",
+                                                "effect"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "rule"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "grant"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "expires_at_unix_ms": {
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request",
+                                                "expires_at_unix_ms"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "grant_expired"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "mode": {
+                                                  "enum": [
+                                                    "default",
+                                                    "acceptEdits",
+                                                    "plan",
+                                                    "auto",
+                                                    "dontAsk",
+                                                    "bypassPermissions"
+                                                  ],
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "mode"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "mode"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "trust": {
+                                                  "enum": [
+                                                    "trusted",
+                                                    "untrusted"
+                                                  ],
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "trust"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "trust"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "class": {
+                                                  "enum": [
+                                                    "security",
+                                                    "privacy",
+                                                    "advisory",
+                                                    "compaction"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "id": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "id",
+                                                "class"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "hook"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "sandbox"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "opaque"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "answered_via": {
+                                                  "oneOf": [
+                                                    {
+                                                      "maxLength": 64,
+                                                      "minLength": 1,
+                                                      "type": "string",
+                                                      "x-lanes-alphabet": "token",
+                                                      "x-lanes-max-bytes": 64
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
+                                                },
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request",
+                                                "answered_via"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "approval"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "expiry"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        }
+                                      ]
                                     },
                                     "structured": {
                                       "oneOf": [
@@ -1491,6 +1887,15 @@
                                         }
                                       ]
                                     },
+                                    "answered_via": {
+                                      "enum": [
+                                        "desk",
+                                        "phone",
+                                        "conversation",
+                                        "directory"
+                                      ],
+                                      "type": "string"
+                                    },
                                     "cwd": {
                                       "oneOf": [
                                         {
@@ -1640,6 +2045,9 @@
                                       "x-lanes-alphabet": "text",
                                       "x-lanes-max-bytes": 256
                                     },
+                                    "summary_cut": {
+                                      "type": "boolean"
+                                    },
                                     "withdrawn": {
                                       "enum": [
                                         "stale_revision",
@@ -1739,6 +2147,14 @@
                                         "explanation"
                                       ],
                                       "type": "object"
+                                    },
+                                    "detail": {
+                                      "enum": [
+                                        "daily_own",
+                                        "daily_team",
+                                        "commission"
+                                      ],
+                                      "type": "string"
                                     },
                                     "effect_change": {
                                       "oneOf": [
@@ -3817,6 +4233,56 @@
                                       "x-lanes-alphabet": "token",
                                       "x-lanes-max-bytes": 128
                                     },
+                                    "mention": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "context",
+                                            "address",
+                                            "route",
+                                            "invoke"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "maxLength": 256,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 256
+                                        },
+                                        "provider": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "revision": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "kind",
+                                        "id",
+                                        "revision",
+                                        "label"
+                                      ],
+                                      "type": "object"
+                                    },
                                     "mime_class": {
                                       "oneOf": [
                                         {
@@ -3867,6 +4333,13 @@
                                         "altered"
                                       ],
                                       "type": "string"
+                                    },
+                                    "title": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
                                     }
                                   },
                                   "required": [
@@ -6156,6 +6629,56 @@
                                         }
                                       ]
                                     },
+                                    "mention": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "context",
+                                            "address",
+                                            "route",
+                                            "invoke"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "maxLength": 256,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 256
+                                        },
+                                        "provider": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "revision": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "kind",
+                                        "id",
+                                        "revision",
+                                        "label"
+                                      ],
+                                      "type": "object"
+                                    },
                                     "operation": {
                                       "enum": [
                                         "read",
@@ -6263,6 +6786,352 @@
                                         "pattern"
                                       ],
                                       "type": "object"
+                                    },
+                                    "refused_by": {
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "pattern": {
+                                                  "maxLength": 256,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "text",
+                                                  "x-lanes-max-bytes": 256
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "protected_floor"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "effect": {
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "id": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "id",
+                                                "effect"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "rule"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "grant"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "expires_at_unix_ms": {
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request",
+                                                "expires_at_unix_ms"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "grant_expired"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "mode": {
+                                                  "enum": [
+                                                    "default",
+                                                    "acceptEdits",
+                                                    "plan",
+                                                    "auto",
+                                                    "dontAsk",
+                                                    "bypassPermissions"
+                                                  ],
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "mode"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "mode"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "trust": {
+                                                  "enum": [
+                                                    "trusted",
+                                                    "untrusted"
+                                                  ],
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "trust"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "trust"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "class": {
+                                                  "enum": [
+                                                    "security",
+                                                    "privacy",
+                                                    "advisory",
+                                                    "compaction"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "id": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "id",
+                                                "class"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "hook"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "sandbox"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "opaque"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "answered_via": {
+                                                  "oneOf": [
+                                                    {
+                                                      "maxLength": 64,
+                                                      "minLength": 1,
+                                                      "type": "string",
+                                                      "x-lanes-alphabet": "token",
+                                                      "x-lanes-max-bytes": 64
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
+                                                },
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request",
+                                                "answered_via"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "approval"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "expiry"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        }
+                                      ]
                                     },
                                     "structured": {
                                       "oneOf": [
@@ -6609,6 +7478,15 @@
                                         }
                                       ]
                                     },
+                                    "answered_via": {
+                                      "enum": [
+                                        "desk",
+                                        "phone",
+                                        "conversation",
+                                        "directory"
+                                      ],
+                                      "type": "string"
+                                    },
                                     "cwd": {
                                       "oneOf": [
                                         {
@@ -6758,6 +7636,9 @@
                                       "x-lanes-alphabet": "text",
                                       "x-lanes-max-bytes": 256
                                     },
+                                    "summary_cut": {
+                                      "type": "boolean"
+                                    },
                                     "withdrawn": {
                                       "enum": [
                                         "stale_revision",
@@ -6857,6 +7738,14 @@
                                         "explanation"
                                       ],
                                       "type": "object"
+                                    },
+                                    "detail": {
+                                      "enum": [
+                                        "daily_own",
+                                        "daily_team",
+                                        "commission"
+                                      ],
+                                      "type": "string"
                                     },
                                     "effect_change": {
                                       "oneOf": [
@@ -8935,6 +9824,56 @@
                                       "x-lanes-alphabet": "token",
                                       "x-lanes-max-bytes": 128
                                     },
+                                    "mention": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "context",
+                                            "address",
+                                            "route",
+                                            "invoke"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "maxLength": 256,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 256
+                                        },
+                                        "provider": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "revision": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "kind",
+                                        "id",
+                                        "revision",
+                                        "label"
+                                      ],
+                                      "type": "object"
+                                    },
                                     "mime_class": {
                                       "oneOf": [
                                         {
@@ -8985,6 +9924,13 @@
                                         "altered"
                                       ],
                                       "type": "string"
+                                    },
+                                    "title": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
                                     }
                                   },
                                   "required": [
@@ -11222,6 +12168,56 @@
                                         }
                                       ]
                                     },
+                                    "mention": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "context",
+                                            "address",
+                                            "route",
+                                            "invoke"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "maxLength": 256,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 256
+                                        },
+                                        "provider": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "revision": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "kind",
+                                        "id",
+                                        "revision",
+                                        "label"
+                                      ],
+                                      "type": "object"
+                                    },
                                     "operation": {
                                       "enum": [
                                         "read",
@@ -11329,6 +12325,352 @@
                                         "pattern"
                                       ],
                                       "type": "object"
+                                    },
+                                    "refused_by": {
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "pattern": {
+                                                  "maxLength": 256,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "text",
+                                                  "x-lanes-max-bytes": 256
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "protected_floor"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "effect": {
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "id": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "id",
+                                                "effect"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "rule"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "grant"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "expires_at_unix_ms": {
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request",
+                                                "expires_at_unix_ms"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "grant_expired"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "mode": {
+                                                  "enum": [
+                                                    "default",
+                                                    "acceptEdits",
+                                                    "plan",
+                                                    "auto",
+                                                    "dontAsk",
+                                                    "bypassPermissions"
+                                                  ],
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "mode"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "mode"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "trust": {
+                                                  "enum": [
+                                                    "trusted",
+                                                    "untrusted"
+                                                  ],
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "trust"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "trust"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "class": {
+                                                  "enum": [
+                                                    "security",
+                                                    "privacy",
+                                                    "advisory",
+                                                    "compaction"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "id": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "id",
+                                                "class"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "hook"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "sandbox"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "opaque"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "answered_via": {
+                                                  "oneOf": [
+                                                    {
+                                                      "maxLength": 64,
+                                                      "minLength": 1,
+                                                      "type": "string",
+                                                      "x-lanes-alphabet": "token",
+                                                      "x-lanes-max-bytes": 64
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
+                                                },
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request",
+                                                "answered_via"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "approval"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "request": {
+                                                  "maxLength": 128,
+                                                  "minLength": 1,
+                                                  "type": "string",
+                                                  "x-lanes-alphabet": "token",
+                                                  "x-lanes-max-bytes": 128
+                                                }
+                                              },
+                                              "required": [
+                                                "request"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "expiry"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        }
+                                      ]
                                     },
                                     "structured": {
                                       "oneOf": [
@@ -11675,6 +13017,15 @@
                                         }
                                       ]
                                     },
+                                    "answered_via": {
+                                      "enum": [
+                                        "desk",
+                                        "phone",
+                                        "conversation",
+                                        "directory"
+                                      ],
+                                      "type": "string"
+                                    },
                                     "cwd": {
                                       "oneOf": [
                                         {
@@ -11824,6 +13175,9 @@
                                       "x-lanes-alphabet": "text",
                                       "x-lanes-max-bytes": 256
                                     },
+                                    "summary_cut": {
+                                      "type": "boolean"
+                                    },
                                     "withdrawn": {
                                       "enum": [
                                         "stale_revision",
@@ -11923,6 +13277,14 @@
                                         "explanation"
                                       ],
                                       "type": "object"
+                                    },
+                                    "detail": {
+                                      "enum": [
+                                        "daily_own",
+                                        "daily_team",
+                                        "commission"
+                                      ],
+                                      "type": "string"
                                     },
                                     "effect_change": {
                                       "oneOf": [
@@ -14001,6 +15363,56 @@
                                       "x-lanes-alphabet": "token",
                                       "x-lanes-max-bytes": 128
                                     },
+                                    "mention": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "context",
+                                            "address",
+                                            "route",
+                                            "invoke"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "maxLength": 256,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 256
+                                        },
+                                        "provider": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "revision": {
+                                          "maxLength": 512,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 512
+                                        }
+                                      },
+                                      "required": [
+                                        "provider",
+                                        "kind",
+                                        "id",
+                                        "revision",
+                                        "label"
+                                      ],
+                                      "type": "object"
+                                    },
                                     "mime_class": {
                                       "oneOf": [
                                         {
@@ -14051,6 +15463,13 @@
                                         "altered"
                                       ],
                                       "type": "string"
+                                    },
+                                    "title": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
                                     }
                                   },
                                   "required": [

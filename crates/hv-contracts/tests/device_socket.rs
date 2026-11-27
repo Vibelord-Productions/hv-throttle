@@ -528,6 +528,31 @@ fn the_device_roads_names_are_pinned_letter_for_letter() {
     assert_eq!(DEVICE_BODY_MAX_BYTES, 65_536);
 }
 
+/// AV-G9's two relay reads (the route shape taken by hypervibe-service and integration, 23 November 2026): the
+/// paths the relay forwards and the media types it compares exactly, pinned letter for letter as the registry rows
+/// spell them (0.17.16 for the sessions read, 0.17.20 for the settings read).
+#[test]
+fn the_relay_reads_names_are_pinned_letter_for_letter() {
+    use hv_contracts::device_socket::{
+        DEVICE_REFUSAL_MEDIA_TYPE, SESSIONS_PATH, SESSIONS_RELAY_MEDIA_TYPE, SETTINGS_PATH,
+        SETTINGS_RELAY_MEDIA_TYPE,
+    };
+    assert_eq!(SESSIONS_PATH, "/api/device/v1/sessions");
+    assert_eq!(SETTINGS_PATH, "/api/device/v1/settings");
+    assert_eq!(
+        SESSIONS_RELAY_MEDIA_TYPE,
+        "application/vnd.hypervibe.sessions-relay.v1+json"
+    );
+    assert_eq!(
+        SETTINGS_RELAY_MEDIA_TYPE,
+        "application/vnd.hypervibe.settings-relay.v1+json"
+    );
+    assert_eq!(
+        DEVICE_REFUSAL_MEDIA_TYPE,
+        "application/vnd.throttle.refusal.v1+json"
+    );
+}
+
 // DS-1 amend 3 (row sd-self-revoke-route; integration's admission of 22 November 2026): a phone's own unpair.
 
 #[test]
