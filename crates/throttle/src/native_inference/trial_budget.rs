@@ -712,6 +712,11 @@ mod tests {
     const REQUEST: &str = "0b9d1c2e-5a6f-4c3d-9e8f-001122334455";
     /// The request id of an earlier call of the trial.
     const EARLIER: &str = "0b9d1c2e-5a6f-4c3d-9e8f-00112233aaaa";
+    /// The request id of a sibling trial's call.
+    const SIBLING_REQUEST: &str = "0b9d1c2e-5a6f-4c3d-9e8f-00112233bbbb";
+    /// A trial of another campaign.
+    const OTHER_CAMPAIGN: &str =
+        "ct/fedcba9876543210fedcba9876543210/cccccccccccccccccccccccccccccccc";
 
     /// A ledger with fixed sums by key; the campaign's sum is the sum of
     /// the keys under the prefix.
@@ -724,6 +729,10 @@ mod tests {
         fact_reads: Mutex<u64>,
         /// The ids that have their fact from the second read on.
         settles_after_first_read: Mutex<Vec<String>>,
+        /// The worst case the team budget recorded at a call's admission,
+        /// by request id: what the operator's settle writes as the fact
+        /// of a call a stop cut.
+        reserved: Mutex<HashMap<String, u64>>,
         /// Run once, inside the next read of a trial's sum, after the sum
         /// was taken: what happens elsewhere while a call is being decided.
         during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -1083,6 +1092,141 @@ mod tests {
         let gate = mount_with(settled, Claims::of(KEY, &[EARLIER]), Some(10_000));
         admit(Some(&gate), &ticket(KEY, 5_000), call(&pilot, 1))
             .expect("a claim row whose call has its fact is settled");
+    }
+
+    /// What a sibling trial's call for `micros` is answered: `admitted`, or
+    /// the refusal's word with, for a money refusal, the sum it names.
+    fn sibling_asks(gate: &TrialBudgetMount, pilot: &ModelRef, micros: u64) -> String {
+        let mut asked = call(pilot, micros);
+        asked.request_id = SIBLING_REQUEST;
+        match admit(Some(gate), &ticket(SIBLING, 1_000), asked) {
+            Err(InferenceError::Capacity {
+                cause: CapacityCause::Budget,
+                scope,
+                detail,
+                ..
+            }) => {
+                let mut parts = detail.as_str().split(':');
+                let code = parts.next().unwrap_or_default();
+                let sum = parts
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default();
+                format!("{code}/{scope:?} at {sum}")
+            }
+            other => word(other),
+        }
+    }
+
+    /// VIBE-3831. A trial's call is admitted and the daemon stops before the
+    /// call is settled: its claim row has no outcome, no fact is written,
+    /// and its worst case stands on its admission row. The gate of the next
+    /// start holds no reservation for it. A sibling trial of the same
+    /// campaign must still meet that call in the campaign's sum: under a cap
+    /// of 100 beside a cut call of 80, the sibling is admitted for 20 and
+    /// refused for 21. The cut trial itself stays refused until the operator
+    /// settles it, another campaign is not touched, and once the operator
+    /// has written the call's fact the sum is 80, never 160.
+    #[test]
+    fn after_a_restart_a_sibling_trial_still_meets_a_cut_calls_worst_case_in_the_campaigns_cap() {
+        let ledger = Ledger::with(&[]);
+        let claims = Arc::new(Claims::default());
+        let pilot = model("lab", "pilot");
+
+        // Before the stop: the call is admitted, the team budget records its
+        // worst case, and the route writes its claim row.
+        let before = mount_with(ledger.clone(), claims.clone(), Some(100));
+        let held = admit(Some(&before), &ticket(KEY, 1_000), call(&pilot, 80))
+            .expect("80 fits a cap of 100");
+        ledger
+            .reserved
+            .lock()
+            .unwrap()
+            .insert(REQUEST.to_owned(), 80);
+        claims
+            .0
+            .lock()
+            .unwrap()
+            .insert(KEY.to_owned(), vec![REQUEST.to_owned()]);
+        // The stop: nothing settles the call, and its reservation goes with
+        // the process.
+        std::mem::forget(held);
+        drop(before);
+        assert_eq!(
+            ledger.reserved.lock().unwrap().get(REQUEST),
+            Some(&80),
+            "the fixture holds the cut call's recorded worst case"
+        );
+
+        // The next start: a gate built anew over the same stores.
+        let gate = mount_with(ledger.clone(), claims.clone(), Some(100));
+        assert_eq!(
+            sibling_asks(&gate, &pilot, 21),
+            "campaign_cap/Team at 80",
+            "OBSERVED the answer to a sibling trial's call for 21 after a restart, beside a call \
+             of 80 that the stop cut, under a campaign cap of 100; EXPECTED the campaign's cap \
+             with the cut call's 80 in its sum"
+        );
+        assert_eq!(
+            sibling_asks(&gate, &pilot, 20),
+            "admitted",
+            "80 and 20 are the cap exactly"
+        );
+        // The cut trial itself waits for the operator.
+        let mut again = call(&pilot, 1);
+        again.request_id = EARLIER;
+        assert_eq!(
+            word(admit(Some(&gate), &ticket(KEY, 1_000), again)),
+            CALL_UNSETTLED
+        );
+        // Another campaign's sum is its own.
+        admit(
+            Some(&gate),
+            &ticket(OTHER_CAMPAIGN, 1_000),
+            call(&pilot, 100),
+        )
+        .expect("a cut call of one campaign takes nothing from another's cap");
+
+        // The operator settles the cut call: its fact is written at its
+        // recorded worst case. It is then counted once, in its fact.
+        ledger.spent.lock().unwrap().insert(KEY.to_owned(), 80);
+        ledger
+            .with_fact
+            .lock()
+            .unwrap()
+            .insert(KEY.to_owned(), vec![REQUEST.to_owned()]);
+        assert_eq!(
+            sibling_asks(&gate, &pilot, 21),
+            "campaign_cap/Team at 80",
+            "OBSERVED the campaign's sum after the cut call was settled at 80; EXPECTED 80: the \
+             call is counted in its fact and no longer as a cut call"
+        );
+        assert_eq!(sibling_asks(&gate, &pilot, 20), "admitted");
+    }
+
+    /// VIBE-3831, the coordinator's choice of 27 November 2026: a cut sibling
+    /// call whose admission recorded no worst case cannot be counted, so the
+    /// campaign's calls are refused; the cap is never computed as if that
+    /// call had cost nothing. Which words the refusal carries is settled by
+    /// the design ticket; this test holds only that the call is not
+    /// admitted.
+    #[test]
+    fn a_cut_sibling_call_with_no_recorded_worst_case_is_never_counted_as_nothing() {
+        let ledger = Ledger::with(&[]);
+        let gate = mount_with(ledger.clone(), Claims::of(KEY, &[EARLIER]), Some(100));
+        let pilot = model("lab", "pilot");
+        assert!(
+            ledger.reserved.lock().unwrap().is_empty(),
+            "the fixture records no worst case for the cut call"
+        );
+        assert_ne!(
+            sibling_asks(&gate, &pilot, 1),
+            "admitted",
+            "OBSERVED a sibling trial's call beside a cut call of its campaign that has no \
+             recorded worst case; EXPECTED a refusal"
+        );
     }
 
     #[test]
