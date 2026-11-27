@@ -224,6 +224,12 @@ required-features = ["sqlite"]
 name = "native_inference_route"
 required-features = ["sqlite", "test-support"]
 
+# The test-support daemon's kill while a forked child holds a copy of its
+# listener: a binary of its own, so the planted child holds no other test's socket.
+[[test]]
+name = "test_support_daemon_kill"
+required-features = ["sqlite", "test-support"]
+
 # hv.inference/1 on the team server's remote listener (team wave PR 5): the
 # remote mount, its gate and the request record, with an admission double.
 [[test]]

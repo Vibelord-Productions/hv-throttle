@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use hv_contracts::ident::Id;
@@ -241,6 +242,25 @@ impl DaemonHandle {
             let _ = task.await;
             self.task = None;
         }
+    }
+
+    /// Kill the daemon within `bound` and assert what a killed daemon shows
+    /// a client: a new connection to its socket is refused.
+    pub async fn kill_and_assert_closed(&mut self, bound: Duration) {
+        tokio::time::timeout(bound, self.kill())
+            .await
+            .expect("daemon kill must reap the socket task");
+        assert!(self.is_finished());
+        let connection = tokio::time::timeout(
+            bound,
+            tokio::net::UnixStream::connect(self.inferenced_socket()),
+        )
+        .await
+        .expect("socket refusal must be observable within the stop timeout");
+        assert!(
+            connection.is_err(),
+            "a killed daemon must refuse new socket connections"
+        );
     }
 }
 
@@ -514,7 +534,6 @@ impl Drop for ScratchHome {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     const DAEMON_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -546,19 +565,6 @@ mod tests {
             .expect("the seeded block is readable")
             .expect("the seeded block is held");
         assert_eq!(stored, fixture.bytes);
-        tokio::time::timeout(DAEMON_IO_TIMEOUT, handle.kill())
-            .await
-            .expect("daemon kill must reap the socket task");
-        assert!(handle.is_finished());
-        let connection = tokio::time::timeout(
-            DAEMON_IO_TIMEOUT,
-            tokio::net::UnixStream::connect(handle.inferenced_socket()),
-        )
-        .await
-        .expect("socket refusal must be observable within the stop timeout");
-        assert!(
-            connection.is_err(),
-            "a killed daemon must refuse new socket connections"
-        );
+        handle.kill_and_assert_closed(DAEMON_IO_TIMEOUT).await;
     }
 }
