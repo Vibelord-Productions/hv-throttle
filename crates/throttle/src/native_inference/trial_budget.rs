@@ -177,7 +177,15 @@ pub struct TrialBudgetGate {
     cap_micros: Option<u64>,
     /// The calls in flight.
     calls: Mutex<Calls>,
+    /// Test support: called with a trial's key and a call's request id each
+    /// time a reservation is given back, after the calls lock is dropped.
+    #[cfg(feature = "test-support")]
+    release_seam: Mutex<Option<ReleaseSeam>>,
 }
+
+/// Test support: what [`TrialBudgetGate::on_release`] installs.
+#[cfg(feature = "test-support")]
+pub type ReleaseSeam = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The gate as the route's services hold it.
 #[derive(Clone)]
@@ -271,16 +279,30 @@ impl TrialHold {
 
 impl Drop for TrialHold {
     fn drop(&mut self) {
-        let mut calls = self.gate.calls();
-        if let Some(open) = calls.open.get_mut(&self.key) {
-            if let Some(held) = open.get_mut(&self.request_id) {
-                *held = held.saturating_sub(self.reserve_micros);
-                if *held == 0 {
-                    open.remove(&self.request_id);
+        {
+            let mut calls = self.gate.calls();
+            if let Some(open) = calls.open.get_mut(&self.key) {
+                if let Some(held) = open.get_mut(&self.request_id) {
+                    *held = held.saturating_sub(self.reserve_micros);
+                    if *held == 0 {
+                        open.remove(&self.request_id);
+                    }
+                }
+                if open.is_empty() {
+                    calls.open.remove(&self.key);
                 }
             }
-            if open.is_empty() {
-                calls.open.remove(&self.key);
+        }
+        #[cfg(feature = "test-support")]
+        {
+            let seam = self
+                .gate
+                .release_seam
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(seam) = seam {
+                seam(&self.key, &self.request_id);
             }
         }
     }
@@ -299,7 +321,20 @@ impl TrialBudgetGate {
             claims,
             cap_micros,
             calls: Mutex::new(Calls::default()),
+            #[cfg(feature = "test-support")]
+            release_seam: Mutex::new(None),
         })
+    }
+
+    /// Test support: call `seam` with the trial's key and the call's request
+    /// id each time a reservation of this gate is given back, after the
+    /// gate's calls lock is dropped, so the seam may ask the gate again.
+    #[cfg(feature = "test-support")]
+    pub fn on_release(&self, seam: ReleaseSeam) {
+        *self
+            .release_seam
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(seam);
     }
 
     fn calls(&self) -> MutexGuard<'_, Calls> {
