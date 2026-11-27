@@ -45,6 +45,8 @@ exports_files(
         "exec.rs",
         "execution_handoff.rs",
         "execution_handoff_codec.rs",
+        "fixtures/cad-3765-final-50845426.json",
+        "fixtures/cad-3768-final-f1862ba1.json",
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
@@ -185,6 +187,7 @@ exports_files(
         "record_word5.rs",
         "record_word6.rs",
         "record_word8.rs",
+        "record_word9.rs",
         "record_word_answers.rs",
         "refusal.rs",
         "registry_schema_drift.rs",
@@ -1642,6 +1645,8 @@ hv_integration_test(
     compile_data = [
         "//crates/hv-contracts:src/ports/inference.rs",
         "//crates/hv-contracts:src/ports/inference/artefact.rs",
+        "fixtures/cad-3765-final-50845426.json",
+        "fixtures/cad-3768-final-f1862ba1.json",
     ],
     features = [
         "conformance",
@@ -2048,6 +2053,25 @@ hv_integration_test(
     crate_name = "record_word8",
     crate_root = "record_word8.rs",
     srcs = ["record_word8.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "record_word9",
+    package = "crates/hv-contracts",
+    crate_name = "record_word9",
+    crate_root = "record_word9.rs",
+    srcs = ["record_word9.rs"],
     features = [
         "conformance",
         "conv-rocket-app",

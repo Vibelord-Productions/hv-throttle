@@ -851,14 +851,18 @@ pub struct Document {
     pub body: Vec<u8>,
 }
 
-/// One page of a collection, in key order.
+/// One page of a collection, in the order of the read that answered it:
+/// key order from [`StorePort::list`], reverse key order from
+/// [`StorePort::list_descending`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     /// The documents.
     pub documents: Vec<Document>,
-    /// Whether more documents follow the last one: the next page starts
-    /// after its key.
+    /// Whether more documents follow the last one in the order of the read
+    /// that answered the page: the next page starts after the last key of a
+    /// [`StorePort::list`] page, and before the last key of a
+    /// [`StorePort::list_descending`] page.
     pub truncated: bool,
 }
 
@@ -1066,7 +1070,23 @@ pub enum StoreError {
         /// The operation.
         id: OperationId,
     },
+    /// This store does not serve the method; nothing was read and nothing
+    /// was written. It is what the provided body of a method added to the
+    /// port answers, so a wrapper or a double that does not forward the
+    /// method refuses by name and never answers another method's result
+    /// under it. It says the STORE cannot, never that the caller asked badly
+    /// ([`StoreError::Invalid`]) or that a retry may pass
+    /// ([`StoreError::Unavailable`]).
+    #[error("this store does not serve {method}; nothing was read")]
+    Unsupported {
+        /// The port method, by its name.
+        method: crate::ident::Name,
+    },
 }
+
+/// The name [`StoreError::Unsupported`] carries for
+/// [`StorePort::list_descending`].
+pub const LIST_DESCENDING_METHOD: &str = "list_descending";
 
 impl StoreError {
     /// A [`StoreError::TooLarge`] for the bound `bound`.
@@ -1082,6 +1102,19 @@ impl StoreError {
     /// [`StoreError::Unknown`].
     pub fn wrote_nothing(&self) -> bool {
         !matches!(self, StoreError::Unknown { .. })
+    }
+
+    /// A [`StoreError::Unsupported`] for the port method `method`. Every
+    /// name this crate passes is a valid token (a test pins each); a text
+    /// that is not one is refused [`StoreError::Invalid`], so the call still
+    /// refuses and reads nothing.
+    pub fn unsupported(method: &'static str) -> StoreError {
+        match crate::ident::Name::new(method) {
+            Ok(method) => StoreError::Unsupported { method },
+            Err(_) => StoreError::Invalid {
+                reason: format!("this store does not serve {method}"),
+            },
+        }
     }
 }
 
@@ -1121,6 +1154,28 @@ pub trait StorePort {
         after_key: Option<&Key>,
         limit: u32,
     ) -> Result<Page, StoreError>;
+
+    /// Up to `limit` documents of `collection` with keys before `before_key`
+    /// (`None`: from the last key), in descending key order. The same limit
+    /// and byte bounds as [`StorePort::list`]. [`Page::truncated`] says that
+    /// more documents stand before the page's last one: the next page starts
+    /// before its key, the smallest key the page returned.
+    ///
+    /// The provided body reads nothing and refuses
+    /// [`StoreError::Unsupported`] with [`LIST_DESCENDING_METHOD`]: a store
+    /// adapter implements the read, and a wrapper that reads through it
+    /// forwards it. A wrapper or a double that does neither refuses by name
+    /// and can never answer the ascending order under this method (the
+    /// conversation list read newest first, VIBE-3848, 27 November 2026).
+    fn list_descending(
+        &self,
+        collection: &Collection,
+        before_key: Option<&Key>,
+        limit: u32,
+    ) -> Result<Page, StoreError> {
+        let _ = (collection, before_key, limit);
+        Err(StoreError::unsupported(LIST_DESCENDING_METHOD))
+    }
 
     /// The commit that recorded `id`, answered as a replay (`replayed:
     /// true`), or `None` when no commit recorded it. An operation whose
@@ -1176,6 +1231,111 @@ mod tests {
 
     fn key(name: &str) -> Key {
         Key::new(name).expect("a key")
+    }
+
+    /// A store that serves nothing: every required method refuses, and no
+    /// provided method is overridden.
+    struct Bare;
+
+    fn bare<T>() -> Result<T, StoreError> {
+        Err(StoreError::Failed {
+            reason: "a bare double".to_owned(),
+        })
+    }
+
+    impl StorePort for Bare {
+        fn commit(&mut self, _unit: UnitOfWork) -> Result<Committed, StoreError> {
+            bare()
+        }
+        fn head(&self) -> Result<StoreHead, StoreError> {
+            bare()
+        }
+        fn read_stream(
+            &self,
+            _stream: &StreamId,
+            _after: u64,
+            _limit: u32,
+        ) -> Result<Vec<StreamEntry>, StoreError> {
+            bare()
+        }
+        fn stream_head(&self, _stream: &StreamId) -> Result<u64, StoreError> {
+            bare()
+        }
+        fn get(
+            &self,
+            _collection: &Collection,
+            _key: &Key,
+        ) -> Result<Option<Document>, StoreError> {
+            bare()
+        }
+        fn list(
+            &self,
+            _collection: &Collection,
+            _after_key: Option<&Key>,
+            _limit: u32,
+        ) -> Result<Page, StoreError> {
+            bare()
+        }
+        fn operation(&self, _id: &OperationId) -> Result<Option<Committed>, StoreError> {
+            bare()
+        }
+        fn covers(&self) -> DurabilityCovers {
+            DurabilityCovers::NONE
+        }
+        fn identity(&self) -> Result<StoreIdentity, StoreError> {
+            bare()
+        }
+        fn owner_epoch(&self) -> OwnerEpoch {
+            OwnerEpoch::FIRST
+        }
+        fn take_over(&mut self) -> Result<OwnerEpoch, StoreError> {
+            bare()
+        }
+        fn read_outbox(
+            &self,
+            _after: Option<&OutboxCursor>,
+            _limit: u32,
+        ) -> Result<OutboxPage, StoreError> {
+            bare()
+        }
+        fn prune(&mut self, _limit: u32) -> Result<PruneReport, StoreError> {
+            bare()
+        }
+    }
+
+    /// A store that does not override the descending list refuses it by the
+    /// method's name, reads nothing, and never answers the ascending list
+    /// under it; the refusal is a variant of its own and round-trips.
+    #[test]
+    fn a_store_without_the_descending_list_refuses_it_by_name() {
+        let refused = Bare.list_descending(&collection("docs"), None, 10);
+        let wanted = StoreError::Unsupported {
+            method: crate::ident::Name::new("list_descending").expect("a name"),
+        };
+        println!("OBSERVED {refused:?}");
+        assert_eq!(LIST_DESCENDING_METHOD, "list_descending");
+        assert_eq!(refused, Err(wanted.clone()));
+        assert_eq!(StoreError::unsupported(LIST_DESCENDING_METHOD), wanted);
+        assert!(wanted.wrote_nothing());
+        assert_eq!(
+            wanted.to_string(),
+            "this store does not serve list_descending; nothing was read"
+        );
+        let wire = serde_json::to_value(&wanted).expect("it encodes");
+        assert_eq!(
+            wire,
+            serde_json::json!({ "unsupported": { "method": "list_descending" } })
+        );
+        assert_eq!(
+            serde_json::from_value::<StoreError>(wire).expect("it decodes"),
+            wanted
+        );
+        // A text that is no token still refuses, as the caller's own fault
+        // would: nothing is read either way.
+        assert!(matches!(
+            StoreError::unsupported("not a token"),
+            StoreError::Invalid { .. }
+        ));
     }
 
     #[test]

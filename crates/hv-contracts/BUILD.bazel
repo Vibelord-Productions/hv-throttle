@@ -108,6 +108,7 @@ exports_files(
         "src/conversation/rocket_app/word6.rs",
         "src/conversation/rocket_app/word7.rs",
         "src/conversation/rocket_app/word8.rs",
+        "src/conversation/rocket_app/word9.rs",
         "src/conversation/rocket_app/work.rs",
         "src/conversation/rocket_app/workflow.rs",
         "src/conversation/schema.rs",
