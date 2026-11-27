@@ -177,7 +177,15 @@ pub struct TrialBudgetGate {
     cap_micros: Option<u64>,
     /// The calls in flight.
     calls: Mutex<Calls>,
+    /// Test support: called with a trial's key and a call's request id each
+    /// time a reservation is given back, after the calls lock is dropped.
+    #[cfg(feature = "test-support")]
+    release_seam: Mutex<Option<ReleaseSeam>>,
 }
+
+/// Test support: what [`TrialBudgetGate::on_release`] installs.
+#[cfg(feature = "test-support")]
+pub type ReleaseSeam = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The gate as the route's services hold it.
 #[derive(Clone)]
@@ -271,16 +279,30 @@ impl TrialHold {
 
 impl Drop for TrialHold {
     fn drop(&mut self) {
-        let mut calls = self.gate.calls();
-        if let Some(open) = calls.open.get_mut(&self.key) {
-            if let Some(held) = open.get_mut(&self.request_id) {
-                *held = held.saturating_sub(self.reserve_micros);
-                if *held == 0 {
-                    open.remove(&self.request_id);
+        {
+            let mut calls = self.gate.calls();
+            if let Some(open) = calls.open.get_mut(&self.key) {
+                if let Some(held) = open.get_mut(&self.request_id) {
+                    *held = held.saturating_sub(self.reserve_micros);
+                    if *held == 0 {
+                        open.remove(&self.request_id);
+                    }
+                }
+                if open.is_empty() {
+                    calls.open.remove(&self.key);
                 }
             }
-            if open.is_empty() {
-                calls.open.remove(&self.key);
+        }
+        #[cfg(feature = "test-support")]
+        {
+            let seam = self
+                .gate
+                .release_seam
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(seam) = seam {
+                seam(&self.key, &self.request_id);
             }
         }
     }
@@ -299,7 +321,20 @@ impl TrialBudgetGate {
             claims,
             cap_micros,
             calls: Mutex::new(Calls::default()),
+            #[cfg(feature = "test-support")]
+            release_seam: Mutex::new(None),
         })
+    }
+
+    /// Test support: call `seam` with the trial's key and the call's request
+    /// id each time a reservation of this gate is given back, after the
+    /// gate's calls lock is dropped, so the seam may ask the gate again.
+    #[cfg(feature = "test-support")]
+    pub fn on_release(&self, seam: ReleaseSeam) {
+        *self
+            .release_seam
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(seam);
     }
 
     fn calls(&self) -> MutexGuard<'_, Calls> {
@@ -338,10 +373,15 @@ impl TrialBudgetGate {
     /// and no reservation in this process, each with the worst case its
     /// admission recorded. `calls` is the lock of the open reservations,
     /// held by the caller: a claim row is written only after its call's
-    /// reservation is held, and a settlement writes its fact before it
-    /// gives the reservation back under that lock, so under it one read
-    /// tells a cut call from one in flight or settled. The trial `own` is
-    /// left out: its own cut call has already refused it.
+    /// reservation is held, and a settlement writes its fact, and the call's
+    /// claim is closed, before it gives the reservation back under that lock
+    /// (VIBE-3831, the reader's P1: the road that answers without a stream
+    /// keeps the reservation until the claim is closed). A call cut short
+    /// gives its reservation back with its claim still open, and it is then
+    /// read here at its hold, or at its fact where one was written. So under
+    /// that lock one read tells a cut call from one in flight or settled,
+    /// and no call is ever counted nowhere. The trial `own` is left out: its
+    /// own cut call has already refused it.
     ///
     /// More than [`CUT_CALLS_MAX`] rows is an error, never a sum over a
     /// part of them; so is any read that fails.

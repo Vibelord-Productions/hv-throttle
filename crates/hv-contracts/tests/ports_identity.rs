@@ -369,3 +369,68 @@ fn a_turn_ordinal_rides_turn_started_only() {
         "the ordinal is a number, never the key's text"
     );
 }
+
+/// VIBE-3848 member 2: a registry that does not implement the newest-first
+/// read refuses it by the method's name, reads nothing, and never answers
+/// the ascending list under it; the refusal is a variant of its own (never
+/// Invalid, never Unavailable) and round-trips.
+#[test]
+fn a_registry_without_the_newest_first_read_refuses_it_by_name() {
+    use hv_contracts::ports::identity::{
+        LIST_OWN_NEWEST_METHOD, ResolvedSession, SessionCursor, SessionIdentity, SessionPage,
+        SessionRegistryPort,
+    };
+
+    /// A registry that implements every required method by refusing, and
+    /// overrides no provided one.
+    struct Bare;
+
+    fn bare<T>() -> Result<T, IdentityError> {
+        Err(IdentityError::Unavailable {
+            reason: "a bare double".to_owned(),
+        })
+    }
+
+    impl SessionRegistryPort for Bare {
+        fn register(&mut self, _: SessionRegistration) -> Result<SessionIdentity, IdentityError> {
+            bare()
+        }
+        fn observe(&mut self, _: SessionObservation) -> Result<(), IdentityError> {
+            bare()
+        }
+        fn resolve(&self, _: &SessionRef) -> Result<ResolvedSession, IdentityError> {
+            bare()
+        }
+        fn list_own(
+            &self,
+            _: &str,
+            _: Option<&SessionCursor>,
+            _: u32,
+        ) -> Result<SessionPage, IdentityError> {
+            bare()
+        }
+        fn record_thread(&mut self, _: ThreadReport, _: u64) -> Result<(), IdentityError> {
+            bare()
+        }
+    }
+
+    let answer = Bare.list_own_newest("local", None, 1);
+    let wanted = IdentityError::unsupported(LIST_OWN_NEWEST_METHOD);
+    println!("OBSERVED {answer:?}; EXPECTED Err({wanted:?})");
+    assert_eq!(LIST_OWN_NEWEST_METHOD, "list_own_newest");
+    assert_eq!(answer, Err(wanted.clone()));
+    assert!(matches!(wanted, IdentityError::Unsupported { .. }));
+    assert_eq!(
+        wanted.to_string(),
+        "this registry does not serve list_own_newest; nothing was read"
+    );
+    let wire = serde_json::to_value(&wanted).expect("it encodes");
+    assert_eq!(
+        wire,
+        serde_json::json!({ "unsupported": { "method": "list_own_newest" } })
+    );
+    assert_eq!(
+        serde_json::from_value::<IdentityError>(wire).expect("it decodes"),
+        wanted
+    );
+}

@@ -352,13 +352,17 @@ pub struct SessionRow {
     pub registered_at_unix_ms: u64,
 }
 
-/// One principal's sessions in ascending registration mint time, then ULID.
+/// One principal's sessions in the order of the read that answered it:
+/// ascending registration mint time, then ULID, from
+/// [`SessionRegistryPort::list_own`]; descending from
+/// [`SessionRegistryPort::list_own_newest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionPage {
     /// At most the shared page bound of rows, with no foreign rows counted.
     pub rows: BoundedVec<SessionRow, PAGE_MAX_ITEMS>,
-    /// Continuation after the last returned row, absent at the end.
+    /// Continuation after the last returned row in the order of the read
+    /// that answered the page, absent at the end. It is for that read only.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -499,13 +503,45 @@ pub enum IdentityError {
         reason: String,
     },
     /// The request is malformed: a page limit outside `1..=PAGE_MAX_ITEMS`,
-    /// or a cursor this registry did not issue for this scope. The same
-    /// request always gets the same answer, so a caller never retries it.
+    /// or a cursor this registry did not issue for this scope or for this
+    /// read. The same request always gets the same answer, so a caller never
+    /// retries it.
     #[error("invalid registry request: {reason}")]
     Invalid {
         /// Why, for a person.
         reason: String,
     },
+    /// This registry does not serve the method; nothing was read and nothing
+    /// was written. It is what the provided body of a method added to the
+    /// port answers, so a registry or a double that does not implement the
+    /// method refuses by name and never answers another method's result
+    /// under it. It says the REGISTRY cannot, never that the caller asked
+    /// badly ([`IdentityError::Invalid`]) or that a retry may pass
+    /// ([`IdentityError::Unavailable`]).
+    #[error("this registry does not serve {method}; nothing was read")]
+    Unsupported {
+        /// The port method, by its name.
+        method: crate::ident::Name,
+    },
+}
+
+/// The name [`IdentityError::Unsupported`] carries for
+/// [`SessionRegistryPort::list_own_newest`].
+pub const LIST_OWN_NEWEST_METHOD: &str = "list_own_newest";
+
+impl IdentityError {
+    /// An [`IdentityError::Unsupported`] for the port method `method`. Every
+    /// name this crate passes is a valid token (a test pins each); a text
+    /// that is not one is refused [`IdentityError::Invalid`], so the call
+    /// still refuses and reads nothing.
+    pub fn unsupported(method: &'static str) -> IdentityError {
+        match crate::ident::Name::new(method) {
+            Ok(method) => IdentityError::Unsupported { method },
+            Err(_) => IdentityError::Invalid {
+                reason: format!("this registry does not serve {method}"),
+            },
+        }
+    }
 }
 
 /// The session registry port. The registry mints ULIDs and aliases; the
@@ -540,6 +576,29 @@ pub trait SessionRegistryPort {
         after: Option<&SessionCursor>,
         limit: u32,
     ) -> Result<SessionPage, IdentityError>;
+
+    /// [`SessionRegistryPort::list_own`] newest first: `caller`'s own
+    /// sessions in descending registration mint time, then ULID, with the
+    /// same scope, limit and live-listing rules. Its cursor continues this
+    /// read only: a cursor of [`SessionRegistryPort::list_own`] given here,
+    /// or one of this read given there, is refused
+    /// [`IdentityError::Invalid`], never read the other way.
+    ///
+    /// The provided body reads nothing and refuses
+    /// [`IdentityError::Unsupported`] with [`LIST_OWN_NEWEST_METHOD`]: the
+    /// registry implements the read. A registry or a double that does not
+    /// refuses by name and can never answer the ascending order under this
+    /// method (the conversation list read newest first, VIBE-3848, 27
+    /// November 2026).
+    fn list_own_newest(
+        &self,
+        caller: &str,
+        after: Option<&SessionCursor>,
+        limit: u32,
+    ) -> Result<SessionPage, IdentityError> {
+        let _ = (caller, after, limit);
+        Err(IdentityError::unsupported(LIST_OWN_NEWEST_METHOD))
+    }
 
     /// Record the engine's report of one thread it minted in a registered
     /// session ([`ThreadReport`], form B). The report is create-only and

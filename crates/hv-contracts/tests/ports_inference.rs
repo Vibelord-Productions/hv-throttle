@@ -3201,6 +3201,7 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
         "event_too_large",
         "inference_refused",
         "messages_too_many",
+        "metered_attempt_unanswered",
         "stream_interrupted",
         "stream_retention_exceeded",
         "tool_call_invalid",
