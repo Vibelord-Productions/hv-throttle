@@ -1400,7 +1400,16 @@ fn usage(value: Option<i64>) -> Option<u64> {
     value.and_then(|value| u64::try_from(value).ok())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The usage records decoded on this thread: a test reads the work one
+    /// read did (VIBE-3864). A read decodes on the calling thread.
+    static USAGE_RECORDS_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn read_usage_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageRecord> {
+    #[cfg(test)]
+    USAGE_RECORDS_DECODED.with(|count| count.set(count.get() + 1));
     let operation_id: Option<String> = row.get(1)?;
     let request_id: Option<String> = row.get(2)?;
     let request_class: Option<String> = row.get(3)?;
@@ -2442,6 +2451,106 @@ mod tests {
             org_read.len(),
             1,
             "OBSERVED {org_read:?}; EXPECTED the organization's one fact only"
+        );
+    }
+
+    /// VIBE-3864: a read whose matching facts pass the run receipt's line
+    /// bound is refused after AT MOST the bound plus one decoded row, not
+    /// after decoding every matching fact while the store is held. The real
+    /// store, with two scopes, requested and unrequested operations.
+    #[test]
+    fn facts_for_operations_reads_at_most_the_bound_plus_one_row() {
+        let mut store = migrated();
+        let operation =
+            |n: usize| OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}")).unwrap();
+        // Operation k (1..=4096) has two local facts, 2k-1 and 2k: 8,192 in all.
+        let local = |n: usize, op: usize| {
+            let mut fact = FactRow::new_local(
+                &format!("00000000-0000-4000-8000-{n:012x}"),
+                i64::try_from(n).unwrap(),
+                "11111111-1111-4111-8111-111111111111",
+                "request",
+                "edge",
+                &format!("local-{n}"),
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact.operation_id = Some(operation(op).to_string());
+            fact
+        };
+        let mut facts: Vec<FactRow> = (1..=8192).map(|n| local(n, n.div_ceil(2))).collect();
+        // One more operation with one fact, so one read can match 4,097.
+        facts.push(local(8193, 9000));
+        store.insert_facts(&facts).expect("local facts");
+        // The same operations in an organization's scope stay unread.
+        let org: Vec<FactRow> = (1..=64)
+            .map(|n| {
+                let mut fact = FactRow::new(
+                    &format!("00000000-0000-4000-9000-{n:012x}"),
+                    i64::try_from(n).unwrap(),
+                    "11111111-1111-4111-8111-111111111111",
+                    ORG,
+                    "request",
+                    "edge",
+                    &format!("org-{n}"),
+                );
+                fact.catalog_revision = Some("0123456789abc".to_owned());
+                fact.operation_id = Some(operation(n).to_string());
+                fact
+            })
+            .collect();
+        store.insert_facts(&org).expect("org facts");
+        let decoded = || USAGE_RECORDS_DECODED.with(std::cell::Cell::get);
+        let reset = || USAGE_RECORDS_DECODED.with(|count| count.set(0));
+
+        // Exactly the bound: operations 1..=2048 match 4,096 local facts.
+        reset();
+        let exact: Vec<OperationId> = (1..=2048).map(operation).collect();
+        let read = store
+            .facts_for_operations("local", &exact)
+            .expect("exactly the bound is answered");
+        assert_eq!(read.len(), RUN_RECEIPT_LINES_MAX);
+        assert!(
+            read.windows(2)
+                .all(|pair| pair[0].fact_seq < pair[1].fact_seq),
+            "OBSERVED facts out of fact order; EXPECTED fact order"
+        );
+        let named: std::collections::HashSet<String> =
+            exact.iter().map(ToString::to_string).collect();
+        assert!(
+            read.iter().all(|record| record
+                .operation_id
+                .as_ref()
+                .is_some_and(|id| named.contains(&id.to_string()))),
+            "OBSERVED a fact of an operation not asked; EXPECTED only the named operations"
+        );
+
+        // The bound plus one: refused whole.
+        let mut over: Vec<OperationId> = exact;
+        over.push(operation(9000));
+        assert!(
+            matches!(
+                store.facts_for_operations("local", &over),
+                Err(StoreError::InvalidInput(_))
+            ),
+            "OBSERVED an answer for 4,097 matching facts; EXPECTED the whole read refused"
+        );
+
+        // 8,192 matching: refused whole, and after at most the bound plus one
+        // decoded row.
+        reset();
+        let all: Vec<OperationId> = (1..=4096).map(operation).collect();
+        assert!(
+            matches!(
+                store.facts_for_operations("local", &all),
+                Err(StoreError::InvalidInput(_))
+            ),
+            "OBSERVED an answer for 8,192 matching facts; EXPECTED the whole read refused"
+        );
+        let read_rows = decoded();
+        assert!(
+            read_rows <= RUN_RECEIPT_LINES_MAX + 1,
+            "OBSERVED {read_rows} rows decoded for a refused read of 8,192 matching facts; EXPECTED at most {}",
+            RUN_RECEIPT_LINES_MAX + 1
         );
     }
 
