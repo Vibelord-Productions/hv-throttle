@@ -150,6 +150,7 @@ exports_files(
         "installation.rs",
         "installation_config_refusal.rs",
         "installation_probe_rows.rs",
+        "installation_service_refusal.rs",
         "installation_version.rs",
         "lanes_settings_bundle.rs",
         "local_file.rs",
@@ -1223,6 +1224,25 @@ hv_integration_test(
     crate_root = "installation_probe_rows.rs",
     srcs = ["installation_probe_rows.rs"],
     compile_data = ["fixtures/installation/probe/credential-census.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "installation_service_refusal",
+    package = "crates/hv-contracts",
+    crate_name = "installation_service_refusal",
+    crate_root = "installation_service_refusal.rs",
+    srcs = ["installation_service_refusal.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
