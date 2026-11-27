@@ -109,6 +109,9 @@ struct Upstream {
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
     admission: Option<Arc<Double>>,
     rows_at_dispatch: Arc<Mutex<Vec<Vec<RequestRow>>>>,
+    /// What the team budget had been asked when each call reached the
+    /// provider: every call's request id and what it reserved.
+    team_admissions_at_dispatch: Arc<Mutex<Vec<Vec<(String, u64)>>>>,
 }
 
 impl Upstream {
@@ -129,6 +132,10 @@ impl Upstream {
                     .map(|(row, _)| row)
                     .collect(),
             );
+            self.team_admissions_at_dispatch
+                .lock()
+                .unwrap()
+                .push(admission.team_admissions.lock().unwrap().clone());
         }
         let body = axum::body::to_bytes(request.into_body(), usize::MAX)
             .await
@@ -257,6 +264,9 @@ struct Double {
     admissions: Mutex<Vec<AdmissionRow>>,
     /// What the team gate was asked to reserve, call by call.
     reserved: Mutex<Vec<u64>>,
+    /// The team gate's admissions as the route asked them: each call's
+    /// request id and what it reserved.
+    team_admissions: Mutex<Vec<(String, u64)>>,
     /// Every settlement the team gate was handed.
     settled: Mutex<Vec<(Hold, Cost, SettledCall)>>,
     /// The ceiling of [`TRIAL_ONE_CALL`]'s grant, micro-dollars.
@@ -523,6 +533,20 @@ impl TeamBudgetGate for Double {
         };
         self.reserved.lock().unwrap().push(reserve_micros);
         Box::pin(async { Ok(hold) })
+    }
+
+    fn admit_request(
+        &self,
+        organization_id: &str,
+        reserve_micros: u64,
+        lists_model: ModelListing,
+        context: hv_inference::team_budget::AdmissionContext,
+    ) -> GateFuture<'_, Result<Hold, BudgetRefusal>> {
+        self.team_admissions
+            .lock()
+            .unwrap()
+            .push((context.request_id, reserve_micros));
+        self.admit(organization_id, reserve_micros, lists_model)
     }
 
     fn settle(&self, hold: Hold, cost: Cost, call: SettledCall) -> GateFuture<'_, ()> {
@@ -1831,6 +1855,49 @@ async fn a_campaign_trials_ceiling_counts_its_open_hold_and_then_its_settled_wor
 
 /// The provider's five-minute cache mark, as the route writes it (THR-FR-17).
 const CACHE_MARK: &[u8] = br#""cache_control":{"type":"ephemeral"}"#;
+
+/// A campaign trial's worst case is with the team budget, under the call's
+/// own request id, before the provider gets a byte of the call (VIBE-3831,
+/// the reviewer's second condition). The team budget writes the call's
+/// admission row in that ask (hv-inferenced's service over the store: its
+/// own test reads the row when the call reaches the provider), so a call a
+/// stop cuts after this point has its recorded hold, and the campaign's
+/// cap counts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_campaign_trials_worst_case_is_with_the_team_budget_under_its_request_id_before_any_upstream_byte(
+) {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+    let reply = infer_as(
+        &daemon,
+        TRIAL,
+        &numbered(daemon.revision, 0xc7, "list files"),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let request_id = completed_request_id(&reply);
+    assert_eq!(daemon.upstream.len(), 1, "the real pipeline dispatched");
+    let at_dispatch = daemon
+        .upstream
+        .team_admissions_at_dispatch
+        .lock()
+        .unwrap()
+        .clone();
+    let settled = daemon.double.until_settled(1).await;
+    let worst_case = settled[0].0.reserved_micros;
+    assert!(worst_case > 0, "the trial's hold reserves its worst case");
+    assert_eq!(
+        at_dispatch,
+        vec![vec![(request_id, worst_case)]],
+        "OBSERVED the team budget's admissions as they stood when the call reached the \
+         provider's stand-in (request id, reserved micro-dollars); EXPECTED the one call, under \
+         the request id its answer names, at the worst case its hold was settled from"
+    );
+}
 
 fn cache_marks_in(body: &[u8]) -> usize {
     body.windows(CACHE_MARK.len())
