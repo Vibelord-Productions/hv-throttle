@@ -58,16 +58,44 @@ pub fn download_folder_from(
     real_home: &Path,
     user_dirs: Option<&str>,
 ) -> Result<PathBuf, UserDirsForm> {
-    let _ = user_dirs;
-    Ok(real_home.join("Downloads"))
+    let Some(text) = user_dirs else {
+        return Ok(real_home.join("Downloads"));
+    };
+    let Some(value) = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))
+        .next_back()
+    else {
+        return Ok(real_home.join("Downloads"));
+    };
+    let inner = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .ok_or(UserDirsForm)?;
+    if inner.contains(['"', '\\', '`', '$']) && !inner.starts_with("$HOME/") {
+        return Err(UserDirsForm);
+    }
+    if let Some(rel) = inner.strip_prefix("$HOME/") {
+        if rel.is_empty() || rel.contains(['"', '\\', '`', '$']) {
+            return Err(UserDirsForm);
+        }
+        Ok(real_home.join(rel))
+    } else if inner.starts_with('/') {
+        Ok(PathBuf::from(inner))
+    } else {
+        Err(UserDirsForm)
+    }
 }
 
 /// Every folder a launcher can be written into for the machine folder
 /// `hyper_home`: its [`PRIVATE_LAUNCHER_DIR`], and, where a download folder
 /// was found, [`SNAP_LAUNCHER_DIR`] inside it. The shell boundary hides each.
 pub fn launcher_folders(hyper_home: &Path, download: Option<&Path>) -> Vec<PathBuf> {
-    let _ = (hyper_home, download);
-    Vec::new()
+    let mut folders = vec![hyper_home.join(PRIVATE_LAUNCHER_DIR)];
+    if let Some(download) = download {
+        folders.push(download.join(SNAP_LAUNCHER_DIR));
+    }
+    folders
 }
 
 #[cfg(test)]
