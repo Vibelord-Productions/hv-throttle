@@ -235,7 +235,41 @@ impl ProjectionFacts {
     }
 
     fn check(&self) -> Result<(), ProjectionFactsError> {
-        // RED (VIBE-3861 section 4): the rules are not checked yet.
+        if self.observed_at_unix_ms == 0 {
+            return Err(invalid("observation time"));
+        }
+        if self.stale_after_ms == Some(0) {
+            return Err(invalid("staleness bound"));
+        }
+        match (self.coverage.state, self.coverage.reason) {
+            (CoverageState::Complete, None) => {}
+            (CoverageState::Complete, Some(_)) => {
+                return Err(invalid("reason on complete coverage"));
+            }
+            (_, None) => return Err(invalid("coverage not complete without a reason")),
+            (_, Some(ProjectionReason::NoApplicableAction)) => {
+                return Err(invalid("no_applicable_action on coverage"));
+            }
+            (_, Some(_)) => {}
+        }
+        for (index, standing) in self.actions.iter().enumerate() {
+            if self.actions[..index]
+                .iter()
+                .any(|prior| prior.action == standing.action)
+            {
+                return Err(invalid("duplicate action"));
+            }
+            match (standing.available, standing.reason) {
+                (true, Some(_)) => return Err(invalid("reason on an available action")),
+                (false, None) => return Err(invalid("unavailable action without a reason")),
+                _ => {}
+            }
+            if standing.performable_by.is_some()
+                && standing.reason != Some(ProjectionReason::NotAuthorized)
+            {
+                return Err(invalid("performable_by without not_authorized"));
+            }
+        }
         Ok(())
     }
 
@@ -296,9 +330,59 @@ impl ProjectionFacts {
         owner: Name,
         read_at_unix_ms: u64,
     ) -> Result<Self, ProjectionFactsError> {
-        // RED: not mapped yet.
-        let _ = (read, owner, read_at_unix_ms);
-        Err(invalid("not mapped yet"))
+        let revision = match &read.read_basis {
+            Some(basis) => Id::new(&format!(
+                "{}@{}",
+                read.product_revision,
+                basis.projection_seal_ref.as_str()
+            ))
+            .map_err(|_| invalid("seal reference"))?,
+            None => Id::new(&format!("{}@none", read.product_revision))
+                .map_err(|_| invalid("product revision"))?,
+        };
+        let observed = read
+            .read_basis
+            .as_ref()
+            .and_then(|basis| basis.sealed_at_unix_ms)
+            .unwrap_or(read_at_unix_ms);
+        let coverage = match read.status {
+            ReadStatus::Complete => ProjectionCoverage {
+                state: CoverageState::Complete,
+                reason: None,
+            },
+            ReadStatus::Partial => {
+                let unreachable = read
+                    .source_coverage
+                    .iter()
+                    .any(|source| source.gap == Some(CoverageGap::SourceUnavailable));
+                ProjectionCoverage {
+                    state: CoverageState::Partial,
+                    reason: Some(if unreachable {
+                        ProjectionReason::SourceUnreachable
+                    } else {
+                        ProjectionReason::SourceStale
+                    }),
+                }
+            }
+            ReadStatus::Refused if read.reason == Some(ReadStatusReason::Unauthorized) => {
+                ProjectionCoverage {
+                    state: CoverageState::None,
+                    reason: Some(ProjectionReason::NotAuthorized),
+                }
+            }
+            ReadStatus::Refused | ReadStatus::Unavailable => ProjectionCoverage {
+                state: CoverageState::None,
+                reason: Some(ProjectionReason::SourceUnreachable),
+            },
+        };
+        Self::new(
+            ProjectionSource { owner, revision },
+            Attestation::OwnerRecord,
+            observed,
+            None,
+            coverage,
+            Vec::new(),
+        )
     }
 
     /// The facts of one Operations reading, which keeps its wire (pinned to
@@ -317,9 +401,42 @@ impl ProjectionFacts {
         source: ProjectionSource,
         read_at_unix_ms: u64,
     ) -> Result<Self, ProjectionFactsError> {
-        // RED: not mapped yet.
-        let _ = (reading, source, read_at_unix_ms);
-        Err(invalid("not mapped yet"))
+        let coverage = match &reading.outcome {
+            Outcome::Value(_) if reading.stale_age_ms.is_some() => ProjectionCoverage {
+                state: CoverageState::Partial,
+                reason: Some(ProjectionReason::SourceStale),
+            },
+            Outcome::Value(_) => ProjectionCoverage {
+                state: CoverageState::Complete,
+                reason: None,
+            },
+            Outcome::Absent(_) if reading.partial.is_some() => ProjectionCoverage {
+                state: CoverageState::Partial,
+                reason: Some(ProjectionReason::SourceUnreachable),
+            },
+            Outcome::Absent(absent) => ProjectionCoverage {
+                state: CoverageState::None,
+                reason: Some(match absent.code {
+                    AbsentCode::NotServed => ProjectionReason::UnsupportedInBuild,
+                    AbsentCode::Refused
+                    | AbsentCode::NotVisible
+                    | AbsentCode::AccessNotVerified => ProjectionReason::NotAuthorized,
+                    AbsentCode::NoSource
+                    | AbsentCode::NoReading
+                    | AbsentCode::Unreadable
+                    | AbsentCode::NotMeasured
+                    | AbsentCode::OverBound => ProjectionReason::SourceUnreachable,
+                }),
+            },
+        };
+        Self::new(
+            source,
+            Attestation::OwnerRecord,
+            reading.observed_at_unix_ms.unwrap_or(read_at_unix_ms),
+            None,
+            coverage,
+            Vec::new(),
+        )
     }
 }
 
