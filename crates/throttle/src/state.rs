@@ -6542,6 +6542,33 @@ impl StateStore {
         }
     }
 
+    /// The served calls with no recorded outcome whose commission begins
+    /// with `commission_prefix`, in counting `scope`: each call's commission
+    /// and request id, at most `limit` (VIBE-3831): this home's claim rows,
+    /// read under the disk lock as every committed-row read is.
+    pub fn unsettled_served_under(
+        &self,
+        scope: &str,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            let organization = (scope != "local").then_some(scope);
+            Ok(self.native_records()?.unsettled_served_under_prefix(
+                organization,
+                commission_prefix,
+                limit,
+            )?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (scope, commission_prefix, limit);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
     /// Open the native request authority in the durable SQLite file.
     /// A null or non-SQLite store cannot acknowledge native custody.
     #[cfg(feature = "sqlite")]
@@ -16896,6 +16923,17 @@ impl crate::native_inference::run_budget::ClaimRows for StateClaimRows {
     ) -> std::result::Result<Vec<String>, String> {
         self.0
             .unsettled_served(scope, commission_id)
+            .map_err(|error| error.to_string())
+    }
+
+    fn unsettled_served_under(
+        &self,
+        scope: &str,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> std::result::Result<Vec<(String, String)>, String> {
+        self.0
+            .unsettled_served_under(scope, commission_prefix, limit)
             .map_err(|error| error.to_string())
     }
 }
