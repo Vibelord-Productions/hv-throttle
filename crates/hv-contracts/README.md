@@ -62,9 +62,12 @@ reason set, and checks the mappings from GraphLake's derived reads and Operation
 readings; `tests/projection_facts_export.rs` checks export drift and that the schema's members are
 the encoder's. The document carries keys only: the one shared frontend wording per key is
 rocket-ux-mockup's ruling of 28 November 2026 (`lanes/rocket-ux-mockup/vibe-3861-projection-facts-frontend-words-20261128.md`,
-sha256 4470f3151ad0e6e8), with the design master's FINAL for `over_bound` and `not_measured`
-(`ds-board/hypervibe/hypervibe/words/projection-facts-two-reasons-20261128.md`, sha256 1dd0095c6998e87b),
-the words of record until the design system's registry carries them.
+sha256 4470f3151ad0e6e8). For `over_bound` and `not_measured` the design master gives two forms, each
+in its own place: the reason line (`ds-board/hypervibe/hypervibe/words/projection-facts-two-reasons-20261128.md`,
+sha256 1dd0095c6998e87b) where a projection says why its coverage is not whole, and the compact value
+in a figure's own place, "Unknown · too large to show" and "Unknown · nothing measures it" (Operations
+rule 47, `03-operations.contract.md` lines 136 and 137). Neither replaces the other. These are the words of
+record until the design system's registry carries them.
 
 ## Device grant documents
 
