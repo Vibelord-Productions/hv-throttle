@@ -97,3 +97,67 @@ fn every_projection_facts_string_has_an_alphabet_and_byte_bound() {
     }
     check(&schema::document());
 }
+
+/// The schema's members are the encoder's (VIBE-3861 section 6: exporter, schema and runtime agree): the golden with
+/// every optional member written has exactly the schema's properties at every level, and the golden with none has
+/// exactly the required members.
+#[test]
+fn the_schema_members_are_the_encoders_members() {
+    fn keys(value: &serde_json::Value) -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+    fn names(value: &serde_json::Value) -> Vec<String> {
+        let mut names: Vec<String> = match value {
+            serde_json::Value::Object(map) => map.keys().cloned().collect(),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().expect("a name").to_owned())
+                .collect(),
+            other => panic!("properties or required, got {other}"),
+        };
+        names.sort();
+        names
+    }
+    let golden = |file: &str| -> serde_json::Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/projection_facts")
+            .join(file);
+        serde_json::from_slice(&fs::read(path).expect("read a golden")).expect("a JSON golden")
+    };
+    let document = schema::document();
+    let properties = &document["properties"];
+    let full = golden("withheld-actions.json");
+    assert_eq!(keys(&full), names(properties));
+    assert_eq!(
+        keys(&full["coverage"]),
+        names(&properties["coverage"]["properties"])
+    );
+    let performer = full["actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .find(|action| action.get("performable_by").is_some())
+        .expect("an action with every member");
+    assert_eq!(
+        keys(performer),
+        names(&properties["actions"]["items"]["properties"])
+    );
+    let bare = golden("record-complete.json");
+    assert_eq!(keys(&bare), names(&document["required"]));
+    assert_eq!(
+        keys(&bare["coverage"]),
+        names(&properties["coverage"]["required"])
+    );
+    let available = golden("reported-partial.json")["actions"][0].clone();
+    assert_eq!(
+        keys(&available),
+        names(&properties["actions"]["items"]["required"])
+    );
+}
