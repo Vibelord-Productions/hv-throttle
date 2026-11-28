@@ -26229,6 +26229,87 @@ mod tests {
         );
     }
 
+    /// VIBE-3989 (review-fable's condition bdc34216 on VIBE-3916): since the
+    /// managed client token is the loopback data ports' lock, every check of
+    /// it, and of the operator remote key, compares in constant time. A
+    /// comparison's timing cannot be seen by a behaviour test, so this reads
+    /// the production source, as the replay key's check does (T10): the one
+    /// helper compares through `throttle_base::constant_time_token_eq`, each
+    /// of the five checks calls it, and none keeps a plain comparison.
+    #[test]
+    fn every_token_check_compares_through_the_constant_time_helper() {
+        let source = include_str!("proxy.rs");
+        let production = source
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("the production part");
+        let body = |start: &str, end: &str| -> String {
+            let at = production
+                .find(start)
+                .unwrap_or_else(|| panic!("the production source holds {start:?}"));
+            let rest = &production[at..];
+            let stop = rest
+                .find(end)
+                .unwrap_or_else(|| panic!("{start:?} ends with {end:?}"));
+            rest[..stop].to_owned()
+        };
+        let helper = body("fn token_matches(", "\n}\n");
+        assert!(
+            helper.contains("throttle_base::constant_time_token_eq("),
+            "OBSERVED token_matches without the constant-time comparison: {helper}"
+        );
+        let anthropic = {
+            let block = body("impl Dialect for AnthropicDialect {", "\n}\n");
+            let at = block
+                .find("fn authorize(")
+                .expect("the Claude listener's authorize");
+            let rest = &block[at..];
+            rest[..rest.find("\n    }\n").expect("its end")].to_owned()
+        };
+        let checks = [
+            (
+                "ControlAuth::accepts",
+                body("    fn accepts(&self, provided: &str)", "\n    }\n"),
+            ),
+            (
+                "presented_data_plane_authority",
+                body("fn presented_data_plane_authority(", "\n}\n"),
+            ),
+            (
+                "compat_authenticated_credential",
+                body("fn compat_authenticated_credential(", "\n}\n"),
+            ),
+            (
+                "authorize_openai_credential",
+                body("fn authorize_openai_credential(", "\n}\n"),
+            ),
+            ("AnthropicDialect::authorize", anthropic),
+        ];
+        let plain_shapes = [
+            "== Some(",
+            "== expected",
+            "== local",
+            "== remote",
+            "== managed",
+            "provided ==",
+            "bearer ==",
+            "api_key ==",
+            "presented) ==",
+        ];
+        for (name, text) in checks {
+            let plain = plain_shapes
+                .iter()
+                .filter(|shape| text.contains(**shape))
+                .collect::<Vec<_>>();
+            assert!(
+                text.contains("token_matches(") && plain.is_empty(),
+                "OBSERVED {name}: the helper called: {}, plain token comparisons: {plain:?}; \
+                 EXPECTED every token check through token_matches and none plain",
+                text.contains("token_matches(")
+            );
+        }
+    }
+
     /// VIBE-3916: with no remote key every pool dialect serves only its own
     /// managed client token, on the carrier its managed clients use: no
     /// credential and another pool's token are refused, never `local_open`.
