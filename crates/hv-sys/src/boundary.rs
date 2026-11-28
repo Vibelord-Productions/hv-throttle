@@ -894,7 +894,7 @@ mod tests {
         let own = folder("own", 0o700);
         std::os::unix::fs::symlink(&own, base.join("link")).expect("a link");
         let refused = |path: PathBuf, why: &str| {
-            let refusal = program::make_folders(&[path.clone()]).expect_err(why);
+            let refusal = program::make_folders(std::slice::from_ref(&path)).expect_err(why);
             assert_eq!(refusal.step, "folder");
             assert!(
                 refusal.why.contains(why),
