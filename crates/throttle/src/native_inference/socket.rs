@@ -445,6 +445,12 @@ async fn usage_read(request: Request) -> Response {
             );
             response
         }
+        Ok(Err(UsageReadFailure::FactsOverBound { bound })) => {
+            let detail = format!(
+                "more than {bound} usage facts match the named operations; one usage read returns at most {bound} and never truncates"
+            );
+            refusal_response(NativeRefusal::UsageFactsTooMany, None, None, &detail)
+        }
         _ => refusal_response(
             NativeRefusal::CatalogUnavailable,
             None,
