@@ -235,6 +235,8 @@ pub trait WireAdapter {
 
 #[cfg(test)]
 mod tests {
+    use super::Verdict;
+
     #[test]
     fn verdict_keys_are_closed_and_sorted() {
         let mut keys = vec![
@@ -303,6 +305,26 @@ mod tests {
 
 "#,
                 Verdict::RateLimited,
+            ),
+            (
+                "200 SSE unknown error yields to known failure",
+                200,
+                br#"data: {"type":"error","error":{}}
+
+data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded"}}}
+
+"#,
+                Verdict::RateLimited,
+            ),
+            (
+                "200 SSE unknown failure stays terminal",
+                200,
+                br#"data: {"type":"error","error":{"code":"new_code"}}
+
+data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded"}}}
+
+"#,
+                Verdict::TerminalFailure,
             ),
             (
                 "401 rate limit text",
@@ -379,11 +401,15 @@ mod tests {
         ];
 
         assert!(!cases.is_empty());
+        let mut wrong_rows = Vec::new();
         for (name, status, body, expected) in cases {
             let actual = Verdict::from_legacy_response(status, None, body)
                 .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-            assert_eq!(actual, expected, "{name}");
+            if actual != expected {
+                wrong_rows.push((name, actual, expected));
+            }
         }
+        assert!(wrong_rows.is_empty(), "helper status-first mismatches: {wrong_rows:?}");
         println!("helper_status_first_cases={}", cases.len());
     }
 
