@@ -1,0 +1,112 @@
+{
+  "schema": "hypervibe.emulator-fixtures/1",
+  "root": "crates/hv-contracts/tests/fixtures/projection_facts",
+  "owner": "@hypervibe.integration",
+  "line": "0c360f20b4442fbe75ab8186d31d4622619b38b0",
+  "surface": "hypervibe.projection-facts/1, the common projection facts every added projection carries",
+  "note": "hypervibe.projection-facts/1 (VIBE-3861 section 4): the common projection facts. Goldens decode and re-encode byte for byte; every document under refused/ is refused whole by decode. Read by crates/hv-contracts/tests/projection_facts.rs.",
+  "rows": [
+    {
+      "id": "projection-facts",
+      "cases": {
+        "positive": [
+          {
+            "file": "record-complete.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "ok"
+          }
+        ],
+        "partial": [
+          {
+            "file": "reported-partial.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "ok"
+          }
+        ],
+        "unknown": {
+          "not_applicable": "an unknown outcome is a reason inside a document (outcome_unknown), carried by reported-partial.json's action"
+        },
+        "refused": [
+          {
+            "file": "withheld-actions.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "ok"
+          },
+          {
+            "file": "refused/action-word-on-coverage.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/duplicate-action.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/null-reason.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/other-version.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/partial-without-reason.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/performer-without-not-authorized.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/reason-on-available.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/reason-on-complete-coverage.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/unavailable-without-reason.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/unknown-attestation.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/unknown-member.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/unknown-reason.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/zero-observation.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          },
+          {
+            "file": "refused/zero-staleness-bound.json",
+            "reader": "hv_contracts::projection_facts::decode",
+            "expect": "malformed"
+          }
+        ],
+        "recovery": {
+          "not_applicable": "the facts are a pure document; recovery is the owners' projections, not this type"
+        }
+      }
+    }
+  ]
+}
