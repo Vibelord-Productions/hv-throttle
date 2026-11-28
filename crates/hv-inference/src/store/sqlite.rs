@@ -105,6 +105,19 @@ const FACTS_FOR_OPERATIONS_SQL: &str = "SELECT fact_seq, operation_id, request_i
               ORDER BY fact_seq + 0
               LIMIT ?3";
 
+// The probe before that read (VIBE-3864 b): the same scope and operations,
+// with NO order, so SQLite stops after `?3` matching entries of the
+// operation index instead of visiting every matching row for a sort. When it
+// finds the bound plus one, the read is refused before any row is sorted or
+// decoded; otherwise the ordered read sorts at most the bound. The ordered
+// read keeps its own LIMIT and refusal, so a fact written between the two
+// statements still reaches that refusal.
+const FACTS_FOR_OPERATIONS_PROBE_SQL: &str = "SELECT 1
+               FROM hv_inference_usage_facts
+              WHERE scope_key = ?1
+                AND operation_id IN (SELECT value FROM json_each(?2))
+              LIMIT ?3";
+
 const DELETE_REQUEST_CLASS_DAY: &str =
     "DELETE FROM hv_inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
 
@@ -456,15 +469,37 @@ impl SqliteStore {
                 .collect::<Vec<_>>(),
         )
         .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
-        let mut statement = self
-            .conn
-            .prepare(FACTS_FOR_OPERATIONS_SQL)
-            .map_err(map_err)?;
         // At most the bound plus one row is read and decoded (VIBE-3864):
         // the store is held for this read, and a read over the bound is
         // refused whole, so the rows past the extra one are never wanted.
         let read_at_most = i64::try_from(RUN_RECEIPT_LINES_MAX + 1)
             .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
+        let over_the_bound = || {
+            StoreError::InvalidInput(format!(
+                "more than {RUN_RECEIPT_LINES_MAX} usage facts exceed the run receipt bound {RUN_RECEIPT_LINES_MAX}"
+            ))
+        };
+        // The probe first (VIBE-3864 b): it visits at most the bound plus one
+        // matching entries, and an ask over the bound ends here.
+        let mut probe = self
+            .conn
+            .prepare(FACTS_FOR_OPERATIONS_PROBE_SQL)
+            .map_err(map_err)?;
+        let mut entries = probe
+            .query(rusqlite::params![scope, operations_json, read_at_most])
+            .map_err(map_err)?;
+        let mut matching = 0_usize;
+        while entries.next().map_err(map_err)?.is_some() {
+            matching += 1;
+        }
+        drop(entries);
+        if matching > RUN_RECEIPT_LINES_MAX {
+            return Err(over_the_bound());
+        }
+        let mut statement = self
+            .conn
+            .prepare(FACTS_FOR_OPERATIONS_SQL)
+            .map_err(map_err)?;
         let rows = statement
             .query_map(
                 rusqlite::params![scope, operations_json, read_at_most],
@@ -474,9 +509,7 @@ impl SqliteStore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_err)?;
         if rows.len() > RUN_RECEIPT_LINES_MAX {
-            return Err(StoreError::InvalidInput(format!(
-                "more than {RUN_RECEIPT_LINES_MAX} usage facts exceed the run receipt bound {RUN_RECEIPT_LINES_MAX}"
-            )));
+            return Err(over_the_bound());
         }
         Ok(rows)
     }
@@ -2633,6 +2666,44 @@ mod tests {
         assert_eq!(
             read_rows, RUN_RECEIPT_LINES_MAX,
             "OBSERVED {read_rows} rows decoded for a read of exactly the bound; EXPECTED {RUN_RECEIPT_LINES_MAX}"
+        );
+    }
+
+    /// VIBE-3864 b: the probe runs on the operation index with no sort, so
+    /// its LIMIT stops the visit after the bound plus one matching entries.
+    /// A temporary B-tree for an ORDER BY would visit every matching row
+    /// first.
+    #[test]
+    fn the_usage_read_probe_runs_on_the_operation_index_without_a_sort() {
+        let store = migrated();
+        let operations_json = serde_json::to_string(&[
+            "0192a4c2-7d3e-7a10-8b2c-000000000001",
+            "0192a4c2-7d3e-7a10-8b2c-000000000002",
+        ])
+        .expect("operation ids");
+        let explain = format!("EXPLAIN QUERY PLAN {FACTS_FOR_OPERATIONS_PROBE_SQL}");
+        let mut statement = store.conn.prepare(&explain).expect("explain");
+        let details: Vec<String> = statement
+            .query_map(
+                params![
+                    "local",
+                    operations_json,
+                    i64::try_from(RUN_RECEIPT_LINES_MAX + 1).unwrap()
+                ],
+                |row| row.get(3),
+            )
+            .expect("plan")
+            .collect::<Result<_, _>>()
+            .expect("plan rows");
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.contains("INDEX facts_scope_operation_key")),
+            "OBSERVED {details:?}; EXPECTED the probe on the operation index facts_scope_operation_key"
+        );
+        assert!(
+            !details.iter().any(|detail| detail.contains("TEMP B-TREE")),
+            "OBSERVED {details:?}; EXPECTED no temporary B-tree: the probe must stop at its LIMIT, not sort first"
         );
     }
 
