@@ -48,6 +48,10 @@
 //! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
 //! binary identification) needs the same amendment to name it.
 //! On Linux, `sandbox` holds self-sandbox mechanism only.
+//! On unix, [`boundary`] holds, and on Linux runs, the whole of the program `hv-shell-boundary`
+//! (VIBE-3915): the user, mount and pid namespaces a turn's shell command
+//! runs in, and the spawner's half of its status pipe. It decides no paths;
+//! the shell port names what is hidden and what is read-only.
 //! With the optional `crypto-init` feature, `crypto_init` provides the
 //! OS-level libcrypto initialization primitive. `ensure()` applies one fixed
 //! process-global provider search path and never creates or verifies state.
@@ -71,6 +75,8 @@
 
 #[cfg(target_os = "linux")]
 pub mod beneath;
+#[cfg(unix)]
+pub mod boundary;
 #[cfg(target_os = "linux")]
 pub mod cgroup;
 pub mod clock;
