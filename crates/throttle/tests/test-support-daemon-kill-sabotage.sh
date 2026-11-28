@@ -15,6 +15,10 @@
 #      Both tests fail by name on the first check: a descriptor of this process
 #      still names the listening socket after the kill returned
 #      ("OBSERVED descriptors").
+#   K3 a connect that finds no file at the socket's path no longer counted as
+#      refused (rocket-review's point, 28 Nov). The lib test
+#      a_killed_daemon_whose_socket_path_is_gone_is_taken_as_closed fails by
+#      name ("a killed daemon must refuse new socket connections").
 #
 # With the files restored both tests pass. The test programs are built again
 # from the restored files before the script ends.
@@ -25,6 +29,7 @@ cd "$(dirname "$0")/../../.."
 daemon_file=crates/throttle/src/test_support/daemon.rs
 socket_file=crates/throttle/src/native_inference/socket.rs
 lib_test=test_support_daemon_starts_serves_and_is_killable
+gone_test=a_killed_daemon_whose_socket_path_is_gone_is_taken_as_closed
 fork_test=a_killed_daemon_is_refused_although_a_forked_child_holds_a_copy_of_its_listener
 
 # One definition serves anchor counting and planting.
@@ -56,6 +61,8 @@ K1_NEW = (
     "        );\n"
 )
 K2_OLD = "    drop(listener);\n    connections.shutdown().await;\n"
+K3_OLD = "std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound\n"
+K3_NEW = "std::io::ErrorKind::ConnectionRefused\n"
 K2_NEW = (
     "    tokio::spawn(async move {\n"
     "        tokio::time::sleep(std::time::Duration::from_millis(200)).await;\n"
@@ -78,13 +85,23 @@ def k2(text):
         return None, f"K2's listener drop occurs {count} times, not once"
     return text.replace(K2_OLD, K2_NEW), None
 
+def k3(text):
+    count = text.count(K3_OLD)
+    if count != 1:
+        return None, f"K3's not-found arm occurs {count} times, not once"
+    return text.replace(K3_OLD, K3_NEW), None
+
 if mode == "count":
-    problems = [why for why in (k1(daemon.read_text())[1], k2(socket.read_text())[1]) if why]
+    problems = [
+        why
+        for why in (k1(daemon.read_text())[1], k2(socket.read_text())[1], k3(daemon.read_text())[1])
+        if why
+    ]
     if problems:
         print("; ".join(problems))
         sys.exit(1)
 elif mode == "put":
-    path, rule = {"K1": (daemon, k1), "K2": (socket, k2)}[which]
+    path, rule = {"K1": (daemon, k1), "K2": (socket, k2), "K3": (daemon, k3)}[which]
     planted, why = rule(path.read_text())
     if why:
         raise SystemExit(why)
@@ -131,13 +148,15 @@ restore_and_rebuild() {
 trap restore_and_rebuild EXIT
 
 reds=0
-# run_test LABEL WHICH EXPECTED [WORDS]: WHICH is lib or fork; EXPECTED is ok
+# run_test LABEL WHICH EXPECTED [WORDS]: WHICH is lib, gone or fork; EXPECTED is ok
 # or FAILED; a red must also print WORDS, so it is red for the planted reason.
 run_test() {
     local label="$1" which="$2" expected="$3" words="${4:-}"
     local log="$out/$label-$which.log" name target
     if [ "$which" = lib ]; then
         name="$lib_test"; target=(--lib)
+    elif [ "$which" = gone ]; then
+        name="$gone_test"; target=(--lib)
     else
         name="$fork_test"; target=(--test test_support_daemon_kill)
     fi
@@ -176,6 +195,7 @@ planted() {
 miss=0
 run_test baseline lib ok || miss=1
 run_test baseline fork ok || miss=1
+run_test baseline gone ok || miss=1
 
 planted K1
 run_test K1 fork FAILED "a killed daemon must refuse new socket connections" || miss=1
@@ -186,8 +206,13 @@ run_test K2 lib FAILED "OBSERVED descriptors" || miss=1
 run_test K2 fork FAILED "OBSERVED descriptors" || miss=1
 restore_files
 
+planted K3
+run_test K3 gone FAILED "a killed daemon must refuse new socket connections" || miss=1
+restore_files
+
 run_test restored lib ok || miss=1
 run_test restored fork ok || miss=1
+run_test restored gone ok || miss=1
 
-echo "PLANTS 2, RED BY NAME $reds"
-[ "$miss" -eq 0 ] && [ "$reds" -eq 3 ]
+echo "PLANTS 3, RED BY NAME $reds"
+[ "$miss" -eq 0 ] && [ "$reds" -eq 4 ]
