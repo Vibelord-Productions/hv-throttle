@@ -1,0 +1,17 @@
+{
+  "capacity": {
+    "cause": "commission_budget",
+    "scope": "person",
+    "retry_after_ms": null,
+    "detail": "commission_budget_unpriced",
+    "run_budget": {
+      "ceiling_micro_usd": 5000000,
+      "settled_micro_usd": 1250,
+      "estimated_micro_usd": 800,
+      "reserved_micro_usd": 0,
+      "unpriced_calls": 2,
+      "priced_calls": 2,
+      "unpriced_unheld_calls": 1
+    }
+  }
+}

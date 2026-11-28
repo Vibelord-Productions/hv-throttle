@@ -1,0 +1,8 @@
+{
+  "ceiling_micro_usd": 5000000,
+  "priced_calls": 2,
+  "reserved_micro_usd": 0,
+  "settled_micro_usd": 1250,
+  "unpriced_calls": 2,
+  "unpriced_unheld_calls": 1
+}
