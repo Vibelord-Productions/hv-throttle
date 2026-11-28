@@ -19,7 +19,9 @@
 //! On Unix, [`nofile`] reads the descriptor limits and sets a child's soft
 //! limit before exec. The caller chooses the target.
 //! On Linux, [`beneath`] resolves paths under an open directory and reports
-//! descriptor facts and directory entry names. Callers decide which files to admit.
+//! descriptor facts and directory entry names, and its write half makes,
+//! creates, renames and removes one name at a time in a held directory
+//! (VIBE-3915 member 3). Callers decide which files to admit.
 //! On Linux, [`cgroup`] reads cgroup v2 limits from a process's ancestry.
 //! [`platform`] reads the running glibc's version (VIBE-3082 1.4); the
 //! caller compares it with a release's requirement.

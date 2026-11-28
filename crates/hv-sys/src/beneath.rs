@@ -30,9 +30,19 @@
 //! Linux `openat(fd, "", O_RDONLY)` does not support reopening by an empty path.
 //! [`read_dir_names`] reopens a directory only to enumerate names.
 //! Names can change before a caller opens them.
+//!
+//! The write half acts relative to a held directory descriptor, never a path
+//! string (VIBE-3915 member 3). [`open_dir_beneath`] opens a directory beneath
+//! the root and refuses every symlink and `..` on the way, through `openat2` or
+//! the same per-component fallback. [`mkdir_at`], [`create_exclusive_at`],
+//! [`open_file_at`], [`rename_at`], [`unlink_at`] and [`rmdir_at`] then take one
+//! name in that held directory: a name holding `/`, or `.` or `..`, is refused,
+//! and no final symlink is followed. A held directory stays the directory it
+//! opened when its name later becomes a link; [`fsync_dir`] flushes it.
 
-use std::ffi::{CStr, CString, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt;
+use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -390,6 +400,194 @@ impl Drop for DirectoryStream {
     }
 }
 
+/// Open a directory beneath `root` with `O_PATH | O_DIRECTORY | O_CLOEXEC`,
+/// for the `*at` operations of the write half.
+///
+/// Every symlink and every `..` on the way is refused, including the final
+/// component, with [`io::ErrorKind::PermissionDenied`]. A missing component
+/// is `ENOENT` and a component that is not a directory is `ENOTDIR`. An empty
+/// `relative` reopens `root` itself. The `*at` calls accept the `O_PATH`
+/// descriptor as their directory, and it needs no read permission on any
+/// folder; [`fsync_dir`] reopens it readable to flush it. An unavailable
+/// `openat2` selects the fallback of the module docs.
+pub fn open_dir_beneath(root: BorrowedFd<'_>, relative: &Path) -> io::Result<OwnedFd> {
+    if relative.as_os_str().is_empty() {
+        return open_at(
+            root.as_raw_fd(),
+            &cstring(b".")?,
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        );
+    }
+    let path = relative_path(relative)?;
+    if OPENAT2_STATE.load(Ordering::Relaxed) == UNAVAILABLE {
+        return fallback_dir(root, relative);
+    }
+    // SAFETY: open_how contains only integer fields, for which zero is valid.
+    // Zeroing also leaves any future extension fields disabled.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    match open_at2(root, &path, &how) {
+        Ok(fd) => Ok(fd),
+        Err(error) => {
+            if cached_openat2_unavailable(error.raw_os_error().unwrap_or(0), || {
+                how.resolve = 0;
+                // Dropping the successful probe closes its descriptor.
+                open_at2(root, &cstring(b".")?, &how).map(drop)
+            }) {
+                return fallback_dir(root, relative);
+            }
+            Err(resolution_error(error))
+        }
+    }
+}
+
+/// Make the directory `name` in `dir`, with `mode` before the umask.
+///
+/// An existing entry of that name, a symlink included, is `EEXIST`.
+pub fn mkdir_at(dir: BorrowedFd<'_>, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+    let name = component(name)?;
+    // SAFETY: dir is borrowed and stays open through the call; name is
+    // NUL-terminated and outlives it. mkdirat reads only these and mode.
+    cvt(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), mode) }).map(drop)
+}
+
+/// Create the regular file `name` in `dir` for writing, exclusively:
+/// `O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY`.
+///
+/// An existing entry of that name, a symlink included, is `EEXIST`. With
+/// `Some(mode)` the file is created with `mode` and then given exactly
+/// `mode` with `fchmod`, whatever the umask; when that fails the file is
+/// removed again. With `None` it gets `0o666` less the umask.
+pub fn create_exclusive_at(
+    dir: BorrowedFd<'_>,
+    name: &OsStr,
+    mode: Option<libc::mode_t>,
+) -> io::Result<File> {
+    let name = component(name)?;
+    let requested: libc::c_uint = mode.unwrap_or(0o666);
+    // SAFETY: dir is borrowed and stays open through the call; name is
+    // NUL-terminated and outlives it. O_CREAT reads the variadic mode, which
+    // is supplied as a c_uint, the promoted type of mode_t.
+    let raw = cvt(unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            requested,
+        )
+    })?;
+    // SAFETY: the successful openat returned a fresh descriptor with no other
+    // owner; ownership transfers here.
+    let file = File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+    if let Some(mode) = mode {
+        // SAFETY: file owns a live descriptor for the whole call; fchmod reads
+        // only it and mode.
+        if let Err(error) = cvt(unsafe { libc::fchmod(file.as_raw_fd(), mode) }) {
+            drop(file);
+            // SAFETY: as above for mkdirat: dir is borrowed, name is
+            // NUL-terminated, and unlinkat reads only them.
+            unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+            return Err(error);
+        }
+    }
+    Ok(file)
+}
+
+/// Open the existing entry `name` in `dir` with `flags | O_NOFOLLOW |
+/// O_CLOEXEC`. A final symlink is `ELOOP`.
+///
+/// `O_CREAT` is refused with [`io::ErrorKind::InvalidInput`]: creation is
+/// [`create_exclusive_at`]'s.
+pub fn open_file_at(dir: BorrowedFd<'_>, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+    if flags & libc::O_CREAT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open_file_at does not create; use create_exclusive_at",
+        ));
+    }
+    let name = component(name)?;
+    let no_mode: libc::c_uint = 0;
+    // SAFETY: dir is borrowed and stays open through the call; name is
+    // NUL-terminated and outlives it. A zero mode is passed so the variadic
+    // argument is always initialized; without O_CREAT the kernel ignores it.
+    let raw = cvt(unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            no_mode,
+        )
+    })?;
+    // SAFETY: the successful openat returned a fresh descriptor with no other
+    // owner; ownership transfers here.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(raw) }))
+}
+
+/// Rename `from` to `to`, both names in the one held `dir` (`renameat`).
+///
+/// Neither name is followed: a symlink is renamed or replaced as itself.
+pub fn rename_at(dir: BorrowedFd<'_>, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    let from = component(from)?;
+    let to = component(to)?;
+    // SAFETY: dir is borrowed and stays open through the call; both names are
+    // NUL-terminated and outlive it.
+    cvt(unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) })
+        .map(drop)
+}
+
+/// Remove the entry `name` in `dir` that is not a directory (`unlinkat`).
+/// A symlink is removed as itself.
+pub fn unlink_at(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+    let name = component(name)?;
+    // SAFETY: dir is borrowed and stays open through the call; name is
+    // NUL-terminated and outlives it.
+    cvt(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) }).map(drop)
+}
+
+/// Remove the empty directory `name` in `dir` (`unlinkat` with
+/// `AT_REMOVEDIR`). A symlink of that name is `ENOTDIR` and stays.
+pub fn rmdir_at(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+    let name = component(name)?;
+    // SAFETY: dir is borrowed and stays open through the call; name is
+    // NUL-terminated and outlives it.
+    cvt(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
+}
+
+/// Flush the held directory `dir` to disk. An `O_PATH` descriptor cannot be
+/// flushed, so `dir` is reopened readable as `.` first.
+pub fn fsync_dir(dir: BorrowedFd<'_>) -> io::Result<()> {
+    let readable = open_at(
+        dir.as_raw_fd(),
+        &cstring(b".")?,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+    )?;
+    File::from(readable).sync_all()
+}
+
+/// One name of an entry in a held directory: not empty, no `/`, not `.` or
+/// `..`, and no NUL byte.
+fn component(name: &OsStr) -> io::Result<CString> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty name"));
+    }
+    if bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+        return Err(denied(
+            "path escape refused: a name in a held directory is one component, not '.', '..' or a path",
+        ));
+    }
+    cstring(bytes)
+}
+
+fn fallback_dir(root: BorrowedFd<'_>, relative: &Path) -> io::Result<OwnedFd> {
+    let fd = fallback_walk(root, relative)?;
+    if facts(fd.as_fd())?.kind != Kind::Directory {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
+    Ok(fd)
+}
+
 fn fallback_walk(root: BorrowedFd<'_>, relative: &Path) -> io::Result<OwnedFd> {
     let path = relative_path(relative)?;
     let bytes = path.as_bytes();
@@ -472,7 +670,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::fs;
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
@@ -515,7 +713,7 @@ mod tests {
         }
     }
 
-    fn assert_denied(result: io::Result<OwnedFd>) {
+    fn assert_denied<T: fmt::Debug>(result: io::Result<T>) {
         let error = result.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(error.to_string().contains("escape"), "{error}");
@@ -854,5 +1052,172 @@ mod tests {
             assert_denied(open_beneath(proc_fds.as_fd(), Path::new(&name), links));
         }
         assert_denied(fallback_walk(proc_fds.as_fd(), Path::new(&name)));
+    }
+
+    // The write half (VIBE-3915 member 3).
+
+    #[test]
+    fn the_directory_walk_refuses_every_link_and_parent_in_both_modes() {
+        let tree = Tree::new();
+        let root = tree.root();
+        let walks: [&dyn Fn(&Path) -> io::Result<OwnedFd>; 2] = [
+            &|path: &Path| open_dir_beneath(root.as_fd(), path),
+            &|path: &Path| fallback_dir(root.as_fd(), path),
+        ];
+        for walk in walks {
+            for path in [".", "nested", "nested/deep"] {
+                let fd = walk(Path::new(path)).unwrap();
+                assert_eq!(facts(fd.as_fd()).unwrap().kind, Kind::Directory, "{path}");
+            }
+            for path in [
+                "dir-link",
+                "dir-link/deep",
+                "outside-dir",
+                "../outside",
+                "nested/../../outside",
+            ] {
+                assert_denied(walk(Path::new(path)));
+            }
+            assert_denied(walk(&tree.0.join("home/nested")));
+            assert_eq!(
+                walk(Path::new("file")).unwrap_err().raw_os_error(),
+                Some(libc::ENOTDIR)
+            );
+            assert_eq!(
+                walk(Path::new("absent")).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+        }
+        let held = open_dir_beneath(root.as_fd(), Path::new("")).unwrap();
+        let (expected, got) = (facts(root.as_fd()).unwrap(), facts(held.as_fd()).unwrap());
+        assert_eq!((got.dev, got.ino), (expected.dev, expected.ino));
+    }
+
+    #[test]
+    fn each_operation_acts_on_one_name_in_the_held_directory() {
+        let tree = Tree::new();
+        let root = tree.root();
+        let dir = open_dir_beneath(root.as_fd(), Path::new("nested")).unwrap();
+        mkdir_at(dir.as_fd(), OsStr::new("made"), 0o755).unwrap();
+        assert!(tree.0.join("home/nested/made").is_dir());
+        assert_eq!(
+            mkdir_at(dir.as_fd(), OsStr::new("made"), 0o755)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let mut file = create_exclusive_at(dir.as_fd(), OsStr::new("new"), Some(0o640)).unwrap();
+        file.write_all(b"written").unwrap();
+        drop(file);
+        let written = tree.0.join("home/nested/new");
+        assert_eq!(fs::read(&written).unwrap(), b"written");
+        assert_eq!(
+            fs::metadata(&written).unwrap().permissions().mode() & 0o7777,
+            0o640,
+            "the mode is exact, whatever the umask"
+        );
+        assert_eq!(
+            create_exclusive_at(dir.as_fd(), OsStr::new("new"), None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let mut bytes = Vec::new();
+        open_file_at(dir.as_fd(), OsStr::new("new"), libc::O_RDONLY)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"written");
+        assert_eq!(
+            open_file_at(
+                dir.as_fd(),
+                OsStr::new("new"),
+                libc::O_RDONLY | libc::O_CREAT
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        rename_at(dir.as_fd(), OsStr::new("new"), OsStr::new("renamed")).unwrap();
+        assert!(fs::symlink_metadata(&written).is_err());
+        assert_eq!(
+            fs::read(tree.0.join("home/nested/renamed")).unwrap(),
+            b"written"
+        );
+        unlink_at(dir.as_fd(), OsStr::new("renamed")).unwrap();
+        rmdir_at(dir.as_fd(), OsStr::new("made")).unwrap();
+        fsync_dir(dir.as_fd()).unwrap();
+        assert_eq!(
+            read_dir_names(dir.as_fd()).unwrap(),
+            vec![OsString::from("deep")]
+        );
+    }
+
+    #[test]
+    fn every_operation_refuses_a_name_that_is_not_one_component() {
+        let tree = Tree::new();
+        let root = tree.root();
+        let dir = open_dir_beneath(root.as_fd(), Path::new("")).unwrap();
+        for name in ["nested/deep", "nested/", "../outside", "..", ".", "/etc"] {
+            let name = OsStr::new(name);
+            assert_denied(mkdir_at(dir.as_fd(), name, 0o755));
+            assert_denied(create_exclusive_at(dir.as_fd(), name, None));
+            assert_denied(open_file_at(dir.as_fd(), name, libc::O_RDONLY));
+            assert_denied(rename_at(dir.as_fd(), OsStr::new("file"), name));
+            assert_denied(rename_at(dir.as_fd(), name, OsStr::new("moved")));
+            assert_denied(unlink_at(dir.as_fd(), name));
+            assert_denied(rmdir_at(dir.as_fd(), name));
+        }
+        for error in [
+            mkdir_at(dir.as_fd(), OsStr::new(""), 0o755).unwrap_err(),
+            unlink_at(dir.as_fd(), OsStr::new("x\0y")).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert_eq!(fs::read(tree.0.join("home/file")).unwrap(), b"hello");
+        assert_eq!(fs::read(tree.0.join("outside")).unwrap(), b"outside");
+        assert!(tree.0.join("home/nested/deep").is_dir());
+    }
+
+    #[test]
+    fn a_final_link_is_never_followed_and_a_held_directory_stays_put() {
+        let tree = Tree::new();
+        let root = tree.root();
+        let home = open_dir_beneath(root.as_fd(), Path::new("")).unwrap();
+        assert_eq!(
+            open_file_at(home.as_fd(), OsStr::new("outside-link"), libc::O_RDONLY)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ELOOP)
+        );
+        assert_eq!(
+            create_exclusive_at(home.as_fd(), OsStr::new("outside-link"), None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            rmdir_at(home.as_fd(), OsStr::new("dir-link"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ENOTDIR)
+        );
+        assert_eq!(fs::read(tree.0.join("outside")).unwrap(), b"outside");
+        assert!(tree.0.join("home/nested/deep").is_dir());
+
+        // The held folder's name becomes a link to a folder outside: what is
+        // made through the held descriptor lands in the folder it opened.
+        let nested = open_dir_beneath(root.as_fd(), Path::new("nested")).unwrap();
+        let elsewhere = tree.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::rename(tree.0.join("home/nested"), tree.0.join("home/nested.real")).unwrap();
+        symlink(&elsewhere, tree.0.join("home/nested")).unwrap();
+        drop(create_exclusive_at(nested.as_fd(), OsStr::new("new"), None).unwrap());
+        mkdir_at(nested.as_fd(), OsStr::new("made"), 0o755).unwrap();
+        assert!(tree.0.join("home/nested.real/new").is_file());
+        assert!(tree.0.join("home/nested.real/made").is_dir());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert_denied(open_dir_beneath(root.as_fd(), Path::new("nested")));
+        assert_denied(fallback_dir(root.as_fd(), Path::new("nested")));
     }
 }
