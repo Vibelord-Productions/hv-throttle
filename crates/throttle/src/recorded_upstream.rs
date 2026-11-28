@@ -1629,4 +1629,87 @@ mod tests {
             "OBSERVED a start; EXPECTED a place of 3 for 2 responses refused"
         );
     }
+
+    /// VIBE-3866: a place that is not exactly "<sha256 hex> <count>\n"
+    /// refuses the start as `recording_place_invalid`. It never reads as a
+    /// place kept for other bytes, which would start at nothing claimed and
+    /// answer a response already served again.
+    #[tokio::test]
+    async fn a_damaged_place_refuses_the_start_and_never_starts_at_nothing_claimed() {
+        let (two, expected) = two_turns();
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&two));
+        let other = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"other bytes"));
+        let damaged = [
+            (
+                "a digest with one letter that is not hex",
+                format!("g{} 1\n", &digest[1..]),
+            ),
+            ("a digest one letter short", format!("{} 1\n", &digest[1..])),
+            ("a digest one letter long", format!("{digest}0 1\n")),
+            (
+                "a digest in capitals",
+                format!("{} 1\n", digest.to_uppercase()),
+            ),
+            (
+                "another digest with a count that is not a number",
+                format!("{other} one\n"),
+            ),
+            (
+                "another digest with a signed count",
+                format!("{other} +1\n"),
+            ),
+            ("a count with a leading zero", format!("{digest} 01\n")),
+            ("two spaces", format!("{digest}  1\n")),
+            ("no closing newline", format!("{digest} 1")),
+            ("a third field", format!("{digest} 1 2\n")),
+            ("no count", format!("{digest}\n")),
+            ("nothing", String::new()),
+        ];
+        for (what, text) in damaged {
+            let folder = tempfile::tempdir().unwrap();
+            let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+            let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
+                .await
+                .unwrap();
+            let (status, body) = one_turn(&server).await;
+            assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+            drop(server);
+            std::fs::write(&place, &text).unwrap();
+            let started = RecordedUpstream::start_keeping_place(two.clone(), &place, false).await;
+            let answer = match started {
+                Ok(server) => {
+                    let (status, body) = one_turn(&server).await;
+                    let which = if body == expected[0] {
+                        "the first response again"
+                    } else if body == expected[1] {
+                        "the second response"
+                    } else {
+                        "an unknown response"
+                    };
+                    format!("a start that answered {status} with {which}")
+                }
+                Err(error) => format!("{:?} {error}", error.kind()),
+            };
+            assert_eq!(
+                answer,
+                "InvalidData recording_place_invalid",
+                "OBSERVED {answer} for {what} ({text:?}); EXPECTED the start refused as recording_place_invalid"
+            );
+        }
+    }
+
+    /// The other side of VIBE-3866: with no place at all a restart starts at
+    /// the first response (a well formed place kept for other bytes still
+    /// reads as nothing claimed: a_place_kept_for_other_bytes_reads_as_nothing_claimed).
+    #[tokio::test]
+    async fn an_absent_place_starts_at_the_first_response() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two, &place, false)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+    }
 }
