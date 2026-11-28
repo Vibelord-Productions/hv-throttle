@@ -58,6 +58,7 @@ exports_files(
         "conformance/rocket.app/tool_refused/expect.json",
         "conformance/rocket.app/transcript/events.jsonl",
         "conformance/rocket.app/transcript/expect.json",
+        "conformance/web-open/body-without-place.json",
         "schema/device-grants/device_grants.schema.json",
         "schema/session-list/session_list.schema.json",
         "schema/session-list/session_list_request.schema.json",
