@@ -568,20 +568,61 @@ fn read_place(path: &Path, digest: &str) -> std::io::Result<usize> {
 }
 
 /// Write a place durably: a temporary file beside it, synced, then renamed
-/// over it.
+/// over it. The place is the daemon's own: its folder is made 0700 and the
+/// file 0600 (a leftover temporary is removed first, so the mode is the
+/// one this open creates).
 fn write_place(path: &Path, digest: &str, count: usize) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = std::path::PathBuf::from(temporary);
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
+        private_folder(folder)?;
     }
-    let mut file = std::fs::File::create(&temporary)?;
+    match std::fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = private_file(&temporary)?;
     file.write_all(format!("{digest} {count}\n").as_bytes())?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(&temporary, path)
+}
+
+/// Make `folder` and any missing parent, each created 0700.
+#[cfg(unix)]
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+}
+
+#[cfg(not(unix))]
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)
+}
+
+/// Create `path` new for writing, 0600.
+#[cfg(unix)]
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 /// Extract the model named by the first Anthropic `message_start` event.
@@ -1508,6 +1549,33 @@ mod tests {
         assert_eq!(
             status, 409,
             "OBSERVED status {status}; EXPECTED recording_exhausted"
+        );
+    }
+
+    /// The place is the daemon's own: after a claim its file is 0600 and
+    /// its folder 0700, whatever the process's umask lets through.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kept_place_is_private_to_the_daemon() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two, &place, true)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+        let file_mode = std::fs::metadata(&place).unwrap().permissions().mode() & 0o777;
+        let folder_mode = std::fs::metadata(place.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            (file_mode, folder_mode),
+            (0o600, 0o700),
+            "OBSERVED place {file_mode:o} and folder {folder_mode:o}; EXPECTED 600 and 700"
         );
     }
 
