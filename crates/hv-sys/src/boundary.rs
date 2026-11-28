@@ -61,6 +61,19 @@
 //! resolved once, so the mount covers what the link names; a link that
 //! appears after that is refused.
 //!
+//! Member 2a, part 4. Every symbolic link on the way from `$HOME` to a
+//! planned path (`~/.config -> dotfiles/config`, `~/.local -> elsewhere`) is
+//! held in place: the link inode itself is bound onto itself, so the entry
+//! cannot be removed, renamed or replaced from inside (`EBUSY`), and a
+//! kernel that refuses that bind refuses the boundary (step `folder`, "a
+//! linked folder cannot be held in place"). The per-session folders the
+//! plan names (`--private-tmp`, `--private-var-tmp`, `--private-shm`) are
+//! made or judged as the person's own and bound read-write onto `/tmp`,
+//! `/var/tmp` and `/dev/shm`; the runtime folder (`--private-runtime`) is
+//! covered with an empty tmpfs (mode 0700) the person owns, and only the
+//! sockets the plan names (`--bind-in`) are bound back into it. These are
+//! the last mounts, in that order ([`program`]'s `hold_all`).
+//!
 //! What this boundary does not close is the spawner's to name: the network
 //! (loopback included) stays reachable, and on kernels below 6.12 so do
 //! abstract Unix sockets.
@@ -99,6 +112,11 @@ const PIN: &str = "--pin";
 const MAKE_FOLDER: &str = "--make-folder";
 const MAKE_FILE: &str = "--make-file";
 const LOGIN_CHAIN_FLAG: &str = "--login-chain";
+const PRIVATE_TMP: &str = "--private-tmp";
+const PRIVATE_VAR_TMP: &str = "--private-var-tmp";
+const PRIVATE_SHM: &str = "--private-shm";
+const PRIVATE_RUNTIME: &str = "--private-runtime";
+const BIND_IN: &str = "--bind-in";
 
 /// bash's login chain in a home, in the order a login bash looks: it reads
 /// only the first of them that exists.
@@ -153,6 +171,23 @@ pub struct Plan {
     /// `~/.bash_login` is never made. Each of the chain must also be named in
     /// `read_only`.
     pub login_chain: Option<PathBuf>,
+    /// Member 2a, part 4: the session's own folder bound read-write onto
+    /// `/tmp`. Made (mode 0700) where absent, in a folder judged the
+    /// person's own; an existing one must be judged the person's own (not a
+    /// link, writable by no one else). Nothing is bound back into it.
+    pub private_tmp: Option<PathBuf>,
+    /// The session's own folder bound onto `/var/tmp`, the same way.
+    pub private_var_tmp: Option<PathBuf>,
+    /// The session's own folder bound onto `/dev/shm`, the same way.
+    pub private_shm: Option<PathBuf>,
+    /// The runtime folder (`$XDG_RUNTIME_DIR`), covered with an empty tmpfs
+    /// (mode 0700) the person owns inside the namespace. Made where absent
+    /// as a hidden folder is; skipped where only the system can make it.
+    pub private_runtime: Option<PathBuf>,
+    /// Sockets bound back in at their own paths, after the private folders
+    /// and the runtime cover: each must be a socket the person owns. Absent
+    /// ones are skipped.
+    pub bind_in: Vec<PathBuf>,
 }
 
 /// Whether `name` may be kept by `--hide-except`: one plain entry name.
@@ -183,9 +218,17 @@ impl Plan {
             args.push(OsString::from(HOME));
             args.push(home.as_os_str().to_owned());
         }
-        if let Some(home) = &self.login_chain {
-            args.push(OsString::from(LOGIN_CHAIN_FLAG));
-            args.push(home.as_os_str().to_owned());
+        for (flag, path) in [
+            (LOGIN_CHAIN_FLAG, &self.login_chain),
+            (PRIVATE_TMP, &self.private_tmp),
+            (PRIVATE_VAR_TMP, &self.private_var_tmp),
+            (PRIVATE_SHM, &self.private_shm),
+            (PRIVATE_RUNTIME, &self.private_runtime),
+        ] {
+            if let Some(path) = path {
+                args.push(OsString::from(flag));
+                args.push(path.as_os_str().to_owned());
+            }
         }
         for (flag, paths) in [
             (HIDE, &self.hide),
@@ -207,6 +250,7 @@ impl Plan {
             (PIN, &self.pin),
             (MAKE_FOLDER, &self.make_folders),
             (MAKE_FILE, &self.make_files),
+            (BIND_IN, &self.bind_in),
         ] {
             for path in paths {
                 args.push(OsString::from(flag));
@@ -237,8 +281,9 @@ impl Plan {
     /// # Errors
     ///
     /// Why the arguments are refused: an unknown flag, a flag without its
-    /// path, a path that is not absolute, a second `--home` or
-    /// `--login-chain`, a `--hide-except` without its names or with a name
+    /// path, a path that is not absolute, a second `--home`, `--login-chain`,
+    /// `--private-tmp`, `--private-var-tmp`, `--private-shm` or
+    /// `--private-runtime`, a `--hide-except` without its names or with a name
     /// that is not one plain entry, a path made but not named `--read-only`
     /// (a `--make-folder`, a `--make-file`, or one of a `--login-chain`'s
     /// files), no `--`, or nothing after it.
@@ -252,21 +297,23 @@ impl Plan {
             if flag == "--" {
                 break;
             }
+            let single = match flag.to_str() {
+                Some(HOME) => Some(&mut plan.home),
+                Some(LOGIN_CHAIN_FLAG) => Some(&mut plan.login_chain),
+                Some(PRIVATE_TMP) => Some(&mut plan.private_tmp),
+                Some(PRIVATE_VAR_TMP) => Some(&mut plan.private_var_tmp),
+                Some(PRIVATE_SHM) => Some(&mut plan.private_shm),
+                Some(PRIVATE_RUNTIME) => Some(&mut plan.private_runtime),
+                _ => None,
+            };
+            if let Some(slot) = single {
+                let path = absolute(&flag, args.next())?;
+                if slot.replace(path).is_some() {
+                    return Err(format!("{} is named twice", flag.to_string_lossy()));
+                }
+                continue;
+            }
             match flag.to_str() {
-                Some(HOME) => {
-                    let home = absolute(&flag, args.next())?;
-                    if plan.home.replace(home).is_some() {
-                        return Err("--home is named twice".to_owned());
-                    }
-                    continue;
-                }
-                Some(LOGIN_CHAIN_FLAG) => {
-                    let home = absolute(&flag, args.next())?;
-                    if plan.login_chain.replace(home).is_some() {
-                        return Err("--login-chain is named twice".to_owned());
-                    }
-                    continue;
-                }
                 Some(HIDE_EXCEPT) => {
                     let folder = absolute(&flag, args.next())?;
                     let Some(names) = args.next() else {
@@ -295,6 +342,7 @@ impl Plan {
                 Some(PIN) => &mut plan.pin,
                 Some(MAKE_FOLDER) => &mut plan.make_folders,
                 Some(MAKE_FILE) => &mut plan.make_files,
+                Some(BIND_IN) => &mut plan.bind_in,
                 _ => {
                     return Err(format!("unknown argument {}", flag.to_string_lossy()));
                 }
@@ -502,7 +550,7 @@ mod program {
     }
 
     /// The paths, resolved once, before any namespace.
-    struct Resolved {
+    pub(super) struct Resolved {
         hide: Vec<PathBuf>,
         hide_files: Vec<PathBuf>,
         hide_except: Vec<(PathBuf, Vec<String>)>,
@@ -512,12 +560,41 @@ mod program {
         /// (in `read_only` in place of the plan's path) and its (device,
         /// inode), which the held object must still have ([`hold_all`]).
         made: Vec<(PathBuf, Id)>,
+        /// Part 4: each symbolic link on the way from the home to a planned
+        /// path, where its entry is (its folder resolved, then its name).
+        links: Vec<PathBuf>,
+        /// Part 4: the per-session folders, in their order (`/tmp`,
+        /// `/var/tmp`, `/dev/shm`).
+        private: Vec<Private>,
+        /// Part 4: the runtime folder covered with an empty tmpfs.
+        runtime: Option<PathBuf>,
+        /// Part 4: the sockets bound back in.
+        bind_in: Vec<PathBuf>,
     }
 
     /// An object's (device, inode).
     type Id = (libc::dev_t, libc::ino_t);
 
-    fn prepare(plan: &Plan) -> Result<Resolved, Refusal> {
+    /// Part 4: one per-session folder, judged or made before any namespace:
+    /// where its own descriptor said it was, its (device, inode), the
+    /// system folder it is bound onto (resolved), and the step it refuses
+    /// under.
+    pub(super) struct Private {
+        at: PathBuf,
+        id: Id,
+        onto: PathBuf,
+        step: &'static str,
+    }
+
+    /// The system folder each per-session folder is bound onto, and its
+    /// step.
+    const PRIVATE_ONTO: [(&str, &str); 3] = [
+        ("/tmp", "private_tmp"),
+        ("/var/tmp", "private_var_tmp"),
+        ("/dev/shm", "private_shm"),
+    ];
+
+    pub(super) fn prepare(plan: &Plan) -> Result<Resolved, Refusal> {
         // SAFETY: getuid cannot fail and touches no memory.
         let uid = unsafe { libc::getuid() };
         let made = make_folders(&plan.hide_made)?;
@@ -536,6 +613,31 @@ mod program {
         // entry is bound where its own descriptor said it was, never where
         // its path (through a linked folder, say) leads by now.
         let made = make_start_entries(plan, uid)?;
+        // Part 4: the per-session folders and the runtime folder, then the
+        // links on the way, read once everything planned has been made.
+        let mut private = Vec::new();
+        for (dir, (onto, step)) in [&plan.private_tmp, &plan.private_var_tmp, &plan.private_shm]
+            .into_iter()
+            .zip(PRIVATE_ONTO)
+        {
+            if let Some(dir) = dir {
+                private.push(make_private_folder(dir, Path::new(onto), step, uid)?);
+            }
+        }
+        let runtime = match &plan.private_runtime {
+            Some(dir) => make_hidden(dir, uid)?.as_deref().and_then(resolve),
+            None => None,
+        };
+        let mut links = match &plan.home {
+            Some(home) => links_on_the_way(&planned_paths(plan), home)
+                .iter()
+                .map(PathBuf::as_path)
+                .map(link_location)
+                .collect::<Result<Vec<_>, _>>()?,
+            None => Vec::new(),
+        };
+        links.sort();
+        links.dedup();
         let resolve_all = |paths: &[PathBuf]| -> Vec<PathBuf> {
             paths
                 .iter()
@@ -561,6 +663,10 @@ mod program {
                 .collect(),
             pin: resolve_all(&plan.pin),
             made: made.into_iter().map(|entry| (entry.at, entry.id)).collect(),
+            links,
+            private,
+            runtime,
+            bind_in: resolve_all(&plan.bind_in),
         })
     }
 
@@ -621,6 +727,138 @@ mod program {
         std::fs::canonicalize(path).ok()
     }
 
+    /// Every path the plan names, as it names them: what it hides, keeps
+    /// read-only, pins, makes, binds in, and the per-session folders.
+    fn planned_paths(plan: &Plan) -> Vec<PathBuf> {
+        let chain = plan
+            .login_chain
+            .iter()
+            .flat_map(|home| LOGIN_CHAIN.into_iter().map(move |name| home.join(name)));
+        plan.hide
+            .iter()
+            .chain(&plan.hide_made)
+            .chain(&plan.hide_files)
+            .chain(&plan.read_only)
+            .chain(&plan.pin)
+            .chain(plan.hide_except.iter().map(|(folder, _)| folder))
+            .chain(&plan.make_folders)
+            .chain(&plan.make_files)
+            .chain(&plan.bind_in)
+            .chain(&plan.private_tmp)
+            .chain(&plan.private_var_tmp)
+            .chain(&plan.private_shm)
+            .chain(&plan.private_runtime)
+            .cloned()
+            .chain(chain)
+            .collect()
+    }
+
+    /// Part 4 (P1): every entry that is a symbolic link on the way from
+    /// `home` to each of `paths` under it, the path's own last name
+    /// included, read with `lstat` one component at a time; once each,
+    /// sorted. A link's entry sits in a folder a command can write (the
+    /// home, or a pinned folder), so a cover made through it holds only
+    /// while the entry itself is held in place ([`hold_all`]). A path not
+    /// under `home` is not walked; the walk of a path stops at its first
+    /// name that does not exist.
+    pub(super) fn links_on_the_way(paths: &[PathBuf], home: &Path) -> Vec<PathBuf> {
+        let mut links: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            let Ok(below) = path.strip_prefix(home) else {
+                continue;
+            };
+            let mut walked = home.to_path_buf();
+            for part in below.components() {
+                walked.push(part);
+                let Ok(seen) = std::fs::symlink_metadata(&walked) else {
+                    break;
+                };
+                if seen.file_type().is_symlink() && !links.contains(&walked) {
+                    links.push(walked.clone());
+                }
+            }
+        }
+        links.sort();
+        links
+    }
+
+    /// Where the entry of the link `link` is: its folder resolved, then its
+    /// own name, so it can be held from `/` without following any link.
+    fn link_location(link: &Path) -> Result<PathBuf, Refusal> {
+        let (Some(folder), Some(name)) = (link.parent(), link.file_name()) else {
+            return Err(link_refusal(
+                link,
+                &io::Error::new(io::ErrorKind::InvalidInput, "it has no folder above it"),
+            ));
+        };
+        std::fs::canonicalize(folder)
+            .map(|folder| folder.join(name))
+            .map_err(|error| link_refusal(link, &error))
+    }
+
+    /// The fail-closed refusal of a link that cannot be held in place.
+    fn link_refusal(link: &Path, error: &io::Error) -> Refusal {
+        Refusal::new(
+            "folder",
+            format!(
+                "a linked folder cannot be held in place: {} ({error})",
+                link.display()
+            ),
+        )
+    }
+
+    /// Part 4: what the kernel's answer to holding a link entry in place
+    /// means. Any error refuses the whole boundary (step `folder`): a link
+    /// that is not held could be replaced from inside, and what the next
+    /// login reads through it with it.
+    pub(super) fn link_pin_outcome(link: &Path, answer: io::Result<()>) -> Result<(), Refusal> {
+        answer.map_err(|error| link_refusal(link, &error))
+    }
+
+    /// Part 4: a per-session folder, made (mode 0700) where absent in a
+    /// folder judged the person's own ([`held_parent`]), or, where it
+    /// exists, judged the person's own ([`judge_and_hold`]: not a link, the
+    /// person's own, writable by no one else, not sticky). Read back by its
+    /// descriptor, which also says where it is; `onto` is resolved.
+    pub(super) fn make_private_folder(
+        dir: &Path,
+        onto: &Path,
+        step: &'static str,
+        uid: u32,
+    ) -> Result<Private, Refusal> {
+        let held = match std::fs::symlink_metadata(dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (folder, name) = held_parent(dir, uid)?;
+                make_one(&folder, &name, uid)
+                    .map_err(|why| Refusal::new(step, format!("{}: {why}", dir.display())))?
+            }
+            Err(error) => return Err(Refusal::io(step, dir, &error)),
+            Ok(_) => judge_and_hold(dir, uid)?,
+        };
+        let stat = fstat(&held).map_err(|e| Refusal::io(step, dir, &e))?;
+        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR
+            || stat.st_uid != uid
+            || stat.st_mode & 0o1022 != 0
+        {
+            return Err(Refusal::new(
+                step,
+                format!(
+                    "{} is not a folder of the person's own that no one else can write",
+                    dir.display()
+                ),
+            ));
+        }
+        let at = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))
+            .map_err(|e| Refusal::io(step, dir, &e))?;
+        let onto = std::fs::canonicalize(onto).map_err(|e| Refusal::io(step, onto, &e))?;
+        Ok(Private {
+            at,
+            id: (stat.st_dev, stat.st_ino),
+            onto,
+            step,
+        })
+    }
+
     /// Refuse (step `home`) when the folder that holds the home is writable
     /// by the person (theirs with its write bit) or by others: the home
     /// itself could then be renamed from inside, and a pin under it with it.
@@ -661,6 +899,10 @@ mod program {
     /// - Otherwise the nearest existing folder above must be judged the
     ///   person's own ([`judge_folder`]); each missing folder down to it is
     ///   made 0700 the same way and read back the same way.
+    /// - Where the nearest existing folder above is a symbolic link (part 4,
+    ///   P2), it must pass part 3's judge ([`hold_link_target`]), and the
+    ///   missing folders are made 0700 in its target, through the
+    ///   descriptor that judge answers.
     pub(super) fn make_hidden(folder: &Path, uid: u32) -> Result<Option<PathBuf>, Refusal> {
         if std::fs::symlink_metadata(folder).is_ok() {
             return Ok(Some(folder.to_path_buf()));
@@ -685,15 +927,24 @@ mod program {
         };
         let (ancestor, meta) = ancestor;
         missing.reverse();
-        let plain_folder = meta.is_dir() && !meta.file_type().is_symlink();
+        // Part 4 (P2): a linked folder above (`~/.config -> dotfiles/config`)
+        // is judged as part 3 judges it ([`hold_link_target`]), and the
+        // missing folders are made in its target, through that descriptor.
+        let linked_ancestor = meta.file_type().is_symlink();
+        let plain_folder = meta.is_dir() && !linked_ancestor;
         let sticky = plain_folder && meta.mode() & 0o1000 != 0;
-        if !(sticky && missing.len() == 1) {
-            if plain_folder && meta.uid() == 0 && meta.uid() != uid && meta.mode() & 0o022 == 0 {
-                return Ok(None);
+        let mut current = if linked_ancestor {
+            hold_link_target(ancestor, uid)?
+        } else {
+            if !(sticky && missing.len() == 1) {
+                if plain_folder && meta.uid() == 0 && meta.uid() != uid && meta.mode() & 0o022 == 0
+                {
+                    return Ok(None);
+                }
+                judge_folder(ancestor, uid)?;
             }
-            judge_folder(ancestor, uid)?;
-        }
-        let mut current = open_folder(ancestor).map_err(|e| Refusal::io("hide", ancestor, &e))?;
+            open_folder(ancestor).map_err(|e| Refusal::io("hide", ancestor, &e))?
+        };
         for path in missing {
             let name = path
                 .file_name()
@@ -751,22 +1002,73 @@ mod program {
     /// One mount the namespace's first process makes, on a held object.
     enum Op {
         Pin(Held),
+        /// Part 4: a link entry bound onto itself (the link inode, held
+        /// with `O_PATH | O_NOFOLLOW`).
+        LinkPin(Held),
         Hide(Held),
         HideFile(Held),
         HideExcept(Held, Vec<Kept>),
         ReadOnly(Held),
+        /// Part 4: a per-session folder bound read-write onto a system
+        /// folder (`/tmp`, `/var/tmp`, `/dev/shm`).
+        Private {
+            from: Held,
+            onto: Held,
+            step: &'static str,
+        },
+        /// Part 4: the runtime folder, covered with an empty tmpfs the
+        /// person owns.
+        Runtime(Held),
+        /// Part 4: a socket bound back in at its own path.
+        BindIn(Held),
     }
 
     impl Op {
         fn held(&self) -> &Held {
             match self {
                 Op::Pin(held)
+                | Op::LinkPin(held)
                 | Op::Hide(held)
                 | Op::HideFile(held)
                 | Op::HideExcept(held, _)
-                | Op::ReadOnly(held) => held,
+                | Op::ReadOnly(held)
+                | Op::Runtime(held)
+                | Op::BindIn(held)
+                | Op::Private { onto: held, .. } => held,
             }
         }
+
+        /// What the mount is, where it lands, and what it binds from where
+        /// that is another object (tests only).
+        #[cfg(test)]
+        fn describe(&self) -> (&'static str, PathBuf, Option<PathBuf>) {
+            let kind = match self {
+                Op::Pin(_) => "pin",
+                Op::LinkPin(_) => "link_pin",
+                Op::Hide(_) => "hide",
+                Op::HideFile(_) => "hide_file",
+                Op::HideExcept(..) => "hide_except",
+                Op::ReadOnly(_) => "read_only",
+                Op::Runtime(_) => "runtime",
+                Op::BindIn(_) => "bind_in",
+                Op::Private { step, from, onto } => {
+                    return (*step, onto.path.clone(), Some(from.path.clone()));
+                }
+            };
+            (kind, self.held().path.clone(), None)
+        }
+    }
+
+    /// The mounts the namespace's first process would make for `plan`, as
+    /// [`Op::describe`] names them: the outer process's preparation and
+    /// every hold, which need no namespace (tests only).
+    #[cfg(test)]
+    pub(super) fn mounts_for(
+        plan: &Plan,
+    ) -> Result<Vec<(&'static str, PathBuf, Option<PathBuf>)>, Refusal> {
+        let resolved = prepare(plan)?;
+        let ops = hold_all(&resolved)?;
+        Ok(ops.iter().map(Op::describe).collect())
     }
 
     /// `/proc/self/fd/N`: mount(2) resolves this magic link to the very
@@ -780,6 +1082,8 @@ mod program {
     /// mount of ours covers a folder above it. So the deeper mounts are made
     /// first, and each later bind of a folder above them (a pin, a read-only
     /// path) is recursive (`MS_REC`), which copies them into the new view.
+    /// Part 4's link pins are sorted with them; the private system folders,
+    /// the runtime cover and the sockets bound back in follow, last.
     fn hold_all(resolved: &Resolved) -> Result<Vec<Op>, Refusal> {
         let mut ops = Vec::new();
         for path in &resolved.pin {
@@ -819,9 +1123,98 @@ mod program {
             }
             ops.push(Op::ReadOnly(held));
         }
+        // Part 4: each link on the way, its entry held as the link itself.
+        // A link pin lands on its entry's own dentry, one below its folder,
+        // so the depth order below makes it before any pin or read-only bind
+        // of a folder above it (whose recursive bind copies it), and its
+        // place among the covers on the link's target does not matter: they
+        // land on other dentries, and a bind of the link inode onto itself
+        // does not change where the link points, so every mount made through
+        // the target's path stays in reach through the link.
+        for link in &resolved.links {
+            let held = hold_link(link).map_err(|e| link_refusal(link, &e))?;
+            ops.push(Op::LinkPin(held));
+        }
         // Stable: at one depth the plan's order stays.
         ops.sort_by(|a, b| b.held().depth.cmp(&a.held().depth));
+        // Part 4: the private system folders, the runtime cover, then the
+        // sockets bound back in, after every other mount. A cover made
+        // earlier under `/tmp` (`/tmp/tmux-<uid>`) then lies beneath the
+        // private `/tmp`, out of reach and harmless; no later recursive bind
+        // above them exists to copy or miss them; and a socket bound back in
+        // lands inside the private folder or cover its path now leads to.
+        for private in &resolved.private {
+            let refused = |e: &io::Error| Refusal::io(private.step, &private.at, e);
+            let from = hold(&private.at).map_err(|e| refused(&e))?;
+            let stat = fstat(&from.fd).map_err(|e| refused(&e))?;
+            if (stat.st_dev, stat.st_ino) != private.id {
+                return Err(Refusal::new(
+                    private.step,
+                    format!(
+                        "{} was judged before the namespace, but its path now leads to another object",
+                        private.at.display()
+                    ),
+                ));
+            }
+            let onto =
+                hold(&private.onto).map_err(|e| Refusal::io(private.step, &private.onto, &e))?;
+            ops.push(Op::Private {
+                from,
+                onto,
+                step: private.step,
+            });
+        }
+        if let Some(dir) = &resolved.runtime {
+            let held = hold(dir).map_err(|e| Refusal::io("runtime", dir, &e))?;
+            ops.push(Op::Runtime(held));
+        }
+        // SAFETY: getuid cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        for path in &resolved.bind_in {
+            let held = hold(path).map_err(|e| Refusal::io("folder", path, &e))?;
+            let stat = fstat(&held.fd).map_err(|e| Refusal::io("folder", path, &e))?;
+            if stat.st_mode & libc::S_IFMT != libc::S_IFSOCK || stat.st_uid != uid {
+                return Err(Refusal::new(
+                    "folder",
+                    format!(
+                        "{} is bound in, but it is not a socket of the person's own",
+                        path.display()
+                    ),
+                ));
+            }
+            ops.push(Op::BindIn(held));
+        }
         Ok(ops)
+    }
+
+    /// Part 4: the entry of the link at `link` (its folder resolved, then
+    /// its name), held as the link itself: its folder held from `/` without
+    /// following any link ([`hold`]), then `openat(folder, name, O_PATH |
+    /// O_NOFOLLOW | O_CLOEXEC)`, which on a symbolic link holds the link
+    /// inode. Refused when the entry is no longer a link.
+    fn hold_link(link: &Path) -> io::Result<Held> {
+        let (Some(folder), Some(name)) = (link.parent(), link.file_name()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "it has no folder above it",
+            ));
+        };
+        let folder = hold(folder)?;
+        let name = cstring(name)?;
+        let fd = open_at(folder.fd.as_raw_fd(), &name, 0)?;
+        if fstat(&fd)?.st_mode & libc::S_IFMT != libc::S_IFLNK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "it is no longer a symbolic link",
+            ));
+        }
+        Ok(Held {
+            path: link.to_path_buf(),
+            fd,
+            parent: folder.fd,
+            name,
+            depth: folder.depth + 1,
+        })
     }
 
     /// Open a canonical path from `/`, one component at a time, with
@@ -1345,7 +1738,7 @@ mod program {
         if before.st_mode & libc::S_IFMT != libc::S_IFLNK {
             return Err(refused("changed while it was judged"));
         }
-        if before.st_uid != uid {
+        if link_owner(&before) != uid {
             return Err(refused("is a symbolic link that is not the person's own"));
         }
         #[cfg(test)]
@@ -1382,13 +1775,40 @@ mod program {
             return Err(refused("is a symbolic link to a folder that is sticky"));
         }
         let after = lstat_at(&above, &name).map_err(|e| failed(&e))?;
-        if after.st_mode & libc::S_IFMT != libc::S_IFLNK || after.st_uid != uid {
+        if after.st_mode & libc::S_IFMT != libc::S_IFLNK || link_owner(&after) != uid {
             return Err(refused("changed while it was judged"));
         }
         if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino) {
             return Err(refused("changed while it was judged"));
         }
         Ok(target)
+    }
+
+    /// The owner of a link [`hold_link_target`] read: its `st_uid`.
+    #[cfg(not(test))]
+    fn link_owner(stat: &libc::stat) -> u32 {
+        stat.st_uid
+    }
+
+    /// The owner of a link [`hold_link_target`] read: its `st_uid`, or the
+    /// owner a test set on this thread ([`set_link_owner`]), since a test
+    /// cannot give a link to another person.
+    #[cfg(test)]
+    fn link_owner(stat: &libc::stat) -> u32 {
+        LINK_OWNER.with(std::cell::Cell::get).unwrap_or(stat.st_uid)
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Part 4's test seam for the link-owner check: the owner every link
+        /// read on this thread reports, where set.
+        static LINK_OWNER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Make every link read on this thread report `owner` (tests only).
+    #[cfg(test)]
+    pub(super) fn set_link_owner(owner: Option<u32>) {
+        LINK_OWNER.with(|cell| cell.set(owner));
     }
 
     /// `fstatat(folder, name, AT_SYMLINK_NOFOLLOW)`: the entry itself, a link
@@ -1625,7 +2045,6 @@ mod program {
         unsafe { libc::_exit(127) }
     }
 
-    /// Every mount, Landlock's scope and `no_new_privs`, in that order.
     /// Every mount, the nested-namespace limits, `no_new_privs`, Landlock's
     /// scope and the seccomp filter, in that order. Takes the held
     /// descriptors and closes each once its mount is made.
@@ -1675,6 +2094,16 @@ mod program {
                     hide_except(&held, kept)
                         .map_err(|e| Refusal::io("hide_except", &held.path, &e))?;
                 }
+                Op::LinkPin(held) => link_pin_outcome(&held.path, bind_link(&held))?,
+                Op::Private { from, onto, step } => {
+                    bind_private(&from, &onto).map_err(|e| Refusal::io(step, &onto.path, &e))?;
+                }
+                Op::Runtime(held) => {
+                    private_runtime(&held).map_err(|e| Refusal::io("runtime", &held.path, &e))?;
+                }
+                Op::BindIn(held) => {
+                    bind_in(&held).map_err(|e| Refusal::io("bind_in", &held.path, &e))?;
+                }
             }
         }
         deny_nested_namespaces()?;
@@ -1695,6 +2124,173 @@ mod program {
             libc::MS_BIND | libc::MS_REC,
             None,
         )
+    }
+
+    /// Part 4: bind the held link inode onto itself (`MS_BIND`, both ends
+    /// the link: a non-folder onto a non-folder), so its entry is a mount
+    /// point that cannot be removed, renamed or replaced from inside
+    /// (`EBUSY`), then read the entry again by name: the same inode on a
+    /// new mount ([`reopen`]). Whether a kernel takes a bind onto a symbolic
+    /// link through `/proc/self/fd/N` is measured only on
+    /// `rust-node-userns`; any error refuses the boundary
+    /// ([`link_pin_outcome`]).
+    fn bind_link(held: &Held) -> io::Result<()> {
+        let path = fd_path(&held.fd);
+        mount(Some(path.as_os_str()), &path, None, libc::MS_BIND, None)?;
+        reopen(held)?;
+        Ok(())
+    }
+
+    /// Part 4: bind the held per-session folder `from` read-write onto the
+    /// held system folder `onto` (`MS_BIND`, not recursive: nothing below
+    /// either is carried in), then check that `onto`'s name, looked up in
+    /// its held folder, now leads to `from`'s inode on a new mount.
+    fn bind_private(from: &Held, onto: &Held) -> io::Result<()> {
+        let source = fd_path(&from.fd);
+        mount(
+            Some(source.as_os_str()),
+            &fd_path(&onto.fd),
+            None,
+            libc::MS_BIND,
+            None,
+        )?;
+        let top = open_at(onto.parent.as_raw_fd(), &onto.name, libc::O_DIRECTORY)?;
+        let (a, b) = (fstat(&from.fd)?, fstat(&top)?);
+        if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino) || mount_id(&from.fd)? == mount_id(&top)? {
+            return Err(io::Error::other(
+                "the private folder is not where the name leads",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Part 4: cover the held runtime folder with an empty tmpfs, mode
+    /// 0700, owned by the person (a tmpfs's root takes its mounter's
+    /// filesystem uid), then check that the name leads to it.
+    fn private_runtime(held: &Held) -> io::Result<()> {
+        mount(
+            Some(OsStr::new("tmpfs")),
+            &fd_path(&held.fd),
+            Some("tmpfs"),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            Some("mode=0700,size=8m"),
+        )?;
+        let top = open_at(held.parent.as_raw_fd(), &held.name, libc::O_DIRECTORY)?;
+        // SAFETY: getuid cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        if mount_id(&top)? == mount_id(&held.fd)? || !is_tmpfs(&top)? || fstat(&top)?.st_uid != uid
+        {
+            return Err(io::Error::other(
+                "the private runtime folder is not where its name leads, or not the person's own",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Part 4: bind the held socket back in at its own path. Its place is
+    /// reached from `/` one name at a time without following a link
+    /// ([`mount_point_at`]): inside the private folder or cover its path
+    /// now leads to, a missing folder is made (0700) and the socket's name
+    /// made as an empty file to bind onto. Then the name must lead to the
+    /// socket's inode on a new mount.
+    fn bind_in(socket: &Held) -> io::Result<()> {
+        let (folder, name, point) = mount_point_at(&socket.path)?;
+        let source = fd_path(&socket.fd);
+        mount(
+            Some(source.as_os_str()),
+            &fd_path(&point),
+            None,
+            libc::MS_BIND,
+            None,
+        )?;
+        let top = open_at(folder.as_raw_fd(), &name, 0)?;
+        let (a, b) = (fstat(&socket.fd)?, fstat(&top)?);
+        if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino) || mount_id(&point)? == mount_id(&top)? {
+            return Err(io::Error::other(
+                "the socket's bind is not where its name leads",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The place to bind onto at the canonical `path`, as it is now: each
+    /// folder opened from `/` with `O_PATH | O_NOFOLLOW | O_DIRECTORY` (a
+    /// link is refused), a missing one made 0700; the last name opened the
+    /// same way without `O_DIRECTORY`, made as an empty file (mode 0600,
+    /// `O_CREAT | O_EXCL | O_NOFOLLOW`) where missing, and refused when it
+    /// is a link or a folder. Answers the folder, the name and the place.
+    fn mount_point_at(path: &Path) -> io::Result<(OwnedFd, CString, OwnedFd)> {
+        let not_canonical =
+            || io::Error::new(io::ErrorKind::InvalidInput, "the path is not canonical");
+        let mut components = path.components();
+        if components.next() != Some(Component::RootDir) {
+            return Err(not_canonical());
+        }
+        let names = components
+            .map(|component| match component {
+                Component::Normal(part) => cstring(part),
+                _ => Err(not_canonical()),
+            })
+            .collect::<io::Result<Vec<CString>>>()?;
+        let Some((last, folders)) = names.split_last() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the root itself",
+            ));
+        };
+        let mut current = open_at(libc::AT_FDCWD, c"/", libc::O_DIRECTORY)?;
+        for name in folders {
+            current = match open_at(current.as_raw_fd(), name, libc::O_DIRECTORY) {
+                Ok(next) => next,
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                    // SAFETY: mkdirat reads the NUL-terminated name relative
+                    // to a live descriptor and touches no other memory.
+                    let made = unsafe { libc::mkdirat(current.as_raw_fd(), name.as_ptr(), 0o700) };
+                    if made != 0 {
+                        let error = io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::EEXIST) {
+                            return Err(error);
+                        }
+                    }
+                    open_at(current.as_raw_fd(), name, libc::O_DIRECTORY)?
+                }
+                Err(error) => return Err(error),
+            };
+        }
+        let point = match open_at(current.as_raw_fd(), last, 0) {
+            Ok(point) => point,
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                let mode: libc::mode_t = 0o600;
+                // SAFETY: openat reads the NUL-terminated name relative to a
+                // live descriptor and returns a new descriptor or -1; with
+                // O_CREAT it reads the one variadic mode argument, a mode_t.
+                let fd = unsafe {
+                    libc::openat(
+                        current.as_raw_fd(),
+                        last.as_ptr(),
+                        libc::O_WRONLY
+                            | libc::O_CREAT
+                            | libc::O_EXCL
+                            | libc::O_NOFOLLOW
+                            | libc::O_CLOEXEC,
+                        mode,
+                    )
+                };
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: openat succeeded and returned a fresh descriptor
+                // with no owner; it is closed at once.
+                drop(unsafe { OwnedFd::from_raw_fd(fd) });
+                open_at(current.as_raw_fd(), last, 0)?
+            }
+            Err(error) => return Err(error),
+        };
+        let kind = fstat(&point)?.st_mode & libc::S_IFMT;
+        if kind == libc::S_IFLNK || kind == libc::S_IFDIR {
+            return Err(io::Error::other("the socket's place is a link or a folder"));
+        }
+        Ok((current, last.clone(), point))
     }
 
     /// The mount just made on `held`. mount(2) puts a new mount on top of
@@ -3308,5 +3904,412 @@ mod tests {
              link's target"
         );
         std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    // Part 4: link entries held in place, and the private system folders.
+
+    /// (a) Red only after a stub: `links_on_the_way` is new. A link that is
+    /// the planned path's own folder (`~/.config`) and one further up
+    /// (`~/.local`, above `~/.local/bin` and `~/.local/share/throttle`) are
+    /// both found, each once; a home without links answers none.
+    #[test]
+    fn every_link_between_the_home_and_a_planned_path_is_found() {
+        let base = scratch_home("links-on-the-way");
+        let dotfiles = base.join("dotfiles/config");
+        std::fs::create_dir_all(&dotfiles).expect("the dotfiles");
+        let local_real = folder_with_mode(&base.join("local-real"), 0o700);
+        let home = folder_with_mode(&base.join("home"), 0o700);
+        std::os::unix::fs::symlink(&dotfiles, home.join(".config")).expect("~/.config, a link");
+        std::os::unix::fs::symlink(&local_real, home.join(".local")).expect("~/.local, a link");
+        let planned: Vec<PathBuf> = [
+            ".config/user-dirs.dirs",
+            ".config/environment.d",
+            ".local/bin",
+            ".local/share/throttle",
+        ]
+        .iter()
+        .map(|path| home.join(path))
+        .collect();
+        let found = program::links_on_the_way(&planned, &home);
+        let through: Vec<String> = planned
+            .iter()
+            .map(
+                |path| match found.iter().find(|link| path.starts_with(link)) {
+                    Some(link) => format!("{} through {}", path.display(), link.display()),
+                    None => format!("{} through no link", path.display()),
+                },
+            )
+            .collect();
+        assert_eq!(
+            found,
+            vec![home.join(".config"), home.join(".local")],
+            "OBSERVED the links on the way {found:?} ({through:?}); EXPECTED ~/.config and \
+             ~/.local, which every planned path resolves through"
+        );
+        let plain = folder_with_mode(&base.join("plain"), 0o700);
+        folder_with_mode(&plain.join(".config"), 0o700);
+        let found = program::links_on_the_way(
+            &[
+                plain.join(".config/user-dirs.dirs"),
+                plain.join(".local/bin"),
+            ],
+            &plain,
+        );
+        assert!(
+            found.is_empty(),
+            "OBSERVED the links {found:?} in a home that has none"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// (b) Red only after a stub: `link_pin_outcome` is new. The kernel's
+    /// answer to a bind onto a link is unmeasured until a reading on
+    /// rust-node-userns, so every error refuses the boundary.
+    #[test]
+    fn a_link_the_kernel_will_not_hold_in_place_refuses_the_boundary() {
+        let link = Path::new("/h/.config");
+        let answer =
+            program::link_pin_outcome(link, Err(io::Error::from_raw_os_error(libc::EINVAL)));
+        match answer {
+            Err(refusal) => assert!(
+                refusal.step == "folder"
+                    && refusal
+                        .why
+                        .starts_with("a linked folder cannot be held in place: /h/.config ("),
+                "OBSERVED the refusal {refusal:?}; EXPECTED step folder, \"a linked folder cannot \
+                 be held in place: /h/.config (...)\""
+            ),
+            Ok(()) => panic!(
+                "OBSERVED a refused bind onto a link accepted; EXPECTED the boundary refused \
+                 (step folder)"
+            ),
+        }
+        let held = program::link_pin_outcome(link, Ok(()));
+        assert!(
+            held.is_ok(),
+            "OBSERVED a link held in place refused: {held:?}"
+        );
+    }
+
+    /// (P2) Red today at its first assertion: the preparation refuses the
+    /// linked `~/.config` (`folder: … is a symbolic link`) unless `throttle`
+    /// and `throttle-rc` already exist under it.
+    #[test]
+    fn an_absent_hidden_folder_under_a_linked_config_is_made_in_the_links_target() {
+        let base = scratch_home("linked-hidden");
+        let target = folder_with_mode(&base.join("dotfiles"), 0o700);
+        let (home, _) = linked_home(&base, &target);
+        let plan = Plan {
+            hide: vec![
+                home.join(".config/throttle"),
+                home.join(".config/throttle-rc"),
+            ],
+            ..Plan::default()
+        };
+        let mounts = match program::mounts_for(&plan) {
+            Ok(mounts) => mounts,
+            Err(refusal) => panic!(
+                "OBSERVED the preparation refused as {refusal:?}; EXPECTED throttle and \
+                 throttle-rc made in the link's target"
+            ),
+        };
+        let canonical = std::fs::canonicalize(&target).expect("the target");
+        for name in ["throttle", "throttle-rc"] {
+            assert_eq!(
+                mode_of(&target.join(name)),
+                Some(0o700),
+                "OBSERVED {name} in the link's target with mode {:?}; EXPECTED made 0700",
+                mode_of(&target.join(name))
+            );
+            let expected = ("hide", canonical.join(name), None);
+            assert!(
+                mounts.contains(&expected),
+                "OBSERVED the mounts {mounts:?}; EXPECTED {expected:?}"
+            );
+        }
+        assert_eq!(
+            names_in(&home),
+            vec![".config".to_owned()],
+            "OBSERVED something made beside the link"
+        );
+        assert_eq!(
+            std::fs::read_link(home.join(".config")).ok(),
+            Some(target.clone()),
+            "OBSERVED the link changed"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// (f) Red only after a stub: the owner seam is new. A test cannot give
+    /// a link to another person, so the seam makes the link read as
+    /// another's; the target passes every check.
+    #[test]
+    fn a_linked_config_whose_link_is_not_the_persons_own_is_refused() {
+        let base = scratch_home("linked-owner");
+        let target = folder_with_mode(&base.join("dotfiles"), 0o700);
+        let (home, file) = linked_home(&base, &target);
+        program::set_link_owner(Some(uid().wrapping_add(1)));
+        let answer = program::make_start_file(&file, uid(), || Ok(Vec::new()));
+        program::set_link_owner(None);
+        assert_refused_as_folder(
+            &answer,
+            "a link another person owns",
+            "is a symbolic link that is not the person's own",
+        );
+        assert!(
+            names_in(&target).is_empty(),
+            "OBSERVED {:?} made through a link another person owns",
+            names_in(&target)
+        );
+        assert_eq!(
+            names_in(&home),
+            vec![".config".to_owned()],
+            "OBSERVED something made beside the link"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// (f) Green today: the sticky check is part 3's. Held here so a plant
+    /// that removes it goes red.
+    #[test]
+    fn a_linked_config_whose_target_is_sticky_is_refused() {
+        let base = scratch_home("linked-sticky");
+        let target = folder_with_mode(&base.join("dotfiles"), 0o1700);
+        assert_eq!(
+            mode_of(&target),
+            Some(0o1700),
+            "the detector must make a sticky folder of the person's own"
+        );
+        let (home, file) = linked_home(&base, &target);
+        let answer = program::make_start_file(&file, uid(), || Ok(Vec::new()));
+        assert_refused_as_folder(
+            &answer,
+            "a link to a sticky folder",
+            "is a symbolic link to a folder that is sticky",
+        );
+        assert!(
+            names_in(&target).is_empty(),
+            "OBSERVED {:?} made in a sticky folder",
+            names_in(&target)
+        );
+        assert_eq!(
+            names_in(&home),
+            vec![".config".to_owned()],
+            "OBSERVED something made beside the link"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// Red only after a stub: the link pin is new. The preparation and the
+    /// holds need no namespace, so the mount list shows the link entry held
+    /// as itself, beside the cover made through it.
+    #[test]
+    fn a_linked_folder_on_the_way_is_held_as_a_link_pin() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = scratch_home("link-pin");
+        let homes = folder_with_mode(&base.join("homes"), 0o700);
+        let home = folder_with_mode(&homes.join("h"), 0o700);
+        let target = folder_with_mode(&home.join("config-real"), 0o700);
+        folder_with_mode(&target.join("throttle"), 0o700);
+        std::os::unix::fs::symlink("config-real", home.join(".config")).expect("the link");
+        // The home check: the folder that holds the home is not writable.
+        std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(0o555))
+            .expect("the homes folder");
+        let plan = Plan {
+            home: Some(home.clone()),
+            hide: vec![home.join(".config/throttle")],
+            ..Plan::default()
+        };
+        let mounts = program::mounts_for(&plan);
+        std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(0o700))
+            .expect("the homes folder, writable again");
+        let mounts = mounts.unwrap_or_else(|refusal| {
+            panic!("OBSERVED the preparation refused as {refusal:?}; EXPECTED the link held")
+        });
+        let canonical = std::fs::canonicalize(&home).expect("the home");
+        for expected in [
+            ("link_pin", canonical.join(".config"), None),
+            ("hide", canonical.join("config-real/throttle"), None),
+        ] {
+            assert!(
+                mounts.contains(&expected),
+                "OBSERVED the mounts {mounts:?}; EXPECTED {expected:?}"
+            );
+        }
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// Red only after a stub: the private folders are new. Each is made
+    /// 0700 (with the missing folder above it) and bound onto its system
+    /// folder, last and in order; one under a folder others can write, and
+    /// one that is a link, are refused.
+    #[test]
+    fn a_private_folder_is_made_private_and_bound_onto_its_system_folder() {
+        let base = scratch_home("private");
+        let sessions = folder_with_mode(&base.join("sessions"), 0o700);
+        let session = sessions.join("s1");
+        let plan = Plan {
+            private_tmp: Some(session.join("tmp")),
+            private_var_tmp: Some(session.join("var-tmp")),
+            private_shm: Some(session.join("shm")),
+            ..Plan::default()
+        };
+        let mounts = program::mounts_for(&plan).unwrap_or_else(|refusal| {
+            panic!("OBSERVED the private folders refused as {refusal:?}; EXPECTED made and bound")
+        });
+        assert_eq!(
+            mode_of(&session),
+            Some(0o700),
+            "OBSERVED the session's folder mode"
+        );
+        let mut expected = Vec::new();
+        for (name, onto, step) in [
+            ("tmp", "/tmp", "private_tmp"),
+            ("var-tmp", "/var/tmp", "private_var_tmp"),
+            ("shm", "/dev/shm", "private_shm"),
+        ] {
+            let made = session.join(name);
+            assert_eq!(
+                mode_of(&made),
+                Some(0o700),
+                "OBSERVED {} with mode {:?}; EXPECTED made 0700",
+                made.display(),
+                mode_of(&made)
+            );
+            expected.push((
+                step,
+                std::fs::canonicalize(onto).expect("the system folder"),
+                Some(std::fs::canonicalize(&made).expect("the made folder")),
+            ));
+        }
+        let last = &mounts[mounts.len().saturating_sub(3)..];
+        assert_eq!(
+            last,
+            expected.as_slice(),
+            "OBSERVED the mounts {mounts:?}; EXPECTED the three private folders bound last, in order"
+        );
+        let shared = folder_with_mode(&base.join("shared"), 0o777);
+        match program::make_private_folder(
+            &shared.join("tmp"),
+            Path::new("/tmp"),
+            "private_tmp",
+            uid(),
+        ) {
+            Err(refusal) => assert!(
+                refusal.why.contains("can be written by others"),
+                "OBSERVED the refusal {refusal:?}; EXPECTED one naming the shared folder"
+            ),
+            Ok(_) => panic!("OBSERVED a private folder made under a folder others can write"),
+        }
+        assert!(
+            !shared.join("tmp").exists(),
+            "OBSERVED a folder made under a refused one"
+        );
+        let linked = base.join("linked-tmp");
+        std::os::unix::fs::symlink(&sessions, &linked).expect("a link");
+        match program::make_private_folder(&linked, Path::new("/tmp"), "private_tmp", uid()) {
+            Err(refusal) => assert!(
+                refusal.why.contains("is a symbolic link"),
+                "OBSERVED the refusal {refusal:?}; EXPECTED one naming the link"
+            ),
+            Ok(_) => panic!("OBSERVED a link taken as a private folder"),
+        }
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// Red today at its first assertion: the flags are unknown arguments.
+    #[test]
+    fn a_plan_with_private_folders_and_bind_ins_reads_back_from_its_own_arguments() {
+        let written = os(&[
+            "--home",
+            "/h",
+            "--private-tmp",
+            "/h/.hyper/state/reactor/sessions/s/tmp",
+            "--private-var-tmp",
+            "/h/.hyper/state/reactor/sessions/s/var-tmp",
+            "--private-shm",
+            "/h/.hyper/state/reactor/sessions/s/shm",
+            "--private-runtime",
+            "/run/user/1000",
+            "--bind-in",
+            "/run/user/1000/ssh-agent.sock",
+        ]);
+        let mut args = written.clone();
+        args.extend(os(&["--", "/bin/sh"]));
+        let parsed = Plan::parse(args);
+        assert!(
+            parsed.is_ok(),
+            "OBSERVED the part 4 flags refused: {parsed:?}"
+        );
+        let (plan, _) = parsed.expect("checked above");
+        assert_eq!(
+            plan.to_args(),
+            written,
+            "OBSERVED the plan wrote back other arguments than it read"
+        );
+        assert_eq!(
+            plan.private_tmp,
+            Some(PathBuf::from("/h/.hyper/state/reactor/sessions/s/tmp"))
+        );
+        assert_eq!(plan.private_runtime, Some(PathBuf::from("/run/user/1000")));
+        assert_eq!(
+            plan.bind_in,
+            vec![PathBuf::from("/run/user/1000/ssh-agent.sock")]
+        );
+    }
+
+    /// Red today: each is refused as an unknown argument, not for its reason.
+    #[test]
+    fn every_malformed_private_folder_flag_is_refused() {
+        for (args, why) in [
+            (
+                os(&["--private-tmp", "relative", "--", "/bin/sh"]),
+                "not an absolute path",
+            ),
+            (
+                os(&[
+                    "--private-tmp",
+                    "/a",
+                    "--private-tmp",
+                    "/b",
+                    "--",
+                    "/bin/sh",
+                ]),
+                "--private-tmp is named twice",
+            ),
+            (
+                os(&[
+                    "--private-var-tmp",
+                    "/a",
+                    "--private-var-tmp",
+                    "/b",
+                    "--",
+                    "/bin/sh",
+                ]),
+                "--private-var-tmp is named twice",
+            ),
+            (os(&["--private-shm"]), "names no path"),
+            (
+                os(&[
+                    "--private-runtime",
+                    "/a",
+                    "--private-runtime",
+                    "/b",
+                    "--",
+                    "/bin/sh",
+                ]),
+                "--private-runtime is named twice",
+            ),
+            (
+                os(&["--bind-in", "relative", "--", "/bin/sh"]),
+                "not an absolute path",
+            ),
+        ] {
+            let refused = Plan::parse(args.clone()).expect_err("refused");
+            assert!(
+                refused.contains(why),
+                "OBSERVED {args:?} refused as {refused:?}; EXPECTED a refusal naming {why:?}"
+            );
+        }
     }
 }
