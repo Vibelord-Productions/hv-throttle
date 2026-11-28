@@ -84,6 +84,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "HV-01 S14, the service's: the `hypervibe.workspace-enrollment/1` schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/projection_facts/schema.rs",
+        "VIBE-3861 section 4, integration's: the `hypervibe.projection-facts/1` schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/operations/schema.rs",
         "VIBE-3445, Operations': the `hypervibe.operations-readings/1` schema export builds JSON Schema documents",
     ),
