@@ -97,9 +97,13 @@ out="${BUILD_ARTIFACT_DIR:?run inside a managed job}/billing-per-call-sabotage"
 mkdir -p "$out"
 files=("$native" "$config")
 for f in "${files[@]}"; do cp -p "$f" "$out/${f//\//_}.original"; done
+# Put each file back with a NEW mtime (plain cp, never cp -p): the planted
+# build is newer than the original's mtime, and cargo, which keys on mtime,
+# would keep running the planted program (seen in reading
+# …-vibe3851-billing-per-call-v3851-94a58443: the restored green ran P5).
 restore() {
   local f
-  for f in "${files[@]}"; do cp -p "$out/${f//\//_}.original" "$f" || return 1; done
+  for f in "${files[@]}"; do cp "$out/${f//\//_}.original" "$f" || return 1; done
 }
 restore_on_exit() {
   # Keep the status: a failed restore makes a passing run fail, and never
