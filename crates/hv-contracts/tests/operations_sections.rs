@@ -72,5 +72,10 @@ fn operations_sections_table_matches_writer_fixtures_in_both_directions() {
         }
     }
 
-    assert_eq!(table, emitted, "the table must include every emitted id once");
+    let missing: BTreeSet<_> = emitted.difference(&table).cloned().collect();
+    let extra: BTreeSet<_> = table.difference(&emitted).cloned().collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "Operations section table mismatch: missing writer IDs {missing:?}; extra table IDs {extra:?}"
+    );
 }
