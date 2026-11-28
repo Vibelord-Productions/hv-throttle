@@ -590,10 +590,24 @@ impl TeamHold {
     /// Settle now, from what the serve loop recorded. `answered` says the
     /// serve loop answered the call without a stream, so its record is
     /// whole; otherwise the record is whole only once the serving attempt is
-    /// in it.
-    pub async fn settle(mut self, answered: bool) {
+    /// in it. A campaign trial's reservation goes back as soon as the
+    /// settlement has written the call's fact.
+    pub async fn settle(self, answered: bool) {
+        drop(self.settle_keeping_trial(answered).await);
+    }
+
+    /// [`Self::settle`], keeping a campaign trial's reservation: the caller
+    /// gives it back by dropping the answer, after the call's claim is
+    /// closed (VIBE-3831, the reader's P1). Until then the reservation counts
+    /// the call against the trial and its campaign, so a sibling trial
+    /// admitted between the settlement and the claim's close never meets the
+    /// call as one a stop cut. If the settlement is cut short (the caller
+    /// went away), the reservation goes back with this hold while the claim
+    /// stays open, and siblings count the call at its hold: too high, never
+    /// too low.
+    pub async fn settle_keeping_trial(mut self, answered: bool) -> SettledTrial {
         let Some(hold) = self.hold.take() else {
-            return;
+            return SettledTrial::none();
         };
         let recorded = self.recorded();
         let mut cost = cost_of(&recorded.money, recorded.served || answered);
@@ -606,9 +620,39 @@ impl TeamHold {
         call.capacity = recorded.capacity;
         let fact_expected = fact_owed(&cost);
         self.gate.settle(hold, cost, call).await;
-        // The trial's reservation goes back once the fact is written.
+        // The trial's reservation goes back once the fact is written, when
+        // the caller drops the answer.
+        SettledTrial {
+            trial: self.trial.take(),
+            fact_expected,
+        }
+    }
+}
+
+/// A campaign trial's reservation after its call's settlement has run:
+/// dropping it gives the reservation back ([`TrialHold::settled`]), unless
+/// a fact was owed and the store holds none.
+///
+/// [`TrialHold::settled`]: super::trial_budget::TrialHold::settled
+#[must_use = "dropping it gives the trial's reservation back at once"]
+pub struct SettledTrial {
+    trial: Option<super::trial_budget::TrialHold>,
+    fact_expected: bool,
+}
+
+impl SettledTrial {
+    fn none() -> Self {
+        Self {
+            trial: None,
+            fact_expected: false,
+        }
+    }
+}
+
+impl Drop for SettledTrial {
+    fn drop(&mut self) {
         if let Some(trial) = self.trial.take() {
-            trial.settled(fact_expected);
+            trial.settled(self.fact_expected);
         }
     }
 }
