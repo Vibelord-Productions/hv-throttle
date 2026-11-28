@@ -638,4 +638,24 @@ mod tests {
         assert_eq!(stored, fixture.bytes);
         handle.kill_and_assert_closed(DAEMON_IO_TIMEOUT).await;
     }
+
+    /// A daemon whose socket path is gone takes no new connection: a connect
+    /// by that path answers "not found", never "refused". The kill check
+    /// counts it as closed, within one ask, and does not wait out its bound.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_killed_daemon_whose_socket_path_is_gone_is_taken_as_closed() {
+        let mut handle = tokio::time::timeout(DAEMON_IO_TIMEOUT, start_daemon(DaemonSpec::new()))
+            .await
+            .expect("daemon must serve its startup catalog");
+        std::fs::remove_file(handle.inferenced_socket())
+            .expect("the daemon's socket path is removable");
+        let started = tokio::time::Instant::now();
+        handle.kill_and_assert_closed(DAEMON_IO_TIMEOUT).await;
+        let took = started.elapsed();
+        assert!(
+            took < DAEMON_IO_TIMEOUT / 2,
+            "OBSERVED the kill check took {took:?} for a daemon whose socket path is gone; \
+             EXPECTED well inside its bound {DAEMON_IO_TIMEOUT:?}"
+        );
+    }
 }
