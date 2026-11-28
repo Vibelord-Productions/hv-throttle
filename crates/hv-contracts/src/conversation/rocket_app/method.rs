@@ -61,6 +61,10 @@ pub const CAPABILITY_SCHEMA_DIGESTS: &str = "schema/digests";
 /// ([`EventPayload::TurnWaiting`], [`EventPayload::capability`]). It grants
 /// no method.
 pub const CAPABILITY_TURN_WAITING: &str = "turn/waiting";
+/// The capability word of [`ThreadReadResult::turns`] (the read-turn row, TURN-END-READ-TURN): the host fills a
+/// `thread/read` page's turns only on a connection whose `initialize` answer granted it, since `ThreadReadResult` is
+/// `deny_unknown_fields` and an older reader would refuse the member.
+pub const CAPABILITY_THREAD_READ_TURNS: &str = "thread_read_turns";
 
 /// The maximum number of schema-set digests a host accepts.
 pub const SCHEMA_DIGESTS_MAX: usize = 8;
@@ -1028,6 +1032,16 @@ pub struct ThreadReadResult {
     /// The first item of the next page, when more remain.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub next: Option<ItemId>,
+    /// The `Turn` record of each turn whose items this page holds, at most [`PAGE_MAX_ITEMS`], so a reader that
+    /// opens a turn from a page knows how it ended (the read-turn row, TURN-END-READ-TURN). Present only on a
+    /// connection whose `initialize` answer granted [`CAPABILITY_THREAD_READ_TURNS`]; omitted when absent, and a
+    /// present `null` is refused. A reader built before the member never asks for the word and never meets it.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub turns: Option<BoundedVec<Turn, PAGE_MAX_ITEMS>>,
 }
 
 /// `item/page` parameters: a byte range of one item's content (harness model

@@ -121,6 +121,12 @@ fn a_thread_read_result_carries_the_turns_of_its_page_when_present() {
     );
 }
 
+/// The word the host grants before it fills `turns`, spelled as the read-turn row admitted it (22 Nov 2026).
+#[test]
+fn the_read_turns_capability_word_is_spelled_as_admitted() {
+    assert_eq!(CAPABILITY_THREAD_READ_TURNS, "thread_read_turns");
+}
+
 /// The schema states `turns` as an optional member of at most `PAGE_MAX_ITEMS` turns.
 #[test]
 fn the_thread_read_result_schema_states_turns_as_an_optional_bounded_member() {
