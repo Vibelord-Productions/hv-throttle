@@ -12,6 +12,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files(
     [
         "Cargo.toml",
+        "conformance/client-rules/dispositions.json",
         "conformance/client-rules/protected.json",
         "conformance/client-rules/stretch.json",
         "conformance/client-rules/turn-commands.json",
