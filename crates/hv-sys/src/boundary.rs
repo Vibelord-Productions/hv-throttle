@@ -5,15 +5,26 @@
 //! place of the shell. The program:
 //!
 //! 1. judges and makes the plan's made folders (each must sit in a folder
-//!    that is the person's own and that no one else can write);
-//! 2. calls `unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID)` and maps the
-//!    person's uid and gid to themselves (`setgroups` denied);
+//!    that is the person's own and that no one else can write), makes each
+//!    absent hidden folder (P3, [`program`]'s `make_hidden`), refuses a home
+//!    whose folder the person can write, and resolves every path once;
+//! 2. calls `unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID)`, maps the
+//!    person's uid and gid to themselves (`setgroups` denied, so the
+//!    person's supplementary groups stay), then opens every resolved path
+//!    again from `/`, one component at a time with `O_PATH | O_NOFOLLOW`,
+//!    refusing a link found on the way (a swap after the resolve);
 //! 3. forks once. The child is pid 1 of the new pid namespace. It makes `/`
-//!    private, mounts a fresh `/proc`, covers each hidden folder with an empty
-//!    read-only tmpfs and each hidden file with `/dev/null`, binds each
-//!    read-only path read-only, applies Landlock's abstract-socket scope where
-//!    the kernel has it (ABI 6, Linux 6.12 or later), and sets
-//!    `no_new_privs`;
+//!    private, mounts a fresh `/proc`, then mounts on each held descriptor
+//!    (`/proc/self/fd/N`), deepest first: pins bound onto themselves,
+//!    hidden folders covered with an empty read-only tmpfs, hidden files
+//!    with `/dev/null`, allow-list folders with a read-only tmpfs keeping
+//!    only their named entries, read-only paths bound and made read-only
+//!    with every mount below them (`mount_setattr`, `AT_RECURSIVE`). It sets
+//!    this user namespace's `max_user_namespaces` and `max_mnt_namespaces`
+//!    to 0, sets `no_new_privs`, applies Landlock's abstract-socket scope
+//!    where the kernel has it (ABI 6, Linux 6.12 or later) and installs a
+//!    seccomp filter that refuses `CLONE_NEWUSER` to `unshare` and `clone`
+//!    and answers `ENOSYS` to `clone3`;
 //! 4. writes [`CONTAINED`] on its status descriptor ([`STATUS_FD`]) and only
 //!    then forks the shell, as pid 2;
 //! 5. reaps every process of the namespace and, when the shell ends, hands
@@ -30,9 +41,12 @@
 //! [`REFUSED_EXIT`]. Nothing runs half-contained. A spawner that reads no
 //! [`CONTAINED`] line must treat the call as refused.
 //!
-//! Absent paths are skipped, except made folders: a folder that does not
-//! exist holds nothing to hide. A hidden or read-only path that is a symbolic
-//! link is resolved first, so the mount covers what the link names.
+//! An absent hidden folder is made and covered, never skipped, except where
+//! only root can make it (`$XDG_RUNTIME_DIR` before login: the named limit).
+//! Absent hidden files, read-only paths, pins and allow-list entries are
+//! skipped. A path that is a symbolic link when the plan names it is
+//! resolved once, so the mount covers what the link names; a link that
+//! appears after that is refused.
 //!
 //! What this boundary does not close is the spawner's to name: the network
 //! (loopback included) stays reachable, and on kernels below 6.12 so do
@@ -41,7 +55,7 @@
 //! The program is single-threaded: every fork here is of a process with one
 //! thread, so the child may allocate.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
@@ -62,37 +76,86 @@ pub const NAMESPACE_FLAGS: libc::c_int =
 /// The longest status line a spawner needs to read.
 pub const STATUS_MAX_BYTES: usize = 4096;
 
+const HOME: &str = "--home";
 const HIDE: &str = "--hide";
 const HIDE_MADE: &str = "--hide-made";
 const HIDE_FILE: &str = "--hide-file";
+const HIDE_EXCEPT: &str = "--hide-except";
 const READ_ONLY: &str = "--read-only";
+const PIN: &str = "--pin";
 
 /// What the boundary hides and what it keeps read-only. Every path is
 /// absolute.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Folders covered by an empty, read-only tmpfs. Absent ones are skipped.
+    /// `$HOME`. When named, the boundary refuses (step `home`) where the
+    /// folder that holds it is writable by the person, since the home itself
+    /// could then be renamed.
+    pub home: Option<PathBuf>,
+    /// Folders covered by an empty, read-only tmpfs. An absent one is made
+    /// (mode 0700) and covered, never skipped; see the module's rules.
     pub hide: Vec<PathBuf>,
     /// Folders made (mode 0700) when absent, then covered like `hide`. The
     /// folder that holds each must exist, be the person's own and be
     /// writable by no one else; otherwise the boundary refuses.
     pub hide_made: Vec<PathBuf>,
-    /// Files covered by `/dev/null`. Absent ones are skipped.
+    /// Files covered by `/dev/null`. Absent ones are skipped (member 2a-ii).
     pub hide_files: Vec<PathBuf>,
-    /// Paths bound read-only. Absent ones are skipped.
+    /// Folders covered by a read-only tmpfs that keeps only the named
+    /// entries, each bound back read-only. Absent names are skipped.
+    pub hide_except: Vec<(PathBuf, Vec<String>)>,
+    /// Paths bound read-only, recursively. Absent ones are skipped
+    /// (member 2a-ii).
     pub read_only: Vec<PathBuf>,
+    /// Folders bound onto themselves read-write, so nothing inside the
+    /// boundary can rename or remove them. Absent ones are skipped.
+    pub pin: Vec<PathBuf>,
+}
+
+/// Whether `name` may be kept by `--hide-except`: one plain entry name.
+fn kept_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains(',')
+}
+
+fn absolute(flag: &OsStr, path: Option<OsString>) -> Result<PathBuf, String> {
+    let Some(path) = path else {
+        return Err(format!("{} names no path", flag.to_string_lossy()));
+    };
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err(format!(
+            "{} {} is not an absolute path",
+            flag.to_string_lossy(),
+            path.display()
+        ));
+    }
+    Ok(path)
 }
 
 impl Plan {
     /// The plan as the program's arguments, before its `--`.
     pub fn to_args(&self) -> Vec<OsString> {
         let mut args = Vec::new();
+        if let Some(home) = &self.home {
+            args.push(OsString::from(HOME));
+            args.push(home.as_os_str().to_owned());
+        }
         for (flag, paths) in [
             (HIDE, &self.hide),
             (HIDE_MADE, &self.hide_made),
             (HIDE_FILE, &self.hide_files),
-            (READ_ONLY, &self.read_only),
         ] {
+            for path in paths {
+                args.push(OsString::from(flag));
+                args.push(path.as_os_str().to_owned());
+            }
+        }
+        for (folder, names) in &self.hide_except {
+            args.push(OsString::from(HIDE_EXCEPT));
+            args.push(folder.as_os_str().to_owned());
+            args.push(OsString::from(names.join(",")));
+        }
+        for (flag, paths) in [(READ_ONLY, &self.read_only), (PIN, &self.pin)] {
             for path in paths {
                 args.push(OsString::from(flag));
                 args.push(path.as_os_str().to_owned());
@@ -107,7 +170,9 @@ impl Plan {
     /// # Errors
     ///
     /// Why the arguments are refused: an unknown flag, a flag without its
-    /// path, a path that is not absolute, no `--`, or nothing after it.
+    /// path, a path that is not absolute, a second `--home`, a
+    /// `--hide-except` without its names or with a name that is not one
+    /// plain entry, no `--`, or nothing after it.
     pub fn parse(args: Vec<OsString>) -> Result<(Plan, Vec<OsString>), String> {
         let mut plan = Plan::default();
         let mut args = args.into_iter();
@@ -118,27 +183,45 @@ impl Plan {
             if flag == "--" {
                 break;
             }
+            match flag.to_str() {
+                Some(HOME) => {
+                    let home = absolute(&flag, args.next())?;
+                    if plan.home.replace(home).is_some() {
+                        return Err("--home is named twice".to_owned());
+                    }
+                    continue;
+                }
+                Some(HIDE_EXCEPT) => {
+                    let folder = absolute(&flag, args.next())?;
+                    let Some(names) = args.next() else {
+                        return Err(format!("--hide-except {} names no entry", folder.display()));
+                    };
+                    let names: Vec<String> = match names.to_str() {
+                        Some(names) => names.split(',').map(str::to_owned).collect(),
+                        None => return Err("--hide-except names an entry that is not UTF-8".into()),
+                    };
+                    if let Some(bad) = names.iter().find(|name| !kept_name(name)) {
+                        return Err(format!(
+                            "--hide-except {} names {bad:?}, which is not one entry",
+                            folder.display()
+                        ));
+                    }
+                    plan.hide_except.push((folder, names));
+                    continue;
+                }
+                _ => {}
+            }
             let list = match flag.to_str() {
                 Some(HIDE) => &mut plan.hide,
                 Some(HIDE_MADE) => &mut plan.hide_made,
                 Some(HIDE_FILE) => &mut plan.hide_files,
                 Some(READ_ONLY) => &mut plan.read_only,
+                Some(PIN) => &mut plan.pin,
                 _ => {
                     return Err(format!("unknown argument {}", flag.to_string_lossy()));
                 }
             };
-            let Some(path) = args.next() else {
-                return Err(format!("{} names no path", flag.to_string_lossy()));
-            };
-            let path = PathBuf::from(path);
-            if !path.is_absolute() {
-                return Err(format!(
-                    "{} {} is not an absolute path",
-                    flag.to_string_lossy(),
-                    path.display()
-                ));
-            }
-            list.push(path);
+            list.push(absolute(&flag, args.next())?);
         }
         let program: Vec<OsString> = args.collect();
         match program.first() {
@@ -255,13 +338,13 @@ pub fn pass_status_pipe(
 #[cfg(target_os = "linux")]
 mod program {
     use super::{Plan, Refusal, CONTAINED, NAMESPACE_FLAGS, REFUSED_EXIT, STATUS_FD};
-    use std::ffi::{CString, OsStr, OsString};
+    use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs::File;
     use std::io::{self, Read as _, Write as _};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
 
     /// The program's `main`: run the boundary and the program after `--`. It
     /// never returns.
@@ -313,32 +396,71 @@ mod program {
     type Refused = (File, Refusal);
 
     /// Everything before the fork, then the outer process's wait.
+    ///
+    /// The order is the boundary's: judge and make the made folders and the
+    /// absent hidden ones (as the person, before any namespace), check the
+    /// home's folder, resolve every path once (`canonicalize`, so a person's
+    /// own link such as `~/.config -> dotfiles` is followed), unshare, map
+    /// the identity, and only then open every resolved path again, component
+    /// by component, without following any link ([`hold`]). Descriptors are
+    /// opened after `unshare` because mount(2) refuses a mount object of
+    /// another mount namespace (`check_mnt`): the descriptors must name this
+    /// namespace's copies.
     fn outer(plan: &Plan, program: &[OsString], status: File) -> Result<Never, Refused> {
-        let made = match make_folders(&plan.hide_made) {
-            Ok(made) => made,
-            Err(refusal) => return Err((status, refusal)),
+        match prepare(plan) {
+            Ok(resolved) => after_unshare(&resolved, program, status),
+            Err(refusal) => Err((status, refusal)),
+        }
+    }
+
+    /// The paths, resolved once, before any namespace.
+    struct Resolved {
+        hide: Vec<PathBuf>,
+        hide_files: Vec<PathBuf>,
+        hide_except: Vec<(PathBuf, Vec<String>)>,
+        read_only: Vec<PathBuf>,
+        pin: Vec<PathBuf>,
+    }
+
+    fn prepare(plan: &Plan) -> Result<Resolved, Refusal> {
+        // SAFETY: getuid cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        let made = make_folders(&plan.hide_made)?;
+        let mut hide = Vec::with_capacity(plan.hide.len() + made.len());
+        for folder in &plan.hide {
+            if let Some(folder) = make_hidden(folder, uid)? {
+                hide.push(folder);
+            }
+        }
+        hide.extend(made);
+        if let Some(home) = &plan.home {
+            judge_home(home, uid)?;
+        }
+        let resolve_all = |paths: &[PathBuf]| -> Vec<PathBuf> {
+            paths
+                .iter()
+                .map(PathBuf::as_path)
+                .filter_map(resolve)
+                .collect()
         };
-        let resolved = Resolved {
-            hide: plan
-                .hide
+        Ok(Resolved {
+            hide: resolve_all(&hide),
+            hide_files: resolve_all(&plan.hide_files),
+            hide_except: plan
+                .hide_except
                 .iter()
-                .map(PathBuf::as_path)
-                .filter_map(resolve)
-                .chain(made)
+                .filter_map(|(folder, names)| resolve(folder).map(|f| (f, names.clone())))
                 .collect(),
-            hide_files: plan
-                .hide_files
-                .iter()
-                .map(PathBuf::as_path)
-                .filter_map(resolve)
-                .collect(),
-            read_only: plan
-                .read_only
-                .iter()
-                .map(PathBuf::as_path)
-                .filter_map(resolve)
-                .collect(),
-        };
+            read_only: resolve_all(&plan.read_only),
+            pin: resolve_all(&plan.pin),
+        })
+    }
+
+    fn after_unshare(
+        resolved: &Resolved,
+        program: &[OsString],
+        status: File,
+    ) -> Result<Never, Refused> {
         // SAFETY: getuid and getgid cannot fail and touch no memory.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         // SAFETY: unshare takes a flag word and touches no memory.
@@ -355,6 +477,10 @@ mod program {
                 return Err((status, Refusal::io("identity", Path::new(file), &error)));
             }
         }
+        let ops = match hold_all(resolved) {
+            Ok(ops) => ops,
+            Err(refusal) => return Err((status, refusal)),
+        };
         let (relay_read, relay_write) = match pipe() {
             Ok(pair) => pair,
             Err(error) => return Err((status, Refusal::new("pipe", error.to_string()))),
@@ -367,10 +493,12 @@ mod program {
         }
         if child == 0 {
             drop(relay_read);
-            init(&resolved, program, status, File::from(relay_write));
+            init(ops, program, status, File::from(relay_write));
         }
-        // The outer process keeps no copy of the status pipe: the spawner reads
-        // end of file once the namespace's first process has written or died.
+        // The outer process keeps no copy of the status pipe or of the held
+        // descriptors: the spawner reads end of file once the namespace's
+        // first process has written or died.
+        drop(ops);
         drop(status);
         drop(relay_write);
         ignore_endings();
@@ -380,17 +508,337 @@ mod program {
         end_as(ended)
     }
 
-    struct Resolved {
-        hide: Vec<PathBuf>,
-        hide_files: Vec<PathBuf>,
-        read_only: Vec<PathBuf>,
-    }
-
     /// The canonical path of `path`, or `None` when it does not exist.
     fn resolve(path: &Path) -> Option<PathBuf> {
         std::fs::canonicalize(path).ok()
     }
 
+    /// Refuse (step `home`) when the folder that holds the home is writable
+    /// by the person (theirs with its write bit) or by others: the home
+    /// itself could then be renamed from inside, and a pin under it with it.
+    pub(super) fn judge_home(home: &Path, uid: u32) -> Result<(), Refusal> {
+        let Some(parent) = home.parent() else {
+            return Err(Refusal::new(
+                "home",
+                format!("{} has no folder above it", home.display()),
+            ));
+        };
+        let meta = std::fs::metadata(parent).map_err(|e| Refusal::io("home", parent, &e))?;
+        let writable_by_person = meta.uid() == uid && meta.mode() & 0o200 != 0;
+        if writable_by_person || meta.mode() & 0o022 != 0 {
+            return Err(Refusal::new(
+                "home",
+                format!(
+                    "{} holds the home and can be written by the person or by others, so the home could be renamed",
+                    parent.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// P3: an absent hidden folder is made and covered, never skipped, so a
+    /// server that makes it while the command runs (tmux, zellij, Throttle)
+    /// makes it under the cover. Answers the folder to cover, or `None` for
+    /// the one named limit: the nearest existing folder above is root's and
+    /// writable by no one else (in practice `$XDG_RUNTIME_DIR` before login
+    /// makes it), so only the system can make it.
+    ///
+    /// - The folder exists (any kind): covered as it is; [`hold`] refuses a
+    ///   link.
+    /// - Its folder exists and is sticky (`/tmp` for `/tmp/tmux-<uid>`): it
+    ///   is made with `mkdirat` into a held descriptor of that folder, then
+    ///   read back by descriptor: a folder, the person's own, mode 0700
+    ///   exactly, else the boundary refuses.
+    /// - Otherwise the nearest existing folder above must be judged the
+    ///   person's own ([`judge_folder`]); each missing folder down to it is
+    ///   made 0700 the same way and read back the same way.
+    pub(super) fn make_hidden(folder: &Path, uid: u32) -> Result<Option<PathBuf>, Refusal> {
+        if std::fs::symlink_metadata(folder).is_ok() {
+            return Ok(Some(folder.to_path_buf()));
+        }
+        let mut missing = vec![folder];
+        let mut above = folder;
+        let ancestor = loop {
+            let Some(parent) = above.parent() else {
+                return Err(Refusal::new(
+                    "hide",
+                    format!("{} has no existing folder above it", folder.display()),
+                ));
+            };
+            match std::fs::symlink_metadata(parent) {
+                Ok(meta) => break (parent, meta),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing.push(parent);
+                    above = parent;
+                }
+                Err(error) => return Err(Refusal::io("hide", parent, &error)),
+            }
+        };
+        let (ancestor, meta) = ancestor;
+        missing.reverse();
+        let plain_folder = meta.is_dir() && !meta.file_type().is_symlink();
+        let sticky = plain_folder && meta.mode() & 0o1000 != 0;
+        if !(sticky && missing.len() == 1) {
+            if plain_folder && meta.uid() == 0 && meta.uid() != uid && meta.mode() & 0o022 == 0 {
+                return Ok(None);
+            }
+            judge_folder(ancestor, uid)?;
+        }
+        let mut current = open_folder(ancestor).map_err(|e| Refusal::io("hide", ancestor, &e))?;
+        for path in missing {
+            let name = path
+                .file_name()
+                .ok_or_else(|| Refusal::new("hide", format!("{} has no name", path.display())))?;
+            let name = cstring(name).map_err(|e| Refusal::io("hide", path, &e))?;
+            current = make_one(&current, &name, uid)
+                .map_err(|why| Refusal::new("hide", format!("{}: {why}", path.display())))?;
+        }
+        Ok(Some(folder.to_path_buf()))
+    }
+
+    /// Make `name` (0700) in the held folder, open it without following a
+    /// link, and read it back by descriptor. A folder another process made
+    /// first is taken as it is, when it is still a plain folder.
+    fn make_one(folder: &OwnedFd, name: &CString, uid: u32) -> Result<OwnedFd, String> {
+        // SAFETY: mkdirat reads the NUL-terminated name relative to a live
+        // descriptor and touches no other memory.
+        let made = unsafe { libc::mkdirat(folder.as_raw_fd(), name.as_ptr(), 0o700) } == 0;
+        let error = io::Error::last_os_error();
+        if !made && error.raw_os_error() != Some(libc::EEXIST) {
+            return Err(error.to_string());
+        }
+        let fd = open_at(folder.as_raw_fd(), name, libc::O_DIRECTORY).map_err(|e| e.to_string())?;
+        let stat = fstat(&fd).map_err(|e| e.to_string())?;
+        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err("is not a folder".to_owned());
+        }
+        if made && (stat.st_uid != uid || stat.st_mode & 0o7777 != 0o700) {
+            return Err(format!(
+                "was made but reads back as uid {} mode {:o}, not the person's own with mode 700",
+                stat.st_uid,
+                stat.st_mode & 0o7777
+            ));
+        }
+        Ok(fd)
+    }
+
+    /// One resolved path held open with `O_PATH` (P1): the object a mount
+    /// lands on, the folder that holds it and its name there (to reach the
+    /// mount made on it, [`reopen`]), and its depth below `/`.
+    pub(super) struct Held {
+        path: PathBuf,
+        fd: OwnedFd,
+        parent: OwnedFd,
+        name: CString,
+        depth: usize,
+    }
+
+    /// An entry `--hide-except` keeps: a folder, held, or a link, read.
+    enum Kept {
+        Folder(CString, OwnedFd),
+        Link(CString, CString),
+    }
+
+    /// One mount the namespace's first process makes, on a held object.
+    enum Op {
+        Pin(Held),
+        Hide(Held),
+        HideFile(Held),
+        HideExcept(Held, Vec<Kept>),
+        ReadOnly(Held),
+    }
+
+    impl Op {
+        fn held(&self) -> &Held {
+            match self {
+                Op::Pin(held)
+                | Op::Hide(held)
+                | Op::HideFile(held)
+                | Op::HideExcept(held, _)
+                | Op::ReadOnly(held) => held,
+            }
+        }
+    }
+
+    /// `/proc/self/fd/N`: mount(2) resolves this magic link to the very
+    /// object the descriptor holds, so no name is looked up again.
+    fn fd_path(fd: &OwnedFd) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+    }
+
+    /// Hold every resolved path, deepest first. Every mount lands on its held
+    /// (mount, dentry) pair, which is only the one a path reaches while no
+    /// mount of ours covers a folder above it. So the deeper mounts are made
+    /// first, and each later bind of a folder above them (a pin, a read-only
+    /// path) is recursive (`MS_REC`), which copies them into the new view.
+    fn hold_all(resolved: &Resolved) -> Result<Vec<Op>, Refusal> {
+        let mut ops = Vec::new();
+        for path in &resolved.pin {
+            ops.push(Op::Pin(
+                hold(path).map_err(|e| Refusal::io("pin", path, &e))?,
+            ));
+        }
+        for path in &resolved.hide {
+            ops.push(Op::Hide(
+                hold(path).map_err(|e| Refusal::io("hide", path, &e))?,
+            ));
+        }
+        for path in &resolved.hide_files {
+            let held = hold(path).map_err(|e| Refusal::io("hide_file", path, &e))?;
+            ops.push(Op::HideFile(held));
+        }
+        for (path, names) in &resolved.hide_except {
+            let held = hold(path).map_err(|e| Refusal::io("hide_except", path, &e))?;
+            let kept = hold_kept(&held, names)?;
+            ops.push(Op::HideExcept(held, kept));
+        }
+        for path in &resolved.read_only {
+            let held = hold(path).map_err(|e| Refusal::io("read_only", path, &e))?;
+            ops.push(Op::ReadOnly(held));
+        }
+        // Stable: at one depth the plan's order stays.
+        ops.sort_by(|a, b| b.held().depth.cmp(&a.held().depth));
+        Ok(ops)
+    }
+
+    /// Open a canonical path from `/`, one component at a time, with
+    /// `O_PATH | O_NOFOLLOW`. A link found on the way is a swap made after
+    /// the path was resolved: refused.
+    pub(super) fn hold(path: &Path) -> io::Result<Held> {
+        let not_canonical =
+            || io::Error::new(io::ErrorKind::InvalidInput, "the path is not canonical");
+        let mut components = path.components();
+        if components.next() != Some(Component::RootDir) {
+            return Err(not_canonical());
+        }
+        let mut current = open_at(libc::AT_FDCWD, c"/", libc::O_DIRECTORY)?;
+        let mut above = None;
+        let mut depth = 0;
+        for component in components {
+            let Component::Normal(part) = component else {
+                return Err(not_canonical());
+            };
+            let name = cstring(part)?;
+            let next = open_at(current.as_raw_fd(), &name, 0)?;
+            if fstat(&next)?.st_mode & libc::S_IFMT == libc::S_IFLNK {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "{} is a symbolic link that appeared after the path was resolved",
+                        part.to_string_lossy()
+                    ),
+                ));
+            }
+            above = Some((std::mem::replace(&mut current, next), name));
+            depth += 1;
+        }
+        let Some((parent, name)) = above else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the root itself",
+            ));
+        };
+        Ok(Held {
+            path: path.to_path_buf(),
+            fd: current,
+            parent,
+            name,
+            depth,
+        })
+    }
+
+    /// The entries `--hide-except` keeps, held before the cover hides them.
+    fn hold_kept(folder: &Held, names: &[String]) -> Result<Vec<Kept>, Refusal> {
+        let mut kept = Vec::new();
+        for name in names {
+            let path = folder.path.join(name);
+            let refused = |e: &io::Error| Refusal::io("hide_except", &path, e);
+            let cname = cstring(OsStr::new(name)).map_err(|e| refused(&e))?;
+            let fd = match open_at(folder.fd.as_raw_fd(), &cname, 0) {
+                Ok(fd) => fd,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(refused(&error)),
+            };
+            let kind = fstat(&fd).map_err(|e| refused(&e))?.st_mode & libc::S_IFMT;
+            if kind == libc::S_IFLNK {
+                let target = read_link(&fd).map_err(|e| refused(&e))?;
+                kept.push(Kept::Link(cname, target));
+            } else if kind == libc::S_IFDIR {
+                // Once covered, the kept folder is reached by its own
+                // descriptor, never by name.
+                kept.push(Kept::Folder(cname, fd));
+            } else {
+                return Err(Refusal::new(
+                    "hide_except",
+                    format!("{} is neither a folder nor a link", path.display()),
+                ));
+            }
+        }
+        Ok(kept)
+    }
+
+    /// `openat(dirfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC | extra)`. Close
+    /// on exec: the shell never inherits a descriptor of a covered object.
+    fn open_at(dirfd: libc::c_int, name: &CStr, extra: libc::c_int) -> io::Result<OwnedFd> {
+        // SAFETY: openat reads the NUL-terminated name and returns a new
+        // descriptor or -1; O_PATH opens take no mode argument.
+        let fd = unsafe {
+            libc::openat(
+                dirfd,
+                name.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | extra,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat succeeded and returned a fresh descriptor with no owner.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// A folder by its path (as P3 names it), not a link.
+    fn open_folder(path: &Path) -> io::Result<OwnedFd> {
+        let path = cstring(path.as_os_str())?;
+        open_at(libc::AT_FDCWD, &path, libc::O_DIRECTORY)
+    }
+
+    fn fstat(fd: &OwnedFd) -> io::Result<libc::stat> {
+        // SAFETY: fstat writes into a zeroed, correctly sized buffer.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is live and the buffer is the kernel's stat.
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stat)
+    }
+
+    /// The target of the link `fd` holds (`O_PATH | O_NOFOLLOW`).
+    fn read_link(fd: &OwnedFd) -> io::Result<CString> {
+        let mut buffer = vec![0_u8; libc::PATH_MAX as usize + 1];
+        // SAFETY: readlinkat with an empty name reads the link the O_PATH
+        // descriptor holds into the buffer, at most its length.
+        let read = unsafe {
+            libc::readlinkat(
+                fd.as_raw_fd(),
+                c"".as_ptr(),
+                buffer.as_mut_ptr().cast::<libc::c_char>(),
+                buffer.len(),
+            )
+        };
+        let Ok(read) = usize::try_from(read) else {
+            return Err(io::Error::last_os_error());
+        };
+        if read >= buffer.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the link is too long",
+            ));
+        }
+        buffer.truncate(read);
+        CString::new(buffer)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "NUL in a link"))
+    }
     /// Judge and make each made folder. A folder that holds one must be the
     /// person's own, not a symbolic link, and writable by no one else (so not
     /// sticky either); the made folder itself, when it already exists, the same.
@@ -511,8 +959,10 @@ mod program {
 
     /// The namespace's first process: build the boundary, report, start the
     /// shell, reap, relay, end.
-    fn init(resolved: &Resolved, program: &[OsString], mut status: File, mut relay: File) -> ! {
-        if let Err(refusal) = contain(resolved) {
+    fn init(ops: Vec<Op>, program: &[OsString], mut status: File, mut relay: File) -> ! {
+        // `contain` takes the held descriptors and closes every one before it
+        // returns; they close on exec besides, so the shell holds none.
+        if let Err(refusal) = contain(ops) {
             let _ = status.write_all(refusal.line().as_bytes());
             // SAFETY: _exit ends this forked process without running the
             // parent's exit handlers twice.
@@ -605,10 +1055,15 @@ mod program {
     }
 
     /// Every mount, Landlock's scope and `no_new_privs`, in that order.
-    fn contain(resolved: &Resolved) -> Result<(), Refusal> {
+    /// Every mount, the nested-namespace limits, `no_new_privs`, Landlock's
+    /// scope and the seccomp filter, in that order. Takes the held
+    /// descriptors and closes each once its mount is made.
+    fn contain(ops: Vec<Op>) -> Result<(), Refusal> {
         let root = Path::new("/");
         mount(None, root, None, libc::MS_REC | libc::MS_PRIVATE, None)
             .map_err(|e| Refusal::io("private", root, &e))?;
+        // Every mount below names its target as `/proc/self/fd/N`, which
+        // this fresh `/proc` (this pid namespace's) resolves.
         let proc = Path::new("/proc");
         mount(
             Some(OsStr::new("proc")),
@@ -618,37 +1073,350 @@ mod program {
             None,
         )
         .map_err(|e| Refusal::io("proc", proc, &e))?;
-        for folder in &resolved.hide {
-            mount(
-                Some(OsStr::new("tmpfs")),
-                folder,
-                Some("tmpfs"),
-                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
-                Some("mode=0500,size=4k"),
-            )
-            .map_err(|e| Refusal::io("hide", folder, &e))?;
+        for op in ops {
+            match op {
+                Op::Pin(held) => {
+                    bind_self(&held).map_err(|e| Refusal::io("pin", &held.path, &e))?;
+                }
+                Op::Hide(held) => mount(
+                    Some(OsStr::new("tmpfs")),
+                    &fd_path(&held.fd),
+                    Some("tmpfs"),
+                    libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
+                    Some("mode=0500,size=4k"),
+                )
+                .map_err(|e| Refusal::io("hide", &held.path, &e))?,
+                Op::HideFile(held) => mount(
+                    Some(OsStr::new("/dev/null")),
+                    &fd_path(&held.fd),
+                    None,
+                    libc::MS_BIND,
+                    None,
+                )
+                .map_err(|e| Refusal::io("hide_file", &held.path, &e))?,
+                Op::ReadOnly(held) => {
+                    let refused = |e: &io::Error| Refusal::io("read_only", &held.path, e);
+                    bind_self(&held).map_err(|e| refused(&e))?;
+                    let top = reopen(&held).map_err(|e| refused(&e))?;
+                    make_read_only(&top).map_err(|e| refused(&e))?;
+                }
+                Op::HideExcept(held, kept) => {
+                    hide_except(&held, kept)
+                        .map_err(|e| Refusal::io("hide_except", &held.path, &e))?;
+                }
+            }
         }
-        let null = Path::new("/dev/null");
-        for file in &resolved.hide_files {
-            mount(Some(null.as_os_str()), file, None, libc::MS_BIND, None)
-                .map_err(|e| Refusal::io("hide_file", file, &e))?;
-        }
-        for path in &resolved.read_only {
-            mount(
-                Some(path.as_os_str()),
-                path,
-                None,
-                libc::MS_BIND | libc::MS_REC,
-                None,
-            )
-            .map_err(|e| Refusal::io("read_only", path, &e))?;
-            remount_read_only(path).map_err(|e| Refusal::io("read_only", path, &e))?;
-        }
+        deny_nested_namespaces()?;
         no_new_privs()?;
         scope_abstract_sockets()?;
+        install_filter()
+    }
+
+    /// Bind a held folder onto itself, recursively: the mounts already made
+    /// below it (deeper first, see [`hold_all`]) are copied into the new
+    /// view, with their flags.
+    fn bind_self(held: &Held) -> io::Result<()> {
+        let path = fd_path(&held.fd);
+        mount(
+            Some(path.as_os_str()),
+            &path,
+            None,
+            libc::MS_BIND | libc::MS_REC,
+            None,
+        )
+    }
+
+    /// The mount just made on `held`. mount(2) puts a new mount on top of
+    /// the held (mount, dentry) pair, but the held descriptor still names
+    /// the pair beneath it, and `/proc/self/fd/N` resolves to that pair
+    /// again. A name lookup of the entry in its held folder crosses into the
+    /// topmost mount, so the mount is reached as `openat(parent, name)`;
+    /// it must be the same inode on another mount, else something moved the
+    /// name meanwhile and the boundary refuses.
+    fn reopen(held: &Held) -> io::Result<OwnedFd> {
+        let top = open_at(held.parent.as_raw_fd(), &held.name, 0)?;
+        same_object_on_a_new_mount(&held.fd, &top)?;
+        Ok(top)
+    }
+
+    fn same_object_on_a_new_mount(below: &OwnedFd, top: &OwnedFd) -> io::Result<()> {
+        let (a, b) = (fstat(below)?, fstat(top)?);
+        if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino) {
+            return Err(io::Error::other(
+                "the name led elsewhere after the bind: it was moved",
+            ));
+        }
+        if mount_id(below)? == mount_id(top)? {
+            return Err(io::Error::other("the bind is not where its name leads"));
+        }
         Ok(())
     }
 
+    /// The mount id of a descriptor (`/proc/self/fdinfo/N`, `mnt_id:`; Linux
+    /// 3.15), the id `/proc/self/mountinfo` uses.
+    fn mount_id(fd: &OwnedFd) -> io::Result<u64> {
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?;
+        info.lines()
+            .find_map(|line| line.strip_prefix("mnt_id:"))
+            .and_then(|id| id.trim().parse().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "fdinfo has no mnt_id"))
+    }
+
+    /// Whether any mount has the mount `id` as its parent.
+    pub(super) fn has_submounts(mountinfo: &str, id: u64) -> bool {
+        mountinfo.lines().any(|line| {
+            line.split_whitespace()
+                .nth(1)
+                .and_then(|parent| parent.parse::<u64>().ok())
+                == Some(id)
+        })
+    }
+
+    /// P2: make the mount `top` (a mount's root) and every mount below it
+    /// read-only, with `mount_setattr(AT_RECURSIVE)` (Linux 5.12). Where the
+    /// kernel has no `mount_setattr`, the remount of the top mount is enough
+    /// only when nothing is mounted below it; otherwise refused.
+    fn make_read_only(top: &OwnedFd) -> io::Result<()> {
+        let attr = libc::mount_attr {
+            attr_set: libc::MOUNT_ATTR_RDONLY,
+            attr_clr: 0,
+            propagation: 0,
+            userns_fd: 0,
+        };
+        // SAFETY: attr is an initialized UAPI struct passed with its exact
+        // size and the empty name is NUL-terminated; the kernel copies both
+        // during the call.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_mount_setattr,
+                top.as_raw_fd(),
+                c"".as_ptr(),
+                (libc::AT_EMPTY_PATH | libc::AT_RECURSIVE) as libc::c_uint,
+                &attr as *const libc::mount_attr,
+                std::mem::size_of::<libc::mount_attr>(),
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOSYS) {
+            return Err(error);
+        }
+        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")?;
+        if has_submounts(&mountinfo, mount_id(top)?) {
+            return Err(io::Error::other(
+                "mounts lie below it and this kernel has no mount_setattr (Linux 5.12) to make them read-only",
+            ));
+        }
+        remount_read_only(&fd_path(top))
+    }
+
+    // include/uapi/linux/magic.h.
+    const TMPFS_MAGIC: i64 = 0x0102_1994;
+
+    // `f_type` is `__fsword_t` under glibc and `c_ulong` under musl.
+    #[allow(clippy::unnecessary_cast)]
+    fn is_tmpfs(fd: &OwnedFd) -> io::Result<bool> {
+        // SAFETY: fstatfs writes into a zeroed, correctly sized buffer.
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is live (O_PATH allows fstatfs since 3.12).
+        if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stat.f_type as i64 == TMPFS_MAGIC)
+    }
+
+    /// The allow-list cover: a tmpfs over the folder, each kept folder made
+    /// in it and bound back from its held descriptor read-only (P2), each
+    /// kept link made again with its target, then the tmpfs read-only.
+    fn hide_except(held: &Held, kept: Vec<Kept>) -> io::Result<()> {
+        mount(
+            Some(OsStr::new("tmpfs")),
+            &fd_path(&held.fd),
+            Some("tmpfs"),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            Some("mode=0700,size=64k"),
+        )?;
+        let root = open_at(held.parent.as_raw_fd(), &held.name, libc::O_DIRECTORY)?;
+        if mount_id(&root)? == mount_id(&held.fd)? || !is_tmpfs(&root)? {
+            return Err(io::Error::other(
+                "the cover is not where the folder's name leads",
+            ));
+        }
+        for entry in kept {
+            match entry {
+                Kept::Link(name, target) => {
+                    // SAFETY: symlinkat reads two NUL-terminated strings
+                    // relative to a live descriptor.
+                    let rc = unsafe {
+                        libc::symlinkat(target.as_ptr(), root.as_raw_fd(), name.as_ptr())
+                    };
+                    if rc != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Kept::Folder(name, source) => {
+                    // SAFETY: mkdirat reads the NUL-terminated name relative
+                    // to a live descriptor.
+                    if unsafe { libc::mkdirat(root.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let point = open_at(root.as_raw_fd(), &name, libc::O_DIRECTORY)?;
+                    let from = fd_path(&source);
+                    mount(
+                        Some(from.as_os_str()),
+                        &fd_path(&point),
+                        None,
+                        libc::MS_BIND | libc::MS_REC,
+                        None,
+                    )?;
+                    // The bind's root is the kept folder's inode on a mount
+                    // other than the tmpfs the point was made in.
+                    let top = open_at(root.as_raw_fd(), &name, 0)?;
+                    let (a, b) = (fstat(&source)?, fstat(&top)?);
+                    if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)
+                        || mount_id(&point)? == mount_id(&top)?
+                    {
+                        return Err(io::Error::other("the kept folder's bind is not in place"));
+                    }
+                    make_read_only(&top)?;
+                }
+            }
+        }
+        mount(
+            None,
+            &fd_path(&root),
+            None,
+            libc::MS_REMOUNT
+                | libc::MS_BIND
+                | libc::MS_RDONLY
+                | libc::MS_NOSUID
+                | libc::MS_NODEV
+                | libc::MS_NOEXEC,
+            None,
+        )
+    }
+
+    /// Nested user namespaces denied, layer (a): this user namespace's own
+    /// limits (`/proc/sys/user/*` are per user namespace; the first process
+    /// holds `CAP_SYS_RESOURCE` in it) set to 0 and read back.
+    fn deny_nested_namespaces() -> Result<(), Refusal> {
+        for name in ["max_user_namespaces", "max_mnt_namespaces"] {
+            let path = Path::new("/proc/sys/user").join(name);
+            let refused = |e: &io::Error| Refusal::io("nested_namespaces", &path, e);
+            std::fs::write(&path, "0").map_err(|e| refused(&e))?;
+            let read = std::fs::read_to_string(&path).map_err(|e| refused(&e))?;
+            if read.trim() != "0" {
+                return Err(Refusal::new(
+                    "nested_namespaces",
+                    format!("{} reads back {:?}, not 0", path.display(), read.trim()),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // Linux UAPI, include/uapi/linux/audit.h (libc names neither).
+    #[cfg(target_arch = "x86_64")]
+    pub(super) const AUDIT_ARCH_NATIVE: u32 = 0xC000_003E;
+    #[cfg(target_arch = "aarch64")]
+    pub(super) const AUDIT_ARCH_NATIVE: u32 = 0xC000_00B7;
+    // include/uapi/linux/seccomp.h: struct seccomp_data { int nr; __u32 arch;
+    // __u64 instruction_pointer; __u64 args[6]; }. A load reads one native
+    // 32-bit word, so the low word of args[0] sits at 16 on a little-endian
+    // target and at 20 on a big-endian one.
+    const DATA_NR: u32 = 0;
+    const DATA_ARCH: u32 = 4;
+    #[cfg(target_endian = "little")]
+    const DATA_ARG0_LOW: u32 = 16;
+    #[cfg(target_endian = "big")]
+    const DATA_ARG0_LOW: u32 = 20;
+    // arch/x86/include/uapi/asm/unistd.h: __X32_SYSCALL_BIT.
+    const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+    const SECCOMP_NO_FLAGS: libc::c_uint = 0;
+
+    /// Nested user namespaces denied, layer (b): a deny-list seccomp filter.
+    /// A foreign architecture, or an x32 call on x86_64, kills the process;
+    /// `clone3` answers `ENOSYS` (its flags sit in a struct seccomp cannot
+    /// read, and libc falls back to `clone`); `unshare` and `clone` with
+    /// `CLONE_NEWUSER` in the low word of their first argument (the flags,
+    /// on x86_64 and aarch64 both) answer `EPERM`; everything else runs.
+    pub(super) fn nested_namespace_filter() -> Result<Vec<libc::sock_filter>, Refusal> {
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            Err(Refusal::new(
+                "nested_namespaces",
+                "no seccomp filter for this architecture",
+            ))
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let instruction = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+                code: code as u16,
+                jt,
+                jf,
+                k,
+            };
+            let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+            let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+            let set = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
+            let ret = libc::BPF_RET | libc::BPF_K;
+            let errno = |e: i32| libc::SECCOMP_RET_ERRNO | (e as u32 & libc::SECCOMP_RET_DATA);
+            let new_user = libc::CLONE_NEWUSER as u32;
+            let mut filter = vec![
+                instruction(load, 0, 0, DATA_ARCH),
+                instruction(equal, 1, 0, AUDIT_ARCH_NATIVE),
+                instruction(ret, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+                instruction(load, 0, 0, DATA_NR),
+            ];
+            if cfg!(target_arch = "x86_64") {
+                filter.push(instruction(set, 0, 1, X32_SYSCALL_BIT));
+                filter.push(instruction(ret, 0, 0, libc::SECCOMP_RET_KILL_PROCESS));
+            }
+            filter.extend([
+                instruction(equal, 0, 1, libc::SYS_clone3 as u32),
+                instruction(ret, 0, 0, errno(libc::ENOSYS)),
+                // unshare jumps to the flags check; clone falls into it; any
+                // other call skips the four instructions to ALLOW.
+                instruction(equal, 1, 0, libc::SYS_unshare as u32),
+                instruction(equal, 0, 3, libc::SYS_clone as u32),
+                instruction(load, 0, 0, DATA_ARG0_LOW),
+                instruction(set, 0, 1, new_user),
+                instruction(ret, 0, 0, errno(libc::EPERM)),
+                instruction(ret, 0, 0, libc::SECCOMP_RET_ALLOW),
+            ]);
+            Ok(filter)
+        }
+    }
+
+    /// Install [`nested_namespace_filter`] (no_new_privs is already set; the
+    /// program has one thread, so no TSYNC).
+    fn install_filter() -> Result<(), Refusal> {
+        let mut filter = nested_namespace_filter()?;
+        let program = libc::sock_fprog {
+            // The filter has at most 14 instructions.
+            len: filter.len() as libc::c_ushort,
+            filter: filter.as_mut_ptr(),
+        };
+        // SAFETY: program and its filter live through the call; the kernel
+        // copies the filter and keeps no pointer to it.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                SECCOMP_NO_FLAGS,
+                &program as *const libc::sock_fprog,
+            )
+        };
+        if rc != 0 {
+            return Err(Refusal::new(
+                "nested_namespaces",
+                format!("seccomp: {}", io::Error::last_os_error()),
+            ));
+        }
+        Ok(())
+    }
     fn cstring(text: &OsStr) -> io::Result<CString> {
         CString::new(text.as_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in a mount argument"))
@@ -826,6 +1594,7 @@ mod tests {
             hide_made: vec!["/h/Downloads/hypervibe-web-open".into()],
             hide_files: vec!["/h/.codex/auth.json".into()],
             read_only: vec!["/h/.hyper/bin".into(), "/h/.bashrc".into()],
+            ..Plan::default()
         };
         let mut args = plan.to_args();
         args.extend(os(&["--", "/bin/sh", "-c", "true"]));
@@ -921,5 +1690,321 @@ mod tests {
     #[test]
     fn the_namespace_flags_are_the_three_the_plan_names() {
         assert_eq!(NAMESPACE_FLAGS, 0x3002_0000);
+    }
+
+    /// Member 2a's flags, written by hand so the reading needs no new field:
+    /// the plan read from them writes back the very same arguments.
+    #[test]
+    fn a_plan_with_a_home_pins_and_kept_names_reads_back_from_its_own_arguments() {
+        let written = os(&[
+            "--home",
+            "/h",
+            "--hide",
+            "/h/.lz/state",
+            "--hide-except",
+            "/h/.hyper",
+            "versions,current,bin",
+            "--read-only",
+            "/h/.local/bin",
+            "--pin",
+            "/h/.lz",
+            "--pin",
+            "/h/.local",
+        ]);
+        let mut args = written.clone();
+        args.extend(os(&["--", "/bin/sh"]));
+        let parsed = Plan::parse(args);
+        assert!(
+            parsed.is_ok(),
+            "OBSERVED the plan's own flags refused: {parsed:?}"
+        );
+        let (plan, program) = parsed.expect("checked above");
+        assert_eq!(
+            plan.to_args(),
+            written,
+            "OBSERVED the plan wrote back other arguments than it read"
+        );
+        assert_eq!(program, os(&["/bin/sh"]));
+    }
+
+    #[test]
+    fn every_malformed_new_flag_is_refused() {
+        for (args, why) in [
+            (
+                os(&["--pin", "relative", "--", "/bin/sh"]),
+                "not an absolute path",
+            ),
+            (
+                os(&["--home", "/a", "--home", "/b", "--", "/bin/sh"]),
+                "named twice",
+            ),
+            (os(&["--home"]), "names no path"),
+            (os(&["--hide-except", "/h/.hyper"]), "names no entry"),
+            (
+                os(&["--hide-except", "/h/.hyper", "bin,", "--", "/bin/sh"]),
+                "not one entry",
+            ),
+            (
+                os(&["--hide-except", "/h/.hyper", "a/b", "--", "/bin/sh"]),
+                "not one entry",
+            ),
+            (
+                os(&["--hide-except", "/h/.hyper", "..", "--", "/bin/sh"]),
+                "not one entry",
+            ),
+            (
+                os(&["--hide-except", "rel", "bin", "--", "/bin/sh"]),
+                "not an absolute path",
+            ),
+        ] {
+            let refused = Plan::parse(args.clone()).expect_err("refused");
+            assert!(
+                refused.contains(why),
+                "OBSERVED {args:?} refused as {refused:?}; EXPECTED a refusal naming {why:?}"
+            );
+        }
+    }
+
+    /// A seccomp program run on one `seccomp_data`, by the opcodes the
+    /// boundary's filter uses (and no other).
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn run_filter(filter: &[libc::sock_filter], arch: u32, nr: libc::c_long, arg0: u64) -> u32 {
+        let mut data = [0_u8; 64];
+        data[0..4].copy_from_slice(&(nr as i32).to_ne_bytes());
+        data[4..8].copy_from_slice(&arch.to_ne_bytes());
+        data[16..24].copy_from_slice(&arg0.to_ne_bytes());
+        let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+        let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+        let set = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
+        let ret = libc::BPF_RET | libc::BPF_K;
+        let mut accumulator = 0_u32;
+        let mut pc = 0_usize;
+        loop {
+            let instruction = filter
+                .get(pc)
+                .unwrap_or_else(|| panic!("OBSERVED the filter ran past its end at {pc}"));
+            let code = u32::from(instruction.code);
+            let k = instruction.k;
+            if code == load {
+                let at = k as usize;
+                let word: [u8; 4] = data[at..at + 4].try_into().expect("four bytes");
+                accumulator = u32::from_ne_bytes(word);
+                pc += 1;
+            } else if code == equal || code == set {
+                let taken = if code == equal {
+                    accumulator == k
+                } else {
+                    accumulator & k != 0
+                };
+                let skip = if taken {
+                    instruction.jt
+                } else {
+                    instruction.jf
+                };
+                pc += 1 + usize::from(skip);
+            } else if code == ret {
+                return k;
+            } else {
+                panic!("OBSERVED an opcode the boundary does not use: {code:#x}");
+            }
+        }
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn the_nested_namespace_filter_denies_new_user_namespaces_and_nothing_else() {
+        let filter = program::nested_namespace_filter().expect("a filter on this architecture");
+        let native = program::AUDIT_ARCH_NATIVE;
+        let errno = |e: i32| libc::SECCOMP_RET_ERRNO | e as u32;
+        let new_user = libc::CLONE_NEWUSER as u64;
+        let new_ns = libc::CLONE_NEWNS as u64;
+        let sigchld = libc::SIGCHLD as u64;
+        let mut cases = vec![
+            (
+                "unshare(CLONE_NEWUSER)",
+                native,
+                libc::SYS_unshare,
+                new_user,
+                errno(libc::EPERM),
+            ),
+            (
+                "unshare(CLONE_NEWUSER | CLONE_NEWNS)",
+                native,
+                libc::SYS_unshare,
+                new_user | new_ns,
+                errno(libc::EPERM),
+            ),
+            (
+                "unshare(CLONE_NEWNS)",
+                native,
+                libc::SYS_unshare,
+                new_ns,
+                libc::SECCOMP_RET_ALLOW,
+            ),
+            (
+                "clone(CLONE_NEWUSER | SIGCHLD)",
+                native,
+                libc::SYS_clone,
+                new_user | sigchld,
+                errno(libc::EPERM),
+            ),
+            (
+                "clone(SIGCHLD)",
+                native,
+                libc::SYS_clone,
+                sigchld,
+                libc::SECCOMP_RET_ALLOW,
+            ),
+            ("clone3", native, libc::SYS_clone3, 0, errno(libc::ENOSYS)),
+            (
+                "clone3 with any word",
+                native,
+                libc::SYS_clone3,
+                new_user,
+                errno(libc::ENOSYS),
+            ),
+            (
+                "write",
+                native,
+                libc::SYS_write,
+                new_user,
+                libc::SECCOMP_RET_ALLOW,
+            ),
+            (
+                "write from a foreign architecture",
+                native ^ 1,
+                libc::SYS_write,
+                0,
+                libc::SECCOMP_RET_KILL_PROCESS,
+            ),
+        ];
+        if cfg!(target_arch = "x86_64") {
+            cases.push((
+                "an x32 write",
+                native,
+                libc::SYS_write | 0x4000_0000,
+                0,
+                libc::SECCOMP_RET_KILL_PROCESS,
+            ));
+        }
+        for (what, arch, nr, arg0, expected) in cases {
+            let answered = run_filter(&filter, arch, nr, arg0);
+            assert_eq!(
+                answered, expected,
+                "OBSERVED {what} answered {answered:#x}; EXPECTED {expected:#x}"
+            );
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "hv-boundary-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir(&base).expect("a scratch folder");
+        base
+    }
+
+    #[test]
+    fn an_absent_hidden_folder_is_made_private_where_its_folder_is_the_persons_own() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: getuid cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        let base = scratch("hidden");
+        let folder = |name: &str, mode: u32| {
+            let path = base.join(name);
+            std::fs::create_dir(&path).expect("a folder");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("its mode");
+            path
+        };
+        let own = folder("own", 0o700);
+        let sticky = folder("sticky", 0o1777);
+        let shared = folder("shared", 0o770);
+        let mode = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .map(|meta| meta.permissions().mode() & 0o7777)
+                .ok()
+        };
+        for (target, made) in [
+            (own.join("tmux-1"), vec![own.join("tmux-1")]),
+            (own.join("a/b"), vec![own.join("a"), own.join("a/b")]),
+            (sticky.join("tmux-1"), vec![sticky.join("tmux-1")]),
+        ] {
+            let answer = program::make_hidden(&target, uid);
+            assert!(
+                matches!(&answer, Ok(Some(path)) if *path == target),
+                "OBSERVED {} answered {answer:?}; EXPECTED it made and named",
+                target.display()
+            );
+            for path in made {
+                assert_eq!(
+                    mode(&path),
+                    Some(0o700),
+                    "OBSERVED {} with mode {:?}; EXPECTED made 0700",
+                    path.display(),
+                    mode(&path)
+                );
+            }
+        }
+        let answer = program::make_hidden(&shared.join("x"), uid);
+        match answer {
+            Err(refusal) => assert!(
+                refusal.why.contains("can be written by others"),
+                "OBSERVED the refusal {refusal:?}"
+            ),
+            Ok(answer) => panic!(
+                "OBSERVED a hidden folder under a group-writable folder answered {answer:?}; \
+                 EXPECTED a refusal"
+            ),
+        }
+        assert!(
+            !shared.join("x").exists(),
+            "OBSERVED a folder made under a refused one"
+        );
+        if uid != 0 {
+            // Root's folder, writable by no one else: only root can make it.
+            let answer = program::make_hidden(Path::new("/proc/hv-boundary-absent"), uid);
+            assert!(matches!(answer, Ok(None)), "OBSERVED {answer:?}");
+        }
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    #[test]
+    fn a_home_whose_folder_the_person_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: getuid cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        let base = scratch("home");
+        let homes = base.join("homes");
+        std::fs::create_dir(&homes).expect("homes");
+        std::fs::create_dir(homes.join("h")).expect("a home");
+        let set = |mode: u32| {
+            std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(mode)).expect("mode")
+        };
+        set(0o755);
+        let refusal = program::judge_home(&homes.join("h"), uid).expect_err("writable");
+        assert_eq!(refusal.step, "home");
+        set(0o555);
+        if uid != 0 {
+            program::judge_home(&homes.join("h"), uid).expect("not writable");
+        }
+        set(0o775);
+        program::judge_home(&homes.join("h"), uid).expect_err("group-writable");
+        set(0o755);
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    #[test]
+    fn submounts_are_read_by_their_parent_id() {
+        let mountinfo = "\
+            22 1 0:21 / /proc rw - proc proc rw\n\
+            40 22 0:30 / /proc/x rw - tmpfs tmpfs rw\n";
+        assert!(program::has_submounts(mountinfo, 22));
+        assert!(!program::has_submounts(mountinfo, 40));
+        assert!(!program::has_submounts(mountinfo, 2));
     }
 }
