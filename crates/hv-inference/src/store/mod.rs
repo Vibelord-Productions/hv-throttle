@@ -271,8 +271,6 @@ pub enum StoreError {
     Refused(Refusal),
     /// The migration runner refused; nothing changed.
     Migration(MigrationRefusal),
-    /// A bounded usage read found more facts than its document can carry.
-    FactsOverBound { bound: usize },
     /// An argument the store checks before any statement (an organization
     /// that is not a uuid, a day that is not YYYY-MM-DD).
     InvalidInput(String),
@@ -285,12 +283,6 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Refused(refusal) => write!(f, "refused: {refusal:?}"),
             StoreError::Migration(refusal) => write!(f, "migration refused: {refusal:?}"),
-            StoreError::FactsOverBound { bound } => {
-                write!(
-                    f,
-                    "more than {bound} usage facts exceed the run receipt bound {bound}"
-                )
-            }
             StoreError::InvalidInput(detail) => write!(f, "invalid input: {detail}"),
             StoreError::Backend(detail) => write!(f, "store backend: {detail}"),
         }

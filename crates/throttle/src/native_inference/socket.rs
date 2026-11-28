@@ -38,8 +38,8 @@ pub use tokio_util::sync::CancellationToken as ShutdownToken;
 use super::{
     accepts_v1, capacity_response, presents_credential, refusal_body, refusal_response,
     CredentialRouteRefusal, NativeConnection, NativePrincipal, NativeRefusal, NativeServices,
-    CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE,
-    NATIVE_ROUTE_PATH,
+    UsageReadFailure, CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH,
+    MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
@@ -444,6 +444,17 @@ async fn usage_read(request: Request) -> Response {
                 axum::http::HeaderValue::from_static(MEDIA_TYPE),
             );
             response
+        }
+        Ok(Err(UsageReadFailure::FactsOverBound { bound })) => {
+            let detail = format!(
+                "more than {bound} usage facts match the named operations; one usage read returns at most {bound} and never truncates"
+            );
+            refusal_response(
+                NativeRefusal::UsageFactsTooMany,
+                None,
+                None,
+                &detail,
+            )
         }
         _ => refusal_response(
             NativeRefusal::CatalogUnavailable,
@@ -1720,6 +1731,9 @@ mod tests {
         assert!(
             matches!(&error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4096")),
             "OBSERVED {error:?}; EXPECTED usage_facts_too_many with bound 4096"
+        );
+        println!(
+            "a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable_cases=2"
         );
     }
 }
