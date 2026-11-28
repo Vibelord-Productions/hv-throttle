@@ -60,6 +60,7 @@ pub mod home;
 pub mod migration;
 pub mod readiness;
 pub mod service_bootstrap;
+pub mod service_refusal;
 pub mod version;
 
 use migration::MigrationResultKind;

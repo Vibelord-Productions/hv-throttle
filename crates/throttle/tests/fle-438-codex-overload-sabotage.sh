@@ -14,7 +14,9 @@
 #       can quarantine it (read as P3b by the test that it never primes the
 #       quarantine for a later account-scoped refusal);
 #   P4  a text delta no longer commits the stream, so a failure after it
-#       would be replayed;
+#       would be replayed (two edits since FLE-438 member 3's twin: a
+#       delta named by its event line commits at its name, so the plant
+#       also holds that name);
 #   P5  the admitted retry is recorded as a terminal failure, not as a parked
 #       attempt (the disconnect test waits for the parked attempt's record).
 set -euo pipefail
@@ -59,20 +61,29 @@ PLANTS = {
     "P2b": P2,
     "P3": P3,
     "P3b": P3,
-    "P4": (
-        RETRY,
-        "            _ => false,\n"
-        "        }\n"
-        "    }\n"
-        "\n"
-        "    fn complete(&self) -> bool {\n",
-        "            \"response.output_text.delta\" => true, // PLANTED\n"
-        "            _ => false,\n"
-        "        }\n"
-        "    }\n"
-        "\n"
-        "    fn complete(&self) -> bool {\n",
-    ),
+    "P4": [
+        (
+            RETRY,
+            "                if !HELD_KINDS.iter().any(|held| held.as_bytes() == name) {\n",
+            "                if name != b\"response.output_text.delta\" // PLANTED\n"
+            "                    && !HELD_KINDS.iter().any(|held| held.as_bytes() == name)\n"
+            "                {\n",
+        ),
+        (
+            RETRY,
+            "            _ => false,\n"
+            "        }\n"
+            "    }\n"
+            "\n"
+            "    fn complete(&self) -> bool {\n",
+            "            \"response.output_text.delta\" => true, // PLANTED\n"
+            "            _ => false,\n"
+            "        }\n"
+            "    }\n"
+            "\n"
+            "    fn complete(&self) -> bool {\n",
+        ),
+    ],
     "P5": (
         PROXY,
         "                                &usage,\n"
@@ -88,20 +99,25 @@ PLANTS = {
     ),
 }
 
+def edits(plant):
+    # A plant is one edit, or a list of edits put together.
+    return plant if isinstance(plant, list) else [plant]
+
 mode = sys.argv[1]
 if mode == "count":
-    for label, (path, old, _) in PLANTS.items():
-        count = Path(path).read_text().count(old)
-        if count != 1:
-            print(f"{label} anchor occurs {count} times in {path}, not once")
-            sys.exit(1)
+    for label, plant in PLANTS.items():
+        for path, old, _ in edits(plant):
+            count = Path(path).read_text().count(old)
+            if count != 1:
+                print(f"{label} anchor occurs {count} times in {path}, not once")
+                sys.exit(1)
 elif mode == "put":
     label = sys.argv[2]
-    path, old, new = PLANTS[label]
-    text = Path(path).read_text()
-    if text.count(old) != 1:
-        raise SystemExit(f"{label} anchor does not occur once in {path}")
-    Path(path).write_text(text.replace(old, new))
+    for path, old, new in edits(PLANTS[label]):
+        text = Path(path).read_text()
+        if text.count(old) != 1:
+            raise SystemExit(f"{label} anchor does not occur once in {path}")
+        Path(path).write_text(text.replace(old, new))
 else:
     raise SystemExit("mode is count or put")
 PY

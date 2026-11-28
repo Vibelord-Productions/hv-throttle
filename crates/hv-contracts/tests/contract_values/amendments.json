@@ -150,6 +150,15 @@
       "owner": "rocket",
       "tracking": "row (d)",
       "value": "exec.exit_reasons"
+    },
+    {
+      "add": "throttle_call_failed",
+      "after": "throttle_unreachable",
+      "authority": "Hypervibe coordinator ruling, 27 November 2026 (VIBE-3832, CAD-3765): every end at once of a model call takes a code of its own; throttle_unreachable keeps one meaning, a wait for the model service that ran out. Word proposed by Rocket!.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "VIBE-3832",
+      "value": "exec.exit_reasons"
     }
   ],
   "rocket_app_words": [

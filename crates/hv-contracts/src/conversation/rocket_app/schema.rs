@@ -51,14 +51,14 @@ use super::method::{
     ItemPageResult, McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams,
     ModelListResult, PageDirection, Params, REGISTERED_WORD_PATTERN, ResultBody, ReviewScope,
     ReviewStartParams, SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult,
-    TURN_WAITING_CAUSES, ThreadArchiveParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
-    ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult, ThreadResult,
-    ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary, ThreadUpdateParams,
-    TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams, TurnSteerParams,
-    TurnWaiting, UsageReadParams, WORKSPACE_PATH_MAX_BYTES, WorkflowListParams, WorkflowListResult,
-    WorkflowResult, WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult,
-    WorkflowStartParams, WorkflowStatusParams, WorkspaceFilesParams, WorkspaceFilesResult,
-    WorkspacePath,
+    TURN_WAITING_CAUSES, TURN_WAITING_SCOPES, ThreadArchiveParams, ThreadForkParams,
+    ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams, ThreadReadParams,
+    ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams, ThreadStartParams,
+    ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult, TurnResult,
+    TurnStartParams, TurnSteerParams, TurnWaiting, UsageReadParams, WORKSPACE_PATH_MAX_BYTES,
+    WorkflowListParams, WorkflowListResult, WorkflowResult, WorkflowResumeParams,
+    WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams, WorkflowStatusParams,
+    WorkspaceFilesParams, WorkspaceFilesResult, WorkspacePath,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -92,7 +92,7 @@ use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::identity::NativeSessionId;
 
 use crate::ports::checkout::GitObjectId;
-use crate::ports::inference::{ArtefactKind, CapacityScope, ReplaySubstitute};
+use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
 
 pub use crate::schema::*;
 
@@ -2081,19 +2081,15 @@ fn registered_words(words: &[&str]) -> Value {
 }
 
 /// The body of a `turn_waiting` event. Every member is required and none
-/// admits null. `scope` registers exactly the inference port's
-/// [`CapacityScope`] words; the two durations are integers of 0 to
-/// `u32::MAX` milliseconds.
+/// admits null. `scope` registers exactly [`TURN_WAITING_SCOPES`] (the
+/// inference port's `CapacityScope` words and `service`); the two durations
+/// are integers of 0 to `u32::MAX` milliseconds.
 impl WireSchema for TurnWaiting {
     fn schema() -> Value {
-        let scopes: Vec<&str> = CapacityScope::ALL
-            .iter()
-            .map(|scope| scope.wire())
-            .collect();
         object(vec![
             required::<TurnId>("turn"),
             required_schema("cause", registered_words(TURN_WAITING_CAUSES)),
-            required_schema("scope", registered_words(&scopes)),
+            required_schema("scope", registered_words(TURN_WAITING_SCOPES)),
             required::<u32>("retry_in_ms"),
             required::<u32>("gives_up_in_ms"),
         ])

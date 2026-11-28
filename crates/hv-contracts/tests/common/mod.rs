@@ -1037,6 +1037,7 @@ pub fn work_requests() -> Vec<Params> {
             deadline: None,
             recipe_pin: None,
             deadline_at_unix_ms: None,
+            project: None,
         },
         revision_of: None,
     };

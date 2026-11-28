@@ -1,0 +1,37 @@
+{
+  "what": "Letters ruled by the design board, FINAL; copied from the ticket's comment, never retyped in code: the code's constants are compared with these lines by a test.",
+  "placeholders": "‹name› stands for a value the program puts in.",
+  "ticket": "CAD-3784",
+  "comment_id": "2785a28a-e77c-4620-8f21-4be92415d990",
+  "comment_updated_at": "2026-11-27T03:19:55.450Z",
+  "lines": [
+    {
+      "line": 1,
+      "text": "campaign_cap: ‹sum› of ‹bound› micro-dollars are settled, held, or counted for admitted calls that were never settled",
+      "bytes": 125,
+      "sha256": "d4e63064d8a1863aedcf1f1320109679e577cb812d71f4e836d19b87711faef6",
+      "plain_apostrophes": 0
+    },
+    {
+      "line": 2,
+      "text": "an admitted call of this campaign was never settled and has no recorded hold; the team server's operator states an amount for it with `hv-inferenced trial settle` before the campaign's trials call again",
+      "bytes": 202,
+      "sha256": "0b67ab9c2ae964b1cb6c9805590ffac1e458c1a7ac7bc533d367c7387c1f8657",
+      "plain_apostrophes": 2
+    },
+    {
+      "line": 10,
+      "text": "a campaign's cap is reached and admitted calls that were never settled are part of its sum; the call is refused",
+      "bytes": 111,
+      "sha256": "2c663e5484f278ff30bcede9dcc869e3b492e780ba7a0d2718500e167680840c",
+      "plain_apostrophes": 1
+    },
+    {
+      "line": 11,
+      "text": "an admitted call of a campaign has no recorded hold, so the campaign's sum is not known; the call is refused",
+      "bytes": 108,
+      "sha256": "e73126505e13875d2337ee0a36b0974daefc234b4930def4b4e34dea5f09a5c8",
+      "plain_apostrophes": 1
+    }
+  ]
+}

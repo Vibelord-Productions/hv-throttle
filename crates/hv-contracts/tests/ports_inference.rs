@@ -3201,6 +3201,7 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
         "event_too_large",
         "inference_refused",
         "messages_too_many",
+        "metered_attempt_unanswered",
         "stream_interrupted",
         "stream_retention_exceeded",
         "tool_call_invalid",
@@ -3311,5 +3312,65 @@ fn the_tool_role_flag_is_typed_and_written_when_set() {
     assert_eq!(
         serde_json::to_string(&ordinary).expect("encode"),
         r#"{"tool":{"call_id":"toolu_01"}}"#
+    );
+}
+
+/// CAD-3765's FINAL line for the end of a wait for the model service, and
+/// its opening words, are the letters a program copied from the ticket's
+/// comment 50845426 (updatedAt 2026-11-27T00:31:22.941Z) into the fixture:
+/// one source for the engine's error item and the row's key.
+#[test]
+fn the_model_service_away_ending_is_cad_3765s_final_line() {
+    use hv_contracts::ports::inference::{MODEL_SERVICE_AWAY_ENDING, MODEL_SERVICE_AWAY_OPENING};
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cad-3765-final-50845426.json"))
+            .expect("the FINAL fixture");
+    assert_eq!(fixture["comment"], "50845426-3355-493a-85a8-777887322ed0");
+    assert_eq!(
+        MODEL_SERVICE_AWAY_ENDING,
+        fixture["line"].as_str().expect("line")
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING,
+        fixture["opening"].as_str().expect("opening")
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_ENDING.starts_with(&format!("{MODEL_SERVICE_AWAY_OPENING} \u{b7} "))
+    );
+    assert!(
+        !MODEL_SERVICE_AWAY_ENDING.contains('\u{2019}'),
+        "OBSERVED the typographic apostrophe U+2019; EXPECTED the plain apostrophe, byte 0x27"
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_OPENING.is_ascii(),
+        "the opening is ASCII"
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING
+            .bytes()
+            .filter(|byte| *byte == 0x27)
+            .count(),
+        1,
+        "one plain apostrophe, byte 0x27"
+    );
+}
+
+/// CAD-3768's FINAL line for a model call that ended at once is the letters
+/// a program copied from the ticket's comment f1862ba1 (updatedAt
+/// 2026-11-27T00:55:33.500Z) into the fixture.
+#[test]
+fn the_model_call_failed_sentence_is_cad_3768s_final_line() {
+    use hv_contracts::ports::inference::MODEL_CALL_FAILED_SENTENCE;
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cad-3768-final-f1862ba1.json"))
+            .expect("the FINAL fixture");
+    assert_eq!(fixture["comment"], "f1862ba1-c361-44e8-ad6f-c2ae9180cb3c");
+    assert_eq!(
+        MODEL_CALL_FAILED_SENTENCE,
+        fixture["line"].as_str().expect("line")
+    );
+    assert!(
+        !MODEL_CALL_FAILED_SENTENCE.contains('\u{2019}'),
+        "OBSERVED the typographic apostrophe U+2019; EXPECTED none"
     );
 }
