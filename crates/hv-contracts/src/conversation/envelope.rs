@@ -83,6 +83,10 @@ pub const ESCALATION_STEPS_MAX: usize = 4;
 /// is never a single key and never the fallback).
 pub const ALLOW_ALWAYS: &str = "allow_always";
 
+/// The standing permission options, none of which is ever a fallback:
+/// `allow_always` and VIBE-3724's `allow_tool` and `allow_all_tools`.
+pub const STANDING_OPTIONS: [&str; 3] = [ALLOW_ALWAYS, "allow_tool", "allow_all_tools"];
+
 /// The fleet administrator's role audience (address provider D3).
 pub const FLEET_ROLE: &str = "fleet";
 
@@ -524,7 +528,7 @@ impl Routing {
         }
         check_shortens(&self.escalation, &context.policy.path)?;
         if let Fallback::Option(option) = &self.fallback {
-            if option.as_str() == ALLOW_ALWAYS {
+            if STANDING_OPTIONS.contains(&option.as_str()) {
                 return Err(RoutingInvalid::FallbackAllowAlways);
             }
             if !context.options.contains(&option.as_str()) {

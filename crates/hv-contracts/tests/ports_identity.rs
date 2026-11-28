@@ -11,7 +11,7 @@ use hv_contracts::ident::Generation;
 use hv_contracts::ports::identity::{
     CanonicalWorkspaceRoot, CustomName, IdentityError, LANES_WORKSPACE_ID_MAX_BYTES,
     LanesWorkspaceId, NativeSessionId, ObservationKind, SessionAlias, SessionObservation,
-    SessionRef, SessionRegistration, SessionUlid, WORKSPACE_ROOT_MAX_BYTES,
+    SessionRef, SessionRegistration, SessionUlid, ThreadReport, WORKSPACE_ROOT_MAX_BYTES,
 };
 use hv_contracts::ports::messaging::LaneAddress;
 
@@ -83,6 +83,7 @@ fn observations_carry_no_content() {
         generation: Generation(2),
         kind: ObservationKind::TurnCompleted,
         at_unix_ms: 1_762_610_460_000,
+        turn: None,
     };
     let keys = keys_of(&observation);
     for content in ["text", "content", "prompt"] {
@@ -267,4 +268,169 @@ fn a_registration_decodes_only_good_roots_and_workspace_ids() {
             "OBSERVED a registration with {member} {value:?} decoded; EXPECTED a refusal"
         );
     }
+}
+
+/// The engine's thread report (S2's reader): every member is required, none
+/// may be null, no other member is taken (a principal or a scope is never a
+/// request member), and the thread id keeps its 128-byte bound.
+#[test]
+fn a_thread_report_decodes_only_whole_and_bounded() {
+    let base = serde_json::json!({
+        "native_session_id": NATIVE,
+        "thread": "t-1",
+        "created_at_unix_ms": 1_700_000_000_000u64
+    });
+    let report: ThreadReport =
+        serde_json::from_value(base.clone()).expect("a whole report decodes");
+    assert_eq!(report.thread.as_str(), "t-1");
+    assert_eq!(report.created_at_unix_ms, 1_700_000_000_000);
+    assert_eq!(
+        serde_json::to_value(&report).expect("encodes"),
+        base,
+        "the report encodes to the same three members"
+    );
+    for member in ["native_session_id", "thread", "created_at_unix_ms"] {
+        let mut missing = base.clone();
+        missing.as_object_mut().unwrap().remove(member);
+        assert!(
+            serde_json::from_value::<ThreadReport>(missing).is_err(),
+            "a report without {member} is refused"
+        );
+        let mut null = base.clone();
+        null[member] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<ThreadReport>(null).is_err(),
+            "a null {member} is refused"
+        );
+    }
+    for extra in ["principal", "scope", "project_id"] {
+        let mut widened = base.clone();
+        widened[extra] = serde_json::json!("person-1");
+        assert!(
+            serde_json::from_value::<ThreadReport>(widened).is_err(),
+            "a report naming {extra} is refused"
+        );
+    }
+    let mut longest = base.clone();
+    longest["thread"] = serde_json::json!("t".repeat(128));
+    assert!(serde_json::from_value::<ThreadReport>(longest).is_ok());
+    let mut over = base;
+    over["thread"] = serde_json::json!("t".repeat(129));
+    assert!(
+        serde_json::from_value::<ThreadReport>(over).is_err(),
+        "a thread id over 128 bytes is refused"
+    );
+}
+
+/// The turn ordinal (the coordinator's form of record, 23 November 2026):
+/// one absent-only number on a `turn_started` observation, refused on any
+/// other kind and as `null`; the older form decodes and an observation
+/// without one encodes as the older form did.
+#[test]
+fn a_turn_ordinal_rides_turn_started_only() {
+    let base = serde_json::json!({
+        "native_session_id": NATIVE,
+        "generation": 1,
+        "kind": "turn_started",
+        "at_unix_ms": 10
+    });
+    let older: SessionObservation =
+        serde_json::from_value(base.clone()).expect("the older form decodes");
+    assert_eq!(older.turn, None);
+    assert_eq!(
+        serde_json::to_value(&older).expect("encodes"),
+        base,
+        "without an ordinal the observation encodes as the older form"
+    );
+    let mut started = base.clone();
+    started["turn"] = serde_json::json!(12);
+    let decoded: SessionObservation =
+        serde_json::from_value(started.clone()).expect("an ordinal on turn_started decodes");
+    assert_eq!(decoded.turn, Some(12));
+    assert_eq!(serde_json::to_value(&decoded).expect("encodes"), started);
+    for kind in ["started", "resumed", "turn_completed", "ended"] {
+        let mut other = started.clone();
+        other["kind"] = serde_json::json!(kind);
+        assert!(
+            serde_json::from_value::<SessionObservation>(other).is_err(),
+            "an ordinal on {kind} is refused"
+        );
+    }
+    let mut null = base.clone();
+    null["turn"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<SessionObservation>(null).is_err(),
+        "a null ordinal is refused"
+    );
+    let mut text = base;
+    text["turn"] = serde_json::json!("turn-12");
+    assert!(
+        serde_json::from_value::<SessionObservation>(text).is_err(),
+        "the ordinal is a number, never the key's text"
+    );
+}
+
+/// VIBE-3848 member 2: a registry that does not implement the newest-first
+/// read refuses it by the method's name, reads nothing, and never answers
+/// the ascending list under it; the refusal is a variant of its own (never
+/// Invalid, never Unavailable) and round-trips.
+#[test]
+fn a_registry_without_the_newest_first_read_refuses_it_by_name() {
+    use hv_contracts::ports::identity::{
+        LIST_OWN_NEWEST_METHOD, ResolvedSession, SessionCursor, SessionIdentity, SessionPage,
+        SessionRegistryPort,
+    };
+
+    /// A registry that implements every required method by refusing, and
+    /// overrides no provided one.
+    struct Bare;
+
+    fn bare<T>() -> Result<T, IdentityError> {
+        Err(IdentityError::Unavailable {
+            reason: "a bare double".to_owned(),
+        })
+    }
+
+    impl SessionRegistryPort for Bare {
+        fn register(&mut self, _: SessionRegistration) -> Result<SessionIdentity, IdentityError> {
+            bare()
+        }
+        fn observe(&mut self, _: SessionObservation) -> Result<(), IdentityError> {
+            bare()
+        }
+        fn resolve(&self, _: &SessionRef) -> Result<ResolvedSession, IdentityError> {
+            bare()
+        }
+        fn list_own(
+            &self,
+            _: &str,
+            _: Option<&SessionCursor>,
+            _: u32,
+        ) -> Result<SessionPage, IdentityError> {
+            bare()
+        }
+        fn record_thread(&mut self, _: ThreadReport, _: u64) -> Result<(), IdentityError> {
+            bare()
+        }
+    }
+
+    let answer = Bare.list_own_newest("local", None, 1);
+    let wanted = IdentityError::unsupported(LIST_OWN_NEWEST_METHOD);
+    println!("OBSERVED {answer:?}; EXPECTED Err({wanted:?})");
+    assert_eq!(LIST_OWN_NEWEST_METHOD, "list_own_newest");
+    assert_eq!(answer, Err(wanted.clone()));
+    assert!(matches!(wanted, IdentityError::Unsupported { .. }));
+    assert_eq!(
+        wanted.to_string(),
+        "this registry does not serve list_own_newest; nothing was read"
+    );
+    let wire = serde_json::to_value(&wanted).expect("it encodes");
+    assert_eq!(
+        wire,
+        serde_json::json!({ "unsupported": { "method": "list_own_newest" } })
+    );
+    assert_eq!(
+        serde_json::from_value::<IdentityError>(wire).expect("it decodes"),
+        wanted
+    );
 }

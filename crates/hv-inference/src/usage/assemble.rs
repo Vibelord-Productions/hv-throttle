@@ -493,7 +493,7 @@ pub fn assemble(
             }
         }
     }
-    if let ReaderScope::Own(own) = scope {
+    if let ReaderScope::Own(own) | ReaderScope::Alone(own) = scope {
         members.entry(own).or_default();
     }
     let lines: usize = members.values().map(Vec::len).sum();
@@ -533,11 +533,20 @@ pub fn assemble(
         })
         .collect();
 
+    // The totals are the team's, except for a reader who reads alone: its
+    // totals are the sums of its own requests, with its own share of the
+    // fee, and no fact that names no request.
+    let alone = match scope {
+        ReaderScope::Alone(own) => Some(own),
+        ReaderScope::AllMembers | ReaderScope::Own(_) => None,
+    };
     let mut totals = Sums::default();
     for item in &joined {
-        totals.take(item.request.route, &item.facts);
+        if alone.is_none_or(|own| item.request.principal.as_ref() == Some(own)) {
+            totals.take(item.request.route, &item.facts);
+        }
     }
-    if query.commission.is_none() {
+    if query.commission.is_none() && alone.is_none() {
         for fact in &unattributed {
             totals.take(RequestRoute::Served, std::slice::from_ref(fact));
         }
@@ -548,7 +557,7 @@ pub fn assemble(
             refused: totals.refused,
         },
         usage: totals.usage(),
-        cost: totals.cost(allocation.total()),
+        cost: totals.cost(alone.map_or_else(|| allocation.total(), |own| allocation.share_of(own))),
     };
 
     // Quota movement: every observed pool and meter, and the allocation meter
@@ -569,6 +578,10 @@ pub fn assemble(
                 .entry((pool.clone(), allocation_meter.to_owned()))
                 .or_insert((None, None));
         }
+    }
+    // A reader who reads alone reads no pool of the team.
+    if alone.is_some() {
+        quota.clear();
     }
     let quota_movement = quota
         .into_iter()
@@ -594,19 +607,23 @@ pub fn assemble(
         members: member_rows,
         totals,
         quota_movement,
-        budget: snapshot.budget.as_ref().map(|budget| BudgetEcho {
-            pool: budget.pool.clone(),
-            kind: budget.kind.clone(),
-            amount_micros: budget.amount_micros,
-            burn_micros: budget.burn_micros,
-            utc_day: budget.utc_day.clone(),
-            settled_micros: budget.settled_micros,
-            held_micros: budget.held_micros,
-            limit_micros: budget.amount_micros,
-            reset: super::query::parse_rfc3339(&format!("{}T00:00:00Z", budget.utc_day))
-                .map(|day| super::query::format_rfc3339(day.saturating_add(86_400_000_000)))
-                .unwrap_or_default(),
-        }),
+        budget: snapshot
+            .budget
+            .as_ref()
+            .filter(|_| alone.is_none())
+            .map(|budget| BudgetEcho {
+                pool: budget.pool.clone(),
+                kind: budget.kind.clone(),
+                amount_micros: budget.amount_micros,
+                burn_micros: budget.burn_micros,
+                utc_day: budget.utc_day.clone(),
+                settled_micros: budget.settled_micros,
+                held_micros: budget.held_micros,
+                limit_micros: budget.amount_micros,
+                reset: super::query::parse_rfc3339(&format!("{}T00:00:00Z", budget.utc_day))
+                    .map(|day| super::query::format_rfc3339(day.saturating_add(86_400_000_000)))
+                    .unwrap_or_default(),
+            }),
     })
 }
 

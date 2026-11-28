@@ -112,6 +112,85 @@ pub fn is_text_char(c: char) -> bool {
     !c.is_control() || c == '\n' || c == '\t'
 }
 
+/// Whether `c` may stand in one line a host draws as text: no control
+/// character and no bidirectional formatting character (rocket-review's C
+/// note on the readiness glance, closed at the source), and no line or
+/// paragraph separator, which would break a one-line row (integration's
+/// addition). The one shared rule for outside text drawn on one line: the
+/// readiness document's person name and the model service's configuration
+/// refusal reason both read it from here (coordinator's ruling, 23 Nov).
+pub fn is_drawable_char(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{061C}' | '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// A path as a sentence shows it (moved from hv-node-runtime's `activation::outcome_text`, integration's form of
+/// 27 November 2026: pure, and read by any crate that draws a path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownPath {
+    /// The path itself when every character of it can be shown; otherwise
+    /// the path written as codes.
+    pub text: String,
+    /// Whether `text` is written as codes, so that it is not the path on
+    /// disk and no command may carry it.
+    pub coded: bool,
+}
+
+/// `path` for a sentence a terminal draws (rocket-review's form, 25 Nov
+/// 2026). A path whose every character the one shared rule draws
+/// ([`is_drawable_char`]) is shown unchanged. Any other
+/// path is never shown with a character dropped or replaced, which would
+/// name another folder: it is written as codes that read back to exactly
+/// that path. Each character that cannot be shown is `\u{XXXX}`, each byte
+/// that is no text is `\x{XX}`, and a backslash of the path is doubled.
+pub fn shown_path(path: &std::path::Path) -> ShownPath {
+    shown_bytes(path.as_os_str().as_encoded_bytes(), |_| true)
+}
+
+/// The same for a path RECEIVED as text from another program, which may
+/// have written a byte that was no text as the replacement mark U+FFFD (the
+/// model service's line does). The shared rule draws that mark, so the path
+/// would be shown unchanged though it is not the path on disk. Here the mark
+/// counts as a character that cannot be shown: it is written as its code,
+/// and the path is said to be written as codes (rocket-review's f1).
+pub fn shown_received_path(path: &str) -> ShownPath {
+    shown_bytes(path.as_bytes(), |c| c != char::REPLACEMENT_CHARACTER)
+}
+
+/// `bytes` shown unchanged where every character is drawn by the shared
+/// rule and passes `also`; otherwise written as codes.
+fn shown_bytes(bytes: &[u8], also: impl Fn(char) -> bool) -> ShownPath {
+    let shows = |c: char| is_drawable_char(c) && also(c);
+    let coded = bytes
+        .utf8_chunks()
+        .any(|chunk| !chunk.invalid().is_empty() || chunk.valid().chars().any(|c| !shows(c)));
+    if !coded {
+        return ShownPath {
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            coded: false,
+        };
+    }
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\\' {
+                text.push_str("\\\\");
+            } else if shows(c) {
+                text.push(c);
+            } else {
+                text.push_str(&format!("\\u{{{:04X}}}", u32::from(c)));
+            }
+        }
+        for byte in chunk.invalid() {
+            text.push_str(&format!("\\x{{{byte:02X}}}"));
+        }
+    }
+    ShownPath { text, coded: true }
+}
+
 /// Whether `text` is a payload digest: `sha256:` and exactly 64 lowercase hex
 /// digits (the lanes2 `payload-digest` alphabet).
 pub fn is_payload_digest(text: &str) -> bool {
@@ -1094,6 +1173,29 @@ where
 
 #[cfg(test)]
 mod tests {
+    /// The shown forms of a path (moved with shown_path from hv-node-runtime, 27 Nov 2026): a drawable path is
+    /// unchanged; a character that cannot be shown is its code, a byte that is no text is its code, a backslash
+    /// is doubled once coded; a received U+FFFD is coded, while one on disk is drawn.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_shown_unchanged_or_as_codes_that_read_back_to_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let plain = super::shown_path(std::path::Path::new("/h/a b/ö"));
+        assert_eq!((plain.text.as_str(), plain.coded), ("/h/a b/ö", false));
+        let bidi = super::shown_path(std::path::Path::new("/h/a\u{202E}b"));
+        assert_eq!((bidi.text.as_str(), bidi.coded), ("/h/a\\u{202E}b", true));
+        let byte = super::shown_path(std::path::Path::new(std::ffi::OsStr::from_bytes(
+            b"/h/\xffx\\",
+        )));
+        assert_eq!((byte.text.as_str(), byte.coded), ("/h/\\x{FF}x\\\\", true));
+        let received = super::shown_received_path("/h/a\u{fffd}b");
+        assert_eq!(
+            (received.text.as_str(), received.coded),
+            ("/h/a\\u{FFFD}b", true)
+        );
+        assert!(!super::shown_path(std::path::Path::new("/h/a\u{fffd}b")).coded);
+    }
+
     use super::{
         ALPHABET_PERSON_LABEL, ALPHABET_TEXT, BoundError, LABEL_MAX_BYTES, Label, PersonLabel,
         SQL_IDENT_MAX_BYTES, SqlIdent, SqlIdentError, is_sql_identifier, stored_person_label,

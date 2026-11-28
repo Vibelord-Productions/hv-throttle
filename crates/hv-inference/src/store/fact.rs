@@ -373,6 +373,27 @@ impl RunLedger {
     }
 }
 
+/// The exclusive upper end of the commission ids that begin with `prefix`:
+/// `prefix` with its last byte raised by one. `prefix` is 1 to 128 bytes of
+/// visible ASCII (a commission id's alphabet and bound); anything else is
+/// refused, so a prefix range never folds a whole scope and never depends
+/// on how a database orders text outside ASCII (VIBE-3730).
+#[cfg(any(test, feature = "sqlite", feature = "pg"))]
+pub(crate) fn commission_prefix_end(prefix: &str) -> Result<String, StoreError> {
+    let refused = || {
+        StoreError::InvalidInput("a commission prefix is 1 to 128 bytes of visible ASCII".into())
+    };
+    let visible = prefix.bytes().all(|byte| (0x21..=0x7e).contains(&byte));
+    if prefix.is_empty() || prefix.len() > 128 || !visible {
+        return Err(refused());
+    }
+    let mut end = prefix.as_bytes().to_vec();
+    if let Some(last) = end.last_mut() {
+        *last += 1;
+    }
+    String::from_utf8(end).map_err(|_| refused())
+}
+
 /// Refuse, before any statement, a uuid column that is not a canonical
 /// lower-case uuid: PostgreSQL would refuse it as a type error and SQLite by
 /// an unnamed shape CHECK, so both adapters refuse it here, the same way.

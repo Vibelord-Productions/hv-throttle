@@ -587,6 +587,93 @@ fn a_stop_reason_outside_the_set_or_null_is_refused() {
     );
 }
 
+/// The provider's refusal categories, normalized (VIBE-3682 repair item 2):
+/// the provider's five words, `other` for a word outside them and
+/// `unstated` when the provider names none.
+const REFUSAL_CATEGORIES: [&str; 7] = [
+    "cyber",
+    "bio",
+    "frontier_llm",
+    "reasoning_extraction",
+    "general_harms",
+    "other",
+    "unstated",
+];
+
+/// VIBE-3682 repair item 2: a call the provider declined names why, one
+/// golden per category, decoded and re-encoded byte for byte. The
+/// explanation is the provider's text, carried as bounded text; a refusal
+/// without one carries `null`.
+#[test]
+fn a_declined_call_names_its_category() {
+    for category in REFUSAL_CATEGORIES {
+        let name = format!("outcome.refusal.{category}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the refusal `{category}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], "refused", "{name}");
+        assert_eq!(value["refusal"]["category"], category, "{name}");
+    }
+    let name = "outcome.refusal.no_explanation.json";
+    let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(name));
+    assert!(
+        decoded.is_ok(),
+        "OBSERVED {name} refused ({:?})",
+        decoded.err()
+    );
+    let outcome: InferenceOutcome = round_trip(name);
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value["refusal"]["explanation"].is_null(), "{value}");
+}
+
+/// VIBE-3682 repair item 2, the mixed-version case: a declined call whose
+/// writer reported no category (chain 22's outcome with `stop: refused`
+/// and no `refusal`) still decodes, and carries no refusal member.
+#[test]
+fn a_refused_stop_without_a_refusal_member_decodes() {
+    let outcome: InferenceOutcome = round_trip("outcome.stop.refused.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("refusal").is_none(), "{value}");
+}
+
+/// VIBE-3682 repair item 2: the refusal is present only when the reply
+/// stopped as refused. It is refused beside another stop reason, without a
+/// stop reason, as a present `null`, with a category outside the set, and
+/// with a member the type does not have.
+#[test]
+fn a_refusal_outside_a_refused_stop_is_refused() {
+    for name in [
+        "outcome.refusal_beside_end_turn.json",
+        "outcome.refusal_without_stop.json",
+    ] {
+        let error = refused::<InferenceOutcome>(name);
+        assert!(
+            error.contains("a refusal is present only when the reply stopped as refused"),
+            "OBSERVED {error}; EXPECTED {name} refused by the refusal's own rule"
+        );
+    }
+    let null = refused::<InferenceOutcome>("outcome.refusal_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
+    let unknown = refused::<InferenceOutcome>("outcome.refusal_unknown_category.json");
+    assert!(
+        unknown.contains("unknown variant `violence`"),
+        "OBSERVED {unknown}; EXPECTED the closed category set to name the refused word"
+    );
+    let member = refused::<InferenceOutcome>("outcome.refusal_member_unknown.json");
+    assert!(
+        member.contains("unknown field `type`"),
+        "OBSERVED {member}; EXPECTED the refusal's own members only"
+    );
+}
+
 #[test]
 fn the_wrapped_disposition_is_refused() {
     // L11 ruling Q1: nothing produced `wrapped`, so the row is removed
@@ -1880,6 +1967,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         controls: largest_receipt(),
         replay: Vec::new(),
         stop: None,
+        refusal: None,
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);
@@ -3113,6 +3201,7 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
         "event_too_large",
         "inference_refused",
         "messages_too_many",
+        "metered_attempt_unanswered",
         "stream_interrupted",
         "stream_retention_exceeded",
         "tool_call_invalid",
@@ -3223,5 +3312,65 @@ fn the_tool_role_flag_is_typed_and_written_when_set() {
     assert_eq!(
         serde_json::to_string(&ordinary).expect("encode"),
         r#"{"tool":{"call_id":"toolu_01"}}"#
+    );
+}
+
+/// CAD-3765's FINAL line for the end of a wait for the model service, and
+/// its opening words, are the letters a program copied from the ticket's
+/// comment 50845426 (updatedAt 2026-11-27T00:31:22.941Z) into the fixture:
+/// one source for the engine's error item and the row's key.
+#[test]
+fn the_model_service_away_ending_is_cad_3765s_final_line() {
+    use hv_contracts::ports::inference::{MODEL_SERVICE_AWAY_ENDING, MODEL_SERVICE_AWAY_OPENING};
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cad-3765-final-50845426.json"))
+            .expect("the FINAL fixture");
+    assert_eq!(fixture["comment"], "50845426-3355-493a-85a8-777887322ed0");
+    assert_eq!(
+        MODEL_SERVICE_AWAY_ENDING,
+        fixture["line"].as_str().expect("line")
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING,
+        fixture["opening"].as_str().expect("opening")
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_ENDING.starts_with(&format!("{MODEL_SERVICE_AWAY_OPENING} \u{b7} "))
+    );
+    assert!(
+        !MODEL_SERVICE_AWAY_ENDING.contains('\u{2019}'),
+        "OBSERVED the typographic apostrophe U+2019; EXPECTED the plain apostrophe, byte 0x27"
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_OPENING.is_ascii(),
+        "the opening is ASCII"
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING
+            .bytes()
+            .filter(|byte| *byte == 0x27)
+            .count(),
+        1,
+        "one plain apostrophe, byte 0x27"
+    );
+}
+
+/// CAD-3768's FINAL line for a model call that ended at once is the letters
+/// a program copied from the ticket's comment f1862ba1 (updatedAt
+/// 2026-11-27T00:55:33.500Z) into the fixture.
+#[test]
+fn the_model_call_failed_sentence_is_cad_3768s_final_line() {
+    use hv_contracts::ports::inference::MODEL_CALL_FAILED_SENTENCE;
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cad-3768-final-f1862ba1.json"))
+            .expect("the FINAL fixture");
+    assert_eq!(fixture["comment"], "f1862ba1-c361-44e8-ad6f-c2ae9180cb3c");
+    assert_eq!(
+        MODEL_CALL_FAILED_SENTENCE,
+        fixture["line"].as_str().expect("line")
+    );
+    assert!(
+        !MODEL_CALL_FAILED_SENTENCE.contains('\u{2019}'),
+        "OBSERVED the typographic apostrophe U+2019; EXPECTED none"
     );
 }

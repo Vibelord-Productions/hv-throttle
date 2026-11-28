@@ -241,16 +241,10 @@ impl ReadinessWhat {
     }
 }
 
-/// Whether `c` may stand in a person name a host draws as text: no control
-/// character and no bidirectional formatting character (rocket-review's C
-/// note on the glance, closed at the source), and no line or paragraph
-/// separator, which would break a one-line row (integration's addition).
+/// Whether `c` may stand in a person name a host draws as text: the shared
+/// rule, [`crate::ident::is_drawable_char`].
 fn drawable(c: char) -> bool {
-    !c.is_control()
-        && !matches!(
-            c,
-            '\u{061C}' | '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-        )
+    crate::ident::is_drawable_char(c)
 }
 
 /// The supervisor that wrote the document: its pid and its process start,

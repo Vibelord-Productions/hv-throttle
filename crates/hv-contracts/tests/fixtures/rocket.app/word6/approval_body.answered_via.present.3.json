@@ -1,0 +1,1 @@
+{"request":"req-1","operation_id":"018f6b1e-7c3a-7d4e-9f00-000000000021","revision":1,"generation":1,"kind":"command","summary":"cargo test -p pool select::","cwd":null,"worktree":null,"sandbox":null,"policy":null,"effect_digest":null,"always":null,"risk_flags":["network"],"decision":null,"answered_via":"conversation"}

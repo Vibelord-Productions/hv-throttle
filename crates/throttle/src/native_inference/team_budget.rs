@@ -41,7 +41,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderValue};
 use axum::response::Response;
 use futures_util::StreamExt as _;
-use hv_contracts::ports::inference::InferenceRequest;
+use hv_contracts::ports::inference::{CapacityClass, InferenceRequest};
 use hv_inference::store::fact::FactRow;
 use hv_inference::store::is_canonical_uuid;
 use hv_inference::team_budget::{
@@ -111,6 +111,13 @@ impl std::fmt::Debug for TeamBudgetMount {
     }
 }
 
+/// The capacity class of a campaign trial's fact when nothing recorded what
+/// served the call (VIBE-3730): an API key's. A trial is admitted only
+/// where no other kind of account can serve it
+/// ([`super::trial_budget::subscription_can_serve`]), and the class does
+/// not say which key.
+pub const TRIAL_CAPACITY_CLASS: &str = "api_key";
+
 /// One provider attempt the serve loop recorded for a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptRecord {
@@ -165,6 +172,26 @@ impl AttemptRecord {
     }
 }
 
+/// The session a usage fact carries (VIBE-3690 member 3; rocket-review's
+/// conditions S1 to S4): the request's `Attribution.session`, which is the
+/// CALLER'S UNSIGNED WORD, kept only as canonical lowercase UUID text. Any
+/// other text, a control character or an over-long value is not stored, so
+/// the column's check never refuses the fact and nothing uncleaned is kept.
+/// It feeds the session ledger and the conversation-to-project join only:
+/// never a grant, a payer or a budget key (`BudgetKey::Session` is test-only
+/// until a later member binds the session to something the service knows).
+pub fn fact_session_id(
+    attribution: &hv_contracts::ports::inference::Attribution,
+) -> Option<String> {
+    let text = attribution.session.as_deref()?;
+    if text.len() > 36 {
+        return None;
+    }
+    uuid::Uuid::try_parse(text)
+        .ok()
+        .map(|session| session.hyphenated().to_string())
+}
+
 /// What a settled call's usage facts carry besides its cost: the R5 join
 /// keys (Throttle's request id and the engine's operation id), the turn key
 /// for display, the model asked for, and the provider attempts the serve
@@ -181,10 +208,23 @@ pub struct SettledCall {
     pub turn_key: Option<String>,
     /// The commission id that keys the run ledger across resumed attempts.
     pub commission_id: Option<String>,
+    /// The request's session, as [`fact_session_id`] keeps it: the caller's
+    /// unsigned word, canonical UUID text or none (VIBE-3690 member 3).
+    pub session_id: Option<String>,
     /// The model the request named.
     pub model: Option<String>,
     /// Every provider attempt the serve loop recorded, in order.
     pub attempts: Vec<AttemptRecord>,
+    /// A campaign trial's call (VIBE-3730): `commission_id` is the trial's
+    /// ledger key, assigned by the server, and an unknown cost is written
+    /// as an estimate at the hold's reserved micros, the call's worst case,
+    /// so the trial's ledger counts it.
+    pub trial: bool,
+    /// The capacity the serve loop's record names for the call: its serving
+    /// attempt's, else its last attempt's; `None` when no attempt was
+    /// recorded. A fact whose cost has no basis takes its capacity from
+    /// here.
+    pub capacity: Option<CapacityClass>,
 }
 
 impl SettledCall {
@@ -201,8 +241,11 @@ impl SettledCall {
                 .commission
                 .as_ref()
                 .map(|id| id.as_str().to_owned()),
+            session_id: fact_session_id(&request.attribution),
             model: Some(request.model.model.as_str().to_owned()),
             attempts: Vec::new(),
+            trial: false,
+            capacity: None,
         }
     }
 
@@ -275,6 +318,9 @@ impl SettledCall {
         fact.capacity_class = Some(capacity_class.to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.commission_id = self.commission_id.clone();
+        // The caller's unsigned word (VIBE-3690 member 3): kept for the
+        // session ledger and the project join, never for a grant or a payer.
+        fact.session_id = self.session_id.clone();
         fact.request_id =
             is_canonical_uuid(&attempt.request_id).then(|| attempt.request_id.clone());
         // Its cost basis is unknown and never settles: no quota observation
@@ -324,17 +370,57 @@ impl SettledCall {
         fact.provider = Some("anthropic".to_owned());
         fact.model = self.model.clone();
         let (lane, capacity_class) = match cost.basis() {
+            // A trial's metered call that an API key served outside the
+            // paid lane: priced at list, and the fact says what served it.
+            // No lane: `paid` names the overflow lane, which did not serve.
+            Some(Basis::OverflowListPrice)
+                if self.trial && self.capacity == Some(CapacityClass::ApiKey) =>
+            {
+                (None, Some(TRIAL_CAPACITY_CLASS))
+            }
             Some(Basis::OverflowListPrice) => (Some("paid"), Some("overflow")),
             Some(Basis::Subscription) => (Some("subscription"), Some("subscription")),
-            None => (None, None),
+            // A trial's fact always states a capacity: it states an amount
+            // (its worst case), and the team usage read refuses a window
+            // that holds a fact with an amount and no capacity. It is the
+            // recorded attempt's. With none recorded it is an API key's and
+            // names no lane: the trial's gate admits a call only where no
+            // other kind of account can serve it, and nothing recorded
+            // which key was asked.
+            None if self.trial => match self.capacity {
+                Some(CapacityClass::Overflow) => (Some("paid"), Some("overflow")),
+                Some(CapacityClass::Subscription) => (Some("subscription"), Some("subscription")),
+                Some(CapacityClass::Reserved) => (None, Some("reserved")),
+                Some(CapacityClass::ApiKey) | None => (None, Some(TRIAL_CAPACITY_CLASS)),
+            },
+            // A call that is no trial's states the capacity its attempt
+            // recorded too (the writer's half of VIBE-3752), and no amount:
+            // its cost stays unknown, never a worst case. With no attempt
+            // recorded nothing is known of what served it, and the fact
+            // states nothing, which the usage read shows as an unknown line.
+            None => match self.capacity {
+                Some(CapacityClass::Overflow) => (Some("paid"), Some("overflow")),
+                Some(CapacityClass::Subscription) => (Some("subscription"), Some("subscription")),
+                Some(CapacityClass::Reserved) => (None, Some("reserved")),
+                Some(CapacityClass::ApiKey) => (None, Some(TRIAL_CAPACITY_CLASS)),
+                None => (None, None),
+            },
         };
         fact.lane = lane.map(str::to_owned);
         fact.capacity_class = capacity_class.map(str::to_owned);
         fact.basis = cost.basis().map(|basis| basis.wire().to_owned());
         fact.settled_cost_micros = cost.fact_cost_micros();
+        // A trial's unknown cost is counted at its worst case: the ledger
+        // sums a fact with no settled cost by its list cost.
+        if self.trial && *cost == Cost::Unknown {
+            fact.list_cost_micros = Some(i64::try_from(hold.reserved_micros).unwrap_or(i64::MAX));
+        }
         fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.commission_id = self.commission_id.clone();
+        // The caller's unsigned word (VIBE-3690 member 3): kept for the
+        // session ledger and the project join, never for a grant or a payer.
+        fact.session_id = self.session_id.clone();
         fact.request_id = self
             .request_id
             .clone()
@@ -387,6 +473,9 @@ pub struct TeamHold {
     context: Arc<NativeRouteContext>,
     call: SettledCall,
     dispatched: bool,
+    /// A campaign trial's reservation, given back once this hold's
+    /// settlement has written the call's fact.
+    trial: Option<super::trial_budget::TrialHold>,
 }
 
 impl std::fmt::Debug for TeamHold {
@@ -414,7 +503,45 @@ impl TeamHold {
             context,
             call,
             dispatched: false,
+            trial: None,
         }
+    }
+
+    /// The hold of the route's call: [`Self::new`], then [`Self::for_trial`]
+    /// with the trial gate's reservation (none for a call that is no
+    /// trial's). The handler builds its hold through this one call.
+    pub fn of_call(
+        gate: Arc<dyn TeamBudgetGate>,
+        hold: Hold,
+        context: Arc<NativeRouteContext>,
+        call: SettledCall,
+        trial: Option<super::trial_budget::TrialHold>,
+    ) -> Self {
+        Self::new(gate, hold, context, call).for_trial(trial)
+    }
+
+    /// This hold as a campaign trial's, when `trial` is its reservation: a
+    /// cost the team path cannot price is unknown
+    /// ([`super::trial_budget::cost`]) and is written at the hold's reserved
+    /// micros; and the reservation is kept until the settlement has written
+    /// the fact. The fact's key is the request's commission, which the route
+    /// has already replaced by the trial's ledger key
+    /// ([`super::trial_budget::claim`]).
+    #[must_use]
+    pub fn for_trial(mut self, trial: Option<super::trial_budget::TrialHold>) -> Self {
+        self.call.trial = trial.is_some();
+        self.trial = trial;
+        self
+    }
+
+    /// A trial's fact carries the call's request id even when the serve
+    /// loop recorded no attempt (the caller went away before any): the
+    /// trial's gate reads a served record with no fact of its id as a call
+    /// a stop cut.
+    fn trial_request_id(&self) -> Option<String> {
+        self.trial
+            .as_ref()
+            .map(|_| self.context.identity.request_id.clone())
     }
 
     /// The hold.
@@ -454,24 +581,91 @@ impl TeamHold {
             served: serving.is_some(),
             request_id,
             records,
+            capacity: serving
+                .or_else(|| attempts.last())
+                .map(NativeAttempt::capacity_class),
         }
     }
 
     /// Settle now, from what the serve loop recorded. `answered` says the
     /// serve loop answered the call without a stream, so its record is
     /// whole; otherwise the record is whole only once the serving attempt is
-    /// in it.
-    pub async fn settle(mut self, answered: bool) {
+    /// in it. A campaign trial's reservation goes back as soon as the
+    /// settlement has written the call's fact.
+    pub async fn settle(self, answered: bool) {
+        drop(self.settle_keeping_trial(answered).await);
+    }
+
+    /// [`Self::settle`], keeping a campaign trial's reservation: the caller
+    /// gives it back by dropping the answer, after the call's claim is
+    /// closed (VIBE-3831, the reader's P1). Until then the reservation counts
+    /// the call against the trial and its campaign, so a sibling trial
+    /// admitted between the settlement and the claim's close never meets the
+    /// call as one a stop cut. If the settlement is cut short (the caller
+    /// went away), the reservation goes back with this hold while the claim
+    /// stays open, and siblings count the call at its hold: too high, never
+    /// too low.
+    pub async fn settle_keeping_trial(mut self, answered: bool) -> SettledTrial {
         let Some(hold) = self.hold.take() else {
-            return;
+            return SettledTrial::none();
         };
         let recorded = self.recorded();
-        let cost = cost_of(&recorded.money, recorded.served || answered);
+        let mut cost = cost_of(&recorded.money, recorded.served || answered);
+        if self.trial.is_some() {
+            cost = super::trial_budget::cost(cost, &self.context.attempts.lock());
+        }
         let mut call = std::mem::take(&mut self.call);
-        call.request_id = recorded.request_id;
+        call.request_id = recorded.request_id.or_else(|| self.trial_request_id());
         call.attempts = recorded.records;
+        call.capacity = recorded.capacity;
+        let fact_expected = fact_owed(&cost);
         self.gate.settle(hold, cost, call).await;
+        // The trial's reservation goes back once the fact is written, when
+        // the caller drops the answer.
+        SettledTrial {
+            trial: self.trial.take(),
+            fact_expected,
+        }
     }
+}
+
+/// A campaign trial's reservation after its call's settlement has run:
+/// dropping it gives the reservation back ([`TrialHold::settled`]), unless
+/// a fact was owed and the store holds none.
+///
+/// [`TrialHold::settled`]: super::trial_budget::TrialHold::settled
+#[must_use = "dropping it gives the trial's reservation back at once"]
+pub struct SettledTrial {
+    trial: Option<super::trial_budget::TrialHold>,
+    fact_expected: bool,
+}
+
+impl SettledTrial {
+    fn none() -> Self {
+        Self {
+            trial: None,
+            fact_expected: false,
+        }
+    }
+}
+
+impl Drop for SettledTrial {
+    fn drop(&mut self) {
+        if let Some(trial) = self.trial.take() {
+            trial.settled(self.fact_expected);
+        }
+    }
+}
+
+/// Whether a settlement at `cost` writes the call's request fact
+/// ([`SettledCall::fact`]): every cost but the known zero of a call nothing
+/// was attempted for.
+fn fact_owed(cost: &Cost) -> bool {
+    *cost
+        != (Cost::Known {
+            micros: 0,
+            basis: None,
+        })
 }
 
 /// What [`TeamHold`] reads from the serve loop's record of a call.
@@ -480,6 +674,8 @@ struct Recorded {
     served: bool,
     request_id: Option<String>,
     records: Vec<AttemptRecord>,
+    /// The serving attempt's capacity, else the last attempt's.
+    capacity: Option<CapacityClass>,
 }
 
 impl Drop for TeamHold {
@@ -497,12 +693,21 @@ impl Drop for TeamHold {
             }
         };
         let mut call = std::mem::take(&mut self.call);
-        call.request_id = recorded.request_id;
+        call.request_id = recorded.request_id.or_else(|| self.trial_request_id());
         call.attempts = recorded.records;
+        call.capacity = recorded.capacity;
         let gate = self.gate.clone();
+        // A trial's reservation is kept until the settlement has written.
+        let trial = self.trial.take();
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                let _detached = runtime.spawn(async move { gate.settle(hold, cost, call).await });
+                let _detached = runtime.spawn(async move {
+                    let fact_expected = fact_owed(&cost);
+                    gate.settle(hold, cost, call).await;
+                    if let Some(trial) = trial {
+                        trial.settled(fact_expected);
+                    }
+                });
             }
             Err(_) => tracing::warn!(
                 organization = %hold.organization_id,
@@ -668,6 +873,77 @@ mod tests {
         assert!(response.headers().get(header::RETRY_AFTER).is_none());
     }
 
+    /// The analytics session fill (coordinator's ruling on VIBE-3690's
+    /// member 3; rocket-review's conditions S1 to S4): a settled call's fact
+    /// carries the request's session, the caller's unsigned word, only as a
+    /// canonical lowercase UUID. Any other text, a control character or an
+    /// over-long value is not stored, so the column's check never refuses the
+    /// fact and nothing uncleaned is kept.
+    #[test]
+    fn a_settled_fact_carries_the_requests_session_only_as_a_canonical_uuid() {
+        use hv_contracts::ident::{BoundedVec, Content, Name, OperationId};
+        use hv_contracts::ports::inference::{
+            Attribution, CatalogRevision, PromptMessage, PromptRole, Provenance, RequestControls,
+            Substitution,
+        };
+        let request = |session: Option<String>| InferenceRequest {
+            operation_id: OperationId::new("01890a5d-ac96-774b-bcce-b302099a8057").unwrap(),
+            request_class: hv_contracts::model::RequestClass::Main,
+            model: hv_contracts::model::ModelRef {
+                pool: Name::new("claude").unwrap(),
+                model: Name::new("claude-sonnet-4-6").unwrap(),
+                effort: None,
+            },
+            messages: vec![PromptMessage::from_text(
+                PromptRole::User,
+                Content::new("a question").unwrap(),
+                Provenance::Human,
+            )]
+            .try_into()
+            .unwrap(),
+            tools: BoundedVec::empty(),
+            attribution: Attribution {
+                session,
+                ..Attribution::default()
+            },
+            cache_intent: None,
+            substitution: Substitution::None,
+            reasoning_scope: None,
+            deadline_unix_ms: None,
+            controls: RequestControls::default(),
+            catalog_revision: CatalogRevision(1),
+            session: None,
+            run_budget: None,
+        };
+        let deployment = "11111111-1111-4111-8111-111111111111";
+        for (session, stored) in [
+            (
+                Some("0B9D1C2E-5A6F-4C3D-9E8F-001122334455".to_owned()),
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455"),
+            ),
+            (
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned()),
+                Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455"),
+            ),
+            (Some("not a session \u{1b}[2J".to_owned()), None),
+            (Some("x".repeat(5000)), None),
+            (None, None),
+        ] {
+            let fact = SettledCall::of(&request(session.clone()))
+                .fact(&hold(), &Cost::Unknown, deployment, 5)
+                .expect("a fact");
+            assert_eq!(
+                fact.session_id.as_deref(),
+                stored,
+                "OBSERVED the fact's session {:?} for the request's {:?}; EXPECTED {stored:?}",
+                fact.session_id,
+                session
+                    .as_deref()
+                    .map(|text| text.chars().take(40).collect::<String>())
+            );
+        }
+    }
+
     #[test]
     fn a_settled_fact_carries_both_join_keys_and_never_a_zero_for_an_unknown() {
         let call = SettledCall {
@@ -768,7 +1044,11 @@ mod tests {
     }
 
     fn context() -> Arc<NativeRouteContext> {
-        Arc::new(NativeRouteContext::new(
+        Arc::new(bare_context())
+    }
+
+    fn bare_context() -> NativeRouteContext {
+        NativeRouteContext::new(
             ControlsReceipt::default(),
             HashMap::new(),
             None,
@@ -784,7 +1064,7 @@ mod tests {
                         .to_owned(),
                 catalog_revision: String::new(),
             },
-        ))
+        )
     }
 
     /// The serve loop's record of one provider attempt that ended at the
@@ -920,6 +1200,233 @@ mod tests {
             hold.reserved_micros,
             "an undispatched drop books zero: the hang-up test's assert would go red"
         );
+    }
+
+    /// The team hold hands the settlement the capacity the serve loop
+    /// recorded for the call: its attempt's class, and none when no attempt
+    /// was recorded.
+    #[tokio::test]
+    async fn a_settled_call_carries_the_capacity_its_attempt_recorded() {
+        let cases: [(&str, Option<bool>, bool, Option<CapacityClass>); 4] = [
+            (
+                "the paid lane",
+                Some(true),
+                false,
+                Some(CapacityClass::Overflow),
+            ),
+            (
+                "an API-key account",
+                Some(false),
+                true,
+                Some(CapacityClass::ApiKey),
+            ),
+            (
+                "a subscription account",
+                Some(false),
+                false,
+                Some(CapacityClass::Subscription),
+            ),
+            ("no attempt", None, false, None),
+        ];
+        for (what, attempt_paid, api_key_account, capacity) in cases {
+            let gate = Arc::new(RecordingGate::default());
+            let mut context = bare_context();
+            if api_key_account {
+                context = context
+                    .with_api_key_accounts(std::collections::HashSet::from(["acct-1".to_owned()]));
+            }
+            let context = Arc::new(context);
+            let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+            held.dispatching();
+            if let Some(paid) = attempt_paid {
+                header_stage(&context, 1, 529, paid);
+            }
+            // The caller hangs up: the cost is unknown.
+            drop(held);
+            tokio::time::timeout(Duration::from_secs(5), gate.settled_once.notified())
+                .await
+                .expect("the dropped hold settles");
+            let (_, cost, call) = gate.settled.lock()[0].clone();
+            assert_eq!(cost, Cost::Unknown);
+            assert_eq!(
+                call.capacity, capacity,
+                "OBSERVED the capacity of the settled call with {what} recorded; EXPECTED \
+                 that attempt's class"
+            );
+        }
+    }
+
+    /// The same at a call's ordinary end, where the hold is settled and
+    /// not dropped.
+    #[tokio::test]
+    async fn a_call_settled_at_its_end_carries_its_attempts_capacity() {
+        let gate = Arc::new(RecordingGate::default());
+        let context = context();
+        let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+        held.dispatching();
+        header_stage(&context, 1, 429, true);
+        held.settle(true).await;
+        let (_, _, call) = gate.settled.lock()[0].clone();
+        assert_eq!(
+            call.capacity,
+            Some(CapacityClass::Overflow),
+            "OBSERVED the capacity of a call settled after one attempt on the paid lane; \
+             EXPECTED that lane's class"
+        );
+    }
+
+    /// A trial's metered call that an API key served outside the paid lane
+    /// is a fact with a settled amount at the list basis, and it says an
+    /// API key served it: no lane. The paid lane's own call, and a call
+    /// that is no trial's, are written as the paid lane's.
+    #[test]
+    fn a_trials_metered_fact_says_an_api_key_served_it() {
+        let metered = Cost::Known {
+            micros: 420,
+            basis: Some(Basis::OverflowListPrice),
+        };
+        let shape = |call: SettledCall| {
+            let fact = call.fact(&hold(), &metered, DEPLOYMENT, 5).expect("a fact");
+            (
+                fact.lane,
+                fact.capacity_class,
+                fact.basis,
+                fact.settled_cost_micros,
+                fact.list_cost_micros,
+                fact.settlement_coverage,
+            )
+        };
+        let text = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            shape(SettledCall {
+                trial: true,
+                capacity: Some(CapacityClass::ApiKey),
+                ..call()
+            }),
+            (
+                None,
+                text("api_key"),
+                text("overflow_list_price"),
+                Some(420),
+                None,
+                text("known")
+            ),
+            "OBSERVED (lane, capacity class, basis, settled micros, list micros, coverage) of \
+             a trial's metered fact; EXPECTED an API key's, settled at the metered amount"
+        );
+        for paid_lane in [
+            SettledCall {
+                trial: true,
+                capacity: Some(CapacityClass::Overflow),
+                ..call()
+            },
+            SettledCall {
+                capacity: Some(CapacityClass::ApiKey),
+                ..call()
+            },
+        ] {
+            assert_eq!(
+                shape(paid_lane),
+                (
+                    text("paid"),
+                    text("overflow"),
+                    text("overflow_list_price"),
+                    Some(420),
+                    None,
+                    text("known")
+                ),
+                "the paid lane's call and a call that is no trial's are written as before"
+            );
+        }
+    }
+
+    /// A campaign trial's fact with an unknown cost states a capacity (the
+    /// team usage read needs one of a fact that states an amount): the
+    /// recorded attempt's,
+    /// each class by its own words, and an API key's with no lane when no
+    /// attempt was recorded, since the trial's gate admits a call only
+    /// where no other account can serve it. It states no basis: the amount
+    /// is the worst case, not a price. A call that is no trial's is
+    /// written as before.
+    #[test]
+    fn a_trials_unknown_cost_fact_states_the_capacity_that_billed_it() {
+        let cases: [(Option<CapacityClass>, Option<&str>, &str); 4] = [
+            (Some(CapacityClass::Overflow), Some("paid"), "overflow"),
+            (Some(CapacityClass::ApiKey), None, "api_key"),
+            (
+                Some(CapacityClass::Subscription),
+                Some("subscription"),
+                "subscription",
+            ),
+            (None, None, "api_key"),
+        ];
+        for (capacity, lane, class) in cases {
+            let trial = SettledCall {
+                trial: true,
+                capacity,
+                ..call()
+            };
+            let fact = trial
+                .fact(&hold(), &Cost::Unknown, DEPLOYMENT, 5)
+                .expect("a fact");
+            assert_eq!(
+                (
+                    fact.lane.as_deref(),
+                    fact.capacity_class.as_deref(),
+                    fact.basis.as_deref(),
+                    fact.list_cost_micros,
+                ),
+                (lane, Some(class), None, Some(700)),
+                "OBSERVED (lane, capacity class, basis, list micros) of a trial's unknown-cost \
+                 fact with {capacity:?} recorded; EXPECTED that capacity, no basis and the \
+                 worst case"
+            );
+        }
+    }
+
+    /// The writer's half of VIBE-3752: a call that is no trial's and whose
+    /// cost is unknown states the capacity its attempt recorded, as a
+    /// trial's does, so the usage read can show the unknown line under what
+    /// served it. It states no amount: only a trial counts at its worst
+    /// case. With no attempt recorded it states nothing, as before.
+    #[test]
+    fn a_persons_unknown_cost_fact_states_the_capacity_its_attempt_recorded() {
+        let cases: [(Option<CapacityClass>, Option<&str>, Option<&str>); 5] = [
+            (
+                Some(CapacityClass::Overflow),
+                Some("paid"),
+                Some("overflow"),
+            ),
+            (Some(CapacityClass::ApiKey), None, Some("api_key")),
+            (
+                Some(CapacityClass::Subscription),
+                Some("subscription"),
+                Some("subscription"),
+            ),
+            (Some(CapacityClass::Reserved), None, Some("reserved")),
+            (None, None, None),
+        ];
+        for (capacity, lane, class) in cases {
+            let person = SettledCall { capacity, ..call() };
+            let fact = person
+                .fact(&hold(), &Cost::Unknown, DEPLOYMENT, 5)
+                .expect("a fact");
+            assert_eq!(
+                (
+                    fact.lane.as_deref(),
+                    fact.capacity_class.as_deref(),
+                    fact.basis.as_deref(),
+                    fact.list_cost_micros,
+                    fact.settled_cost_micros,
+                    fact.team_id.is_some(),
+                ),
+                (lane, class, None, None, None, true),
+                "OBSERVED (lane, capacity class, basis, list micros, settled micros, a team \
+                 id) of an unknown-cost fact of a call that is no trial's, with {capacity:?} \
+                 recorded; EXPECTED that capacity, no basis, no amount, and the team id the \
+                 usage read takes as the fact's holder"
+            );
+        }
     }
 
     /// A pure admission refusal makes no provider call and records none.

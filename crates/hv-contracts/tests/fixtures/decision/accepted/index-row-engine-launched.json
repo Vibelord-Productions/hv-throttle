@@ -13,24 +13,24 @@
   "lane_label": "rocket",
   "host_id": "host-a",
   "kind": "result",
-  "title": "Accept the Work result for the migration fix?",
+  "title": null,
   "question_count": 1,
   "options": [
     {
       "option_id": "accept",
-      "label": "Accept",
+      "label": null,
       "role": "approve"
     },
     {
       "option_id": "reject",
-      "label": "Reject",
+      "label": null,
       "role": "reject"
     }
   ],
   "recommended": null,
-  "blocks": "The candidate waits for acceptance.",
+  "blocks": null,
   "undoable": true,
-  "effect": "Accepting records the disposition on the Work item.",
+  "effect": null,
   "expires_at_unix_ms": null,
   "routing": {
     "audience": {

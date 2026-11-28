@@ -52,6 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod config_refusal;
 pub mod engine_fact;
 pub mod engine_run;
 pub mod enrollment;
@@ -59,6 +60,7 @@ pub mod home;
 pub mod migration;
 pub mod readiness;
 pub mod service_bootstrap;
+pub mod service_refusal;
 pub mod version;
 
 use migration::MigrationResultKind;
@@ -569,6 +571,60 @@ pub struct Artifact {
     pub state: Option<ArtifactState>,
 }
 
+impl Artifact {
+    /// The name the artifact is staged under in a generation's `bin/`: its
+    /// public executable, else its role.
+    pub fn staged_name(&self) -> Option<&str> {
+        self.public_executable.as_deref().or(self.role.as_deref())
+    }
+}
+
+/// One artifact a generation staged, as its pinned manifest declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedArtifact {
+    /// The artifact's id in the set.
+    pub id: String,
+    /// The runtime role it serves, when it serves one.
+    pub role: Option<String>,
+    /// `sha256:<64 lowercase hex>`: staging refuses a copy whose bytes do
+    /// not hash to it, so it is the digest of the file in `bin/`.
+    pub digest: String,
+}
+
+/// The artifacts a generation staged: those of `profile`'s closure in the
+/// generation's pinned manifest ([`ReleaseSet::closure_artifacts`]) whose
+/// staged name is among `bin_files`. No I/O: the caller reads the manifest's
+/// bytes and lists the regular files of the generation's `bin/` (by
+/// `symlink_metadata`, so a symbolic link is never listed). A `bin/` file no
+/// artifact of the closure names is never in the answer. The installation
+/// inventory and the device socket's relay admission both read a generation
+/// through this, so they cannot disagree.
+///
+/// # Errors
+///
+/// Why the bytes are not a release set.
+pub fn staged_artifacts(
+    manifest: &[u8],
+    profile: Option<&str>,
+    bin_files: &BTreeSet<String>,
+) -> Result<Vec<StagedArtifact>, String> {
+    let set: ReleaseSet = serde_json::from_slice(manifest)
+        .map_err(|error| format!("the generation's manifest is not a release set: {error}"))?;
+    Ok(set
+        .closure_artifacts(profile)
+        .filter(|artifact| {
+            artifact
+                .staged_name()
+                .is_some_and(|name| bin_files.contains(name))
+        })
+        .map(|artifact| StagedArtifact {
+            id: artifact.id.clone(),
+            role: artifact.role.clone(),
+            digest: artifact.digest.clone(),
+        })
+        .collect())
+}
+
 /// Whether an artifact keeps state of its own ([`Artifact::state`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -673,6 +729,19 @@ impl ReleaseSet {
             .map(String::as_str)
             .filter(|need| !known.contains(need))
             .collect()
+    }
+
+    /// The artifacts `profile`'s closure installs: the set's closure for the
+    /// profile, or every artifact when the profile is unknown or the set has
+    /// no closure for it (the stager's fail-closed fallback).
+    pub fn closure_artifacts<'a>(
+        &'a self,
+        profile: Option<&str>,
+    ) -> impl Iterator<Item = &'a Artifact> + 'a {
+        let closure = profile.and_then(|name| self.closure(name));
+        self.artifacts.iter().filter(move |artifact| {
+            closure.is_none_or(|closure| closure.artifacts.contains(&artifact.id))
+        })
     }
 
     /// Return the closure selected for `deployment_profile`, if one is

@@ -70,6 +70,11 @@ pub mod telemetry;
 pub mod thread;
 pub mod turn_instructions;
 pub mod word4;
+pub mod word5;
+pub mod word6;
+pub mod word7;
+pub mod word8;
+pub mod word9;
 pub mod work;
 pub mod workflow;
 

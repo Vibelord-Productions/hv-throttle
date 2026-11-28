@@ -3,13 +3,14 @@
 //! caller's `ports::identity::SessionIntrospectionPort`.
 //!
 //! The golden documents under `tests/fixtures/identity/introspection/` are
-//! hand-written, not generated: the request, three live answers and the
+//! hand-written, not generated: the request, four live answers and the
 //! seven refusals each round-trip byte for byte, and every document under
 //! `refused/` must fail to decode. The bytes the socket wrote before `role`
 //! and `session_method` (hypervibe #226) are checked against a copy of that
 //! release's own answer type. v1 answers person sessions only; its sabotage
 //! legs plant a live answer for a machine actor's session and see it
-//! refused.
+//! refused. The fourth live answer is a campaign trial's (VIBE-3730), the
+//! one machine session answered live, and only with its trial grant.
 //!
 //! The person id, organization, machine and team ids in the fixtures are
 //! illustrative fixture values; the person id is the one hv-service's
@@ -21,11 +22,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use hv_contracts::ident::{ID_MAX_BYTES, LIST_MAX};
+use hv_contracts::ident::{Id, Name};
 use hv_contracts::identity::introspection::*;
 use hv_contracts::identity::{
     GrantSubject, MembershipRole, PrincipalKind, PrincipalRef, SubjectKind,
 };
-use hv_contracts::model::WireEnum;
+use hv_contracts::model::{ModelRef, WireEnum};
+use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::identity::{IntrospectionError, SessionIntrospectionPort};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -340,6 +343,7 @@ fn the_wire_enums_keep_their_spellings() {
         "web_pkce",
         "machine_standing",
         "device_token",
+        "campaign_trial",
     ]);
     table::<MembershipRole>(&["member", "admin", "owner"]);
     table::<IntrospectionOutcome>(&["live", "refused"]);
@@ -358,6 +362,7 @@ fn session_methods_split_into_person_and_machine_actors() {
         (SessionMethod::WebPkce, PrincipalKind::Person),
         (SessionMethod::MachineStanding, PrincipalKind::Machine),
         (SessionMethod::DeviceToken, PrincipalKind::Machine),
+        (SessionMethod::CampaignTrial, PrincipalKind::Machine),
     ];
     assert_eq!(actors.len(), SessionMethod::ALL.len());
     for (method, actor) in actors {
@@ -735,7 +740,7 @@ fn every_fixture_is_a_golden_or_a_refusal() {
         names
     };
     let goldens = names(&dir);
-    assert_eq!(goldens.len(), 11, "{goldens:?}");
+    assert_eq!(goldens.len(), 12, "{goldens:?}");
     for name in &goldens {
         if name.starts_with("request.") {
             round_trip::<IntrospectionRequest>(name);
@@ -850,4 +855,216 @@ fn the_port_carries_one_request_to_one_answer() {
         Wire(vec![b' '; MAX_ANSWER_BYTES + 1]).introspect(&request()),
         Err(IntrospectionError::InvalidAnswer)
     );
+}
+
+const CAMPAIGN: &str = "c0a1b2c3-d4e5-4f60-8a1b-2c3d4e5f6a7b";
+const TRIAL_MACHINE: &str = "d1e2f3a4-b5c6-4d7e-9f80-a1b2c3d4e5f6";
+const EXECUTION: &str = "e7c1d2a3-4b5c-4d6e-8f90-a1b2c3d4e5f6";
+const TRIAL_EXPIRY: &str = "2026-11-23T22:15:00Z";
+const TRIAL_GOLDEN: &str = "answer.live.campaign_trial.json";
+
+fn grant(ceiling: u64) -> TrialGrant {
+    TrialGrant {
+        execution: Id::new(EXECUTION).expect("an execution id"),
+        model: ModelRef {
+            pool: Name::new("lab").expect("a pool"),
+            model: Name::new("pilot").expect("a model"),
+            effort: None,
+        },
+        ceiling_micros: MicroDollars(ceiling),
+    }
+}
+
+fn trial_session(
+    principal: PrincipalKind,
+    ceiling: u64,
+) -> Result<LiveSession, IntrospectionInvariant> {
+    LiveSession::campaign_trial(
+        reference(principal, CAMPAIGN),
+        reference(PrincipalKind::Machine, TRIAL_MACHINE),
+        vec![],
+        TRIAL_EXPIRY,
+        grant(ceiling),
+    )
+}
+
+/// The campaign trial's golden: a dedicated machine principal, `member`,
+/// `campaign_trial` and its grant, the same bytes built and decoded.
+#[test]
+fn the_campaign_trial_golden_carries_its_grant_byte_for_byte() {
+    let answer: IntrospectionAnswer = round_trip(TRIAL_GOLDEN);
+    let live = answer.live().expect("live");
+    assert_eq!(live.principal().kind, PrincipalKind::Machine);
+    assert_eq!(live.role(), MembershipRole::Member);
+    assert_eq!(live.session_method(), SessionMethod::CampaignTrial);
+    assert_eq!(live.expires_at(), TRIAL_EXPIRY);
+    assert_eq!(live.trial(), Some(&grant(5_000_000)));
+    let built = trial_session(PrincipalKind::Machine, 5_000_000).expect("a campaign trial");
+    assert_eq!(built, *live);
+    let line = IntrospectionAnswer::Live(built).to_line();
+    let mut golden = fixture(TRIAL_GOLDEN).into_bytes();
+    golden.push(b'\n');
+    assert_eq!(line, golden);
+    // A person's session never carries a grant.
+    let person = round_trip::<IntrospectionAnswer>("answer.live.json");
+    assert_eq!(person.live().expect("live").trial(), None);
+}
+
+/// Only a `campaign_trial` session carries a grant, and it always does.
+#[test]
+fn only_a_campaign_trial_session_carries_a_trial_grant() {
+    let golden = fixture(TRIAL_GOLDEN);
+    let trial_member =
+        &golden[golden.find(r#","trial":"#).expect("the trial member")..golden.len() - 1];
+    let without = golden.replace(trial_member, "");
+    assert_ne!(without, golden);
+    let error = refused_text::<IntrospectionAnswer>("campaign_trial without its grant", &without);
+    assert!(
+        error.contains("only a campaign_trial session carries a trial grant"),
+        "{error}"
+    );
+    let person = fixture("answer.live.json");
+    let with = format!("{}{}}}", &person[..person.len() - 1], trial_member);
+    let error = refused_text::<IntrospectionAnswer>("a person's session with a grant", &with);
+    assert!(
+        error.contains("only a campaign_trial session carries a trial grant"),
+        "{error}"
+    );
+    for method in ["machine_standing", "device_token"] {
+        let planted = mutate(
+            &golden,
+            r#""session_method":"campaign_trial""#,
+            &format!(r#""session_method":"{method}""#),
+        );
+        refused_text::<IntrospectionAnswer>(method, &planted);
+    }
+    let refused = fixture("answer.refused.not_live.json");
+    let with = format!("{}{}}}", &refused[..refused.len() - 1], trial_member);
+    let error = refused_text::<IntrospectionAnswer>("a refusal with a grant", &with);
+    assert!(error.contains("no identity member"), "{error}");
+}
+
+/// The campaign principal is a machine principal, never a person (K7).
+#[test]
+fn a_campaign_trial_principal_is_never_a_person() {
+    for kind in [
+        PrincipalKind::Person,
+        PrincipalKind::Device,
+        PrincipalKind::LaneAgent,
+    ] {
+        assert_eq!(
+            trial_session(kind, 5_000_000),
+            Err(IntrospectionInvariant::TrialPrincipal),
+            "{kind:?}"
+        );
+    }
+    let golden = fixture(TRIAL_GOLDEN);
+    let planted = golden.replace(
+        &format!(r#"{{"kind":"machine","id":"{CAMPAIGN}""#),
+        &format!(r#"{{"kind":"person","id":"{CAMPAIGN}""#),
+    );
+    assert_ne!(planted, golden);
+    let error = refused_text::<IntrospectionAnswer>("a person as the campaign principal", &planted);
+    assert!(error.contains("never a person"), "{error}");
+    // LiveSession::new never builds one.
+    assert_eq!(
+        session(MembershipRole::Member, SessionMethod::CampaignTrial),
+        Err(IntrospectionInvariant::MachineSession(
+            SessionMethod::CampaignTrial
+        ))
+    );
+}
+
+/// A campaign trial's role is exactly `member`.
+#[test]
+fn a_campaign_trial_carries_exactly_member() {
+    let golden = fixture(TRIAL_GOLDEN);
+    for role in ["admin", "owner"] {
+        let planted = mutate(
+            &golden,
+            r#""role":"member""#,
+            &format!(r#""role":"{role}""#),
+        );
+        let error = refused_text::<IntrospectionAnswer>(role, &planted);
+        assert!(error.contains("carries the role member"), "{role}: {error}");
+    }
+}
+
+/// The ceiling is at least one micro-dollar and fits a signed 64-bit column.
+#[test]
+fn a_campaign_trial_ceiling_is_at_least_one_micro_and_fits_a_signed_column() {
+    assert_eq!(TRIAL_CEILING_MAX_MICROS, i64::MAX as u64);
+    for ceiling in [0, TRIAL_CEILING_MAX_MICROS + 1, u64::MAX] {
+        assert_eq!(
+            trial_session(PrincipalKind::Machine, ceiling),
+            Err(IntrospectionInvariant::TrialCeiling),
+            "{ceiling}"
+        );
+    }
+    for ceiling in [1, TRIAL_CEILING_MAX_MICROS] {
+        assert!(
+            trial_session(PrincipalKind::Machine, ceiling).is_ok(),
+            "{ceiling}"
+        );
+    }
+    let golden = fixture(TRIAL_GOLDEN);
+    let planted = mutate(
+        &golden,
+        r#""ceiling_micros":5000000"#,
+        r#""ceiling_micros":0"#,
+    );
+    let error = refused_text::<IntrospectionAnswer>("a zero ceiling", &planted);
+    assert!(error.contains("at least one micro-dollar"), "{error}");
+}
+
+/// The grant is closed: an unknown member or a missing one is refused.
+#[test]
+fn a_trial_grant_is_closed() {
+    let golden = fixture(TRIAL_GOLDEN);
+    let planted = mutate(
+        &golden,
+        r#""ceiling_micros":5000000"#,
+        r#""ceiling_micros":5000000,"reset":"daily""#,
+    );
+    refused_text::<IntrospectionAnswer>("an unknown grant member", &planted);
+    let planted = mutate(&golden, r#","ceiling_micros":5000000"#, "");
+    refused_text::<IntrospectionAnswer>("a grant without its ceiling", &planted);
+    let planted = mutate(
+        &golden,
+        r#""execution":"e7c1d2a3-4b5c-4d6e-8f90-a1b2c3d4e5f6","#,
+        "",
+    );
+    refused_text::<IntrospectionAnswer>("a grant without its execution", &planted);
+}
+
+/// rocket-review's fix (a1): a campaign trial carries AT MOST ONE team, the campaign's own, because team routes and
+/// team budgets read a session's teams. None is allowed; two are refused, built and decoded.
+#[test]
+fn a_campaign_trial_carries_at_most_one_team() {
+    let with = |teams: Vec<GrantSubject>| {
+        LiveSession::campaign_trial(
+            reference(PrincipalKind::Machine, CAMPAIGN),
+            reference(PrincipalKind::Machine, TRIAL_MACHINE),
+            teams,
+            TRIAL_EXPIRY,
+            grant(5_000_000),
+        )
+    };
+    assert!(with(vec![]).is_ok(), "no team");
+    assert!(with(vec![team(TEAM)]).is_ok(), "the campaign's one team");
+    assert_eq!(
+        with(vec![
+            team(TEAM),
+            team("b4e3d2c1-0f9e-4b8a-9d7c-6f5e4d3c2b1a")
+        ]),
+        Err(IntrospectionInvariant::TrialTeams),
+        "two teams"
+    );
+    let golden = fixture(TRIAL_GOLDEN);
+    let two = format!(
+        r#""teams":[{{"kind":"team","id":"{TEAM}","org":"{ORG}"}},{{"kind":"team","id":"b4e3d2c1-0f9e-4b8a-9d7c-6f5e4d3c2b1a","org":"{ORG}"}}]"#
+    );
+    let planted = mutate(&golden, r#""teams":[]"#, &two);
+    let error = refused_text::<IntrospectionAnswer>("a campaign trial with two teams", &planted);
+    assert!(error.contains("at most one team"), "{error}");
 }

@@ -105,6 +105,10 @@ impl StoreRegistration {
     /// 0010 adds the restricted economics role and views outside the pinned schema.
     /// 0011 adds nullable native claim identity columns.
     /// 0012 adds the durable spent proof table.
+    /// 0017 widens the request record's three kind and method CHECKs to a
+    /// campaign trial's machine stamp and ties them in one row CHECK.
+    /// 0018 adds the nullable billing of the pool a claimed call was admitted
+    /// under.
     /// None removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the
@@ -168,15 +172,15 @@ mod tests {
                 .map(|m| format!("{}@{}", registration.store, m.version))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 16);
+            assert_eq!(registration.writer_schema(), 18);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(6), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(7), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            for version in 7..=16 {
+            for version in 7..=18 {
                 assert_eq!(registration.step_kind(version), Some(StepKind::Expand));
             }
-            assert_eq!(registration.step_kind(17), None);
+            assert_eq!(registration.step_kind(19), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(

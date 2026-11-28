@@ -125,6 +125,7 @@ impl RemoteAdmission for Double {
                 principal: NativePrincipal::remote_person(&principal, call.forwarder_uid),
                 stamp: stamp(person, org, role),
                 hold: None,
+                trial: None,
             })
         })
     }
@@ -164,6 +165,7 @@ fn record(
         request_class: None,
         catalog_revision: None,
         outcome: Some("admitted".to_owned()),
+        dispatch_billing: None,
         request_id: request_id(n),
         operation_id: operation.map(str::to_owned),
         received_at_us: W0 + i64::from(n) * 60_000_000,
@@ -793,6 +795,168 @@ async fn every_usage_response_carries_its_as_of_time_and_source() {
         401
     );
     assert_eq!(get(&rig.socket, OWNER, "team=bad").await.0, 400);
+}
+
+/// VIBE-3752: the route answers a window that holds a call whose cost is
+/// unknown. The fact is the one the team path writes for such a call: no
+/// basis, no capacity class, settlement coverage `unknown`. The call is an
+/// unknown line and the totals are a lower bound: no complete figure, the
+/// known subtotal as it was, one more unknown request.
+#[tokio::test]
+async fn a_call_whose_cost_is_unknown_is_an_unknown_line_and_the_read_answers_a_lower_bound() {
+    let rig = rig().await;
+    let (_, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    let before = document(&body);
+    let mut store = SqliteStore::open(&rig.store_path).unwrap();
+    store
+        .insert_request(&record(7, Some(O3), BEN, true, None), None, None)
+        .unwrap();
+    let mut row = FactRow::new(
+        &request_id(107),
+        W0 + 5 * HOUR,
+        DEPLOYMENT,
+        ORG,
+        "request",
+        "hv-inferenced",
+        &request_id(7),
+    );
+    row.catalog_revision = Some("0123456789abc".to_owned());
+    row.team_id = Some(ORG.to_owned());
+    row.provider = Some("anthropic".to_owned());
+    row.model = Some("claude-sonnet-4-5".to_owned());
+    row.settlement_coverage = Some("unknown".to_owned());
+    row.request_id = Some(request_id(7));
+    row.operation_id = Some(O3.to_owned());
+    store.insert_facts(&[row]).unwrap();
+    drop(store);
+    let (status, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(
+        status,
+        200,
+        "OBSERVED {status} with {} for a window that holds one call of unknown cost; EXPECTED \
+         the document",
+        String::from_utf8_lossy(&body)
+    );
+    let doc = document(&body);
+    let line = doc
+        .members
+        .iter()
+        .flat_map(|row| &row.operations)
+        .flat_map(|group| &group.requests)
+        .find(|line| line.request_id.as_str() == request_id(7))
+        .expect("the call's line");
+    assert_eq!(line.facts.len(), 1, "the call's one fact");
+    assert_eq!(
+        (
+            line.facts[0].capacity_basis,
+            line.facts[0].basis,
+            serde_json::to_value(line.facts[0].valuation).unwrap()
+        ),
+        (None, None, serde_json::json!("unknown")),
+        "OBSERVED (capacity, basis, valuation) of the call's line; EXPECTED all unknown"
+    );
+    let was = &before.totals.cost.basis.overflow_list_price;
+    let now = &doc.totals.cost.basis.overflow_list_price;
+    assert_eq!(
+        (now.micros, now.known_micros, now.unknown_requests),
+        (None, was.known_micros, was.unknown_requests + 1),
+        "OBSERVED (complete micros, known micros, unknown requests) of the totals; EXPECTED no \
+         complete figure, the known subtotal as before and one more unknown request"
+    );
+}
+
+/// The writer's half of VIBE-3752 as the read meets it: a call whose cost
+/// is unknown and whose fact states the capacity its attempt recorded (no
+/// basis, no amount, settlement coverage `unknown`, as the team path now
+/// writes it). The read answers; the call's line carries that capacity and
+/// the team as its holder; the totals are the same lower bound as for a
+/// fact that states nothing.
+#[tokio::test]
+async fn a_call_whose_cost_is_unknown_reads_under_the_capacity_its_fact_states() {
+    use hv_contracts::ports::inference::CapacityClass;
+    let rig = rig().await;
+    let (_, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    let before = document(&body);
+    let mut store = SqliteStore::open(&rig.store_path).unwrap();
+    let cases = [
+        (
+            7,
+            "subscription",
+            Some("subscription"),
+            CapacityClass::Subscription,
+        ),
+        (8, "api_key", None, CapacityClass::ApiKey),
+        (9, "overflow", Some("paid"), CapacityClass::Overflow),
+        (10, "reserved", None, CapacityClass::Reserved),
+    ];
+    for (n, class, lane, _) in cases {
+        store
+            .insert_request(&record(n, Some(O3), BEN, true, None), None, None)
+            .unwrap();
+        let mut row = FactRow::new(
+            &request_id(100 + n),
+            W0 + 5 * HOUR,
+            DEPLOYMENT,
+            ORG,
+            "request",
+            "hv-inferenced",
+            &request_id(n),
+        );
+        row.catalog_revision = Some("0123456789abc".to_owned());
+        row.team_id = Some(ORG.to_owned());
+        row.provider = Some("anthropic".to_owned());
+        row.model = Some("claude-sonnet-4-5".to_owned());
+        row.settlement_coverage = Some("unknown".to_owned());
+        row.capacity_class = Some(class.to_owned());
+        row.lane = lane.map(str::to_owned);
+        row.request_id = Some(request_id(n));
+        row.operation_id = Some(O3.to_owned());
+        store.insert_facts(&[row]).unwrap();
+    }
+    drop(store);
+    let (status, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(
+        status,
+        200,
+        "OBSERVED {status} with {} for a window that holds four calls of unknown cost, each \
+         with its capacity stated; EXPECTED the document",
+        String::from_utf8_lossy(&body)
+    );
+    let doc = document(&body);
+    for (n, _, _, capacity) in cases {
+        let line = doc
+            .members
+            .iter()
+            .flat_map(|row| &row.operations)
+            .flat_map(|group| &group.requests)
+            .find(|line| line.request_id.as_str() == request_id(n))
+            .expect("the call's line");
+        assert_eq!(line.facts.len(), 1, "the call's one fact");
+        assert_eq!(
+            (
+                line.facts[0].capacity_basis,
+                line.facts[0].basis,
+                serde_json::to_value(line.facts[0].valuation).unwrap(),
+                line.facts[0].holder.as_ref().map(|holder| holder.as_str()),
+            ),
+            (
+                Some(capacity),
+                None,
+                serde_json::json!("unknown"),
+                Some(ORG)
+            ),
+            "OBSERVED (capacity, basis, valuation, holder) of the call's line; EXPECTED the \
+             stated capacity, an unknown cost and the team as holder"
+        );
+    }
+    let was = &before.totals.cost.basis.overflow_list_price;
+    let now = &doc.totals.cost.basis.overflow_list_price;
+    assert_eq!(
+        (now.micros, now.known_micros, now.unknown_requests),
+        (None, was.known_micros, was.unknown_requests + 4),
+        "OBSERVED (complete micros, known micros, unknown requests) of the totals; EXPECTED no \
+         complete figure, the known subtotal as before and four more unknown requests"
+    );
 }
 
 #[tokio::test]

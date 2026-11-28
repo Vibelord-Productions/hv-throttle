@@ -167,20 +167,20 @@ fn fixtures_cover_every_method_result_and_event() {
         .copied()
         .filter(|method| *method != MethodName::Event && !method.is_work_port_method())
         .collect();
-    assert_eq!(ItemKind::ALL.len(), 19, "nineteen item kinds");
+    assert_eq!(ItemKind::ALL.len(), 20, "twenty item kinds");
     assert_eq!(event_kinds.len(), 17, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        59,
-        "36 client methods, 7 server requests, 1 notification, 15 Work port methods"
+        60,
+        "37 client methods, 7 server requests, 1 notification, 15 Work port methods"
     );
     assert_eq!(
         MethodName::ALL
             .iter()
             .filter(|method| !method.is_work_port_method())
             .count(),
-        44,
-        "the rocket.app/1 export: 36 client methods, 7 server requests, 1 notification"
+        45,
+        "the rocket.app/1 export: 37 client methods, 7 server requests, 1 notification"
     );
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
@@ -495,8 +495,10 @@ fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry(
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: common::name(EXECUTION_HOLDER_GONE),
         message: common::short("this session can no longer run commands"),
+        detail: None,
     };
     let json = serde_json::to_string(&error).expect("encode the error");
     assert!(json.contains(r#""code":"execution_holder_gone""#), "{json}");
@@ -1090,8 +1092,9 @@ fn every_added_method_is_a_named_capability() {
     }
     // Twenty-six before the Work socket family; fifteen more with `work/*`
     // (twelve, the offer of a verification among them since VIBE-3404),
-    // `work/execution` (two) and `workspace/enroll` (its own word).
-    assert_eq!(added, 41);
+    // `work/execution` (two) and `workspace/enroll` (its own word); then
+    // `workspace/files` (its own word, VIBE-3720 v2).
+    assert_eq!(added, 42);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(
@@ -1117,6 +1120,7 @@ fn every_added_method_is_a_named_capability() {
         MethodName::WorkflowStatus,
         MethodName::WorkflowList,
         MethodName::UsageRead,
+        MethodName::WorkspaceFiles,
     ] {
         assert!(!method.is_input_bearing(), "{method}");
     }
@@ -1171,4 +1175,53 @@ fn content_refs_hold_only_pageable_kinds() {
             bytes: 4
         })
     );
+}
+
+/// A `workspace/files` row is a path relative to the workspace root, checked
+/// at decode (integration's admission, 23 November 2026): an absolute path,
+/// a part that climbs (`..`), an empty or `.` part and a control character
+/// are refused, so a client is never handed a path outside the root.
+#[test]
+fn a_workspace_path_refuses_an_absolute_climbing_or_control_path_at_decode() {
+    for good in [
+        "note.txt",
+        "docs/notes/old-note.txt",
+        "a b/..c",
+        ".hidden/x",
+    ] {
+        let path: WorkspacePath = serde_json::from_value(serde_json::json!(good))
+            .unwrap_or_else(|error| panic!("OBSERVED {good:?} refused ({error}); EXPECTED kept"));
+        assert_eq!(path.as_str(), good);
+    }
+    for bad in [
+        "/etc/passwd",
+        "../outside.txt",
+        "docs/../../outside.txt",
+        "docs//note.txt",
+        "./note.txt",
+        "docs/",
+        "note\u{7}.txt",
+        "",
+    ] {
+        assert!(
+            serde_json::from_value::<WorkspacePath>(serde_json::json!(bad)).is_err(),
+            "OBSERVED {bad:?} decoded as a workspace path; EXPECTED it refused"
+        );
+    }
+    let long = "a".repeat(WORKSPACE_PATH_MAX_BYTES + 1);
+    assert!(WorkspacePath::new(&long).is_err());
+}
+
+/// Each method no record holds is a read with its own capability word, and
+/// never input-bearing, so no input disposition or exec line can name it
+/// (integration's ruling of 23 November 2026, record-format's condition).
+#[test]
+fn an_unrecorded_method_is_a_read_with_its_own_word_and_bears_no_input() {
+    assert_eq!(UNRECORDED_METHODS, &[MethodName::WorkspaceFiles]);
+    for method in UNRECORDED_METHODS {
+        assert!(!method.is_input_bearing(), "{method}");
+        assert!(method.is_client_method(), "{method}");
+        assert!(!method.is_work_port_method(), "{method}");
+        assert_eq!(method.capability(), Some(method.wire()), "{method}");
+    }
 }

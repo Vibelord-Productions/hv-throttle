@@ -8,12 +8,16 @@ use serde_json::Value;
 
 use crate::ident::{self, BoundedVec, Id, Name, OperationId};
 use crate::model::wire_enum;
+use crate::relay_documents::Applies;
 use crate::settings::{Scope, SettingKey};
 
 pub mod schema;
 
 /// Maximum settings in one configuration answer.
 pub const CONFIG_SHOW_SETTINGS_MAX: usize = 4096;
+
+/// Maximum layers one setting names as not used: one per scope.
+pub const NOT_USED_MAX: usize = Scope::ALL.len();
 
 /// Arguments accepted by the local `command.config.show` handler.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,54 @@ pub struct ConfigShowSetting {
     pub scope: Option<Scope>,
     /// Revision reported by the settings reader.
     pub revision: u64,
+    /// To what and when the setting applies (S3a; the same type as the
+    /// relay document's, so the two answers cannot drift). Absent in an
+    /// answer from a service before S3a; a present `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "ident::present"
+    )]
+    pub applies: Option<Applies>,
+    /// The caller's layers whose value of this key was not taken (the
+    /// settings guard, C2), widest first. Absent when there is none; a
+    /// present `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "ident::present"
+    )]
+    pub not_used: Option<BoundedVec<NotUsedLayer, NOT_USED_MAX>>,
+}
+
+wire_enum! {
+    /// Why a layer's value of a guarded key was not taken (the settings
+    /// guard, C2). The words a person reads come from the copy gate's table.
+    pub enum NotUsedReason {
+        /// A stored layer's list of credential names lets through a name
+        /// the layers above it did not.
+        CredentialBeyondInherited = "credential_beyond_inherited",
+        /// A guarded key is never taken from a file a repository, plugin or
+        /// lane carries.
+        GuardedKeyFromFile = "guarded_key_from_file",
+        /// The value would widen what the layers above it decided.
+        WidensInheritedBound = "widens_inherited_bound",
+        /// An allow rule is never taken from a file-carried layer.
+        AllowRuleFromFile = "allow_rule_from_file",
+        /// The layer's rules leave out a deny or ask the layers above it
+        /// set; those are kept.
+        DropsInheritedRule = "drops_inherited_rule",
+    }
+}
+
+/// One layer whose value of a setting was not taken, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotUsedLayer {
+    /// The layer's scope (never its subject).
+    pub scope: Scope,
+    /// Why it was not taken.
+    pub reason: NotUsedReason,
 }
 
 wire_enum! {
