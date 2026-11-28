@@ -64,6 +64,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the unresolved work body: the hv.work-unresolved/1 schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/ports/work/tasks_schema.rs",
+        "the task list page (VIBE-3861 section 6): the work-tasks schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/conversation/schema.rs",
         "LNS-FR-15 and LNS-FR-16, Lanes': the decision documents' schema export builds JSON Schema documents",
     ),
