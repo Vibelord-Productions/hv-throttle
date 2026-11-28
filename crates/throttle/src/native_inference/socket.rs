@@ -923,7 +923,9 @@ mod tests {
                 released = changed.wait(released).unwrap();
             }
             self.active.fetch_sub(1, Ordering::SeqCst);
-            Err(UsageReadFailure::Unavailable("test read released".to_owned()))
+            Err(UsageReadFailure::Unavailable(
+                "test read released".to_owned(),
+            ))
         }
     }
 
@@ -1716,7 +1718,7 @@ mod tests {
         let error: hv_contracts::ports::inference::InferenceError =
             serde_json::from_str(body).unwrap();
         assert!(
-            matches!(error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4096")),
+            matches!(&error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4096")),
             "OBSERVED {error:?}; EXPECTED usage_facts_too_many with bound 4096"
         );
     }

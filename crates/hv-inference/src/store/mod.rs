@@ -286,7 +286,10 @@ impl fmt::Display for StoreError {
             StoreError::Refused(refusal) => write!(f, "refused: {refusal:?}"),
             StoreError::Migration(refusal) => write!(f, "migration refused: {refusal:?}"),
             StoreError::FactsOverBound { bound } => {
-                write!(f, "more than {bound} usage facts exceed the run receipt bound {bound}")
+                write!(
+                    f,
+                    "more than {bound} usage facts exceed the run receipt bound {bound}"
+                )
             }
             StoreError::InvalidInput(detail) => write!(f, "invalid input: {detail}"),
             StoreError::Backend(detail) => write!(f, "store backend: {detail}"),
