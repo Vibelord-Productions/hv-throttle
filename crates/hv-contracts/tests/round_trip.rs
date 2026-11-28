@@ -1057,6 +1057,7 @@ fn a_turn_refused_while_the_model_service_is_away_has_its_own_reason() {
         ERROR_REASONS.contains(&"model_service_unreachable"),
         "model_service_unreachable is not a registered refusal reason"
     );
+    assert_eq!(MODEL_SERVICE_UNREACHABLE, "model_service_unreachable");
     assert!(
         !ERROR_REASONS.contains(&"throttle_unreachable"),
         "throttle_unreachable keeps its one meaning, the exec ending"
