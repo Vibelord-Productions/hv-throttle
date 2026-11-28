@@ -33,6 +33,7 @@ fn files(dir: &Path) -> Vec<PathBuf> {
         .expect("read the fixture directory")
         .map(|entry| entry.expect("fixture entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter(|path| path.file_name().is_some_and(|name| name != "index.json"))
         .collect();
     found.sort();
     found
@@ -501,4 +502,59 @@ fn an_operations_reading_maps_onto_the_facts_and_keeps_its_wire() {
         absent_seen > 0,
         "the readings fixtures hold absent readings"
     );
+}
+
+/// The emulator collector's index (hypervibe-plugins' form, `hypervibe.emulator-fixtures/1`, VIBE-3861): one
+/// top-level `root` that is the index's own folder, and rows whose cases (positive, partial, unknown, refused,
+/// recovery) list `{file, reader, expect}` entries or name their gap. Every fixture under the root is listed exactly
+/// once, a golden as `ok` and a refused document as `malformed`, and each entry's expectation is what `decode` does.
+#[test]
+fn the_emulator_index_lists_every_fixture_once_with_what_decode_does() {
+    let root = fixtures();
+    let index: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join("index.json")).expect("the emulator index exists"),
+    )
+    .expect("the index is JSON");
+    assert_eq!(index["schema"], "hypervibe.emulator-fixtures/1");
+    assert_eq!(
+        index["root"],
+        "crates/hv-contracts/tests/fixtures/projection_facts"
+    );
+    let mut listed = Vec::new();
+    for row in index["rows"].as_array().expect("rows") {
+        for (case, entries) in row["cases"].as_object().expect("cases") {
+            assert!(
+                ["positive", "partial", "unknown", "refused", "recovery"].contains(&case.as_str()),
+                "{case}"
+            );
+            let Some(entries) = entries.as_array() else {
+                assert!(
+                    entries.get("not_applicable").is_some(),
+                    "{case} names its gap"
+                );
+                continue;
+            };
+            for entry in entries {
+                let file = entry["file"].as_str().expect("a file").to_owned();
+                assert_eq!(entry["reader"], "hv_contracts::projection_facts::decode");
+                let decoded = decode(&fs::read(root.join(&file)).expect("a listed fixture"));
+                let expect = if decoded.is_ok() { "ok" } else { "malformed" };
+                assert_eq!(entry["expect"], expect, "{file}");
+                listed.push(file);
+            }
+        }
+    }
+    let mut present: Vec<String> = files(&root)
+        .into_iter()
+        .chain(files(&root.join("refused")))
+        .map(|path| {
+            path.strip_prefix(&root)
+                .expect("under the root")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    present.sort();
+    listed.sort();
+    assert_eq!(listed, present, "every fixture is listed exactly once");
 }
