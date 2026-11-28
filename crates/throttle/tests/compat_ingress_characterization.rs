@@ -31,7 +31,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use bytes::Bytes;
-use reqwest::Client;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
@@ -281,7 +280,7 @@ async fn self_loopback_compat_collapses_double_schedule_to_one_pass() {
     };
     let _proxy = serve_on(counted_app, own_listener);
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("http://{own_addr}/v1/chat/completions"))
         .header("content-type", "application/json")
         .json(&openai_chat_body())
@@ -336,7 +335,7 @@ async fn external_compat_passthrough_stamps_headers_single_hop() {
         create_app_with_state(config, StateStore::new_empty(), Some(upstream.url())).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&openai_chat_body())
@@ -403,7 +402,7 @@ async fn external_compat_passthrough_raw_status_error() {
         create_app_with_state(config, StateStore::new_empty(), Some(upstream.url())).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&openai_chat_body())

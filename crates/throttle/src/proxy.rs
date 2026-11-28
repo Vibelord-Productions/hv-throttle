@@ -24387,6 +24387,31 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
 mod tests {
     use super::*;
 
+    /// VIBE-3916: with no remote key a pool listener serves only its own
+    /// pool's managed client token, so a test request that reaches the pool
+    /// pipeline presents the token of the SAME snapshot `s` was built over,
+    /// on the carrier that pool's managed clients use (`Authorization:
+    /// Bearer` for Codex and DeepSeek, `x-api-key` for the Anthropic-wire
+    /// pools).
+    fn as_managed_client(s: &AppState, pool: &str, mut request: Request) -> Request {
+        let token = s
+            .managed_local_tokens
+            .for_pool(pool)
+            .unwrap_or_else(|| panic!("no managed local client token for pool {pool:?}"));
+        let (name, value) = match pool {
+            "codex" | "deepseek" => (axum::http::header::AUTHORIZATION, format!("Bearer {token}")),
+            _ => (
+                axum::http::HeaderName::from_static("x-api-key"),
+                token.to_owned(),
+            ),
+        };
+        request.headers_mut().insert(
+            name,
+            axum::http::HeaderValue::from_str(&value).expect("a managed token is a header value"),
+        );
+        request
+    }
+
     #[test]
     fn cp16_strict_admission_refused_debug_redacts_every_payload() {
         use crate::paid_ceiling::{CeilingError, MicrosConversionError, SpendOwner};
@@ -24550,8 +24575,10 @@ mod tests {
                 ))
                 .unwrap();
             if openai {
+                let request = as_managed_client(&state, "codex", request);
                 let _ = run_pipeline(state, request, CodexDialect).await;
             } else {
+                let request = as_managed_client(&state, "claude", request);
                 let _ = run_pipeline(state, request, AnthropicDialect::CLAUDE).await;
             }
             server.abort();
@@ -25924,10 +25951,16 @@ mod tests {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap();
+        // VIBE-3916: the Z.ai listener serves only its own managed token.
+        let zai_token = tokens
+            .for_pool("zai")
+            .expect("a managed Z.ai token")
+            .to_owned();
         let send = |addr: std::net::SocketAddr| {
             client
                 .post(format!("http://{addr}/v1/messages"))
                 .header("anthropic-version", "2023-06-01")
+                .header("x-api-key", &zai_token)
                 .json(&json!({
                     "model": "claude-sonnet-4-6",
                     "max_tokens": 8,
@@ -26634,6 +26667,7 @@ mod tests {
                 .unwrap(),
             ))
             .unwrap();
+        let request = as_managed_client(&state, "kimi", request);
         let response = run_pipeline(state, request, AnthropicDialect::KIMI)
             .await
             .expect("the real Kimi pipeline must reach the upstream");
@@ -27374,8 +27408,9 @@ mod tests {
         config
     }
 
-    fn sec06_messages_request() -> Request {
-        Request::builder()
+    /// Presents the Claude pool's managed token of `s` (VIBE-3916).
+    fn sec06_messages_request(s: &AppState) -> Request {
+        let request = Request::builder()
             .method("POST")
             .uri("/v1/messages")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -27387,7 +27422,8 @@ mod tests {
                 }))
                 .unwrap(),
             ))
-            .unwrap()
+            .unwrap();
+        as_managed_client(s, "claude", request)
     }
 
     /// VIBE-3025 (FLE-217): a paid 503 BEFORE CONTENT through the REAL Claude
@@ -27410,7 +27446,7 @@ mod tests {
             );
             let _ = run_pipeline(
                 s.clone(),
-                sec06_messages_request(),
+                sec06_messages_request(&s),
                 AnthropicDialect::CLAUDE,
             )
             .await;
@@ -27483,7 +27519,7 @@ mod tests {
         );
         let _ = run_pipeline(
             s.clone(),
-            sec06_messages_request(),
+            sec06_messages_request(&s),
             AnthropicDialect::CLAUDE,
         )
         .await;
@@ -27661,6 +27697,7 @@ mod tests {
                 .unwrap(),
             ))
             .unwrap();
+        let request = as_managed_client(&claude, "claude", request);
         let _ = run_pipeline(claude.clone(), request, AnthropicDialect::CLAUDE).await;
         server.abort();
         assert_eq!(
@@ -27690,6 +27727,7 @@ mod tests {
                 serde_json::to_vec(&json!({"model": codex_model, "input": "hello"})).unwrap(),
             ))
             .unwrap();
+        let request = as_managed_client(&codex, "codex", request);
         let refused = run_pipeline(codex.clone(), request, CodexDialect).await;
         server.abort();
         // BEY-7181: the Codex route renders the same typed refusal as a
@@ -27781,6 +27819,7 @@ mod tests {
                     serde_json::to_vec(&request).unwrap(),
                 ))
                 .unwrap();
+            let request = as_managed_client(&codex, "codex", request);
             let refused = run_pipeline(codex.clone(), request, CodexDialect).await;
             assert!(
                 matches!(
@@ -27901,8 +27940,9 @@ mod tests {
         config
     }
 
-    fn sec06_codex_request(stream: bool) -> Request {
-        Request::builder()
+    /// Presents the Codex pool's managed token of `s` (VIBE-3916).
+    fn sec06_codex_request(s: &AppState, stream: bool) -> Request {
+        let request = Request::builder()
             .method("POST")
             .uri("/backend-api/codex/responses")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -27912,7 +27952,8 @@ mod tests {
                 )
                 .unwrap(),
             ))
-            .unwrap()
+            .unwrap();
+        as_managed_client(s, "codex", request)
     }
 
     /// Q18 (SEC-06, D6): each `CodexDialect::serve` error arm — transport
@@ -27964,7 +28005,7 @@ mod tests {
             };
             let recorder = Arc::new(SettlementRecorder::default());
             let s = compose_with_sink(codex_paid_config(&url), StateStore::new_empty(), &recorder);
-            let _ = run_pipeline(s.clone(), sec06_codex_request(false), CodexDialect).await;
+            let _ = run_pipeline(s.clone(), sec06_codex_request(&s, false), CodexDialect).await;
             if let Some(server) = server {
                 server.abort();
             }
@@ -28021,7 +28062,7 @@ mod tests {
             let (url, hits, server) = spawn_codex_paid_upstream(reply).await;
             let recorder = Arc::new(SettlementRecorder::default());
             let s = compose_with_sink(codex_paid_config(&url), StateStore::new_empty(), &recorder);
-            let response = run_pipeline(s.clone(), sec06_codex_request(stream), CodexDialect)
+            let response = run_pipeline(s.clone(), sec06_codex_request(&s, stream), CodexDialect)
                 .await
                 .unwrap_or_else(|_| panic!("{label}: the HTTP-200 failure is served"));
             let _ = axum::body::to_bytes(response.into_body(), 1024 * 1024).await;
@@ -28074,7 +28115,7 @@ mod tests {
         let (url, hits, server) = spawn_codex_paid_upstream(CodexPaidReply::FailedSse).await;
         let recorder = Arc::new(SettlementRecorder::default());
         let s = compose_with_sink(codex_paid_config(&url), StateStore::new_empty(), &recorder);
-        let response = run_pipeline(s.clone(), sec06_codex_request(true), CodexDialect)
+        let response = run_pipeline(s.clone(), sec06_codex_request(&s, true), CodexDialect)
             .await
             .unwrap_or_else(|_| panic!("the HTTP-200 failure is served"));
         let _ = axum::body::to_bytes(response.into_body(), 1024 * 1024).await;
@@ -28155,7 +28196,7 @@ mod tests {
     /// Serve one buffered Codex request through the real serve loop and
     /// return the newest request-log row it recorded.
     async fn codex_route_row(s: &AppState) -> crate::state::RequestLog {
-        let response = run_pipeline(s.clone(), sec06_codex_request(false), CodexDialect)
+        let response = run_pipeline(s.clone(), sec06_codex_request(s, false), CodexDialect)
             .await
             .unwrap_or_else(|_| panic!("the Codex request is served"));
         let _ = axum::body::to_bytes(response.into_body(), 1024 * 1024).await;
@@ -28507,6 +28548,7 @@ mod tests {
                     .unwrap(),
                 ))
                 .unwrap();
+            let request = as_managed_client(&s, "claude", request);
             let _ = run_pipeline(s.clone(), request, AnthropicDialect::CLAUDE).await;
             server.abort();
 
@@ -28588,7 +28630,7 @@ mod tests {
         let s = compose_with_sink(paid_refusal_config(&upstream), store, &recorder);
         let _ = run_pipeline(
             s.clone(),
-            sec06_messages_request(),
+            sec06_messages_request(&s),
             AnthropicDialect::CLAUDE,
         )
         .await;
@@ -39387,7 +39429,6 @@ output = ["text"]
         const ATTEMPT: &str = "rr-attempt/2026-09-16/carrier-0001";
         const QUALIFIED_MODEL: &str = "gpt-5-codex";
         const ACCOUNT_TOKEN: &str = "account-access-token";
-        const RELAY_BEARER: &str = "relay-capability-not-a-credential";
         const CODEX_ACCOUNT: &str = "codex/attempt-pool";
 
         fn unix_now() -> u64 {
@@ -39792,6 +39833,11 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
         struct Harness {
             url: String,
             state: StateStore,
+            /// The relay's own bearer: the Codex pool's managed client token
+            /// of the snapshot this app was built over (VIBE-3916: the Codex
+            /// listener takes only it on `Authorization: Bearer`). It is a
+            /// local-proxy credential, never forwarded upstream.
+            relay_bearer: String,
             _task: tokio::task::JoinHandle<()>,
         }
 
@@ -39832,6 +39878,11 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
                 build_app_state(config, state.clone(), None, None, &runtime).expect("app state");
             app_state.execution_authority = authority;
             app_state.sabotage_skip_attempt_carrier = sabotage_skip_attempt_carrier;
+            let relay_bearer = app_state
+                .managed_local_tokens
+                .for_pool("codex")
+                .expect("a managed Codex client token")
+                .to_owned();
             let (router, _, _) =
                 finish_combined_app(app_state, credentials, None).expect("combined app");
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -39844,6 +39895,7 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
             Harness {
                 url,
                 state,
+                relay_bearer,
                 _task: task,
             }
         }
@@ -39864,7 +39916,7 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
         ) -> reqwest::Response {
             let mut request = reqwest::Client::new()
                 .post(format!("{}{path}", harness.url))
-                .header("authorization", format!("Bearer {RELAY_BEARER}"))
+                .header("authorization", format!("Bearer {}", harness.relay_bearer))
                 .json(&body);
             if let Some(carrier) = carrier {
                 request = request.header(ATTEMPT_CARRIER_HEADER, carrier);
@@ -39991,7 +40043,7 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
                 format!("Bearer {ACCOUNT_TOKEN}").as_bytes(),
             ));
             // Never the grant, never the relay's own bearer.
-            let relay_fp = fingerprint(format!("Bearer {RELAY_BEARER}").as_bytes());
+            let relay_fp = fingerprint(format!("Bearer {}", harness.relay_bearer).as_bytes());
             for request in recorder.requests() {
                 assert!(
                     request

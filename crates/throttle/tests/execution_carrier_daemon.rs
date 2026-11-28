@@ -85,12 +85,16 @@ async fn a_carried_request_is_refused_before_upstream_and_a_plain_one_forwards_w
     let daemon = SpawnedDaemon::spawn_two_family_pools(&claude, recorder.url()).await;
     let client = reqwest::Client::new();
     let codex = format!("{}/backend-api/codex/responses", daemon.codex_pool_url());
+    // VIBE-3916: the Codex data port serves only its managed client token, so
+    // the caller presents it as a managed client would; it is still the
+    // caller's bearer, never the account credential.
+    let caller_bearer = format!("Bearer {}", daemon.pool_token("codex"));
 
     // Arm 1: carrier + the deployed composition's `None` policy → 503, a
     // strict §8 document, no correlation invented, nothing upstream.
     let response = client
         .post(&codex)
-        .header("authorization", "Bearer relay-capability-not-a-credential")
+        .header("authorization", &caller_bearer)
         .header(ATTEMPT_CARRIER_HEADER, "grant-payload.grant-signature")
         .json(&responses_body(true))
         .send()
@@ -119,7 +123,7 @@ async fn a_carried_request_is_refused_before_upstream_and_a_plain_one_forwards_w
     // under the ACCOUNT credential the harness seeded for `codex-a`.
     let response = client
         .post(&codex)
-        .header("authorization", "Bearer relay-capability-not-a-credential")
+        .header("authorization", &caller_bearer)
         .json(&responses_body(true))
         .send()
         .await
@@ -145,7 +149,7 @@ async fn a_carried_request_is_refused_before_upstream_and_a_plain_one_forwards_w
     recorder.assert_bearer_fingerprint_is(&fingerprint(
         format!("Bearer {CODEX_FIXTURE_ACCESS_TOKEN}").as_bytes(),
     ));
-    let caller_fp = fingerprint(b"Bearer relay-capability-not-a-credential");
+    let caller_fp = fingerprint(caller_bearer.as_bytes());
     assert!(
         recorder
             .requests()

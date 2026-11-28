@@ -25,7 +25,6 @@ use axum::response::Response;
 use axum::routing::post;
 use axum::Router;
 use bytes::Bytes;
-use reqwest::Client;
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -216,7 +215,7 @@ async fn codex_stream_intent_accounts_mislabeled_sse_codex() {
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5-codex","stream":true,"input":"status"}))
         .send()
@@ -334,7 +333,7 @@ async fn codex_5xx_retry_after_benches_account_and_next_unbound_turn_uses_siblin
         state.set_pinned(Some("codex/one".into()));
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let client = Client::new();
+        let client = isolated_install_identity::managed_client();
         let first = client
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
@@ -391,7 +390,7 @@ async fn codex_unknown_backend_paths_refuse_before_upstream_dispatch() {
     )]);
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     for path in [
         "/backend-api/wham/usage",
         "/backend-api/codex/unknown",
@@ -468,7 +467,7 @@ async fn codex_capacity_retry_recovers_with_backoff_and_no_false_completion() {
         let state = StateStore::new_empty().scoped("codex");
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let response = Client::new()
+        let response = isolated_install_identity::managed_client()
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
             .send()
@@ -552,7 +551,7 @@ async fn codex_parked_capacity_retry_records_both_attempts_in_one_lineage() {
     let state = StateStore::new_empty().scoped("codex");
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header(
             "x-codex-turn-metadata",
@@ -653,7 +652,7 @@ async fn codex_leading_error_exchange(
     let state = StateStore::new_empty().scoped("codex");
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
         .send()
@@ -802,7 +801,7 @@ async fn codex_persistent_capacity_stops_after_two_retries_and_honors_attempt_li
         let state = StateStore::new_empty().scoped("codex");
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let response = Client::new()
+        let response = isolated_install_identity::managed_client()
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
             .send()
@@ -881,7 +880,7 @@ async fn codex_capacity_retry_recovers_one_account_and_unmapped_turn() {
         );
         let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let response = Client::new()
+        let response = isolated_install_identity::managed_client()
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .header("x-codex-turn-state", "unmapped-turn")
             .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
@@ -941,7 +940,7 @@ async fn codex_capacity_retry_refuses_long_delay_and_hosted_tools_without_alteri
         let proxy = TestServer::start(app).await;
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            Client::new()
+            isolated_install_identity::managed_client()
                 .post(format!("{}/backend-api/codex/responses", proxy.url()))
                 .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi","tools":tools}))
                 .send(),
@@ -1025,7 +1024,7 @@ async fn codex_replay_beside_a_ready_api_account(code: &str) {
     ]);
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
         .send()
@@ -1076,7 +1075,7 @@ async fn codex_capacity_retry_disconnect_does_not_dispatch_again() {
     let proxy = TestServer::start(app).await;
     let url = format!("{}/backend-api/codex/responses", proxy.url());
     let request = tokio::spawn(async move {
-        Client::new()
+        isolated_install_identity::managed_client()
             .post(url)
             .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
             .send()
@@ -1182,14 +1181,19 @@ async fn codex_bound_capacity_retry_preserves_turn_and_releases_serving_slot() {
     let proxy = TestServer::start(app).await;
     let url = format!("{}/backend-api/codex/responses", proxy.url());
     let body = json!({"model":"gpt-6-astra","stream":true,"input":"hi"});
-    let first = Client::new().post(&url).json(&body).send().await.unwrap();
+    let first = isolated_install_identity::managed_client()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(first.bytes().await.unwrap(), CODEX_SSE);
     state.set_pinned(None);
     let bound = tokio::spawn({
         let url = url.clone();
         let body = body.clone();
         async move {
-            Client::new()
+            isolated_install_identity::managed_client()
                 .post(url)
                 .header("x-codex-turn-state", "turn-one")
                 .json(&body)
@@ -1204,7 +1208,10 @@ async fn codex_bound_capacity_retry_preserves_turn_and_releases_serving_slot() {
     // This request needs the sole serving permit while the bound one sleeps.
     let sibling = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        Client::new().post(&url).json(&body).send(),
+        isolated_install_identity::managed_client()
+            .post(&url)
+            .json(&body)
+            .send(),
     )
     .await
     .unwrap()
@@ -1267,7 +1274,7 @@ async fn codex_responses_forwards_request_and_response_bytes_unchanged_codex() {
     // it for model/affinity but must forward the ORIGINAL bytes untouched.
     let body =
         br#"{"model":"gpt-5.4","stream":true,"input":[{"role":"user","content":"hi"}],"extra":1}"#;
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!(
             "{}/backend-api/codex/responses?store=false&foo=bar",
             proxy.url()
@@ -1335,7 +1342,7 @@ async fn codex_injects_account_id_and_fedramp_headers_from_credential_codex() {
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5.4","stream":true,"input":"hi"}))
         .send()
@@ -1380,7 +1387,7 @@ async fn codex_omits_fedramp_header_when_credential_not_fedramp_codex() {
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         // Client also tries to smuggle the flag in — it must be stripped, and
         // NOT re-injected, so the upstream sees no fedramp header at all.
@@ -1421,10 +1428,19 @@ async fn codex_strips_client_identity_and_auth_headers_codex() {
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         // A hostile client trying to impersonate a workspace / pin an org.
-        .header("authorization", "Bearer client-supplied-token")
+        // Since VIBE-3916 the Codex pool port takes only its managed client
+        // token on the bearer carrier; that client credential must still be
+        // replaced by the account's, never forwarded.
+        .header(
+            "authorization",
+            format!(
+                "Bearer {}",
+                isolated_install_identity::managed_local_client_token("codex")
+            ),
+        )
         .header("x-api-key", "client-supplied-key")
         .header("chatgpt-account-id", "hostile-workspace")
         .header("x-openai-fedramp", "true")
@@ -1485,7 +1501,7 @@ async fn codex_soft_session_affinity_pins_subsequent_requests_to_same_account_co
     let proxy = TestServer::start(app).await;
     let body = json!({"model":"gpt-5.4","stream":true,"input":"hi"});
 
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("session-id", "sticky-session")
         .json(&body)
@@ -1498,7 +1514,7 @@ async fn codex_soft_session_affinity_pins_subsequent_requests_to_same_account_co
     // Release the pin. Selection is now free, but the session's soft key is
     // already bound to codex/one and must be reused.
     state.set_pinned(None);
-    let second = Client::new()
+    let second = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("session-id", "sticky-session")
         .json(&body)
@@ -1543,7 +1559,7 @@ async fn codex_side_call_on_another_model_never_moves_the_root_binding_codex() {
     let (app, _, _) = create_app_with_state(codex_config(accounts()), state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
     let send = |proxy_url: String, model: &'static str, input: &'static str| async move {
-        let response = Client::new()
+        let response = isolated_install_identity::managed_client()
             .post(format!("{proxy_url}/backend-api/codex/responses"))
             .header("session-id", "root-thread")
             .json(&json!({"model": model, "stream": true, "input": input}))
@@ -1661,7 +1677,7 @@ async fn codex_turn_state_affinity_is_strict_and_does_not_fail_over_codex() {
     let proxy = TestServer::start(app).await;
 
     // First call binds turn-one -> codex/one via the response turn-state header.
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5.4","stream":true,"input":"hi"}))
         .send()
@@ -1678,7 +1694,7 @@ async fn codex_turn_state_affinity_is_strict_and_does_not_fail_over_codex() {
     // Carrying that turn-state strictly binds to codex/one. codex/one now 500s,
     // and because the binding is strict the 500 is passed straight through —
     // NO failover to the healthy codex/two.
-    let strict = Client::new()
+    let strict = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "turn-one")
         .json(&json!({"model":"gpt-5.4","stream":true,"input":"hi"}))
@@ -1767,7 +1783,7 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
     let proxy = TestServer::start(app).await;
 
     // Establish the strict turn binding with a genuine completed terminal.
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5.4","stream":true,"input":"hi"}))
         .send()
@@ -1788,7 +1804,7 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
 
     // The bound request must make exactly one upstream attempt. The committed
     // response remains byte-transparent; overload affects only future turns.
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "turn-one")
         .json(&json!({"model":"gpt-5.4","stream":true,"input":"bound"}))
@@ -1827,7 +1843,7 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
     // The account-scoped `slow_down` below is exercised on the sibling, so
     // the rest of this test names its account instead of relying on a bench.
     state.set_pinned(Some("codex/two".into()));
-    let next = Client::new()
+    let next = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5.4","stream":true,"input":"next"}))
         .send()
@@ -1848,7 +1864,7 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
     // The same typed terminal cannot become a success merely because the
     // client requested a buffered Responses body instead of SSE.
     assert_outcome_counts(&state, 2, 1);
-    let buffered = Client::new()
+    let buffered = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5.4","stream":false,"input":"buffered"}))
         .send()
@@ -1884,7 +1900,7 @@ event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"stat
 async fn codex_stream_turn(proxy_url: &str, patience_secs: u64, what: &str) -> reqwest::Response {
     tokio::time::timeout(
         std::time::Duration::from_secs(patience_secs),
-        Client::new()
+        isolated_install_identity::managed_client()
             .post(format!("{proxy_url}/backend-api/codex/responses"))
             .json(&json!({"model":"gpt-6-astra","stream":true,"input":"hi"}))
             .send(),
@@ -2302,7 +2318,7 @@ async fn codex_used_percent_below_100_without_429_makes_no_admission_change_code
     // Two ordinary 200 responses, each reporting used_percent = 50%. Draining
     // the body lets the streaming tap ingest the `codex.rate_limits` event.
     for _ in 0..2 {
-        let resp = Client::new()
+        let resp = isolated_install_identity::managed_client()
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .json(&json!({"model":"gpt-5-codex","stream":true,"input":"hi"}))
             .send()
@@ -2400,7 +2416,7 @@ async fn codex_strict_turn_on_exhausted_account_carries_the_real_retry_horizon()
     let body = json!({"model":"gpt-5.4","stream":true,"input":"hi"});
 
     // Bind the turn on codex/one, then release the pin.
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&body)
         .send()
@@ -2414,7 +2430,7 @@ async fn codex_strict_turn_on_exhausted_account_carries_the_real_retry_horizon()
     state.update_rate_limits("codex/one", exhausted_5h_until(now_secs() + 7_200));
 
     let started = std::time::Instant::now();
-    let second = Client::new()
+    let second = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "server-turn-state")
         .json(&body)
@@ -2475,7 +2491,7 @@ async fn codex_strict_turn_waits_out_a_short_window_reset_in_park() {
     let proxy = TestServer::start(app).await;
     let body = json!({"model":"gpt-5.4","stream":true,"input":"hi"});
 
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&body)
         .send()
@@ -2501,7 +2517,7 @@ async fn codex_strict_turn_waits_out_a_short_window_reset_in_park() {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("test host clock follows the Unix epoch")
             .as_secs_f64();
-    let second = Client::new()
+    let second = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "server-turn-state")
         .json(&body)
@@ -2545,7 +2561,7 @@ async fn codex_near_cap_strict_turn_never_rebinds() {
     let proxy = TestServer::start(app).await;
     let body = json!({"model":"gpt-5.4","stream":true,"input":"hi"});
 
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&body)
         .send()
@@ -2568,7 +2584,7 @@ async fn codex_near_cap_strict_turn_never_rebinds() {
         },
     );
 
-    let second = Client::new()
+    let second = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "server-turn-state")
         .json(&body)
@@ -2608,7 +2624,7 @@ async fn codex_strict_turn_beyond_patience_mints_fast_with_true_horizon() {
 
     // Bind the turn, then cool the bound account for 55 s — inside the park
     // budget, but beyond the 45 s client-patience cap.
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&body)
         .send()
@@ -2619,7 +2635,7 @@ async fn codex_strict_turn_beyond_patience_mints_fast_with_true_horizon() {
     state.set_cooldown("codex/one", 55_000);
 
     let started = std::time::Instant::now();
-    let second = Client::new()
+    let second = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "server-turn-state")
         .json(&body)
@@ -2644,7 +2660,7 @@ async fn codex_strict_turn_beyond_patience_mints_fast_with_true_horizon() {
         "the refusal is immediate, not a socket-hold (took {elapsed:?})"
     );
     assert_eq!(caps.len(), 1, "nothing forwarded to the cooling account");
-    let status: serde_json::Value = Client::new()
+    let status: serde_json::Value = isolated_install_identity::managed_client()
         .get(format!("{}/status", proxy.url()))
         .send()
         .await
@@ -2681,7 +2697,7 @@ async fn codex_strict_turn_within_patience_still_waits_in_park() {
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
     let body = json!({"model":"gpt-5.4","stream":true,"input":"hi"});
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&body)
         .send()
@@ -2692,7 +2708,7 @@ async fn codex_strict_turn_within_patience_still_waits_in_park() {
     state.set_cooldown("codex/one", 2_000);
 
     let started = std::time::Instant::now();
-    let second = Client::new()
+    let second = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "server-turn-state")
         .json(&body)
@@ -2825,7 +2841,7 @@ async fn codex_nested_additional_tools_hosted_declaration_disables_replay() {
         let proxy = TestServer::start(app).await;
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            Client::new()
+            isolated_install_identity::managed_client()
                 .post(format!("{}/backend-api/codex/responses", proxy.url()))
                 .json(&json!({"model":"gpt-6.1-terra","stream":true,"input":lite_input(tools.clone())}))
                 .send(),
@@ -2912,7 +2928,7 @@ async fn codex_429_provider_retry_after_forms_bench_the_account_for_the_full_hor
         state.set_pinned(Some("codex/one".into()));
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let response = Client::new()
+        let response = isolated_install_identity::managed_client()
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .json(&json!({"model":"gpt-6.1-terra","stream":true,"input":"hi"}))
             .send()
@@ -2973,7 +2989,7 @@ async fn codex_local_429_carries_the_uncapped_provider_horizon() {
     let state = StateStore::new_empty().scoped("codex");
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let body = json!({"model":"gpt-6.1-terra","stream":true,"input":"hi"});
     let first = client
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
@@ -3047,7 +3063,7 @@ async fn codex_local_429_claims_usage_limit_only_on_fresh_whole_pool_exhaustion(
         }
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let response = Client::new()
+        let response = isolated_install_identity::managed_client()
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .json(&json!({"model":"gpt-6.1-terra","stream":true,"input":"hi"}))
             .send()
@@ -3186,7 +3202,7 @@ async fn codex_staggered_rollout_refusals_keep_a_fresh_paid_account_routable() {
         state.set_pinned(Some("codex/a".into()));
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let client = Client::new();
+        let client = isolated_install_identity::managed_client();
         for model in ["gpt-6.1-terra", "gpt-6-sol", "gpt-5.5"] {
             let response = client
                 .post(format!("{}/backend-api/codex/responses", proxy.url()))
@@ -3335,7 +3351,7 @@ async fn codex_model_lane_dry_next_turn_is_terminal_model_not_found() {
         let state = StateStore::new_empty();
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let client = Client::new();
+        let client = isolated_install_identity::managed_client();
         let terra = json!({"model":"gpt-6.1-terra","stream":true,"input":"hi"});
 
         let first = client
@@ -3425,7 +3441,7 @@ async fn codex_mixed_model_bench_and_capacity_carries_only_the_capacity_horizon(
     state.set_pinned(Some("codex/a".into()));
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let terra = json!({"model":"gpt-6.1-terra","stream":true,"input":"hi"});
 
     // A refuses Terra and is benched for it (about 30 min); B serves.
@@ -3493,7 +3509,7 @@ async fn codex_strict_turn_on_a_model_benched_account_gets_the_model_outcome() {
     state.set_pinned(Some("codex/a".into()));
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Bind the turn on A with a model A serves, then release the pin.
     let bind = client
@@ -3660,7 +3676,7 @@ async fn codex_paid_tier_exchange(model: &str, request: serde_json::Value) -> Pa
     cfg.api_overflow = overflow;
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&request)
         .send()

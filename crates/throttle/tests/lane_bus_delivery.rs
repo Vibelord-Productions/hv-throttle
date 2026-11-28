@@ -1304,6 +1304,8 @@ async fn codex_synchronous_sibling_rotation_completes_with_its_pool_permit() {
 
     let response = Client::new()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
+        // VIBE-3916: the Codex listener serves only its managed client token.
+        .header("authorization", format!("Bearer {}", token("codex")))
         .header("content-type", "application/json")
         .body(CODEX_REQUEST.to_vec())
         .send()

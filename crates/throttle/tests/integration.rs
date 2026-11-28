@@ -291,7 +291,12 @@ async fn setup(
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    (proxy, upstream, caps, Client::new())
+    (
+        proxy,
+        upstream,
+        caps,
+        isolated_install_identity::managed_client(),
+    )
 }
 
 async fn setup_custom_classifier(
@@ -329,7 +334,13 @@ async fn setup_custom_classifier(
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    (proxy, upstream, classifier, caps, Client::new())
+    (
+        proxy,
+        upstream,
+        classifier,
+        caps,
+        isolated_install_identity::managed_client(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -509,7 +520,7 @@ async fn anthropic_sonnet_advisory_uses_system_schema_api_key_and_budget() {
     };
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/v1/messages", proxy.url()))
         .json(&json!({
             "model":"claude-opus-4-6",
@@ -605,7 +616,7 @@ async fn classifier_with_unresolvable_account_reports_unconfigured() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let response = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -994,6 +1005,8 @@ async fn test_bearer_token_injected() {
 async fn a_tokenless_request_on_a_loopback_pool_port_without_a_remote_key_is_refused_and_reaches_no_account(
 ) {
     let (proxy, _up, caps, client) = setup(false, 200).await;
+    // A bare client: `setup`'s client presents the managed tokens.
+    let bare = Client::new();
     let body = r#"{"model":"claude-opus-4-5","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}"#;
     for (case, header) in [
         ("no credential", None),
@@ -1009,7 +1022,7 @@ async fn a_tokenless_request_on_a_loopback_pool_port_without_a_remote_key_is_ref
             )),
         ),
     ] {
-        let mut request = client
+        let mut request = bare
             .post(format!("{}/v1/messages", proxy.url()))
             .header("content-type", "application/json")
             .header("anthropic-version", "2023-06-01")
@@ -1273,7 +1286,7 @@ async fn test_load_sim_flaky_upstream_yields_zero_client_errors() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Arc::new(Client::new());
+    let client = Arc::new(isolated_install_identity::managed_client());
 
     // 12 requests across 4 distinct traces (agent sessions fanning out).
     let handles: Vec<_> = (0..12u32)
@@ -1401,7 +1414,12 @@ async fn setup_multi() -> (TestServer, TestServer, Captures, Client) {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    (proxy, upstream, caps, Client::new())
+    (
+        proxy,
+        upstream,
+        caps,
+        isolated_install_identity::managed_client(),
+    )
 }
 
 #[tokio::test]
@@ -1473,7 +1491,7 @@ async fn test_soft_stickiness_never_causes_client_errors_under_burst() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Same system + first user message = same fingerprint
     let body = r#"{"model":"claude-haiku-4-5-20251001","max_tokens":8,"system":"You are helpful","messages":[{"role":"user","content":"sticky question"},{"role":"assistant","content":"answer"},{"role":"user","content":"follow-up"}]}"#;
@@ -1534,7 +1552,7 @@ async fn test_all_accounts_exhausted_returns_graceful_429() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -1974,7 +1992,13 @@ async fn setup_codex_custom_classifier(
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    (proxy, upstream, classifier, caps, Client::new())
+    (
+        proxy,
+        upstream,
+        classifier,
+        caps,
+        isolated_install_identity::managed_client(),
+    )
 }
 
 #[tokio::test]
@@ -2200,7 +2224,7 @@ async fn test_codex_soft_affinity_fails_over_but_turn_state_is_strict() {
     let proxy = TestServer::start(app).await;
     let body = json!({"model":"gpt-5.4","stream":true,"input":"hello"});
 
-    let first = Client::new()
+    let first = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("session-id", "soft-session")
         .json(&body)
@@ -2215,7 +2239,7 @@ async fn test_codex_soft_affinity_fails_over_but_turn_state_is_strict() {
     let _ = first.bytes().await.unwrap();
     state.set_pinned(None);
 
-    let soft = Client::new()
+    let soft = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("session-id", "soft-session")
         .json(&body)
@@ -2233,7 +2257,7 @@ async fn test_codex_soft_affinity_fails_over_but_turn_state_is_strict() {
     );
     let _ = soft.bytes().await.unwrap();
 
-    let strict = Client::new()
+    let strict = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("x-codex-turn-state", "turn-one")
         .json(&body)
@@ -2310,7 +2334,7 @@ async fn test_codex_api_overflow_reserves_budget_before_dispatch() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .json(&json!({"model":"gpt-5.4","input":"hello","stream":true}))
         .send()
@@ -2355,7 +2379,7 @@ async fn test_interop_anthropic_request_to_openai_account() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -2446,7 +2470,7 @@ async fn test_interop_anthropic_streaming_to_openai_account() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -2536,7 +2560,7 @@ async fn test_interop_openai_request_to_anthropic_account() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/chat/completions", proxy.url()))
@@ -2638,7 +2662,7 @@ async fn test_interop_failover_anthropic_to_openai() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -2808,7 +2832,7 @@ async fn test_throughput_buckets_populated_after_proxied_requests() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     for _ in 0..2 {
         let resp = client
@@ -2897,7 +2921,7 @@ async fn test_sessions_groups_by_session_header_and_detects_downgrade() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let trace = "host/worktree/sess-1/agent-a";
     let session_id = "0e2f4a6c-sess-uuid-1";
@@ -3042,7 +3066,7 @@ async fn test_request_log_wire_carries_requested_model_session_id_and_paid() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -3098,7 +3122,7 @@ async fn test_client_errors_surface_in_throughput_totals() {
 
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))

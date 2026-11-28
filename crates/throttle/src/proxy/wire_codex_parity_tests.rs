@@ -443,10 +443,17 @@ mod parity {
         body: &[u8],
         captured: &Mutex<Option<Bytes>>,
     ) -> Bytes {
+        // VIBE-3916: the Codex listener serves only its managed client token,
+        // taken from the snapshot `state` was built over.
+        let token = state
+            .managed_local_tokens
+            .for_pool("codex")
+            .expect("a managed Codex client token");
         let req = Request::builder()
             .method("POST")
             .uri("/backend-api/codex/responses")
             .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
             .body(Body::from(body.to_vec()))
             .unwrap();
         let response = super::super::codex_handler(State(state.clone()), req).await.unwrap();

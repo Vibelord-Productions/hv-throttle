@@ -616,22 +616,30 @@ credential_id = "claude/test-a"
     /// and `ControlAuth` derive it, under THIS daemon's scratch XDG dirs.
     #[allow(dead_code)]
     pub fn control_token(&self) -> String {
+        self.pool_token("claude")
+    }
+
+    /// VIBE-3916: the managed local client token `pool`'s data port accepts,
+    /// derived exactly as the CLI derives it, under THIS daemon's scratch XDG
+    /// dirs. A pool listener without a remote key serves only this token.
+    #[allow(dead_code)]
+    pub fn pool_token(&self, pool: &str) -> String {
         let mut cmd = Command::new(&self.executable);
         if self.clear_env {
             cmd.env_clear();
         }
         let out = cmd
-            .args(["client-token", "claude"])
+            .args(["client-token", pool])
             .env("XDG_CONFIG_HOME", self.scratch.join("config"))
             .env("XDG_DATA_HOME", self.scratch.join("data"))
             .env("XDG_RUNTIME_DIR", self.scratch.join("run"))
             .env("HOME", self.scratch.join("home"))
             .env("THROTTLE_NO_TELEMETRY", "1")
             .output()
-            .expect("run throttle client-token claude");
+            .unwrap_or_else(|e| panic!("run throttle client-token {pool}: {e}"));
         assert!(
             out.status.success(),
-            "client-token failed: {}",
+            "client-token {pool} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
