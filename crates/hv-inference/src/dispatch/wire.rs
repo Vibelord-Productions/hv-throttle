@@ -39,6 +39,19 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    /// Every closed verdict, in declaration order.
+    pub const ALL: [Verdict; 9] = [
+        Self::Accepted,
+        Self::RateLimited,
+        Self::Overloaded,
+        Self::AuthenticationRejected,
+        Self::ModelUnavailable,
+        Self::RequestRejected,
+        Self::BalanceExhausted,
+        Self::RetryableFailure,
+        Self::TerminalFailure,
+    ];
+
     /// Classify one legacy provider response without retaining its bytes.
     ///
     /// The legacy serve loops first select a status class, then inspect bounded
@@ -250,5 +263,154 @@ mod tests {
                 "terminal_failure",
             ]
         );
+    }
+
+    #[test]
+    fn helper_reads_the_status_before_any_body_word() {
+        let cases = [
+            (
+                "200 JSON rate limit text",
+                200,
+                br#"{"message":"rate limit"}"# as &[u8],
+                Verdict::Accepted,
+            ),
+            (
+                "200 JSON insufficient balance text",
+                200,
+                br#"{"message":"insufficient balance"}"#,
+                Verdict::Accepted,
+            ),
+            (
+                "200 SSE delta overload text",
+                200,
+                br#"data: {"type":"content.delta","delta":"server_is_overloaded"}
+
+"#,
+                Verdict::Accepted,
+            ),
+            (
+                "200 SSE response failed overload",
+                200,
+                br#"data: {"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}
+
+"#,
+                Verdict::Overloaded,
+            ),
+            (
+                "200 SSE error rate limit",
+                200,
+                br#"data: {"type":"error","error":{"code":"rate_limit_exceeded"}}
+
+"#,
+                Verdict::RateLimited,
+            ),
+            (
+                "401 rate limit text",
+                401,
+                br#"{"message":"rate limit"}"#,
+                Verdict::AuthenticationRejected,
+            ),
+            (
+                "500 rate limit text",
+                500,
+                br#"{"message":"rate limit"}"#,
+                Verdict::RetryableFailure,
+            ),
+            (
+                "500 model marker text",
+                500,
+                br#"{"message":"model_not_found"}"#,
+                Verdict::RetryableFailure,
+            ),
+            (
+                "529 invalid request text",
+                529,
+                br#"{"message":"invalid request"}"#,
+                Verdict::Overloaded,
+            ),
+            (
+                "529 insufficient balance text",
+                529,
+                br#"{"message":"insufficient balance"}"#,
+                Verdict::Overloaded,
+            ),
+            (
+                "400 authentication marker text",
+                400,
+                br#"{"message":"authentication_error"}"#,
+                Verdict::RequestRejected,
+            ),
+            (
+                "400 insufficient balance text",
+                400,
+                br#"{"message":"insufficient balance"}"#,
+                Verdict::RequestRejected,
+            ),
+            (
+                "400 model marker text",
+                400,
+                br#"{"message":"model_not_found"}"#,
+                Verdict::ModelUnavailable,
+            ),
+            (
+                "403 ordinary body",
+                403,
+                br#"{"message":"access denied"}"#,
+                Verdict::AuthenticationRejected,
+            ),
+            (
+                "403 model marker text",
+                403,
+                br#"{"message":"model_not_found"}"#,
+                Verdict::ModelUnavailable,
+            ),
+            (
+                "429 invalid request text",
+                429,
+                br#"{"message":"invalid_request_error"}"#,
+                Verdict::RateLimited,
+            ),
+            (
+                "429 insufficient balance marker",
+                429,
+                br#"{"message":"insufficient_balance"}"#,
+                Verdict::BalanceExhausted,
+            ),
+        ];
+
+        assert!(!cases.is_empty());
+        for (name, status, body, expected) in cases {
+            let actual = Verdict::from_legacy_response(status, None, body)
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(actual, expected, "{name}");
+        }
+        println!("helper_status_first_cases={}", cases.len());
+    }
+
+    #[test]
+    fn verdict_all_lists_every_variant_once() {
+        for verdict in Verdict::ALL {
+            match verdict {
+                Verdict::Accepted
+                | Verdict::RateLimited
+                | Verdict::Overloaded
+                | Verdict::AuthenticationRejected
+                | Verdict::ModelUnavailable
+                | Verdict::RequestRejected
+                | Verdict::BalanceExhausted
+                | Verdict::RetryableFailure
+                | Verdict::TerminalFailure => {}
+            }
+        }
+
+        let mut keys = Verdict::ALL
+            .iter()
+            .map(|verdict| verdict.key())
+            .collect::<Vec<_>>();
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), count);
+        assert_eq!(count, 9);
     }
 }
