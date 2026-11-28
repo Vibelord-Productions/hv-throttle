@@ -1046,6 +1046,24 @@ fn turn_waiting_is_the_one_event_kind_with_a_capability_word_and_the_word_is_tur
     }
 }
 
+/// A turn/start refused at once because the model service cannot be reached
+/// (the catalogue read answers Unreachable) has a refusal word of its own
+/// (row A-FIRST-TURN-WHOSE-MODEL-SERVICE-IS-AWAY-IS-TOLD-SO). It is not the
+/// exec ending `throttle_unreachable`, whose one meaning is a wait that
+/// reached its bound (VIBE-3832).
+#[test]
+fn a_turn_refused_while_the_model_service_is_away_has_its_own_reason() {
+    assert!(
+        ERROR_REASONS.contains(&"model_service_unreachable"),
+        "model_service_unreachable is not a registered refusal reason"
+    );
+    assert_eq!(MODEL_SERVICE_UNREACHABLE, "model_service_unreachable");
+    assert!(
+        !ERROR_REASONS.contains(&"throttle_unreachable"),
+        "throttle_unreachable keeps its one meaning, the exec ending"
+    );
+}
+
 /// Lowercase ASCII words of letters and digits, joined by single
 /// underscores, starting with a letter.
 fn is_snake_case(text: &str) -> bool {

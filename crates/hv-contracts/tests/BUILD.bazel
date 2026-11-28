@@ -183,6 +183,8 @@ exports_files(
         "ports_work_verdict_refusals.rs",
         "presentation.rs",
         "project_label.rs",
+        "projection_facts.rs",
+        "projection_facts_export.rs",
         "record_word4.rs",
         "record_word5.rs",
         "record_word6.rs",
@@ -219,6 +221,7 @@ exports_files(
         "web_module_parity.rs",
         "wire_a43_vectors.rs",
         "work_execution_frames.rs",
+        "work_tasks_schema.rs",
         "work_unresolved.rs",
         "workspace_enrollment.rs",
         "wp15.rs",
@@ -1983,6 +1986,50 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "projection_facts",
+    package = "crates/hv-contracts",
+    crate_name = "projection_facts",
+    crate_root = "projection_facts.rs",
+    srcs = [
+        "contract_values/mod.rs",
+        "projection_facts.rs",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "projection_facts_export",
+    package = "crates/hv-contracts",
+    crate_name = "projection_facts_export",
+    crate_root = "projection_facts_export.rs",
+    srcs = ["projection_facts_export.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "record_word4",
     package = "crates/hv-contracts",
     crate_name = "record_word4",
@@ -2765,6 +2812,25 @@ hv_integration_test(
         "fixtures/execution_handoff/refusals.json",
         "fixtures/execution_handoff/spec.json",
     ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "work_tasks_schema",
+    package = "crates/hv-contracts",
+    crate_name = "work_tasks_schema",
+    crate_root = "work_tasks_schema.rs",
+    srcs = ["work_tasks_schema.rs"],
     features = [
         "conformance",
         "conv-rocket-app",

@@ -12,6 +12,13 @@
 #   P3 a fresh connect reads the place instead of writing it as nothing
 #      claimed: a_fresh_connect_starts_its_replay_at_the_first_response fails
 #      by name.
+#   P4 the digests compared before the place's form is checked (VIBE-3866's
+#      cause): a damaged digest reads as other bytes and the replay starts
+#      again at its first response. a_damaged_place_refuses_the_start_and_
+#      never_starts_at_nothing_claimed fails by name.
+#   P5 a count that is not the writer's decimal form accepted: the same test
+#      fails by name (another digest with a signed count starts the replay
+#      again).
 #
 # With the file restored every test passes. The test program is built again
 # from the restored file before the script ends.
@@ -22,6 +29,7 @@ cd "$(dirname "$0")/../../.."
 target=crates/throttle/src/recorded_upstream.rs
 restart_test=a_restarted_replay_that_keeps_its_place_answers_the_next_response_in_file_order
 fresh_test=a_fresh_connect_starts_its_replay_at_the_first_response
+damaged_test=a_damaged_place_refuses_the_start_and_never_starts_at_nothing_claimed
 
 # One definition serves anchor counting and planting.
 plant() {
@@ -37,6 +45,12 @@ PLANTS = {
            "                            Ok::<(), std::io::Error>({ let _ = (&path, &digest, index); })\n"),
     "P3": ("            if fresh {\n",
            "            if fresh && false {\n"),
+    "P4": ("    if !digest_holds {\n        return Err(invalid());\n    }\n"
+           "    if kept_digest != digest {\n        return Ok(0);\n    }\n",
+           "    if kept_digest != digest {\n        return Ok(0);\n    }\n"
+           "    if !digest_holds {\n        return Err(invalid());\n    }\n"),
+    "P5": ("        .filter(|parsed| parsed.to_string() == kept_count)\n",
+           "        .filter(|_| !kept_count.is_empty())\n"),
 }
 text = path.read_text()
 if mode == "count":
@@ -124,6 +138,7 @@ planted() {
 miss=0
 run_test baseline "$restart_test" ok || miss=1
 run_test baseline "$fresh_test" ok || miss=1
+run_test baseline "$damaged_test" ok || miss=1
 
 planted P1
 run_test P1 "$restart_test" FAILED || miss=1
@@ -137,8 +152,17 @@ planted P3
 run_test P3 "$fresh_test" FAILED || miss=1
 cp "$out/recorded_upstream.rs.original" "$target"
 
+planted P4
+run_test P4 "$damaged_test" FAILED || miss=1
+cp "$out/recorded_upstream.rs.original" "$target"
+
+planted P5
+run_test P5 "$damaged_test" FAILED || miss=1
+cp "$out/recorded_upstream.rs.original" "$target"
+
 run_test restored "$restart_test" ok || miss=1
 run_test restored "$fresh_test" ok || miss=1
+run_test restored "$damaged_test" ok || miss=1
 
-echo "PLANTS 3, RED BY NAME $reds"
-[ "$miss" -eq 0 ] && [ "$reds" -eq 3 ]
+echo "PLANTS 5, RED BY NAME $reds"
+[ "$miss" -eq 0 ] && [ "$reds" -eq 5 ]
