@@ -5149,6 +5149,146 @@ mod tests {
     }
 }
 
+/// VIBE-3851: which configured accounts the native route reads as billed
+/// per call. Shared with run_budget's tests.
+#[cfg(test)]
+pub(crate) mod per_call_account_tests {
+    use super::*;
+    use crate::config::{AccountConfig, Config};
+    use crate::credential::Credential;
+
+    /// An account of `provider` holding `credential`, under `plan_type`.
+    pub(crate) fn account(
+        name: &str,
+        plan_type: &str,
+        provider: Provider,
+        credential: Option<Credential>,
+    ) -> AccountConfig {
+        AccountConfig {
+            fable_subscription_share: crate::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
+            billing_target: Default::default(),
+            fable_credit_budget_usd: None,
+            on_credit_cap: Default::default(),
+            name: name.to_owned(),
+            plan_type: plan_type.to_owned(),
+            provider,
+            credential,
+            broker_lease: None,
+            upstream_url: None,
+            model: None,
+            team_id: None,
+        }
+    }
+
+    /// A key-shaped value for a test; never a real key.
+    pub(crate) fn key(value: &str) -> Option<Credential> {
+        Some(Credential::Apikey {
+            key: value.to_owned(),
+        })
+    }
+
+    /// A configuration holding exactly `accounts`.
+    pub(crate) fn config_with(accounts: Vec<AccountConfig>) -> Config {
+        Config {
+            schema_version: crate::config::CONFIG_SCHEMA_VERSION,
+            server: Default::default(),
+            accounts,
+            config_file: "/dev/null".into(),
+            model_mapping: Default::default(),
+            api_overflow: Default::default(),
+            pools: Default::default(),
+            secrets: Default::default(),
+            classifier: Default::default(),
+            bridge: Default::default(),
+            capacity: Default::default(),
+            budgets: Default::default(),
+            context: Default::default(),
+            tier_targets: Default::default(),
+        }
+    }
+
+    /// A hand-written account of provider `anthropic` that holds an API key
+    /// (inline, from the environment or from the local store: each resolves
+    /// to the same credential) is billed per call, as `anthropic-api` is. A
+    /// signed-in account and an account with no credential are not. The
+    /// recorded test account (the replay key the daemon mints, or the
+    /// recorded source's marker, or the plan only code sets) is billed by
+    /// no provider and is not counted.
+    #[test]
+    fn every_account_that_holds_an_api_key_is_read_as_billed_per_call() {
+        let config = config_with(vec![
+            account(
+                "hand-written-key",
+                "max",
+                Provider::Anthropic,
+                key("planted-hand-written-key-0001"),
+            ),
+            account(
+                "api",
+                "api",
+                Provider::AnthropicApi,
+                key("planted-api-key-0002"),
+            ),
+            account(
+                "signed-in",
+                "max",
+                Provider::Anthropic,
+                Some(Credential::Oauth(crate::oauth::OAuthCredential {
+                    email: None,
+                    access_token: "planted-sign-in-access".into(),
+                    refresh_token: "planted-sign-in-refresh".into(),
+                    expires_at: u64::MAX / 2,
+                    id_token: None,
+                    chatgpt_account_id: None,
+                    chatgpt_account_is_fedramp: false,
+                    kimi_device_id: None,
+                })),
+            ),
+            account("no-credential", "max", Provider::Anthropic, None),
+            account(
+                "recorded-replay",
+                "max",
+                Provider::Anthropic,
+                key("recorded-0123456789abcdef0123456789abcdef"),
+            ),
+            account(
+                "recorded-marker",
+                "max",
+                Provider::Anthropic,
+                key(crate::credential::RECORDED_MARKER),
+            ),
+            account(
+                "recorded-plan",
+                "recorded",
+                Provider::Anthropic,
+                key("planted-replay-0003"),
+            ),
+            account(
+                "deepseek-key",
+                "api",
+                Provider::DeepSeek,
+                key("planted-deepseek-key-0004"),
+            ),
+            account(
+                "muse-key",
+                "api",
+                Provider::MuseCode,
+                key("planted-muse-key-0005"),
+            ),
+        ]);
+        let mut names: Vec<String> = api_key_account_names(&config).into_iter().collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["api".to_owned(), "hand-written-key".to_owned()],
+            "OBSERVED the accounts read as billed per call; EXPECTED every account holding an API \
+             key on the native route (provider anthropic or anthropic-api), and not the \
+             signed-in account, the account with no credential, the recorded test account or \
+             a key of a provider the native route does not serve"
+        );
+    }
+}
+
 #[cfg(test)]
 mod connect_refusal_tests {
     use super::*;

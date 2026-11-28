@@ -12295,6 +12295,27 @@ daily_budget_usd = 1.0
         assert!(try_load_exact_config_from_str(&disabled).is_ok());
     }
 
+    /// VIBE-3851: the recorded test account's plan is set only by code (the
+    /// daemon's recorded account), and it is the one plan the native route
+    /// never reads as billed per call. A configuration file that names it
+    /// is refused before any credential is read, so no hand-written account
+    /// holding a real key can carry it.
+    #[test]
+    fn a_configuration_file_may_not_name_the_recorded_plan() {
+        let text = "schema_version = 5\n[pools.claude]\nport = 8082\n[[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\ncredential_source = \"throttle_store\"\ncredential_id = \"main\"\nplan_type = \"recorded\"\n";
+        let said = match try_load_exact_config_from_str(text) {
+            Ok(_) => panic!(
+                "OBSERVED a configuration naming plan_type = \"recorded\" loaded; EXPECTED it \
+                 refused, naming the key"
+            ),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(
+            said.contains("plan_type") && said.contains("recorded") && said.contains("reserved"),
+            "OBSERVED the refusal {said:?}; EXPECTED it to name plan_type = \"recorded\" as reserved"
+        );
+    }
+
     fn try_load_config_from_str(contents: &str) -> Result<Config> {
         // Append a minimal valid account so `load_config` (which requires at least
         // one serving authority) exercises the caller's intended resolution path
