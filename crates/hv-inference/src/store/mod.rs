@@ -63,7 +63,7 @@
 //!
 //! # Adapters
 //!
-//! [`sqlite`] (feature `sqlite`; unit tests always have it) uses the
+//! `sqlite` (feature `sqlite`; unit tests always have it) uses the
 //! workspace's one approved SQLite build, rusqlite with
 //! `bundled-sqlcipher-vendored-openssl`. `postgres` (feature `pg`) uses
 //! tokio-postgres on a client the caller owns. SQLCipher key custody (control
