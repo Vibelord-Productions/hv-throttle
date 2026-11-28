@@ -264,15 +264,37 @@ async fn shutdown_cancels_partial_headers_pending_handler_and_stalled_consumer()
     drop((header_socket, handler_socket, body_socket));
 }
 
+/// The real daemon, sent SIGTERM while a request's body is stalled, cuts that
+/// body at its own drain deadline and exits by itself inside the supervisor's
+/// horizon.
+///
+/// The horizon is 6 s. The product's rule (`active_drain_grace`) puts the
+/// deadline at the horizon less min(5 s, a third of it): 4 s here. That
+/// leaves 2 s for the work after the deadline (cancelling the request,
+/// joining the servers and the background actors, the process's exit).
+/// At production's default horizon of 30 s the same rule leaves 5 s, so this
+/// test stays stricter than the product's budget. An earlier 1.5 s horizon
+/// left 0.5 s. The work took 125 to 240 ms with the test alone, and 0.6 to
+/// 1.35 s under the whole all-features leg, which made the test red on loaded
+/// workers without any fault (known-red row 14). The plants
+/// (drain-horizon-sabotage.sh) show that a tail past 2 s, and a deadline
+/// that never fires, still fail this test by name.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_daemon_sigterm_cancels_a_stalled_inbound_body_inside_supervisor_budget() {
-    const SUPERVISOR_BUDGET: Duration = Duration::from_millis(1500);
+    const SUPERVISOR_BUDGET: Duration = Duration::from_secs(6);
+    // The daemon's own drain deadline, by the product's rule (its configured
+    // drain deadline is the default 45 s).
+    let grace =
+        throttle::request_lifecycle::active_drain_grace(Duration::from_secs(45), SUPERVISOR_BUDGET);
     let mut daemon = support::SpawnedDaemon::spawn_with_opts(
         "throughput-drain",
         std::path::Path::new(cargo_bin_exe_throttle()),
         support::SpawnOptions {
-            extra_env: vec![("THROTTLE_SUPERVISOR_DRAIN_TIMEOUT_MS".into(), "1500".into())],
+            extra_env: vec![(
+                "THROTTLE_SUPERVISOR_DRAIN_TIMEOUT_MS".into(),
+                SUPERVISOR_BUDGET.as_millis().to_string(),
+            )],
             clear_env: true,
             ..Default::default()
         },
@@ -287,20 +309,35 @@ async fn real_daemon_sigterm_cancels_a_stalled_inbound_body_inside_supervisor_bu
     tokio::time::sleep(Duration::from_millis(100)).await;
     let started = Instant::now();
     daemon.sigterm();
-    let status = daemon.wait_exit(Duration::from_secs(5)).await;
+    // A bound well past the horizon, so an exit past the horizon is read by
+    // the horizon assert below and not as a hang.
+    let status = daemon.wait_exit(Duration::from_secs(10)).await;
+    let elapsed = started.elapsed();
+    let log = std::fs::read_to_string(daemon.log_path()).unwrap();
+    // The daemon log from the SIGTERM on, with its times, for a failure to
+    // name its own last step.
+    let lines: Vec<&str> = log.lines().collect();
+    let from = lines
+        .iter()
+        .position(|line| line.contains("SIGTERM"))
+        .unwrap_or(lines.len().saturating_sub(40));
+    let shutdown = lines[from..].join("\n");
     assert!(
         status.success(),
-        "daemon must exit after cancellation cleanup, not a hard kill"
+        "daemon must exit after cancellation cleanup, not a hard kill\n{shutdown}"
     );
-    let elapsed = started.elapsed();
     assert!(
         elapsed < SUPERVISOR_BUDGET,
-        "daemon drain {elapsed:?} must fit the configured supervisor horizon {SUPERVISOR_BUDGET:?}"
+        "daemon drain {elapsed:?} must fit the configured supervisor horizon {SUPERVISOR_BUDGET:?}\n{shutdown}"
     );
-    let log = std::fs::read_to_string(daemon.log_path()).unwrap();
+    assert!(
+        elapsed + Duration::from_millis(100) >= grace,
+        "daemon drain {elapsed:?} ended before its deadline {grace:?}: the stalled body must be held \
+         until the deadline cuts it\n{shutdown}"
+    );
     assert!(
         log.contains("shutdown drain deadline"),
-        "the active deadline must actually fire"
+        "the active deadline must actually fire\n{shutdown}"
     );
     drop(socket);
 }

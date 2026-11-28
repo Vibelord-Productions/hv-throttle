@@ -194,6 +194,7 @@ exports_files(
         "fixtures/tool_gateway/harvest/seta.json",
         "fixtures/wire_verdicts/proxy-entitlement-denial.body.json",
         "fixtures/wire_verdicts/proxy-rate-limit-diagnostic.body.json",
+        "fixtures/words/cad-3784-campaign-cap-gate.json",
         "fleet_snapshot_v1.rs",
         "forward_once_characterization.rs",
         "golden/in_anthropic_stream.sse",
@@ -265,6 +266,7 @@ exports_files(
         "support/mod.rs",
         "support/provider_fixtures.rs",
         "support/recording_upstream.rs",
+        "test_support_daemon_kill.rs",
         "throughput_latency.rs",
         "translate_golden.rs",
         "wire_dispatch_characterization.rs",
@@ -2736,6 +2738,37 @@ hv_integration_test(
         ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "test_support_daemon_kill",
+    package = "crates/throttle",
+    crate_name = "test_support_daemon_kill",
+    crate_root = "test_support_daemon_kill.rs",
+    srcs = ["test_support_daemon_kill.rs"],
+    features = [
+        "default",
+        "full",
+        "monitor",
+        "recorded-upstream",
+        "sqlite",
+        "swarm",
+        "test-support",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-sys:hv-sys",
+        "//crates/throttle-base:throttle-base",
+        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle:throttle_lib_throttle_sqlite_durability",
+    ],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
+    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
     size = "medium",
 )
 

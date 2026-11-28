@@ -67,6 +67,18 @@ pub trait ClaimRows: std::fmt::Debug + Send + Sync + 'static {
     /// The request ids of `commission_id`'s served calls with no outcome,
     /// in counting `scope` (`local`, or an organization's id).
     fn unsettled_served(&self, scope: &str, commission_id: &str) -> Result<Vec<String>, String>;
+
+    /// The served calls with no outcome whose commission begins with
+    /// `commission_prefix`, in counting `scope`: each call's commission and
+    /// request id, in that order, at most `limit` (VIBE-3831). The trial
+    /// gate reads a campaign's cut calls through it; a reader that cannot
+    /// answer errs, and the gate then refuses.
+    fn unsettled_served_under(
+        &self,
+        scope: &str,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>, String>;
 }
 
 /// How many times one admission reads the ledger at most: once, and again
@@ -1639,6 +1651,15 @@ mod tests {
                 return Err("the claim store could not be read".to_owned());
             }
             Ok(self.ids.lock().unwrap().clone())
+        }
+
+        fn unsettled_served_under(
+            &self,
+            _scope: &str,
+            _commission_prefix: &str,
+            _limit: u32,
+        ) -> Result<Vec<(String, String)>, String> {
+            Err("the run budget reads no prefix".to_owned())
         }
     }
 
