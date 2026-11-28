@@ -34,7 +34,9 @@
               "source_unreachable",
               "source_stale",
               "outcome_unknown",
-              "binding_revoked"
+              "binding_revoked",
+              "over_bound",
+              "not_measured"
             ],
             "maxLength": 20,
             "minLength": 1,
@@ -76,7 +78,9 @@
             "source_unreachable",
             "source_stale",
             "outcome_unknown",
-            "binding_revoked"
+            "binding_revoked",
+            "over_bound",
+            "not_measured"
           ],
           "maxLength": 20,
           "minLength": 1,
