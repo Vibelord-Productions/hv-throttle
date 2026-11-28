@@ -98,7 +98,7 @@ enum Optional {
     /// `turns` at the `thread/read` and `thread/page_from` results' body (the
     /// read-turn row, TURN-END-READ-TURN m1): on the wire only, never
     /// journaled, and filled only on a connection granted
-    /// `thread_read_turns`, so a reader from before it never meets it. A
+    /// `thread/read_turns`, so a reader from before it never meets it. A
     /// required member, null when unset, would be on every page and break that
     /// reader on all of them.
     ThreadReadResult,

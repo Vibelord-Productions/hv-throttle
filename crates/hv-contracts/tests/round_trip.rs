@@ -88,7 +88,7 @@ fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
 
 /// `ThreadReadResult.turns` (rocket.app/1, the read-turn row's m1, TURN-END-READ-TURN): the `Turn` records of the
 /// turns whose items the page holds, present only (omitted when absent, a present `null` refused); the engine sends it
-/// only on a connection whose `initialize` answer granted the capability word `thread_read_turns`, so an older
+/// only on a connection whose `initialize` answer granted the capability word `thread/read_turns`, so an older
 /// `deny_unknown_fields` reader never meets it. Built as JSON so the test reads the same before the member exists.
 #[test]
 fn a_thread_read_result_carries_the_turns_of_its_page_when_present() {
@@ -121,10 +121,11 @@ fn a_thread_read_result_carries_the_turns_of_its_page_when_present() {
     );
 }
 
-/// The word the host grants before it fills `turns`, spelled as the read-turn row admitted it (22 Nov 2026).
+/// The word the host grants before it fills `turns`: slash-formed like its neighbours (`turn/waiting`,
+/// `schema/digests`), the area and then what is added (integration's form with Rocket!, 28 Nov 2026).
 #[test]
 fn the_read_turns_capability_word_is_spelled_as_admitted() {
-    assert_eq!(CAPABILITY_THREAD_READ_TURNS, "thread_read_turns");
+    assert_eq!(CAPABILITY_THREAD_READ_TURNS, "thread/read_turns");
 }
 
 /// The schema states `turns` as an optional member of at most `PAGE_MAX_ITEMS` turns.

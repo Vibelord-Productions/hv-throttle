@@ -64,7 +64,7 @@ pub const CAPABILITY_TURN_WAITING: &str = "turn/waiting";
 /// The capability word of [`ThreadReadResult::turns`] (the read-turn row, TURN-END-READ-TURN): the host fills a
 /// `thread/read` page's turns only on a connection whose `initialize` answer granted it, since `ThreadReadResult` is
 /// `deny_unknown_fields` and an older reader would refuse the member.
-pub const CAPABILITY_THREAD_READ_TURNS: &str = "thread_read_turns";
+pub const CAPABILITY_THREAD_READ_TURNS: &str = "thread/read_turns";
 
 /// The maximum number of schema-set digests a host accepts.
 pub const SCHEMA_DIGESTS_MAX: usize = 8;
