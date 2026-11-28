@@ -163,6 +163,7 @@ exports_files(
         "node_enrollment.rs",
         "operation_id.rs",
         "operations.rs",
+        "operations_sections.rs",
         "ownership.rs",
         "ports_capability.rs",
         "ports_context.rs",
@@ -1478,6 +1479,25 @@ hv_integration_test(
     crate_name = "operations",
     crate_root = "operations.rs",
     srcs = ["operations.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "operations_sections",
+    package = "crates/hv-contracts",
+    crate_name = "operations_sections",
+    crate_root = "operations_sections.rs",
+    srcs = ["operations_sections.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
