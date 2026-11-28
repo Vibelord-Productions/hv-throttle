@@ -611,7 +611,7 @@ mod program {
             .map_err(|e| Refusal::io("private", root, &e))?;
         let proc = Path::new("/proc");
         mount(
-            Some("proc"),
+            Some(OsStr::new("proc")),
             proc,
             Some("proc"),
             libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
@@ -620,7 +620,7 @@ mod program {
         .map_err(|e| Refusal::io("proc", proc, &e))?;
         for folder in &resolved.hide {
             mount(
-                Some("tmpfs"),
+                Some(OsStr::new("tmpfs")),
                 folder,
                 Some("tmpfs"),
                 libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
