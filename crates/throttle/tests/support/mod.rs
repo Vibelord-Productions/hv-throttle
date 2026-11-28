@@ -616,7 +616,27 @@ credential_id = "claude/test-a"
     /// and `ControlAuth` derive it, under THIS daemon's scratch XDG dirs.
     #[allow(dead_code)]
     pub fn control_token(&self) -> String {
-        self.pool_token("claude")
+        let mut cmd = Command::new(&self.executable);
+        if self.clear_env {
+            cmd.env_clear();
+        }
+        let out = cmd
+            .args(["client-token", "claude"])
+            .env("XDG_CONFIG_HOME", self.scratch.join("config"))
+            .env("XDG_DATA_HOME", self.scratch.join("data"))
+            .env("XDG_RUNTIME_DIR", self.scratch.join("run"))
+            .env("HOME", self.scratch.join("home"))
+            .env("THROTTLE_NO_TELEMETRY", "1")
+            .output()
+            .expect("run throttle client-token claude");
+        assert!(
+            out.status.success(),
+            "client-token failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        assert!(!token.is_empty(), "client-token printed nothing");
+        token
     }
 
     /// VIBE-3916: the managed local client token `pool`'s data port accepts,
@@ -624,7 +644,7 @@ credential_id = "claude/test-a"
     /// dirs. A pool listener without a remote key serves only this token.
     #[allow(dead_code)]
     pub fn pool_token(&self, pool: &str) -> String {
-        let mut cmd = Command::new(&self.executable);
+        let mut cmd = hv_sys::command::child_command(&self.executable);
         if self.clear_env {
             cmd.env_clear();
         }
