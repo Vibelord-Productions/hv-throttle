@@ -30524,9 +30524,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_app_with_state_allows_tokenless_control_on_loopback() {
-        // Loopback bind, NO token → the legacy token-less single-port path stays
-        // open so the ~7 token-less loopback characterization files stay green.
+    async fn create_app_with_state_requires_control_auth_on_loopback() {
+        // VIBE-3916: a loopback bind with NO remote key no longer leaves the
+        // single-port control surface token-less (it did, for the token-less
+        // loopback characterization files): a request without a credential
+        // is refused, and the install's managed Claude token opens it.
         let mut cfg = config_with_accounts(Vec::new());
         cfg.server.host = "127.0.0.1".into();
         let (app, _creds, _tel) =
@@ -30539,10 +30541,24 @@ mod tests {
             .send()
             .await
             .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "token-less loopback single-port control must be refused"
+        );
+        let token = crate::config::local_client_token("claude")
+            .expect("the install's managed Claude token");
+        let resp = reqwest::Client::new()
+            .post(format!("http://{addr}/override/strategy"))
+            .header("x-api-key", token)
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
         assert_ne!(
             resp.status(),
             reqwest::StatusCode::UNAUTHORIZED,
-            "token-less loopback single-port control must still be reachable"
+            "the managed token opens loopback single-port control"
         );
 
         let _ = tx.send(());
