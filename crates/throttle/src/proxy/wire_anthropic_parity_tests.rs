@@ -231,29 +231,8 @@ mod parity {
         },
     ];
 
-    // Verdict::from_legacy_response intentionally word-matches these bodies. The
-    // legacy serve loop ignores those words because none of these responses is a
-    // provider-specific 429 arm. This list is the complete, named helper drift.
-    const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict)] = &[
-        ("guard/status-200-rate-limit-word", Verdict::RateLimited),
-        (
-            "guard/status-400-authentication-word",
-            Verdict::AuthenticationRejected,
-        ),
-        ("guard/status-500-model-word", Verdict::ModelUnavailable),
-        (
-            "guard/status-529-invalid-request-word",
-            Verdict::RequestRejected,
-        ),
-        (
-            "guard/status-403-anthropic-forbidden",
-            Verdict::RequestRejected,
-        ),
-        (
-            "guard/status-403-non-anthropic-forbidden",
-            Verdict::RequestRejected,
-        ),
-    ];
+    // The status-first helper now agrees with every recorded Anthropic guard.
+    const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict)] = &[];
 
     const LEGACY_PROVIDER_429_RESPONSES: &[RecordedResponse] = &[
         // Kimi table copied from proxy.rs:25617-25624.
