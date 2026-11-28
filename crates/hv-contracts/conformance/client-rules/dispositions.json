@@ -431,7 +431,7 @@
         }
       },
       "sign": "check.warn",
-      "words": "Budget exhausted",
+      "words": "Budget exhausted · retrying will not help",
       "answerable": false
     },
     {
