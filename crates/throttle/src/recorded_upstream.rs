@@ -171,9 +171,10 @@ impl RecordedUpstream {
     /// claimed, writes nothing before it serves, and removes a place left at
     /// that path; the first claim writes the place. Otherwise the replay goes
     /// on from the place, so a restarted process answers the next response
-    /// in file order. A place written for other bytes reads as nothing
-    /// claimed, and a place past the recording's end refuses the start as
-    /// `InvalidData`.
+    /// in file order. A well formed place written for other bytes reads as
+    /// nothing claimed; a place past the recording's end, or one that is not
+    /// exactly the writer's form, refuses the start as `InvalidData`
+    /// (`recording_place_invalid`).
     pub async fn start_keeping_place(
         bytes: Vec<u8>,
         place: &Path,
@@ -545,8 +546,12 @@ fn recording_digest(bytes: &[u8]) -> String {
 }
 
 /// The count a place holds for these bytes: none for an absent place or a
-/// place kept for other bytes; `InvalidData` for a place that does not read
-/// as a digest and a count.
+/// well formed place kept for other bytes; `InvalidData` for a place that is
+/// not exactly the writer's form, "<sha256 as 64 lowercase hex> <count in
+/// decimal, no sign, no leading zero>\n". The form is checked before the
+/// digests are compared (VIBE-3866): a damaged digest never reads as other
+/// bytes, which would start the replay at nothing claimed and answer a
+/// response already served again.
 fn read_place(path: &Path, digest: &str) -> std::io::Result<usize> {
     let invalid =
         || std::io::Error::new(std::io::ErrorKind::InvalidData, "recording_place_invalid");
@@ -560,11 +565,24 @@ fn read_place(path: &Path, digest: &str) -> std::io::Result<usize> {
             return Err(invalid())
         }
     };
-    let (kept_digest, count) = text.trim_end().split_once(' ').ok_or_else(invalid)?;
+    let line = text.strip_suffix('\n').ok_or_else(invalid)?;
+    let (kept_digest, kept_count) = line.split_once(' ').ok_or_else(invalid)?;
+    let digest_holds = kept_digest.len() == 64
+        && kept_digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    let count = kept_count
+        .parse::<usize>()
+        .ok()
+        .filter(|parsed| parsed.to_string() == kept_count)
+        .ok_or_else(invalid)?;
+    if !digest_holds {
+        return Err(invalid());
+    }
     if kept_digest != digest {
         return Ok(0);
     }
-    count.parse::<usize>().map_err(|_| invalid())
+    Ok(count)
 }
 
 /// Write a place durably: a temporary file beside it, synced, then renamed
