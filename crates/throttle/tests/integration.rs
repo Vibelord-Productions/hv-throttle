@@ -984,6 +984,80 @@ async fn test_bearer_token_injected() {
     assert!(received.headers.get("x-api-key").is_none());
 }
 
+// VIBE-3916: with no `server.remote_key`, a pool's loopback data port served
+// model requests on the person's accounts to any local process, with no
+// credential at all (every dialect's `authorize` answered `local_open`). A
+// pool port now takes only this pool's install-derived managed client token
+// (or the operator remote key, where one is set): a request without it is
+// refused with 401 and reaches no account. The pool's own token is served.
+#[tokio::test]
+async fn a_tokenless_request_on_a_loopback_pool_port_without_a_remote_key_is_refused_and_reaches_no_account(
+) {
+    let (proxy, _up, caps, client) = setup(false, 200).await;
+    let body = r#"{"model":"claude-opus-4-5","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}"#;
+    for (case, header) in [
+        ("no credential", None),
+        (
+            "an unknown key",
+            Some(("x-api-key", "not-the-managed-token".to_owned())),
+        ),
+        (
+            "another pool's token",
+            Some((
+                "x-api-key",
+                isolated_install_identity::managed_local_client_token("codex"),
+            )),
+        ),
+    ] {
+        let mut request = client
+            .post(format!("{}/v1/messages", proxy.url()))
+            .header("content-type", "application/json")
+            .header("anthropic-version", "2023-06-01")
+            .body(body);
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            response.status(),
+            401,
+            "OBSERVED {} for a request with {case} on the claude pool port with no remote key; \
+             EXPECTED 401: only the pool's managed client token is served",
+            response.status()
+        );
+    }
+    assert_eq!(
+        caps.len(),
+        0,
+        "OBSERVED {} requests at the upstream from tokenless or foreign callers; EXPECTED none",
+        caps.len()
+    );
+
+    let served = client
+        .post(format!("{}/v1/messages", proxy.url()))
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01")
+        .header(
+            "x-api-key",
+            isolated_install_identity::managed_local_client_token("claude"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        served.status(),
+        200,
+        "OBSERVED {} for the claude pool's own managed token; EXPECTED it served",
+        served.status()
+    );
+    assert_eq!(
+        caps.len(),
+        1,
+        "the managed-token request reaches the upstream once"
+    );
+}
+
 #[tokio::test]
 async fn test_request_body_byte_exact() {
     // Proxy must NOT re-serialize JSON — unusual whitespace/ordering must survive.
