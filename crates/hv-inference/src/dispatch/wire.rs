@@ -211,6 +211,10 @@ fn failure_event(value: &serde_json::Value) -> Option<FailureEvent> {
     }
 }
 
+// This read copies the rule of the legacy reader `error_event_code` in
+// crates/throttle/src/quota.rs, which this crate cannot call (throttle depends
+// on hv-inference): `error.code` when `error` is an object, the top-level
+// `code` when there is no `error` member, and a non-object `error` is unknown.
 fn error_event_code(value: &serde_json::Value) -> ErrorEventCode {
     let code = match value.get("error") {
         Some(error) if error.is_object() => error.get("code"),
