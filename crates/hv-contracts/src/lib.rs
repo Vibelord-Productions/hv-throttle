@@ -180,5 +180,6 @@ pub mod tools;
 pub mod upload;
 pub mod usage;
 pub mod web_module;
+pub mod web_place;
 pub mod wire;
 pub mod workspace;

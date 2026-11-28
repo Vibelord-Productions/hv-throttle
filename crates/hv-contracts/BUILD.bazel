@@ -217,6 +217,7 @@ exports_files(
         "src/upload.rs",
         "src/usage.rs",
         "src/web_module.rs",
+        "src/web_place.rs",
         "src/wire.rs",
         "src/workspace.rs",
         "src/workspace/schema.rs",

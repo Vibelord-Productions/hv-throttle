@@ -104,11 +104,22 @@ const EXCHANGE: &str = concat!(
 /// A user text that makes the mock provider hold the call before its head.
 const HOLD_BEFORE_HEAD: &str = "hold the call before the head";
 
+/// A user text that makes the mock provider answer the call with a status
+/// (400) and no stream: the serve loop answers without a stream, and the
+/// call generated nothing.
+const ANSWER_WITH_A_STATUS: &str = "answer the call with a status";
+
+/// The team gate's admissions: each call's request id and what it reserved.
+type TeamAdmissions = Vec<(String, u64)>;
+
 #[derive(Clone, Default)]
 struct Upstream {
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
     admission: Option<Arc<Double>>,
     rows_at_dispatch: Arc<Mutex<Vec<Vec<RequestRow>>>>,
+    /// What the team budget had been asked when each call reached the
+    /// provider: every call's request id and what it reserved.
+    team_admissions_at_dispatch: Arc<Mutex<Vec<TeamAdmissions>>>,
 }
 
 impl Upstream {
@@ -129,6 +140,10 @@ impl Upstream {
                     .map(|(row, _)| row)
                     .collect(),
             );
+            self.team_admissions_at_dispatch
+                .lock()
+                .unwrap()
+                .push(admission.team_admissions.lock().unwrap().clone());
         }
         let body = axum::body::to_bytes(request.into_body(), usize::MAX)
             .await
@@ -139,6 +154,18 @@ impl Upstream {
         self.bodies.lock().unwrap().push(body.to_vec());
         if hold {
             return std::future::pending::<Response>().await;
+        }
+        if body
+            .windows(ANSWER_WITH_A_STATUS.len())
+            .any(|window| window == ANSWER_WITH_A_STATUS.as_bytes())
+        {
+            return Response::builder()
+                .status(400)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"type":"error","error":{"type":"invalid_request_error","message":"the stand-in refuses this call"}}"#,
+                ))
+                .unwrap();
         }
         Response::builder()
             .status(200)
@@ -257,6 +284,9 @@ struct Double {
     admissions: Mutex<Vec<AdmissionRow>>,
     /// What the team gate was asked to reserve, call by call.
     reserved: Mutex<Vec<u64>>,
+    /// The team gate's admissions as the route asked them: each call's
+    /// request id and what it reserved.
+    team_admissions: Mutex<TeamAdmissions>,
     /// Every settlement the team gate was handed.
     settled: Mutex<Vec<(Hold, Cost, SettledCall)>>,
     /// The ceiling of [`TRIAL_ONE_CALL`]'s grant, micro-dollars.
@@ -383,6 +413,13 @@ impl TrialLedger for Double {
             .filter(|id| with_fact.contains(*id))
             .cloned()
             .collect())
+    }
+
+    /// The double keeps no admission by request id, so it records no worst
+    /// case for any call: a cut sibling call asked of it is one the gate
+    /// cannot count, and the gate refuses.
+    fn reserved(&self, _organization: &str, _request_id: &str) -> Result<Option<u64>, String> {
+        Ok(None)
     }
 }
 
@@ -516,6 +553,22 @@ impl TeamBudgetGate for Double {
         };
         self.reserved.lock().unwrap().push(reserve_micros);
         Box::pin(async { Ok(hold) })
+    }
+
+    fn admit_request(
+        &self,
+        organization_id: &str,
+        reserve_micros: u64,
+        lists_model: ModelListing,
+        context: hv_inference::team_budget::AdmissionContext,
+    ) -> GateFuture<'_, Result<Hold, BudgetRefusal>> {
+        self.team_admissions
+            .lock()
+            .unwrap()
+            .push((context.request_id, reserve_micros));
+        // By its trait: the double is also the route's admission, whose
+        // `admit` is another function.
+        TeamBudgetGate::admit(self, organization_id, reserve_micros, lists_model)
     }
 
     fn settle(&self, hold: Hold, cost: Cost, call: SettledCall) -> GateFuture<'_, ()> {
@@ -704,6 +757,10 @@ struct Daemon {
     double: Arc<Double>,
     shutdown: CancellationToken,
     revision: CatalogRevision,
+    /// The campaign trial gate, where the daemon mounts one: read by the
+    /// tests of the gate's test-support seam only.
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+    trial_gate: Option<Arc<TrialBudgetGate>>,
 }
 
 impl Drop for Daemon {
@@ -773,6 +830,15 @@ async fn start_daemon_on(
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let shutdown = CancellationToken::new();
+    // The trial gate as the daemon builds it: over this daemon's own claim
+    // rows.
+    let trial_gate = trial_gate.then(|| {
+        TrialBudgetGate::new(
+            double.clone(),
+            Arc::new(throttle::state::StateClaimRows(state.clone())),
+            Some(CAMPAIGN_CAP),
+        )
+    });
     // Only an admitted forwarder can read the catalogue revision first.
     let admitted = forwarder.0.is_ok();
     tokio::spawn(throttle::native_inference::remote::serve(
@@ -782,15 +848,7 @@ async fn start_daemon_on(
         double.clone(),
         Arc::new(NativeServices {
             team_budget: Some(TeamBudgetMount(double.clone())),
-            // The trial gate as the daemon builds it: over this daemon's own
-            // claim rows.
-            trial_budget: trial_gate.then(|| {
-                TrialBudgetMount(TrialBudgetGate::new(
-                    double.clone(),
-                    Arc::new(throttle::state::StateClaimRows(state.clone())),
-                    Some(CAMPAIGN_CAP),
-                ))
-            }),
+            trial_budget: trial_gate.clone().map(TrialBudgetMount),
             run_budget: budget.map(|budget| RunBudgetMount(budget.gate.clone())),
             usage: budget.map(|budget| budget.ledger.clone() as Arc<dyn PersonalUsageSink>),
             ..NativeServices::default()
@@ -804,6 +862,7 @@ async fn start_daemon_on(
         double,
         shutdown,
         revision: CatalogRevision(0),
+        trial_gate,
     };
     if admitted {
         let reply = exchange(&daemon.socket, &catalog_head(LIVE)).await;
@@ -1825,6 +1884,138 @@ async fn a_campaign_trials_ceiling_counts_its_open_hold_and_then_its_settled_wor
 /// The provider's five-minute cache mark, as the route writes it (THR-FR-17).
 const CACHE_MARK: &[u8] = br#""cache_control":{"type":"ephemeral"}"#;
 
+/// A campaign trial's worst case is with the team budget, under the call's
+/// own request id, before the provider gets a byte of the call (VIBE-3831,
+/// the reviewer's second condition). The team budget writes the call's
+/// admission row in that ask (hv-inferenced's service over the store: its
+/// own test reads the row when the call reaches the provider), so a call a
+/// stop cuts after this point has its recorded hold, and the campaign's
+/// cap counts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_campaign_trials_worst_case_is_with_the_team_budget_under_its_request_id_before_any_upstream_byte(
+) {
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+    let reply = infer_as(
+        &daemon,
+        TRIAL,
+        &numbered(daemon.revision, 0xc7, "list files"),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let request_id = completed_request_id(&reply);
+    assert_eq!(daemon.upstream.len(), 1, "the real pipeline dispatched");
+    let at_dispatch = daemon
+        .upstream
+        .team_admissions_at_dispatch
+        .lock()
+        .unwrap()
+        .clone();
+    let settled = daemon.double.until_settled(1).await;
+    let worst_case = settled[0].0.reserved_micros;
+    assert!(worst_case > 0, "the trial's hold reserves its worst case");
+    assert_eq!(
+        at_dispatch,
+        vec![vec![(request_id, worst_case)]],
+        "OBSERVED the team budget's admissions as they stood when the call reached the \
+         provider's stand-in (request id, reserved micro-dollars); EXPECTED the one call, under \
+         the request id its answer names, at the worst case its hold was settled from"
+    );
+}
+
+/// VIBE-3831, the reader's P1 (THE-CAMPAIGN-CAP-NEVER-COUNTS-A-SETTLED-CALL-AT-ITS-HOLD):
+/// a trial's call that the serve loop answered without a stream (here the
+/// provider's 400: it generated nothing, the known zero, so no fact is
+/// owed) gives its reservation back only after its claim is closed. A
+/// sibling trial admitted at the very moment the reservation goes back
+/// (the gate's release seam) meets the campaign's cap with nothing of the
+/// ended call in it: its claim row is closed and its reservation is gone.
+/// While the claim was still open at that moment, the sibling counted the
+/// ended call as one a stop had cut and was refused.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sibling_admitted_as_an_ended_calls_reservation_goes_back_never_counts_that_call() {
+    use std::sync::atomic::AtomicBool;
+
+    let daemon = start_campaign_daemon(vec![api_key_account("metered")], true).await;
+    let gate = daemon
+        .trial_gate
+        .clone()
+        .expect("the campaign daemon mounts the trial gate");
+    let model: hv_contracts::model::ModelRef = serde_json::from_value(serde_json::json!({
+        "pool": "claude", "model": "claude-sonnet-4-6", "effort": null
+    }))
+    .unwrap();
+    let answers: Arc<Mutex<Vec<String>>> = Arc::default();
+    let fired = Arc::new(AtomicBool::new(false));
+    {
+        let mount = TrialBudgetMount(gate.clone());
+        let answers = answers.clone();
+        let fired = fired.clone();
+        gate.on_release(Arc::new(move |key: &str, _request_id: &str| {
+            // The ended call's own release, once: the sibling's own
+            // reservation goes back through this seam too.
+            if key != TRIAL_KEY || fired.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let ticket = TrialTicket {
+                key: TRIAL_ONE_CALL_KEY.to_owned(),
+                model: model.clone(),
+                ceiling_micros: CAMPAIGN_CAP,
+            };
+            // The whole cap: it fits only if nothing else is counted.
+            let decided = trial_budget::admit(
+                Some(&mount),
+                &ticket,
+                trial_budget::TrialCall {
+                    organization: Some(ORG),
+                    model: &model,
+                    has_run_budget: false,
+                    subscription_can_serve: false,
+                    reserve_micros: CAMPAIGN_CAP,
+                    request_id: "0b9d1c2e-5a6f-4c3d-9e8f-0011223344d9",
+                },
+            );
+            answers.lock().unwrap().push(match decided {
+                Ok(_) => "admitted".to_owned(),
+                Err(InferenceError::NotAdmitted { reason }) => reason,
+                Err(InferenceError::Capacity { detail, .. }) => detail.as_str().to_owned(),
+                Err(other) => format!("{other:?}"),
+            });
+        }));
+    }
+    let reply = infer_as(
+        &daemon,
+        TRIAL,
+        &numbered(daemon.revision, 0xd1, ANSWER_WITH_A_STATUS),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        matches!(events(&reply).last(), Some(InferenceEvent::Failed { .. })),
+        "OBSERVED {:?}; EXPECTED the call to end failed: the provider answered with a status",
+        events(&reply).last()
+    );
+    assert_eq!(daemon.upstream.len(), 1, "the call was dispatched once");
+    // The release ran on the handler's own task before the answer's end.
+    assert_eq!(
+        answers.lock().unwrap().clone(),
+        vec!["admitted".to_owned()],
+        "OBSERVED what a sibling trial admitted for the whole cap was answered at the moment \
+         the ended call's reservation went back; EXPECTED admitted: the ended call's claim is \
+         closed by then, and it cost nothing"
+    );
+}
+
 fn cache_marks_in(body: &[u8]) -> usize {
     body.windows(CACHE_MARK.len())
         .filter(|window| *window == CACHE_MARK)
@@ -1922,7 +2113,13 @@ async fn the_campaigns_cap_refuses_a_trial_with_the_cap_and_the_sum_so_far() {
     .await;
     assert_eq!(
         spent_detail(&reply, CapacityScope::Team),
-        spent_words(trial_budget::CAP, CAMPAIGN_CAP - 1, CAMPAIGN_CAP)
+        format!(
+            "{}: {} of {} {}",
+            trial_budget::CAP,
+            CAMPAIGN_CAP - 1,
+            CAMPAIGN_CAP,
+            trial_budget::CAP_TAIL
+        )
     );
     assert_eq!(daemon.upstream.len(), 0, "no upstream byte");
     assert!(
