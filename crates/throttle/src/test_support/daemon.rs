@@ -256,6 +256,10 @@ impl DaemonHandle {
     /// first check never sees it. A listener this process kept open would
     /// fail the first check, and keep every connect accepted for the whole
     /// bound.
+    ///
+    /// A connect that finds no file at the socket's path counts as refused
+    /// too: a connection reaches a listener only by its path, so with the
+    /// path gone no new connection reaches this listener or any copy of it.
     pub async fn kill_and_assert_closed(&mut self, bound: Duration) {
         #[cfg(target_os = "linux")]
         let inode = listening_socket_inode(self.inferenced_socket())
@@ -281,7 +285,14 @@ impl DaemonHandle {
             )
             .await
             {
-                Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => return,
+                Ok(Err(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    return
+                }
                 // Accepted by a copy of the listener held elsewhere, or not
                 // taken at once: ask again until the bound.
                 Ok(Ok(stream)) => drop(stream),
