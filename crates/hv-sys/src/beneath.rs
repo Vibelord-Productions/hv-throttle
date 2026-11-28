@@ -1056,6 +1056,11 @@ mod tests {
 
     // The write half (VIBE-3915 member 3).
 
+    /// Both roads, whatever the host: the first walk is `open_dir_beneath`
+    /// (`openat2` where the host has it), the second calls the fallback walk
+    /// directly, so the fallback's link refusal is read on every host. The
+    /// plant leg `fallback-walk-follows-links` of the hv-node-runtime script
+    /// `tests/sabotage_file_tools_beneath.sh` names this test.
     #[test]
     fn the_directory_walk_refuses_every_link_and_parent_in_both_modes() {
         let tree = Tree::new();
