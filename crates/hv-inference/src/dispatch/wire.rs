@@ -86,13 +86,7 @@ impl Verdict {
         }
 
         let verdict = match status {
-            200..=299 => {
-                if body.windows(b"rate limit".len()).any(|window| window == b"rate limit") {
-                    Self::RateLimited
-                } else {
-                    Self::success_verdict(body)
-                }
-            }
+            200..=299 => Self::success_verdict(body),
             401 => Self::AuthenticationRejected,
             429 => {
                 if body_contains_marker(body, BALANCE_MARKERS) {
