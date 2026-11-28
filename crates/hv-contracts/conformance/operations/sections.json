@@ -1,24 +1,22 @@
 {
   "schema": "hypervibe.operations-sections/1",
+  "reader": "Operations health glance on web, terminal and phone",
+  "source_fixtures": [
+    "tests/fixtures/operations/mixed.json",
+    "tests/fixtures/operations/titles-units-words.json"
+  ],
   "sections": [
     {
       "id": "health",
       "items": [
+        "throttle/pools",
+        "throttle/paid",
+        "lanes/host.cpu_stall",
+        "lanes/host.level",
+        "platform/hosts.connected",
         "reactor/installation.readiness",
         "reactor/supervisor.reading",
-        "reactor/supervisor.roles",
-        "reactor/operation.progress",
-        "reactor/installation.release",
-        "reactor/installation.last_change",
-        "reactor/installation.update",
-        "reactor/installation.operation",
-        "reactor/supervisor.release"
-      ]
-    },
-    {
-      "id": "builds",
-      "items": [
-        "reactor/builds.jobs"
+        "lanes/host.load"
       ]
     }
   ]

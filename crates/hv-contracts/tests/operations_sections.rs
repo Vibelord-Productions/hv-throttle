@@ -3,55 +3,74 @@ use std::fs;
 
 use serde_json::Value;
 
+fn fixture_ids(path: &str) -> BTreeSet<String> {
+    let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), path);
+    let document: Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("Operations fixture"))
+            .expect("Operations fixture JSON");
+    document
+        .get("readings")
+        .and_then(Value::as_array)
+        .expect("Operations readings")
+        .iter()
+        .map(|reading| {
+            reading
+                .get("id")
+                .and_then(Value::as_str)
+                .expect("Operations reading id")
+                .to_owned()
+        })
+        .collect()
+}
+
 #[test]
-fn operations_sections_table_matches_the_declared_items() {
+fn operations_sections_table_matches_writer_fixtures_in_both_directions() {
     let path = format!(
         "{}/conformance/operations/sections.json",
         env!("CARGO_MANIFEST_DIR")
     );
     let document: Value =
-        serde_json::from_str(&fs::read_to_string(path).expect("operations table"))
-            .expect("operations table JSON");
+        serde_json::from_str(&fs::read_to_string(path).expect("Operations table"))
+            .expect("Operations table JSON");
     assert_eq!(
         document.get("schema").and_then(Value::as_str),
         Some("hypervibe.operations-sections/1")
     );
+    assert_eq!(
+        document.get("reader").and_then(Value::as_str),
+        Some("Operations health glance on web, terminal and phone")
+    );
+
+    let source_fixtures = document
+        .get("source_fixtures")
+        .and_then(Value::as_array)
+        .expect("source fixtures");
+    let mut emitted = BTreeSet::new();
+    for fixture in source_fixtures {
+        let fixture = fixture.as_str().expect("fixture path");
+        emitted.extend(fixture_ids(fixture));
+    }
 
     let sections = document
         .get("sections")
         .and_then(Value::as_array)
         .expect("sections array");
-    let expected = [
-        (
-            "health",
-            [
-                "reactor/installation.readiness",
-                "reactor/supervisor.reading",
-                "reactor/supervisor.roles",
-                "reactor/operation.progress",
-                "reactor/installation.release",
-                "reactor/installation.last_change",
-                "reactor/installation.update",
-                "reactor/installation.operation",
-                "reactor/supervisor.release",
-            ]
-            .as_slice(),
-        ),
-        ("builds", ["reactor/builds.jobs"].as_slice()),
-    ];
-
-    assert_eq!(sections.len(), expected.len());
-    let mut all_items = BTreeSet::new();
-    for ((expected_id, expected_items), section) in expected.iter().zip(sections) {
-        assert_eq!(section.get("id").and_then(Value::as_str), Some(*expected_id));
-        let items = section
+    let mut table = BTreeSet::new();
+    for section in sections {
+        let id = section
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("section id");
+        assert_eq!(id, "health", "the Operations glance has one section");
+        for item in section
             .get("items")
             .and_then(Value::as_array)
-            .expect("section items");
-        assert_eq!(items.len(), expected_items.len());
-        for (expected_item, item) in expected_items.iter().zip(items) {
-            assert_eq!(item.as_str(), Some(*expected_item));
-            assert!(all_items.insert(*expected_item), "duplicate item {expected_item}");
+            .expect("section items")
+        {
+            let item = item.as_str().expect("item id");
+            assert!(table.insert(item), "duplicate item {item}");
         }
     }
+
+    assert_eq!(table, emitted, "the table must include every emitted id once");
 }
