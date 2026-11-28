@@ -191,6 +191,7 @@ exports_files(
         "src/ports/work.rs",
         "src/ports/work/admission.rs",
         "src/ports/work/commission.rs",
+        "src/ports/work/tasks_schema.rs",
         "src/ports/work/unresolved.rs",
         "src/ports/work/unresolved/schema.rs",
         "src/ports/work/wire.rs",
