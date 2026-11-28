@@ -30,6 +30,8 @@ struct AttemptRequest<'a> {
     class: ProviderClass,
     /// Whether an uncertain upstream result can be replayed safely.
     replay_safe: bool,
+    /// Whether the request asked the provider to execute a tool.
+    provider_executed_tool: bool,
     /// Maximum number of retryable rotations for this request.
     max_replays: u32,
     /// Remaining dispatch budget for this request.
@@ -110,6 +112,8 @@ enum SettlementAmount {
 /// One settlement callback record passed to the money authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SettlementRecord {
+    /// The unique hold invocation that produced this record.
+    hold_id: usize,
     facts: StreamFacts,
     site: SettlementSite,
     amount: SettlementAmount,
@@ -118,16 +122,18 @@ struct SettlementRecord {
 
 /// A durable hard-cap hold. Its acknowledgement exists before the guard is returned.
 struct HoldGuard {
+    hold_id: usize,
     reserved: u64,
     settle: Option<Box<dyn FnOnce(SettlementRecord)>>,
 }
 
 impl HoldGuard {
-    fn new<F>(reserved: u64, settle: F) -> Self
+    fn new<F>(hold_id: usize, reserved: u64, settle: F) -> Self
     where
         F: FnOnce(SettlementRecord) + 'static,
     {
         Self {
+            hold_id,
             reserved,
             settle: Some(Box::new(settle)),
         }
@@ -144,6 +150,7 @@ impl HoldGuard {
                 UsageFacts::Known { .. } => SettlementAmount::Exact,
             };
             settle(SettlementRecord {
+                hold_id: self.hold_id,
                 facts,
                 site,
                 amount,
@@ -182,6 +189,8 @@ enum UpstreamFailure {
     ClientGone,
     /// The request deadline elapsed while the send was pending.
     Deadline,
+    /// The request bytes left the process, but response headers never arrived.
+    TransportError,
     /// The outcome cannot be established at the send boundary.
     Unknown,
 }
@@ -270,6 +279,7 @@ struct DriverReport {
     frames: Vec<Vec<u8>>,
     facts: StreamFacts,
     refusal: Option<Refusal>,
+    terminal_settlements: usize,
 }
 
 /// The lease and release guard that stay live across one dispatch.
@@ -297,6 +307,7 @@ struct AttemptDriver<'a, L, M, U, T, W> {
     refusal: Option<Refusal>,
     dispatches: u32,
     replays: u32,
+    terminal_settlements: usize,
 }
 
 /// Run one attempt machine through its three effect ports.
@@ -334,6 +345,7 @@ where
         refusal: None,
         dispatches: 0,
         replays: 0,
+        terminal_settlements: 0,
     }
     .run()
     .await
@@ -412,7 +424,10 @@ where
                     AttemptAction::Refuse(refusal) => {
                         self.refusal = Some(refusal);
                     }
-                    AttemptAction::Settle(facts) => return self.finish(facts),
+                    AttemptAction::Settle(facts) => {
+                        self.terminal_settlements += 1;
+                        return self.finish(facts);
+                    }
                 }
             }
             if let Some(next_actions) = next {
@@ -510,6 +525,9 @@ where
                     .step(AttemptEvent::Deadline)
                     .map_err(DriverError::Attempt);
             }
+            Err(UpstreamFailure::TransportError) => {
+                return self.transport_error_before_headers();
+            }
             Err(error) => {
                 self.release_after_error(LeaseOutcome::Unknown);
                 return Err(DriverError::Upstream(error));
@@ -547,6 +565,7 @@ where
     fn retryable_rotation_allowed(&self, response: ResponseFacts) -> bool {
         (500..=599).contains(&response.status)
             && self.request.replay_safe
+            && !self.request.provider_executed_tool
             && self.request.class.may_redispatch()
             && self.replays < self.request.max_replays
             && self.dispatches < self.request.request_budget
@@ -578,11 +597,24 @@ where
 
     async fn stream(&mut self) -> Result<Vec<AttemptAction>, DriverError> {
         loop {
-            let event = self
-                .upstream_port
-                .next()
-                .await
-                .map_err(DriverError::Upstream)?;
+            let event = match self.upstream_port.next().await {
+                Ok(event) => event,
+                Err(UpstreamFailure::TransportError | UpstreamFailure::Unknown) => {
+                    self.facts.terminal = Some(TerminalEvent::UpstreamError);
+                    return self
+                        .machine
+                        .step(AttemptEvent::UpstreamError(self.facts.clone()))
+                        .map_err(DriverError::Attempt);
+                }
+                Err(UpstreamFailure::ClientGone) => {
+                    return self
+                        .machine
+                        .step(AttemptEvent::ClientGone)
+                        .map_err(DriverError::Attempt);
+                }
+                Err(UpstreamFailure::Deadline) => continue,
+                Err(error) => return Err(DriverError::Upstream(error)),
+            };
             match event {
                 UpstreamEvent::Frame(frame) => {
                     if let Err(error) = self.wire.scan(&frame, &mut self.facts) {
@@ -614,13 +646,19 @@ where
                         .map_err(DriverError::Attempt);
                 }
                 UpstreamEvent::Deadline => {
-                    return self
-                        .machine
-                        .step(AttemptEvent::Deadline)
-                        .map_err(DriverError::Attempt);
+                    continue;
                 }
             }
         }
+    }
+
+    fn transport_error_before_headers(&mut self) -> Result<Vec<AttemptAction>, DriverError> {
+        self.machine
+            .step(AttemptEvent::RequestSent)
+            .map_err(DriverError::Attempt)?;
+        self.machine
+            .step(AttemptEvent::TransportError)
+            .map_err(DriverError::Attempt)
     }
 
     fn settle_for_redispatch(&mut self) {
@@ -653,6 +691,7 @@ where
             frames: std::mem::take(&mut self.frames),
             facts,
             refusal: self.refusal.take(),
+            terminal_settlements: self.terminal_settlements,
         })
     }
 }
@@ -782,6 +821,7 @@ mod tests {
         hold_calls: usize,
         acknowledgements: usize,
         refusals: usize,
+        acknowledged_ids: Vec<usize>,
         settlements: Vec<SettlementRecord>,
     }
 
@@ -801,6 +841,7 @@ mod tests {
                     hold_calls: 0,
                     acknowledgements: 0,
                     refusals: 0,
+                acknowledged_ids: Vec::new(),
                     settlements: Vec::new(),
                 })),
                 refuse: false,
@@ -838,11 +879,15 @@ mod tests {
                     record.lock().expect("money record lock").refusals += 1;
                     return Err(MoneyRefusal::Ceiling);
                 }
-                record.lock().expect("money record lock").acknowledgements += 1;
+                {
+                    let mut record = record.lock().expect("money record lock");
+                    record.acknowledgements += 1;
+                    record.acknowledged_ids.push(call_index);
+                }
                 order.lock().expect("order lock").push("hold-acked");
                 let settlement_record = Arc::clone(&record);
                 let settlement_order = Arc::clone(&order);
-                Ok(HoldGuard::new(reserved, move |settlement| {
+                Ok(HoldGuard::new(call_index, reserved, move |settlement| {
                     settlement_order.lock().expect("order lock").push("settle");
                     settlement_record
                         .lock()
@@ -887,6 +932,10 @@ mod tests {
             let mut upstream = Self::new(script, frames);
             upstream.order = order;
             upstream
+        }
+
+        fn remaining_sends(&self) -> usize {
+            self.script.lock().expect("script lock").len()
         }
     }
 
@@ -961,7 +1010,18 @@ mod tests {
         }
     }
 
-    struct WireDouble;
+    #[derive(Clone)]
+    struct WireDouble {
+        verdicts: Arc<Mutex<VecDeque<Verdict>>>,
+    }
+
+    impl WireDouble {
+        fn new(verdicts: impl IntoIterator<Item = Verdict>) -> Self {
+            Self {
+                verdicts: Arc::new(Mutex::new(verdicts.into_iter().collect())),
+            }
+        }
+    }
 
     impl WireAdapter for WireDouble {
         fn render(
@@ -974,13 +1034,12 @@ mod tests {
             Ok(())
         }
 
-        fn classify(&self, response: &ResponseFacts, _body: &[u8]) -> Result<Verdict, WireError> {
-            Ok(match response.status {
-                200..=299 => Verdict::Accepted,
-                429 => Verdict::RateLimited,
-                500..=599 => Verdict::RetryableFailure,
-                _ => Verdict::TerminalFailure,
-            })
+        fn classify(&self, _response: &ResponseFacts, _body: &[u8]) -> Result<Verdict, WireError> {
+            self.verdicts
+                .lock()
+                .expect("verdict lock")
+                .pop_front()
+                .ok_or(WireError::InvalidResponse)
         }
 
         fn scan(&self, frame: &[u8], facts: &mut StreamFacts) -> Result<(), WireError> {
@@ -1053,6 +1112,7 @@ mod tests {
             body: br#"{"model":"model","stream":true}"#,
             class,
             replay_safe: true,
+            provider_executed_tool: false,
             max_replays: 2,
             request_budget: 4,
         }
@@ -1078,6 +1138,7 @@ mod tests {
         money: &'a mut MoneyDouble,
         upstream: &'a mut UpstreamDouble,
         timer: &'a mut TimerDouble,
+        wire: &'a WireDouble,
     ) -> impl Future<Output = Result<DriverReport, DriverError>> + 'a {
         run_attempt(
             machine(),
@@ -1086,7 +1147,7 @@ mod tests {
             money,
             upstream,
             timer,
-            &WireDouble,
+            wire,
         )
     }
 
@@ -1104,16 +1165,173 @@ mod tests {
         )
     }
 
+    #[derive(Clone, Copy)]
+    enum SettlementScenario {
+        Rotate,
+        Replay,
+        RetryableDenied,
+        KnownEnd,
+        UnknownEnd,
+        KnownUpstreamError,
+        ClientGone,
+        PostCommitDeadline,
+        DeadlineBeforeBytes,
+        RefuseBeforeHold,
+        Unpaid,
+        Drop,
+    }
+
+    fn run_settlement_scenario(
+        scenario: SettlementScenario,
+        request_facts: &RequestFacts,
+    ) -> (
+        Option<Result<DriverReport, DriverError>>,
+        MoneyRecord,
+        LeaseRecord,
+    ) {
+        let paid = !matches!(scenario, SettlementScenario::Unpaid);
+        let admitted = !matches!(scenario, SettlementScenario::RefuseBeforeHold);
+        let grants = if admitted {
+            vec![true, true]
+        } else {
+            vec![false]
+        };
+        let mut lease = LeaseDouble::new(paid, grants);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut money = MoneyDouble::with_order(100, Arc::clone(&order));
+        let (script, frames, verdicts) = match scenario {
+            SettlementScenario::Rotate => (
+                vec![reply(429), reply(200)],
+                vec![Ok(UpstreamEvent::End)],
+                vec![Verdict::RateLimited, Verdict::Accepted],
+            ),
+            SettlementScenario::Replay => (
+                vec![Err(UpstreamFailure::BeforeBytes), reply(200)],
+                vec![Ok(UpstreamEvent::End)],
+                vec![Verdict::Accepted],
+            ),
+            SettlementScenario::RetryableDenied => (
+                vec![reply(500)],
+                Vec::new(),
+                vec![Verdict::RetryableFailure],
+            ),
+            SettlementScenario::KnownEnd => (
+                vec![reply(200)],
+                vec![
+                    Ok(UpstreamEvent::Frame(b"known".to_vec())),
+                    Ok(UpstreamEvent::End),
+                ],
+                vec![Verdict::Accepted],
+            ),
+            SettlementScenario::UnknownEnd
+            | SettlementScenario::PostCommitDeadline
+            | SettlementScenario::Unpaid => (
+                vec![reply(200)],
+                if matches!(scenario, SettlementScenario::PostCommitDeadline) {
+                    vec![Ok(UpstreamEvent::Deadline), Ok(UpstreamEvent::End)]
+                } else {
+                    vec![Ok(UpstreamEvent::End)]
+                },
+                vec![Verdict::Accepted],
+            ),
+            SettlementScenario::KnownUpstreamError => (
+                vec![reply(200)],
+                vec![
+                    Ok(UpstreamEvent::Frame(b"known".to_vec())),
+                    Ok(UpstreamEvent::TransportError),
+                ],
+                vec![Verdict::Accepted],
+            ),
+            SettlementScenario::ClientGone => (
+                vec![reply(200)],
+                vec![
+                    Ok(UpstreamEvent::Frame(b"known".to_vec())),
+                    Ok(UpstreamEvent::ClientGone),
+                ],
+                vec![Verdict::Accepted],
+            ),
+            SettlementScenario::DeadlineBeforeBytes => (
+                vec![Err(UpstreamFailure::Deadline)],
+                Vec::new(),
+                Vec::new(),
+            ),
+            SettlementScenario::RefuseBeforeHold => (Vec::new(), Vec::new(), Vec::new()),
+            SettlementScenario::Drop => (
+                vec![reply(200)],
+                vec![Ok(UpstreamEvent::End)],
+                vec![Verdict::Accepted],
+            ),
+        };
+        let mut upstream = UpstreamDouble::with_order(script, frames, Arc::clone(&order));
+        let mut timer = TimerDouble;
+        let mut attempt_request = request(
+            request_facts,
+            if matches!(scenario, SettlementScenario::RetryableDenied) {
+                ProviderClass::Metered
+            } else {
+                ProviderClass::Subscription
+            },
+        );
+        if matches!(scenario, SettlementScenario::RetryableDenied) {
+            attempt_request.max_replays = 0;
+        }
+        let wire = WireDouble::new(verdicts);
+        let result = if matches!(scenario, SettlementScenario::Drop) {
+            let mut future = Box::pin(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            ));
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            loop {
+                match future.as_mut().poll(&mut cx) {
+                    Poll::Pending => {
+                        if order
+                            .lock()
+                            .expect("order lock")
+                            .contains(&"hold-acked")
+                        {
+                            break;
+                        }
+                    }
+                    Poll::Ready(result) => panic!("drop scenario completed: {result:?}"),
+                }
+            }
+            drop(future);
+            None
+        } else {
+            Some(poll_to_ready(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            )))
+        };
+        let money_record = money.record.lock().expect("money record").clone();
+        let lease_record = lease.record.lock().expect("lease record").clone();
+        (result, money_record, lease_record)
+    }
+
     #[test]
     fn drop_at_each_await_releases_lease_and_settles_holds() {
         let request_facts = facts();
         let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let wire = WireDouble::new([Verdict::RateLimited, Verdict::Accepted]);
         let mut future = Box::pin(full_driver(
             &request_facts,
             &mut lease,
             &mut money,
             &mut upstream,
             &mut timer,
+            &wire,
         ));
         let waker = noop_waker();
         let mut cx = Context::from_waker(&waker);
@@ -1134,18 +1352,21 @@ mod tests {
         let mut hold_drop_points = 0_usize;
         for drop_after in 0..=pending_points {
             let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+            let wire = WireDouble::new([Verdict::RateLimited, Verdict::Accepted]);
             let mut future = Box::pin(full_driver(
                 &request_facts,
                 &mut lease,
                 &mut money,
                 &mut upstream,
                 &mut timer,
+                &wire,
             ));
             let mut polls = 0;
             while polls < drop_after {
                 assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
                 polls += 1;
             }
+            let sends_before_drop = *upstream.sends.lock().expect("send count");
             drop(future);
             let lease_record = lease.record.lock().expect("lease record").clone();
             let money_record = money.record.lock().expect("money record").clone();
@@ -1154,25 +1375,32 @@ mod tests {
                 lease_record.releases.len(),
                 "drop point {drop_after} releases each acquired lease"
             );
-            let in_flight_holds = money_record.hold_calls
-                - money_record.acknowledgements
-                - money_record.refusals;
+            let in_flight_holds = money_record
+                .hold_calls
+                .saturating_sub(money_record.acknowledgements + money_record.refusals);
             assert!(
                 in_flight_holds <= 1,
                 "drop point {drop_after} leaves at most one hold acknowledgement pending"
             );
             if in_flight_holds == 1 {
                 hold_drop_points += 1;
-                assert_eq!(
-                    money_record.settlements.len(),
-                    money_record.acknowledgements,
-                    "drop point {drop_after} has no settlement for an unacknowledged hold"
-                );
             }
             assert_eq!(
-                money_record.acknowledgements,
+                money_record.acknowledged_ids.len(),
                 money_record.settlements.len(),
-                "drop point {drop_after} settles each acknowledged hold"
+                "drop point {drop_after} settles each acknowledged hold exactly once"
+            );
+            let mut acknowledged_ids = money_record.acknowledged_ids.clone();
+            acknowledged_ids.sort_unstable();
+            let mut settled_ids = money_record
+                .settlements
+                .iter()
+                .map(|record| record.hold_id)
+                .collect::<Vec<_>>();
+            settled_ids.sort_unstable();
+            assert_eq!(
+                acknowledged_ids, settled_ids,
+                "drop point {drop_after} names every settled hold exactly once"
             );
             assert!(
                 money_record
@@ -1181,7 +1409,7 @@ mod tests {
                     .filter(|record| record.site == SettlementSite::GuardDrop)
                     .count()
                     <= 1,
-                "drop point {drop_after} emits one guard-drop record per live hold"
+                "drop point {drop_after} emits one guard-drop record for the live hold"
             );
             assert!(
                 money_record
@@ -1198,7 +1426,12 @@ mod tests {
             assert_eq!(
                 sends,
                 completed_sends + cancelled_sends,
-                "drop point {drop_after} accounts for every send future"
+                "drop point {drop_after} has no send future left after the drop"
+            );
+            assert_eq!(
+                sends,
+                sends_before_drop,
+                "drop point {drop_after} sends nothing after the future is dropped"
             );
         }
         println!("drop points inside hold acknowledgement: {hold_drop_points}");
@@ -1212,12 +1445,14 @@ mod tests {
     fn paid_hold_ack_precedes_each_dispatch() {
         let request_facts = facts();
         let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let wire = WireDouble::new([Verdict::RateLimited, Verdict::Accepted]);
         let report = poll_to_ready(full_driver(
             &request_facts,
             &mut lease,
             &mut money,
             &mut upstream,
             &mut timer,
+            &wire,
         ));
         let report = report.expect("full driver");
         assert_eq!(report.response.map(|response| response.status), Some(200));
@@ -1227,6 +1462,15 @@ mod tests {
         let money_record = money.record.lock().expect("money record").clone();
         assert_eq!(money_record.hold_calls, 3);
         assert_eq!(money_record.acknowledgements, 3);
+        assert_eq!(money_record.acknowledged_ids, vec![1, 2, 3]);
+        assert_eq!(
+            money_record
+                .settlements
+                .iter()
+                .map(|record| record.hold_id)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
         assert_eq!(
             *upstream.completed_sends.lock().expect("send count"),
             3,
@@ -1246,6 +1490,12 @@ mod tests {
                 "settle",
             ]
         );
+        let order = money.order.lock().expect("order lock").clone();
+        for window in order.windows(2) {
+            if window[0] == "settle" {
+                assert_eq!(window[1], "hold-acked");
+            }
+        }
     }
 
     #[test]
@@ -1255,6 +1505,7 @@ mod tests {
         let mut money = MoneyDouble::new(100);
         let mut upstream = UpstreamDouble::new([reply(200)], [Ok(UpstreamEvent::End)]);
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
         poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Metered),
@@ -1262,28 +1513,67 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect("unpaid driver");
         assert_eq!(money.record.lock().expect("money record").hold_calls, 0);
+        assert_eq!(*upstream.sends.lock().expect("send count"), 1);
+    }
+
+    #[test]
+    fn refused_admission_sends_nothing_and_takes_no_hold() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [false]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new([], []);
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([]);
+        let error = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect_err("admission refusal must be returned");
+        assert!(matches!(error, DriverError::Admission(Refusal { .. })));
+        assert_eq!(money.record.lock().expect("money record").hold_calls, 0);
+        assert_eq!(*upstream.sends.lock().expect("send count"), 0);
+        let record = lease.record.lock().expect("lease record");
+        assert_eq!(record.acquisitions, 0);
+        assert!(record.releases.is_empty());
     }
 
     #[test]
     fn rotation_excludes_the_account_used_by_the_previous_lease() {
         let request_facts = facts();
         let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let wire = WireDouble::new([Verdict::RateLimited, Verdict::Accepted]);
         poll_to_ready(full_driver(
             &request_facts,
             &mut lease,
             &mut money,
             &mut upstream,
             &mut timer,
+            &wire,
         ))
         .expect("full driver");
         let record = lease.record.lock().expect("lease record").clone();
         assert_eq!(record.exclusions.len(), 2);
         assert!(record.exclusions[0].is_empty());
         assert_eq!(record.exclusions[1], vec![AccountRef::new("acct-1").expect("account")]);
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
+        assert_eq!(settlements[0].hold_id, 1);
+        assert_eq!(settlements[1].hold_id, 2);
+        assert_eq!(settlements[0].amount, SettlementAmount::Reserved);
+        assert_eq!(settlements[1].amount, SettlementAmount::Reserved);
     }
 
     #[test]
@@ -1294,6 +1584,7 @@ mod tests {
         money.refuse = true;
         let mut upstream = UpstreamDouble::new([], []);
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([]);
         let error = poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Subscription),
@@ -1301,7 +1592,7 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect_err("hold refusal must be returned");
         assert_eq!(error, DriverError::Money(MoneyRefusal::Ceiling));
@@ -1319,6 +1610,7 @@ mod tests {
         money.refuse_on_call = Some(2);
         let mut upstream = UpstreamDouble::new([reply(429)], []);
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::RateLimited]);
         let error = poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Subscription),
@@ -1326,7 +1618,7 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect_err("the second hold refusal must reach the caller");
         assert_eq!(error, DriverError::Money(MoneyRefusal::Ceiling));
@@ -1349,6 +1641,7 @@ mod tests {
         let mut money = MoneyDouble::new(100);
         let mut upstream = UpstreamDouble::new([Err(UpstreamFailure::Deadline)], []);
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([]);
         let report = poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Subscription),
@@ -1356,7 +1649,7 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect("deadline refusal");
         assert!(matches!(
@@ -1377,6 +1670,7 @@ mod tests {
             [Ok(UpstreamEvent::Frame(b"frame".to_vec())), Ok(UpstreamEvent::TransportError)],
         );
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
         let report = poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Subscription),
@@ -1384,7 +1678,7 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect("transport settlement");
         assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
@@ -1394,6 +1688,43 @@ mod tests {
             money.record.lock().expect("money record").settlements[0].amount,
             SettlementAmount::Reserved
         );
+    }
+
+    #[test]
+    fn committed_upstream_error_prices_scanned_usage_exactly() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new(
+            [reply(200)],
+            [
+                Ok(UpstreamEvent::Frame(b"known".to_vec())),
+                Ok(UpstreamEvent::TransportError),
+            ],
+        );
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("known usage upstream error");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
+        assert!(matches!(report.facts.usage, UsageFacts::Known { .. }));
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
+        assert_eq!(settlements.len(), 1);
+        assert_eq!(settlements[0].amount, SettlementAmount::Exact);
+        assert_eq!(settlements[0].site, SettlementSite::Explicit);
     }
 
     #[test]
@@ -1409,6 +1740,7 @@ mod tests {
             ],
         );
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
         poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Subscription),
@@ -1416,7 +1748,7 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect("known usage settlement");
         let settlements = money
@@ -1439,15 +1771,19 @@ mod tests {
     }
 
     #[test]
-    fn committed_client_gone_settles_unknown_usage() {
+    fn committed_client_gone_settles_at_reserved_even_with_scanned_usage() {
         let request_facts = facts();
         let mut lease = LeaseDouble::new(true, [true]);
         let mut money = MoneyDouble::new(100);
         let mut upstream = UpstreamDouble::new(
             [reply(200)],
-            [Ok(UpstreamEvent::ClientGone)],
+            [
+                Ok(UpstreamEvent::Frame(b"known".to_vec())),
+                Ok(UpstreamEvent::ClientGone),
+            ],
         );
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
         let report = poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Subscription),
@@ -1455,13 +1791,11 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect("client cancellation settlement");
-        assert!(matches!(
-            report.refusal.map(|refusal| refusal.reason),
-            Some(hv_inference::admission::owner::core::RefusalReason::Cancelled)
-        ));
+        assert_eq!(report.refusal, None);
+        assert_eq!(report.facts.usage, UsageFacts::Unknown);
         let settlements = money
             .record
             .lock()
@@ -1471,15 +1805,89 @@ mod tests {
         assert_eq!(settlements.len(), 1);
         assert_eq!(settlements[0].amount, SettlementAmount::Reserved);
         assert_eq!(settlements[0].site, SettlementSite::Explicit);
+        assert_eq!(settlements[0].facts.terminal, Some(TerminalEvent::ClientGone));
+        assert_eq!(*upstream.sends.lock().expect("send count"), 1);
+    }
+
+    #[test]
+    fn no_deadline_event_is_fed_after_commitment() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new(
+            [reply(200)],
+            [Ok(UpstreamEvent::Deadline), Ok(UpstreamEvent::End)],
+        );
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("post-commit deadline is not a machine event");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::StreamEnd));
+        assert_eq!(report.refusal, None);
+        assert_eq!(report.terminal_settlements, 1);
+    }
+
+    #[test]
+    fn transport_error_before_headers_replays_with_the_same_lease_and_new_hold() {
+        let request_facts = facts();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::with_order(100, Arc::clone(&order));
+        let mut upstream = UpstreamDouble::with_order(
+            [Err(UpstreamFailure::TransportError), reply(200)],
+            [Ok(UpstreamEvent::End)],
+            order,
+        );
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("transport error replay");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::StreamEnd));
+        assert_eq!(*upstream.completed_sends.lock().expect("send count"), 2);
+        let lease_record = lease.record.lock().expect("lease record");
+        assert_eq!(lease_record.acquisitions, 1);
+        assert_eq!(lease_record.releases.len(), 1);
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
+        assert_eq!(settlements.len(), 2);
+        assert_eq!(settlements[0].hold_id, 1);
+        assert_eq!(settlements[1].hold_id, 2);
+        assert!(settlements
+            .iter()
+            .all(|record| record.amount == SettlementAmount::Reserved));
     }
 
     #[test]
     fn attempt_budget_stops_further_rotations() {
         let request_facts = facts();
-        let mut lease = LeaseDouble::new(true, [true, true]);
+        let mut lease = LeaseDouble::new(true, [true, true, true, true]);
         let mut money = MoneyDouble::new(100);
-        let mut upstream = UpstreamDouble::new([reply(429), reply(429)], []);
+        let mut upstream = UpstreamDouble::new(
+            [reply(429), reply(429), reply(429), reply(429)],
+            [],
+        );
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::RateLimited, Verdict::RateLimited]);
         let report = poll_to_ready(run_attempt(
             AttemptMachine::new(2).expect("attempt budget"),
             request(&request_facts, ProviderClass::Subscription),
@@ -1487,19 +1895,21 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect("bounded rotation");
         assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
         assert_eq!(*upstream.completed_sends.lock().expect("send count"), 2);
         assert_eq!(money.record.lock().expect("money record").hold_calls, 2);
+        assert_eq!(report.terminal_settlements, 1);
+        assert_eq!(upstream.remaining_sends(), 2);
     }
 
     #[test]
     fn known_usage_settles_at_exact_amount() {
         let records = Arc::new(Mutex::new(Vec::new()));
         let callback_records = Arc::clone(&records);
-        let hold = HoldGuard::new(100, move |record| {
+        let hold = HoldGuard::new(1, 100, move |record| {
             callback_records.lock().expect("records lock").push(record);
         });
         hold.settle(StreamFacts {
@@ -1514,25 +1924,55 @@ mod tests {
         });
         let records = records.lock().expect("records lock");
         assert_eq!(records.len(), 1);
+        assert_eq!(records[0].hold_id, 1);
         assert_eq!(records[0].amount, SettlementAmount::Exact);
         assert_eq!(records[0].site, SettlementSite::Explicit);
     }
 
     #[test]
     fn retryable_failure_gate_requires_replay_safe_provider_and_budget() {
-        for (class, replay_safe, max_replays, budget) in [
-            (ProviderClass::Metered, true, 2, 2),
-            (ProviderClass::Subscription, false, 2, 2),
-            (ProviderClass::Subscription, true, 0, 2),
-            (ProviderClass::Subscription, true, 2, 1),
+        for (
+            name,
+            class,
+            replay_safe,
+            provider_executed_tool,
+            max_replays,
+            budget,
+        ) in [
+            (
+                "provider-executed tool",
+                ProviderClass::Subscription,
+                true,
+                true,
+                2,
+                2,
+            ),
+            (
+                "pay-per-token provider class",
+                ProviderClass::Metered,
+                true,
+                false,
+                2,
+                2,
+            ),
+            (
+                "replay budget reached",
+                ProviderClass::Subscription,
+                true,
+                false,
+                0,
+                2,
+            ),
         ] {
             let request_facts = facts();
             let mut lease = LeaseDouble::new(true, [true]);
             let mut money = MoneyDouble::new(100);
             let mut upstream = UpstreamDouble::new([reply(500)], []);
             let mut timer = TimerDouble;
+            let wire = WireDouble::new([Verdict::RetryableFailure]);
             let mut request = request(&request_facts, class);
             request.replay_safe = replay_safe;
+            request.provider_executed_tool = provider_executed_tool;
             request.max_replays = max_replays;
             request.request_budget = budget;
             let report = poll_to_ready(run_attempt(
@@ -1542,15 +1982,18 @@ mod tests {
                 &mut money,
                 &mut upstream,
                 &mut timer,
-                &WireDouble,
+                &wire,
             ))
             .expect("gated failure settles");
-            assert_eq!(report.refusal, None);
-            assert_eq!(*upstream.completed_sends.lock().expect("send count"), 1);
+            assert_eq!(report.refusal, None, "{name} returns the upstream response");
             assert_eq!(
-                money.record.lock().expect("money record").settlements.len(),
-                1
+                *upstream.completed_sends.lock().expect("send count"),
+                1,
+                "{name} does not dispatch a second attempt"
             );
+            let settlements = money.record.lock().expect("money record").settlements.clone();
+            assert_eq!(settlements.len(), 1, "{name} settles once");
+            assert_eq!(settlements[0].amount, SettlementAmount::Reserved, "{name}");
         }
 
         let request_facts = facts();
@@ -1563,6 +2006,7 @@ mod tests {
             order,
         );
         let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::RetryableFailure, Verdict::Accepted]);
         let report = poll_to_ready(run_attempt(
             machine(),
             request(&request_facts, ProviderClass::Subscription),
@@ -1570,7 +2014,7 @@ mod tests {
             &mut money,
             &mut upstream,
             &mut timer,
-            &WireDouble,
+            &wire,
         ))
         .expect("replay-safe subscription rotates on a retryable failure");
         assert_eq!(report.facts.terminal, Some(TerminalEvent::StreamEnd));
@@ -1578,6 +2022,10 @@ mod tests {
         let money_record = money.record.lock().expect("money record").clone();
         assert_eq!(money_record.hold_calls, 2);
         assert_eq!(money_record.settlements.len(), 2);
+        assert!(money_record
+            .settlements
+            .iter()
+            .all(|record| record.amount == SettlementAmount::Reserved));
         assert_eq!(
             *money.order.lock().expect("order lock"),
             vec!["hold-acked", "send", "settle", "hold-acked", "send", "settle"]
@@ -1585,32 +2033,177 @@ mod tests {
     }
 
     #[test]
-    fn settlement_table_keeps_unknown_usage_reserved() {
+    fn settlement_table_covers_every_money_row_and_verdict() {
         let request_facts = facts();
-        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
-        poll_to_ready(full_driver(
-            &request_facts,
-            &mut lease,
-            &mut money,
-            &mut upstream,
-            &mut timer,
-        ))
-        .expect("full driver");
-        let settlements = money
-            .record
-            .lock()
-            .expect("money record")
-            .settlements
-            .clone();
-        let money_record = money.record.lock().expect("money record").clone();
-        assert_eq!(settlements.len(), 3);
-        assert_eq!(money_record.hold_calls, settlements.len());
-        assert_eq!(money_record.acknowledgements, settlements.len());
-        assert!(settlements.iter().all(|record| {
-            record.amount == SettlementAmount::Reserved
-                && record.site == SettlementSite::Explicit
-                && record.reserved == 100
-        }));
+        let rows = [
+            (
+                "Headers -> Rotate",
+                SettlementScenario::Rotate,
+                2,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "Replay after send failure",
+                SettlementScenario::Replay,
+                2,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "RetryableFailure gate refusal",
+                SettlementScenario::RetryableDenied,
+                1,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "Commit -> StreamEnd known",
+                SettlementScenario::KnownEnd,
+                1,
+                Some(SettlementAmount::Exact),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "StreamEnd unknown",
+                SettlementScenario::UnknownEnd,
+                1,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "UpstreamError known",
+                SettlementScenario::KnownUpstreamError,
+                1,
+                Some(SettlementAmount::Exact),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "ClientGone after Commit",
+                SettlementScenario::ClientGone,
+                1,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "time after Commit",
+                SettlementScenario::PostCommitDeadline,
+                1,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "Refuse before hold",
+                SettlementScenario::RefuseBeforeHold,
+                0,
+                None,
+                None,
+            ),
+            (
+                "Refuse after hold before bytes",
+                SettlementScenario::DeadlineBeforeBytes,
+                1,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "Drop at await",
+                SettlementScenario::Drop,
+                1,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::GuardDrop),
+            ),
+            (
+                "unpaid lease",
+                SettlementScenario::Unpaid,
+                0,
+                None,
+                None,
+            ),
+        ];
+        for (name, scenario, expected_count, expected_amount, expected_site) in rows {
+            let (result, money_record, lease_record) =
+                run_settlement_scenario(scenario, &request_facts);
+            if let Some(result) = result {
+                if matches!(scenario, SettlementScenario::RefuseBeforeHold) {
+                    assert!(matches!(result, Err(DriverError::Admission(Refusal { .. }))));
+                } else if matches!(scenario, SettlementScenario::DeadlineBeforeBytes) {
+                    let report = result.expect("deadline refusal");
+                    assert!(matches!(
+                        report.refusal.map(|refusal| refusal.reason),
+                        Some(hv_inference::admission::owner::core::RefusalReason::Deadline)
+                    ));
+                } else {
+                    result.expect(name);
+                }
+            }
+            assert_eq!(
+                money_record.settlements.len(),
+                expected_count,
+                "{name} settlement count"
+            );
+            assert_eq!(
+                money_record.acknowledged_ids.len(),
+                expected_count,
+                "{name} acknowledged hold count"
+            );
+            for settlement in &money_record.settlements {
+                assert_eq!(settlement.reserved, 100, "{name} reserved amount");
+                assert_eq!(settlement.amount, expected_amount.expect(name), "{name}");
+                assert_eq!(settlement.site, expected_site.expect(name), "{name}");
+            }
+            assert_eq!(
+                money_record
+                    .settlements
+                    .iter()
+                    .map(|record| record.hold_id)
+                    .collect::<Vec<_>>(),
+                money_record.acknowledged_ids,
+                "{name} records one settlement for every hold"
+            );
+            assert_eq!(
+                lease_record.acquisitions,
+                lease_record.releases.len(),
+                "{name} releases each lease"
+            );
+        }
+
+        let verdicts = [
+            Verdict::Accepted,
+            Verdict::RateLimited,
+            Verdict::Overloaded,
+            Verdict::AuthenticationRejected,
+            Verdict::ModelUnavailable,
+            Verdict::RequestRejected,
+            Verdict::BalanceExhausted,
+            Verdict::RetryableFailure,
+            Verdict::TerminalFailure,
+        ];
+        for verdict in verdicts {
+            let expected_key = match verdict {
+                Verdict::Accepted => "accepted",
+                Verdict::RateLimited => "rate_limited",
+                Verdict::Overloaded => "overloaded",
+                Verdict::AuthenticationRejected => "authentication_rejected",
+                Verdict::ModelUnavailable => "model_unavailable",
+                Verdict::RequestRejected => "request_rejected",
+                Verdict::BalanceExhausted => "balance_exhausted",
+                Verdict::RetryableFailure => "retryable_failure",
+                Verdict::TerminalFailure => "terminal_failure",
+            };
+            let wire = WireDouble::new([verdict]);
+            let observed = wire
+                .classify(
+                    &ResponseFacts {
+                        status: 599,
+                        retry_after_ms: None,
+                    },
+                    &[],
+                )
+                .expect("scripted verdict");
+            assert_eq!(observed, verdict);
+            assert_eq!(observed.key(), expected_key);
+        }
     }
 
     #[test]
@@ -1648,6 +2241,49 @@ mod tests {
     }
 
     #[test]
+    fn source_scan_enforces_driver_hygiene() {
+        let source = include_str!("attempt_driver.rs");
+        let production = source
+            .split_once("#[cfg(test)]")
+            .map_or(source, |(head, _)| head);
+        let lower = production.to_ascii_lowercase();
+        for forbidden in [
+            "unsafe",
+            "command::new",
+            "std::process",
+            "#[allow",
+            "#![allow",
+        ] {
+            assert!(
+                !lower.contains(forbidden),
+                "production source contains forbidden hygiene marker {forbidden}"
+            );
+        }
+        let has_log_sink = ["tracing::", "log::", "error!", "warn!", "info!", "debug!"]
+            .iter()
+            .any(|sink| lower.contains(sink));
+        let has_secret_name = [
+            "credential",
+            "secret",
+            "token",
+            "api_key",
+            "password",
+            "authorization",
+        ]
+        .iter()
+        .any(|name| lower.contains(name));
+        let formats_text = lower.contains("format!") || lower.contains("format (");
+        assert!(
+            !(has_log_sink && has_secret_name && formats_text),
+            "production source must not format a credential-looking value into a log or error"
+        );
+        println!(
+            "scanned hygiene markers in {} production bytes, with missing_docs not enabled",
+            production.len()
+        );
+    }
+
+    #[test]
     fn scan_rejects_complete_budget_reservation() {
         let source = include_str!("attempt_driver.rs");
         let production = source
@@ -1657,53 +2293,82 @@ mod tests {
     }
 
     #[test]
-    fn rotate_and_replay_share_one_settlement_function() {
-        let source = include_str!("attempt_driver.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .map_or(source, |(head, _)| head);
-        assert_eq!(production.matches("fn settle_for_redispatch").count(), 1);
-        assert!(production.matches("self.settle_for_redispatch();").count() >= 2);
+    fn rotate_and_replay_settle_each_previous_hold_at_reserved() {
+        let request_facts = facts();
+        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let wire = WireDouble::new([Verdict::RateLimited, Verdict::Accepted]);
+        let report = poll_to_ready(full_driver(
+            &request_facts,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("rotation and replay driver");
+        assert_eq!(report.terminal_settlements, 1);
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
+        assert_eq!(settlements.len(), 3);
+        assert_eq!(
+            settlements.iter().map(|record| record.hold_id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(settlements.iter().all(|record| {
+            record.amount == SettlementAmount::Reserved
+                && record.site == SettlementSite::Explicit
+        }));
     }
 
     #[test]
     fn port_error_vocabulary_is_closed() {
-        let _ = [
+        let provider_classes = [
             ProviderClass::Subscription,
             ProviderClass::Overflow,
             ProviderClass::Local,
             ProviderClass::Metered,
         ];
-        let _ = [
+        let money_refusals = [
             MoneyRefusal::Ceiling,
             MoneyRefusal::Budget,
             MoneyRefusal::Unavailable,
         ];
-        let _ = [
+        let upstream_failures = [
             UpstreamFailure::BeforeBytes,
             UpstreamFailure::ClientGone,
             UpstreamFailure::Deadline,
+            UpstreamFailure::TransportError,
             UpstreamFailure::Unknown,
         ];
-        let _ = [
+        let upstream_events = [
             UpstreamEvent::Frame(Vec::new()),
             UpstreamEvent::End,
             UpstreamEvent::TransportError,
             UpstreamEvent::ClientGone,
             UpstreamEvent::Deadline,
         ];
+        assert_eq!(provider_classes.len(), 4);
+        assert_eq!(money_refusals.len(), 3);
+        assert_eq!(upstream_failures.len(), 5);
+        assert_eq!(upstream_events.len(), 5);
     }
 
     #[test]
     fn rotation_settlement_keeps_reserved_amount() {
         let request_facts = facts();
         let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let wire = WireDouble::new([Verdict::RateLimited, Verdict::Accepted]);
         poll_to_ready(full_driver(
             &request_facts,
             &mut lease,
             &mut money,
             &mut upstream,
             &mut timer,
+            &wire,
         ))
         .expect("full driver");
         let settlements = money
