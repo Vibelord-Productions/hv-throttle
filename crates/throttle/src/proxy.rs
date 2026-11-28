@@ -30963,7 +30963,12 @@ mod tests {
                 "request_rejected",
                 400,
             ),
-            ("forbidden", StatusClass::Forbidden, "authentication_rejected", 403),
+            (
+                "forbidden",
+                StatusClass::Forbidden,
+                "authentication_rejected",
+                403,
+            ),
             ("other", StatusClass::Other, "terminal_failure", 404),
             ("overloaded", StatusClass::Overloaded, "overloaded", 529),
             (

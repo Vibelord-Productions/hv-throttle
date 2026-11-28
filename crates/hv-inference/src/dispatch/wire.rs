@@ -219,17 +219,16 @@ fn error_event_code(value: &serde_json::Value) -> ErrorEventCode {
     };
     match code {
         None | Some(serde_json::Value::Null) => ErrorEventCode::Absent,
-        Some(serde_json::Value::String(code)) => verdict_for_failure_code(code)
-            .map_or(ErrorEventCode::Unknown, ErrorEventCode::Known),
+        Some(serde_json::Value::String(code)) => {
+            verdict_for_failure_code(code).map_or(ErrorEventCode::Unknown, ErrorEventCode::Known)
+        }
         Some(_) => ErrorEventCode::Unknown,
     }
 }
 
 fn verdict_for_failure_code(code: &str) -> Option<Verdict> {
     Some(match code {
-        "server_is_overloaded" | "slow_down" | "policy_capacity_unavailable" => {
-            Verdict::Overloaded
-        }
+        "server_is_overloaded" | "slow_down" | "policy_capacity_unavailable" => Verdict::Overloaded,
         "rate_limit_exceeded" => Verdict::RateLimited,
         "server_error" => Verdict::RetryableFailure,
         "model_not_found" => Verdict::ModelUnavailable,
