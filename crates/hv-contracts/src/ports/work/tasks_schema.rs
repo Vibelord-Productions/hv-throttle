@@ -6,8 +6,8 @@
 //!
 //! It states the shape, the bounds and the one closed stage set,
 //! [`TaskStageKey`], so an exporter, a loader and a client check the same
-//! four stages before a page reaches a frontend. One rule stays with the
-//! decoder only: a Project id's operation id is a canonical UUIDv7.
+//! four stages before a page reaches a frontend, and a Project id's
+//! canonical UUIDv7 form.
 //!
 //! The schema is the stricter side in one place: it refuses `null` for
 //! `stage`, `open_commission` and `next`, which the decoder reads as absent
@@ -30,10 +30,11 @@ use crate::schema::{
 /// The export's folder under `schema/`, and under `HV_SCHEMA_OUT`.
 pub const EXPORT_DIR: &str = "work-tasks";
 
-/// A Project id: `project-` and a canonical lowercase hyphenated UUID; the
-/// decoder also checks that it is version 7.
+/// A Project id: `project-` and a canonical lowercase hyphenated UUIDv7
+/// (version nibble `7`, variant `8`, `9`, `a` or `b`), as
+/// [`ProjectId::new`] checks it (rocket-review's F1, 28 Nov 2026).
 const PROJECT_ID_PATTERN: &str =
-    "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+    "^project-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
 /// The bytes of a Project id: the prefix and a 36-byte UUID.
 const PROJECT_ID_BYTES: usize = PROJECT_ID_PREFIX.len() + 36;

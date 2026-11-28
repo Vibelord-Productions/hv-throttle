@@ -290,3 +290,88 @@ fn the_schema_members_are_the_encoders_members() {
         keys(&bare["tasks"][0])
     );
 }
+
+/// Whether `text` matches `pattern`, for the anchored subset the export
+/// writes: literals, `[...]` classes with ranges, and `{n}` counts. Written
+/// apart from the decoder, so the schema is checked on its own text.
+fn matches_anchored(pattern: &str, text: &str) -> bool {
+    let body = pattern
+        .strip_prefix('^')
+        .and_then(|rest| rest.strip_suffix('$'))
+        .expect("an anchored pattern");
+    let mut units: Vec<(Vec<(char, char)>, usize)> = Vec::new();
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        let class = if c == '[' {
+            let mut ranges = Vec::new();
+            loop {
+                let low = chars.next().expect("a class member");
+                if low == ']' {
+                    break;
+                }
+                if chars.peek() == Some(&'-') {
+                    chars.next();
+                    let high = chars.next().expect("a range end");
+                    ranges.push((low, high));
+                } else {
+                    ranges.push((low, low));
+                }
+            }
+            ranges
+        } else {
+            vec![(c, c)]
+        };
+        let mut count = 1;
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            let digits: String = chars.by_ref().take_while(|d| *d != '}').collect();
+            count = digits.parse().expect("a count");
+        }
+        units.push((class, count));
+    }
+    let mut text = text.chars();
+    for (class, count) in units {
+        for _ in 0..count {
+            match text.next() {
+                Some(c) if class.iter().any(|(low, high)| (*low..=*high).contains(&c)) => {}
+                _ => return false,
+            }
+        }
+    }
+    text.next().is_none()
+}
+
+/// rocket-review's F1 (28 Nov): the schema's Project id is the decoder's,
+/// a canonical UUIDv7. A v7 id passes both; a version-4 id and a v7-shaped id
+/// with a variant outside 8 to b fail both.
+#[test]
+fn a_project_id_that_is_not_a_uuidv7_fails_the_schema_and_the_decoder() {
+    use hv_contracts::ident::OperationId;
+    use hv_contracts::ports::work::ProjectId;
+
+    let schema = export();
+    let pattern = schema["properties"]["tasks"]["items"]["properties"]["project"]["pattern"]
+        .as_str()
+        .expect("the project member states its pattern")
+        .to_owned();
+    let good = ProjectId::of_operation(&OperationId::from_fields(1_762_610_460_000, 7, 1));
+    assert!(
+        matches_anchored(&pattern, good.as_str()),
+        "OBSERVED the schema refuses {}; EXPECTED a v7 Project id to pass",
+        good.as_str()
+    );
+    for bad in [
+        "project-01936b2a-1c2d-4e3f-8a4b-5c6d7e8f9a0b",
+        "project-01936b2a-1c2d-7e3f-ca4b-5c6d7e8f9a0b",
+        "project-01936B2A-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+    ] {
+        assert!(
+            ProjectId::new(bad).is_err(),
+            "OBSERVED the decoder takes {bad}; EXPECTED a refusal"
+        );
+        assert!(
+            !matches_anchored(&pattern, bad),
+            "OBSERVED the schema pattern {pattern} takes {bad}; EXPECTED a refusal"
+        );
+    }
+}
