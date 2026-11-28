@@ -62,7 +62,7 @@
     {
       "value": "projection.reasons",
       "members": {
-        "values": ["no_applicable_action", "unsupported_in_build", "unsupported_on_host", "not_authorized", "access_lost", "source_unreachable", "source_stale", "outcome_unknown", "binding_revoked"]
+        "values": ["no_applicable_action", "unsupported_in_build", "unsupported_on_host", "not_authorized", "access_lost", "source_unreachable", "source_stale", "outcome_unknown", "binding_revoked", "over_bound", "not_measured"]
       },
       "owner": "integration",
       "authority": "VIBE-3861 section 4, the common projection rule (the coordinator's placement of 28 November 2026): one closed reason vocabulary that keeps no applicable action apart from unsupported in this build, and reuses no other set's word",

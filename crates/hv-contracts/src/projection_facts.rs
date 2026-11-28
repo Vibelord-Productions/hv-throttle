@@ -25,9 +25,12 @@
 //! version" (`unsupported_in_build`) and "unsupported on this host"
 //! (`unsupported_on_host`, state 7), and a title the owner withholds after
 //! access was lost is `access_lost` (state 4; the disclosure policy itself
-//! stays the owner's). No word here is any other reason set's word
-//! (`tests/projection_facts.rs` holds the sets apart), so none takes a second
-//! meaning. The one wording a client shows per reason is keyed by the word
+//! stays the owner's). A source that answered with a value over its bound or
+//! with no measured value is `over_bound` or `not_measured`, never
+//! `source_unreachable`. No word here is any other reason set's word in
+//! another meaning (`tests/projection_facts.rs` holds the sets apart; the two
+//! words shared with Operations' absent codes name the same cause), so none
+//! takes a second meaning. The one wording a client shows per reason is keyed by the word
 //! and owned by the design system, never written here.
 //!
 //! The other state additions of section 4 are owner facts in the owners'
@@ -92,6 +95,13 @@ wire_enum! {
         OutcomeUnknown = "outcome_unknown",
         /// The binding the action needs was revoked.
         BindingRevoked = "binding_revoked",
+        /// The source answered with a value larger than its kind allows, so
+        /// it is not shown (the design master's FINAL of 28 November 2026;
+        /// Operations' absent code of the same word and cause).
+        OverBound = "over_bound",
+        /// The source answered, but this value was not measured (the same
+        /// FINAL; Operations' absent code of the same word and cause).
+        NotMeasured = "not_measured",
     }
 }
 
@@ -391,11 +401,13 @@ impl ProjectionFacts {
     /// `observed_at_unix_ms`, or the document's `read_at_unix_ms` when the
     /// owner gave none. A value is complete, and a stale value
     /// (`stale_age_ms` set) partial / `source_stale`, its value kept; a
-    /// partial sum is partial / `source_unreachable`. An absent reading
-    /// covers nothing: `not_served` is `unsupported_in_build`, `refused`,
-    /// `not_visible` and `access_not_verified` are `not_authorized`, and the
-    /// others (`no_source`, `no_reading`, `unreadable`, `not_measured`,
-    /// `over_bound`) are `source_unreachable`. A reading offers no action.
+    /// partial sum (beside `not_measured` only) is partial / `not_measured`.
+    /// An absent reading covers nothing: `not_served` is
+    /// `unsupported_in_build`; `refused`, `not_visible` and
+    /// `access_not_verified` are `not_authorized`; `over_bound` and
+    /// `not_measured` keep their own word, because the source answered; and
+    /// `no_source`, `no_reading` and `unreadable` are `source_unreachable`. A
+    /// reading offers no action.
     pub fn from_operations_reading(
         reading: &Reading,
         source: ProjectionSource,
@@ -412,7 +424,7 @@ impl ProjectionFacts {
             },
             Outcome::Absent(_) if reading.partial.is_some() => ProjectionCoverage {
                 state: CoverageState::Partial,
-                reason: Some(ProjectionReason::SourceUnreachable),
+                reason: Some(ProjectionReason::NotMeasured),
             },
             Outcome::Absent(absent) => ProjectionCoverage {
                 state: CoverageState::None,
@@ -421,11 +433,11 @@ impl ProjectionFacts {
                     AbsentCode::Refused
                     | AbsentCode::NotVisible
                     | AbsentCode::AccessNotVerified => ProjectionReason::NotAuthorized,
-                    AbsentCode::NoSource
-                    | AbsentCode::NoReading
-                    | AbsentCode::Unreadable
-                    | AbsentCode::NotMeasured
-                    | AbsentCode::OverBound => ProjectionReason::SourceUnreachable,
+                    AbsentCode::OverBound => ProjectionReason::OverBound,
+                    AbsentCode::NotMeasured => ProjectionReason::NotMeasured,
+                    AbsentCode::NoSource | AbsentCode::NoReading | AbsentCode::Unreadable => {
+                        ProjectionReason::SourceUnreachable
+                    }
                 }),
             },
         };
