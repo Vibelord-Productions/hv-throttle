@@ -1973,8 +1973,23 @@ impl ControlAuth {
     }
 
     fn accepts(&self, provided: &str) -> bool {
-        self.remote_key.as_deref() == Some(provided)
-            || self.local_token.as_deref() == Some(provided)
+        token_matches(Some(provided), self.remote_key.as_deref())
+            || token_matches(Some(provided), self.local_token.as_deref())
+    }
+}
+
+/// Whether `presented` is `expected`, compared in constant time
+/// (`throttle_base::constant_time_token_eq`). Every check of the operator
+/// remote key or a managed client token goes through this one helper
+/// (VIBE-3989): since VIBE-3916 the managed token is the loopback data ports'
+/// lock, so a comparison that exits early would be the lock's own weakness.
+/// A missing value never matches, as `== Some(..)` did.
+fn token_matches(presented: Option<&str>, expected: Option<&str>) -> bool {
+    match (presented, expected) {
+        (Some(presented), Some(expected)) => {
+            throttle_base::constant_time_token_eq(presented.as_bytes(), expected.as_bytes())
+        }
+        _ => false,
     }
 }
 
@@ -10173,21 +10188,17 @@ fn presented_data_plane_authority(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
     let remote_matches = match pool {
-        "claude" | "kimi" => api_key
-            .zip(s.config.server.remote_key.as_deref())
-            .is_some_and(|(provided, expected)| provided == expected),
+        "claude" | "kimi" => token_matches(api_key, s.config.server.remote_key.as_deref()),
         // DeepSeek shares the Codex carrier: dsh authenticates with
         // `Authorization: Bearer` (measured — pinned-cli-facts auth.header/
         // auth.scheme); the operator remote key is accepted on either surface.
         // Muse Code and Z.ai clients reach the Anthropic wire either as
         // Claude-shaped `x-api-key` (Claude Code) or as `Authorization:
         // Bearer` (ZCode sends both; OpenAI SDKs send only Bearer).
-        "codex" | "deepseek" | "muse-code" | "zai" => s
-            .config
-            .server
-            .remote_key
-            .as_deref()
-            .is_some_and(|expected| api_key == Some(expected) || bearer == Some(expected)),
+        "codex" | "deepseek" | "muse-code" | "zai" => {
+            let expected = s.config.server.remote_key.as_deref();
+            token_matches(api_key, expected) || token_matches(bearer, expected)
+        }
         _ => false,
     };
     if remote_matches {
@@ -10195,12 +10206,12 @@ fn presented_data_plane_authority(
     }
     let local_token = s.managed_local_tokens.for_pool(pool)?;
     let managed = match pool {
-        "kimi" => api_key == Some(local_token),
-        "codex" | "deepseek" => bearer == Some(local_token),
+        "kimi" => token_matches(api_key, Some(local_token)),
+        "codex" | "deepseek" => token_matches(bearer, Some(local_token)),
         // WP-2 step 0 (BEY-7180): Claude Code's opt-in gateway mode presents
         // the Claude pool's managed token as `Authorization: Bearer`.
         "claude" | "muse-code" | "zai" => {
-            api_key == Some(local_token) || bearer == Some(local_token)
+            token_matches(api_key, Some(local_token)) || token_matches(bearer, Some(local_token))
         }
         _ => false,
     };
@@ -10987,7 +10998,9 @@ fn compat_authenticated_credential(s: &AppState, headers: &HeaderMap) -> Option<
         .into_iter()
         .flatten()
         .find(|presented| {
-            !presented.is_empty() && (Some(*presented) == remote || Some(*presented) == managed)
+            !presented.is_empty()
+                && (token_matches(Some(*presented), remote)
+                    || token_matches(Some(*presented), managed))
         })
         .map(|accepted| crate::execution_grant::lanes_credential_ref(accepted.as_bytes()))
 }
@@ -11710,10 +11723,13 @@ fn authorize_openai_credential(
             .unwrap_or("");
         // One deterministic authority wins. In particular, an unaccepted
         // x-api-key cannot split a request authorized by the exact bearer.
-        if api_key == expected || bearer == expected {
+        if token_matches(Some(api_key), Some(expected))
+            || token_matches(Some(bearer), Some(expected))
+        {
             return Ok(RequestAuthorization::credential(expected));
         }
-        if bearer.starts_with("throttle_") && s.managed_local_tokens.for_pool(pool) == Some(bearer)
+        if bearer.starts_with("throttle_")
+            && token_matches(Some(bearer), s.managed_local_tokens.for_pool(pool))
         {
             return Ok(RequestAuthorization::credential(bearer));
         }
@@ -11726,7 +11742,9 @@ fn authorize_openai_credential(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
     match s.managed_local_tokens.for_pool(pool) {
-        Some(local) if bearer == Some(local) => Ok(RequestAuthorization::credential(local)),
+        Some(local) if token_matches(bearer, Some(local)) => {
+            Ok(RequestAuthorization::credential(local))
+        }
         _ => Err(ProxyError::Unauthorized),
     }
 }
@@ -13997,14 +14015,17 @@ impl Dialect for AnthropicDialect {
                     // `x-api-key`.
                     self.accepts_bearer()
                         || (self.pool == "claude"
-                            && s.managed_local_tokens.for_pool("claude") == Some(*token))
+                            && token_matches(
+                                Some(*token),
+                                s.managed_local_tokens.for_pool("claude"),
+                            ))
                 });
             for provided in [api_key, bearer].into_iter().flatten() {
-                if provided == expected {
+                if token_matches(Some(provided), Some(expected)) {
                     return Ok(RequestAuthorization::credential(expected));
                 }
                 if provided.starts_with("throttle_")
-                    && s.managed_local_tokens.for_pool(self.pool) == Some(provided)
+                    && token_matches(Some(provided), s.managed_local_tokens.for_pool(self.pool))
                 {
                     return Ok(RequestAuthorization::credential(provided));
                 }
@@ -14028,7 +14049,7 @@ impl Dialect for AnthropicDialect {
         if [api_key, bearer]
             .into_iter()
             .flatten()
-            .any(|provided| provided == local)
+            .any(|provided| token_matches(Some(provided), Some(local)))
         {
             return Ok(RequestAuthorization::credential(local));
         }

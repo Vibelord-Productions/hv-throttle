@@ -3,6 +3,7 @@
 # plant-detectors: crates/throttle/src/proxy.rs without_a_remote_key_every_pool_serves_only_its_managed_token
 # plant-detectors: crates/throttle/tests/compat_ingress_characterization.rs a_tokenless_compat_request_is_refused_before_the_self_loopback_reentry
 # plant-detectors: crates/throttle/tests/native_inference_route.rs a_request_without_a_custody_session_gets_no_block_reference
+# plant-detectors: crates/throttle/src/proxy.rs every_token_check_compares_through_the_constant_time_helper
 #
 # Managed sabotage legs for VIBE-3916: a pool port with no remote key serves
 # only the pool's own managed client token. Each plant has one anchor in
@@ -22,8 +23,12 @@
 #      key is set (the old rule): every native request is refused; the test
 #      a_request_without_a_custody_session_gets_no_block_reference fails by
 #      name.
+#   T5 the one token helper compares with a plain `==` instead of
+#      throttle_base::constant_time_token_eq (VIBE-3989): the lib test
+#      every_token_check_compares_through_the_constant_time_helper fails by
+#      name.
 # Each red prints "RED BY NAME <test>" in the job's log; the script closes on
-# "PLANTS 4, RED BY NAME 4", restores each plant, runs its detector green
+# "PLANTS 5, RED BY NAME 5", restores each plant, runs its detector green
 # again and ends on a clean tree.
 set -euo pipefail
 
@@ -33,6 +38,7 @@ proxy=crates/throttle/src/proxy.rs
 dialects=proxy::tests::without_a_remote_key_every_pool_serves_only_its_managed_token
 compat=a_tokenless_compat_request_is_refused_before_the_self_loopback_reentry
 native=a_request_without_a_custody_session_gets_no_block_reference
+constant=proxy::tests::every_token_check_compares_through_the_constant_time_helper
 
 # One definition serves anchor counting and planting.
 plant() {
@@ -47,7 +53,7 @@ PLANTS = {
         "        if [api_key, bearer]\n"
         "            .into_iter()\n"
         "            .flatten()\n"
-        "            .any(|provided| provided == local)\n"
+        "            .any(|provided| token_matches(Some(provided), Some(local)))\n"
         "        {\n"
         "            return Ok(RequestAuthorization::credential(local));\n"
         "        }\n"
@@ -56,10 +62,8 @@ PLANTS = {
         "        Ok(RequestAuthorization::credential(local))\n",
     ),
     "T2": (
-        "        Some(local) if bearer == Some(local) => Ok(RequestAuthorization::credential(local)),\n",
-        "        Some(local) if bearer.is_some() || bearer.is_none() => {\n"
-        "            Ok(RequestAuthorization::credential(local))\n"
-        "        }\n",
+        "        Some(local) if token_matches(bearer, Some(local)) => {\n",
+        "        Some(local) if bearer.is_some() || bearer.is_none() => {\n",
     ),
     "T3": (
         "    if presented.is_none() {\n"
@@ -78,6 +82,10 @@ PLANTS = {
         "    {\n"
         "        builder = builder.header(\"x-api-key\", token);\n"
         "    } else if let Some(key) = s.config.server.remote_key.as_deref() {\n",
+    ),
+    "T5": (
+        "            throttle_base::constant_time_token_eq(presented.as_bytes(), expected.as_bytes())\n",
+        "            presented == expected\n",
     ),
 }
 
@@ -134,7 +142,7 @@ trap restore_on_exit EXIT
 detector() {
   local name=$1 log=$2
   case "$name" in
-    "$dialects")
+    "$dialects" | "$constant")
       cargo test --locked -p throttle --features sqlite --lib "$name" -- --exact >"$log" 2>&1 ;;
     "$compat")
       cargo test --locked -p throttle --test compat_ingress_characterization "$name" -- --exact >"$log" 2>&1 ;;
@@ -165,11 +173,11 @@ expect_red() {
   echo "RED BY NAME $name ($label)"
 }
 
-for name in "$dialects" "$compat" "$native"; do
+for name in "$dialects" "$compat" "$native" "$constant"; do
   run_green "$name" "$out/baseline-${name##*::}.log"
 done
 
-for leg in T1:"$dialects" T2:"$dialects" T3:"$compat" T4:"$native"; do
+for leg in T1:"$dialects" T2:"$dialects" T3:"$compat" T4:"$native" T5:"$constant"; do
   label=${leg%%:*}
   name=${leg#*:}
   plant put "$label"
@@ -179,6 +187,6 @@ for leg in T1:"$dialects" T2:"$dialects" T3:"$compat" T4:"$native"; do
 done
 
 git diff --exit-code
-echo "PLANTS 4, RED BY NAME $reds"
-[ "$reds" -eq 4 ]
+echo "PLANTS 5, RED BY NAME $reds"
+[ "$reds" -eq 5 ]
 echo "RESTORED data-port token sabotage legs"
