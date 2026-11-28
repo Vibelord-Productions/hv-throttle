@@ -8543,6 +8543,34 @@ fn reserve_overflow_budget_for_attempt(
     }
 }
 
+/// VIBE-3025 (FLE-217): the overflow attempt's hold settled at a KNOWN zero.
+/// An upstream 5xx or 529 answered before any content byte charged nothing:
+/// the provider refused to serve, so the price of that attempt is not unknown
+/// (the conservative-hold rule for a cut or missing terminal AFTER dispatch
+/// stays with `missing_or_failed_anthropic_terminal_retains_failure_and_paid_hold`)
+/// but exactly zero. Settling the guard here, under the attempt's own
+/// settlement key, means a replayed request never stacks one full hold per
+/// pre-content fault; before this, the next attempt's guard replaced this one
+/// and `Drop` booked the hold in full (`SettlementSite::GuardDrop`).
+fn settle_known_zero_before_content(
+    budget_guard: &mut Option<BudgetGuard>,
+    model: &str,
+    fast: bool,
+) -> Option<BudgetSettlement> {
+    let guard = budget_guard.take()?;
+    guard.settle(Some(crate::state::BudgetActualUsage {
+        model,
+        fast,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_creation_1h_tokens: 0,
+        output_tokens: 0,
+        pricing: crate::state::PricingDecision::Exact,
+        observed: [false; 4],
+    }))
+}
+
 /// The single typed classification of an upstream HTTP status (arch #6). Both
 /// serve loops previously dispatched their status ladder off raw
 /// `response.status().as_u16()` numeric matches; this names the categories once
@@ -13730,21 +13758,25 @@ impl Dialect for CodexDialect {
                     // uses request-specific jitter and a bounded absolute timer.
                     let can_rotate = strict_key.is_none()
                         && codex_retry_has_sibling(&s, &account_name, &model, &tried);
-                    // Overload is an account-capacity signal, so it benches the
-                    // physical account. A backend-wide `server_error` is not
-                    // account-specific: benching an account 30s for every one
-                    // would drain the whole pool into all-cooling during a
-                    // provider incident. Retry it without a punitive account
-                    // cooldown (rotating to a sibling, or the same strict account
-                    // after backoff); `backoff_ms` still spaces the attempts.
-                    let cooldown_ms = if code.is_overload() {
+                    // FLE-438: only an account-scoped rate refusal (`slow_down`,
+                    // `rate_limit_exceeded`) benches the physical account. An
+                    // in-stream `server_is_overloaded`, like a backend-wide
+                    // `server_error`, is the provider's model-level condition:
+                    // every account of the pool meets it at once, so benching
+                    // the one that carried the request drains the whole pool
+                    // into all-cooling and avoids nothing. It is replayed
+                    // without an account cooldown (on a sibling, or on the same
+                    // strict or sole account after backoff); the provider's own
+                    // hint and `backoff_ms` still space this request's attempts.
+                    let benches_account = code.benches_account();
+                    let cooldown_ms = if benches_account {
                         capacity_retry_after_ms.max(CODEX_SSE_OVERLOAD_COOLDOWN_MS)
                     } else {
-                        capacity_retry_after_ms
+                        0
                     };
                     let earliest = checked_wall_deadline_ms(
                         now_ms,
-                        if can_rotate {
+                        if can_rotate || !benches_account {
                             capacity_retry_after_ms
                         } else {
                             cooldown_ms
@@ -13769,8 +13801,15 @@ impl Dialect for CodexDialect {
                             // it must still be counted, not silently swallowed.
                             s.state.record_throughput_5xx(&s.pool_name);
                             let used_7d_pct = s.state.util_7d_pct(&account_name).unwrap_or(-1.0);
-                            let capacity_flagged =
-                                s.state.note_codex_refusal(&account_name, now_ms);
+                            // A model-level failure is an attempt of this
+                            // account and no refusal by it: it must not fill
+                            // the record the capacity flag reads.
+                            let capacity_flagged = if benches_account {
+                                s.state.note_codex_refusal(&account_name, now_ms)
+                            } else {
+                                s.state.record_codex_request(&account_name);
+                                false
+                            };
                             warn!(account = %account_name, model = %model,
                                 request_id = %request_id, error_code = code.as_str(),
                                 retry = capacity_retries + 1, wait_ms = wake_ms.saturating_sub(now_ms),
@@ -15369,20 +15408,32 @@ impl Dialect for AnthropicDialect {
                 let response_bridge =
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
+                let mut marked_attempt: Option<Bytes> = None;
                 if let Some(context) = native.as_ref() {
+                    // The scope names the model the native route sends: the
+                    // rendered body's own `model`, which is the catalogue
+                    // entry's upstream model (else the requested model), the
+                    // same string the native route's scope check hashes
+                    // (`native_inference_route`, `scope_model`). Never the
+                    // resolver's target: native passthrough does not send
+                    // it, and for an account with no pin it is the provider's
+                    // default, so only the default model's scope could be
+                    // served again (VIBE-3642).
                     let scope = crate::native_inference::reasoning_scope_token(
-                        &target_model,
+                        &model,
                         hv_contracts::model::Engine::Native,
                         &account_name,
                     );
-                    body_bytes = Bytes::from(context.prepare_reasoning_body(&body_bytes, scope));
+                    (body_bytes, marked_attempt) =
+                        context.prepare_attempt_bodies(&account_name, &body_bytes, scope);
                 }
+                let attempt_bytes = marked_attempt.as_ref().unwrap_or(&body_bytes);
                 // A malformed body on a translating bridge is a client error: reject
                 // it at the edge (400) instead of forwarding an empty `{}` upstream and
                 // burning a pooled request the account could never answer (arch #6).
                 // Passthrough is infallible, so same-protocol traffic is unaffected.
                 let fwd = request_bridge
-                    .translate_request(&path, &body_bytes, &headers, &model, &target_model)
+                    .translate_request(&path, attempt_bytes, &headers, &model, &target_model)
                     .map_err(|_| ProxyError::BodyRead)?;
                 // The wire is already in the selected provider's protocol. Only
                 // this attempt's actual OAuth credential may select formatting;
@@ -16487,6 +16538,10 @@ impl Dialect for AnthropicDialect {
                         // ultimately fails with AllAccountsUnavailable.
                         s.state.record_throughput_5xx(&s.pool_name);
                         warn!(account = %account_name, "529 overloaded — cooling 30s");
+                        // VIBE-3025 (FLE-217): a 529 before content served
+                        // nothing; the overflow attempt's hold settles at a
+                        // known zero (see `settle_known_zero_before_content`).
+                        settle_known_zero_before_content(&mut budget_guard, &log_model, speed_fast);
                         if let Some(info) = account.provider.parse_rate_limits(response.headers()) {
                             s.state.update_rate_limits(&account_name, info);
                         }
@@ -16928,6 +16983,12 @@ impl Dialect for AnthropicDialect {
                             request_budget_left = ?upstream_budget,
                             "upstream server error before content"
                         );
+                        // VIBE-3025 (FLE-217): no content byte was served, so
+                        // this attempt's overflow hold settles at a known
+                        // zero now, whether the request rotates or returns
+                        // the provider's answer; it is never booked by the
+                        // next attempt's guard replacing it.
+                        settle_known_zero_before_content(&mut budget_guard, &log_model, speed_fast);
                         if !may_redispatch {
                             return Ok(response);
                         }
@@ -17464,14 +17525,21 @@ fn record_codex_sse_failure(
             settlement,
         );
     }
-    if code.is_overload() {
+    // FLE-438: only an account-scoped rate refusal benches the physical
+    // account. `server_is_overloaded` and `server_error` are the provider's
+    // model-level condition and cool nothing.
+    let benches_account = code.benches_account();
+    if benches_account {
         state.set_cooldown_staggered(&meta.account, CODEX_SSE_OVERLOAD_COOLDOWN_MS);
     }
-    // Feed the capacity-flag detector. A capacity code (overload / server_error)
-    // is a refusal for this account; a non-capacity `Other` is just an attempt.
+    // Feed the capacity-flag detector. Only an account-scoped rate refusal is
+    // a refusal by this account, and only it may quarantine it. A model-level
+    // capacity code (overload / server_error) is no evidence about the account
+    // and, like a non-capacity `Other`, is just an attempt: recorded as a
+    // refusal it would prime the flag for the next account-scoped refusal.
     let flag_now_ms = now_ms();
     let used_7d_pct = state.util_7d_pct(&meta.account).unwrap_or(-1.0);
-    let capacity_flagged = if code.is_capacity() {
+    let capacity_flagged = if benches_account {
         state.note_codex_refusal(&meta.account, flag_now_ms)
     } else {
         state.record_codex_request(&meta.account);
@@ -17485,7 +17553,7 @@ fn record_codex_sse_failure(
         error_code = code.as_str(),
         used_7d_pct = used_7d_pct,
         capacity_flagged = capacity_flagged,
-        cooldown_ms = if code.is_overload() {
+        cooldown_ms = if benches_account {
             CODEX_SSE_OVERLOAD_COOLDOWN_MS
         } else {
             0
@@ -21562,6 +21630,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .extensions()
         .get::<native::remote::RemoteRequestId>()
         .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
+    let trial = native::trial_budget::Trial::of(&req);
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21591,6 +21660,15 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .extensions()
         .get::<crate::request_timing::RequestTiming>()
         .cloned();
+    // VIBE-3629 M2: a reader whose accept carries the liveness parameter
+    // takes liveness lines; any other reader (an engine of an earlier build)
+    // gets none.
+    let takes_liveness = req
+        .headers()
+        .get_all(axum::http::header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(hv_contracts::ports::inference::accept_takes_liveness);
     let body = match axum::body::to_bytes(req.into_body(), native::REQUEST_MAX_BYTES).await {
         Ok(body) => body,
         Err(_) => {
@@ -21605,7 +21683,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // The immutable payload digest (L24 A02): over the frame exactly as
     // received, once, before the request is decoded or changed.
     let digest = native::payload_digest(&body);
-    let request: hv_contracts::ports::inference::InferenceRequest =
+    let mut request: hv_contracts::ports::inference::InferenceRequest =
         match serde_json::from_slice(&body) {
             Ok(request) => request,
             Err(error) => {
@@ -21618,6 +21696,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             }
         };
     drop(body);
+    if let Some(refusal) = trial.claim(&mut request) {
+        return refusal;
+    }
     let now = now_ms();
     let principal = connection.principal.clone();
     let custody = connection.services.custody.clone();
@@ -21662,6 +21743,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         request.model.pool.as_str(),
         request.model.model.as_str(),
     );
+    // The model the scope names: the catalogue entry's upstream model, else
+    // the requested model. It is the rendered body's `model` (the plan's
+    // upstream model), which the serve loop hashes when it mints the scope,
+    // so both sides take ONE string (VIBE-3642).
     let scope_model = entry.as_ref().map_or_else(
         || request.model.model.as_str(),
         |entry| entry.upstream_model.as_str(),
@@ -21747,6 +21832,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         )
         .with_api_key_accounts(native::api_key_account_names(&s.config)),
     );
+    // VIBE-3682: what the body sent to the provider held, for the call's
+    // terminal log line.
+    context.set_request_shape(native::request_shape(&plan, &rendered));
+    // THR-FR-17: a marked call's twin rides on the context; the budgets hold it.
+    let reserved_body = context.take_marked_twin(&rendered);
     context.set_reasoning_replay(
         request.reasoning_scope.clone(),
         native::held_reasoning(&request, &plan),
@@ -21754,6 +21844,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
     // mounted for a team principal refuses, fail closed.
+    let worst = || native_run_reservation_micros(&s, request.model.model.as_str(), reserved_body);
+    let trial_hold = match trial.admit(&connection, &s.config, &request, &identity, worst) {
+        Ok(hold) => hold,
+        Err(refusal) => return *refusal,
+    };
     let mut team_hold = None;
     if let Some(organization) = principal.organization.as_deref() {
         let Some(native::team_budget::TeamBudgetMount(gate)) =
@@ -21768,7 +21863,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         };
         let reserve =
-            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+            native_team_reservation_micros(&s, request.model.model.as_str(), reserved_body);
+        let reserve = native::trial_budget::TrialHold::reserve_or(trial_hold.as_ref(), reserve);
         let lists_model: native::team_budget::ModelListing = {
             let cached = cached.clone();
             Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
@@ -21788,11 +21884,12 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             .await;
         match admitted {
             Ok(hold) => {
-                team_hold = Some(native::team_budget::TeamHold::new(
+                team_hold = Some(native::team_budget::TeamHold::of_call(
                     gate,
                     hold,
                     context.clone(),
                     native::team_budget::SettledCall::of(&request),
+                    trial_hold,
                 ));
             }
             Err(refusal) => return native::team_budget::refusal_response(&refusal),
@@ -21818,10 +21915,17 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         };
         let reserve =
-            native_run_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+            native_run_reservation_micros(&s, request.model.model.as_str(), reserved_body);
         let scope = principal.organization.as_deref().unwrap_or("local");
         let pool = native::run_budget::PoolBilling::of(&context);
-        match gate.admit_for(scope, commission_id.as_str(), budget, reserve, pool) {
+        match gate.admit_for_request(
+            scope,
+            commission_id.as_str(),
+            &identity.request_id,
+            budget,
+            reserve,
+            pool,
+        ) {
             Ok(hold) => run_hold = Some(hold),
             Err(refusal) => return native::run_budget::refusal_response(&refusal),
         }
@@ -21867,14 +21971,13 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // requests racing get one dispatch. The claim ends with the call: settled
     // with the stream's outcome, released when the serve loop answers without
     // a stream, and its effect unknown when the caller hangs up first.
-    let claim = match native::claim_before_dispatch(&s.state, &operations, &request, &identity, now)
-        .await
-    {
-        Ok(claim) => claim,
-        Err(decision) => {
-            return native::operation_response(&s.state, &request, &identity, decision, now);
-        }
-    };
+    let claim =
+        match native::claim_before_dispatch(&s.state, &operations, &request, &context, now).await {
+            Ok(claim) => claim,
+            Err(decision) => {
+                return native::operation_response(&s.state, &request, &identity, decision, now);
+            }
+        };
     // Until the serve loop answers the head, a caller that hangs up leaves
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.
@@ -21908,9 +22011,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             now,
             now_ms(),
         ));
-        if let Some(hold) = team_hold {
-            hold.settle(true).await;
-        }
+        // The team settlement writes the call's fact where one is owed; a
+        // campaign trial's reservation is kept until the claim is closed
+        // below, so no sibling trial meets this call as one a stop cut
+        // (VIBE-3831, the reader's P1).
+        let settled_trial = match team_hold {
+            Some(hold) => Some(hold.settle_keeping_trial(true).await),
+            None => None,
+        };
         // The run's reservation. A provider that answered with a status
         // generated nothing and bills nothing, and a call the serve loop
         // refused was never sent: released. A call that was SENT and never
@@ -21925,15 +22033,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 hold.release();
             }
         }
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            claim.release_refused();
-            return native::capacity_response(
-                response.headers(),
-                "the pool has no capacity for this call now",
-            );
-        }
-        claim.release();
-        return native::failed_response(status, &request, &context);
+        let answer = native::answer_unserved(claim, status, response.headers(), &request, &context);
+        // The claim is closed: the trial's reservation goes back now.
+        drop(settled_trial);
+        return answer;
     }
     let run_context = context.clone();
     let streamed = native::stream_response(
@@ -21947,6 +22050,8 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         native::StreamLimits {
             retained_bytes_max: s.config.inference().stream.retained_bytes_max,
             events_max: s.config.inference().stream.events_max,
+            liveness_every: takes_liveness
+                .then(|| std::time::Duration::from_millis(s.config.inference().stream.liveness_ms)),
         },
     );
     let streamed = match team_hold {
@@ -22046,6 +22151,8 @@ async fn openai_models_handler(
     Ok(axum::Json(json!({
         "object": "list",
         "data": [
+            { "id": "claude-fable-5-2",            "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-mythos-5-2",           "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5-1",            "object": "model", "owned_by": "anthropic" },
             { "id": "claude-fable-5",              "object": "model", "owned_by": "anthropic" },
             { "id": "claude-mythos-5",             "object": "model", "owned_by": "anthropic" },
@@ -22936,10 +23043,12 @@ const CODEX_MODEL_REFUSED_COOLDOWN_MS: u64 = 30 * 60_000;
 const _: () = assert!(CODEX_MODEL_REFUSED_COOLDOWN_MS >= 60_000);
 const _: () = assert!(CODEX_MODEL_REFUSED_COOLDOWN_MS < CODEX_ENTITLEMENT_COOLDOWN_MS);
 
-/// ChatGPT can commit HTTP 200 and only then report account-scoped overload in
-/// a Responses SSE terminal. Hold that physical account out for the same short
-/// interval as the existing provider-overload path; staggering prevents a
-/// fleet-wide retry cohort from waking together.
+/// ChatGPT can commit HTTP 200 and only then report an account-scoped rate
+/// refusal (`slow_down`, `rate_limit_exceeded`) in a Responses SSE terminal.
+/// Hold that physical account out for the same short interval as the existing
+/// provider-overload path; staggering prevents a fleet-wide retry cohort from
+/// waking together. `server_is_overloaded` and `server_error` are model-level
+/// and never use it (FLE-438).
 const CODEX_SSE_OVERLOAD_COOLDOWN_MS: u64 = 30_000;
 
 // A plan downgrade persists until a human changes the subscription, so the
@@ -24283,6 +24392,9 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     Ok(Bytes::from(rewritten))
 }
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_anthropic_parity_tests.rs"] mod wire_anthropic_parity_tests;
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_codex_parity_tests.rs"] mod wire_codex_parity_tests;
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_openai_compat_parity_tests.rs"] mod wire_openai_compat_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27288,6 +27400,76 @@ mod tests {
                 .unwrap(),
             ))
             .unwrap()
+    }
+
+    /// VIBE-3025 (FLE-217): a paid 503 BEFORE CONTENT through the REAL Claude
+    /// serve loop settles the attempt's hold at a known zero, under the
+    /// attempt's own settlement key, instead of the dropped guard booking the
+    /// hold in full. The doctrine for a cut or missing terminal AFTER dispatch
+    /// is unchanged (`missing_or_failed_anthropic_terminal_retains_failure_and_paid_hold`),
+    /// and so is the paid 429 header refusal (`q18_...`), which still books
+    /// its hold.
+    #[tokio::test]
+    async fn a_paid_503_before_content_releases_the_hold_at_a_known_zero() {
+        use crate::usage_fact::{SettlementBasis, SettlementSite};
+        for status in [503u16, 529] {
+            let (upstream, paid_hits, server) = spawn_paid_refusal_upstream(status).await;
+            let recorder = Arc::new(SettlementRecorder::default());
+            let s = compose_with_sink(
+                paid_refusal_config(&upstream),
+                StateStore::new_empty(),
+                &recorder,
+            );
+            let _ = run_pipeline(
+                s.clone(),
+                sec06_messages_request(),
+                AnthropicDialect::CLAUDE,
+            )
+            .await;
+            server.abort();
+
+            assert!(
+                paid_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "status {status}: the paid lane was dispatched"
+            );
+            let evidences = recorder.settlements();
+            assert!(
+                !evidences.is_empty(),
+                "status {status}: every dispatched paid attempt settles: {evidences:#?}"
+            );
+            for evidence in &evidences {
+                assert_eq!(
+                    evidence.site,
+                    SettlementSite::GuardSettle,
+                    "status {status}: a pre-content fault settles explicitly, never at GuardDrop: {evidence:#?}"
+                );
+                assert_ne!(
+                    evidence.basis,
+                    SettlementBasis::Held,
+                    "status {status}: a known zero is not a hold: {evidence:#?}"
+                );
+                assert_eq!(
+                    evidence.amount_micros,
+                    Some(0),
+                    "status {status}: nothing was served, nothing is charged: {evidence:#?}"
+                );
+            }
+            assert_eq!(
+                s.state.savings_snapshot().all_time_paid_usd,
+                0.0,
+                "status {status}: the ledger counts no spend for a pre-content fault"
+            );
+            assert_eq!(
+                s.state.account_spend_today_usd("claude/api-overflow"),
+                0.0,
+                "status {status}: spend_today stays at zero"
+            );
+            assert_eq!(
+                s.state.reserved_today_usd("claude/api-overflow"),
+                0.0,
+                "status {status}: no reservation is left open"
+            );
+        }
     }
 
     /// Q18 (SEC-06, D6; DEF-1609): a PAID header-stage refusal through the
@@ -36586,6 +36768,8 @@ credential_id = "claude/connected"
             .filter_map(|m| m["id"].as_str())
             .collect();
         for id in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
             "claude-fable-5-1",
             "claude-opus-5",
             "claude-sonnet-5",

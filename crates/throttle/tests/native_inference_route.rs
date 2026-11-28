@@ -79,8 +79,8 @@ use sha2::Digest as _;
 use throttle::config::Config;
 use throttle::native_inference::operations::NativeOperations;
 use throttle::native_inference::{
-    attempt_facts, HeaderStageEnd, NativeAttempt, NativeIdentity, NativePrincipal,
-    NativeRouteContext, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
+    attempt_facts, unserved_answer, HeaderStageEnd, NativeAttempt, NativeIdentity, NativePrincipal,
+    NativeRouteContext, UnservedAnswer, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
 };
 use throttle::reasoning_custody::ReasoningCustody;
 use throttle::state::StateStore;
@@ -131,9 +131,19 @@ const FAIL_MID_STREAM: &str = "fail the call mid-stream";
 /// A user text that makes the mock provider end its stream after content,
 /// without `message_stop`.
 const CUT_MID_STREAM: &str = "cut the call mid-stream";
+/// VIBE-3629 M2: the provider writes a tool call's input slowly; the route
+/// holds the input until the block stops, so it forwards nothing meanwhile.
+const QUIET_TOOL_INPUT: &str = "write a tool input slowly";
+/// VIBE-3629 M2: the provider thinks with no thinking delta, only a
+/// signature after a pause; the route forwards nothing meanwhile.
+const QUIET_THINKING: &str = "think without showing it";
 /// A user text that makes the mock provider refuse the call at the header
 /// stage (a `400` the serve loop does not heal).
 const REFUSE_AT_THE_HEAD: &str = "refuse the call at the head";
+/// The mock provider answers the FIRST attempt that carries this text with
+/// 529 (overloaded) and serves every later one: the serve loop replays the
+/// call on another account.
+const OVERLOADED_ONCE: &str = "the first attempt of this call is overloaded";
 /// A marker for a stream with more decoded events than the configured bound.
 const FLOOD_SMALL_EVENTS: &str = "flood small events past the event bound";
 /// A marker for a stream whose fragments exceed the configured byte bound.
@@ -234,6 +244,98 @@ fn fragmented_body(stream: String) -> axum::body::Body {
     axum::body::Body::from_stream(futures_util::stream::iter(chunks))
 }
 
+/// A provider stream that is open and quiet to the route for about 320 ms
+/// (VIBE-3629 M2): a tool call's input written in eight pieces 40 ms apart,
+/// or a thinking block with no delta and its signature after 320 ms. Each
+/// chunk is sent after its own pause.
+fn quiet_body(tool: bool) -> axum::body::Body {
+    let event = |name: &str, data: &str| format!("event: {name}\ndata: {data}\n\n");
+    let mut parts: Vec<(u64, String)> = vec![(
+        0,
+        event(
+            "message_start",
+            r#"{"type":"message_start","message":{"id":"msg_q1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}"#,
+        ),
+    )];
+    if tool {
+        parts.push((0, event(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_q1","name":"write_file","input":{}}}"#,
+        )));
+        let pieces = [
+            "{\\\"path\\\":",
+            "\\\"a.txt\\\",",
+            "\\\"text\\\":",
+            "\\\"one ",
+            "two ",
+            "three ",
+            "four\\\"",
+            "}",
+        ];
+        for piece in pieces {
+            parts.push((40, event(
+                "content_block_delta",
+                &format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":"{piece}"}}}}"#),
+            )));
+        }
+        parts.push((
+            0,
+            event(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            ),
+        ));
+        parts.push((0, event(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":20}}"#,
+        )));
+    } else {
+        parts.push((0, event(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+        )));
+        parts.push((320, event(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCkYI"}}"#,
+        )));
+        parts.push((
+            0,
+            event(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            ),
+        ));
+        parts.push((0, event(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+        )));
+        parts.push((0, event(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done."}}"#,
+        )));
+        parts.push((
+            0,
+            event(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":1}"#,
+            ),
+        ));
+        parts.push((0, event(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":20}}"#,
+        )));
+    }
+    parts.push((0, event("message_stop", r#"{"type":"message_stop"}"#)));
+    let stream = futures_util::StreamExt::then(
+        futures_util::stream::iter(parts),
+        |(pause, chunk)| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+            Ok::<Bytes, std::convert::Infallible>(Bytes::from(chunk))
+        },
+    );
+    axum::body::Body::from_stream(stream)
+}
+
 #[derive(Clone)]
 struct Captured {
     beta: Option<String>,
@@ -246,6 +348,8 @@ struct Upstream {
     served: Arc<AtomicUsize>,
     durable_state: Arc<Mutex<Option<PathBuf>>>,
     rows_at_dispatch: Arc<Mutex<Vec<Vec<throttle::state::RequestLog>>>>,
+    /// How many attempts carried `OVERLOADED_ONCE` so far.
+    overloaded: Arc<AtomicUsize>,
 }
 
 impl Upstream {
@@ -294,6 +398,17 @@ impl Upstream {
         if hold {
             // Never answers: the caller hangs up while the call is pending.
             return std::future::pending::<Response>().await;
+        }
+        if body_text.contains(OVERLOADED_ONCE)
+            && self.overloaded.fetch_add(1, Ordering::SeqCst) == 0
+        {
+            return Response::builder()
+                .status(529)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+                ))
+                .unwrap();
         }
         if refuse {
             return Response::builder()
@@ -350,6 +465,14 @@ impl Upstream {
                 .status(200)
                 .header("content-type", "text/event-stream")
                 .body(fragmented_body(aggregate_flood(MIN_EVENTS - 1, 1)))
+                .unwrap();
+        }
+        if body_text.contains(QUIET_TOOL_INPUT) || body_text.contains(QUIET_THINKING) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(quiet_body(body_text.contains(QUIET_TOOL_INPUT)))
                 .unwrap();
         }
         if fail || cut {
@@ -576,6 +699,30 @@ async fn infer(socket: &Path, body: &[u8]) -> Reply {
     reply_of(&raw)
 }
 
+/// [`infer`] with the reader's own accept value (VIBE-3629 M2).
+async fn infer_accepting(socket: &Path, body: &[u8], accept: &str) -> Reply {
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {accept}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    reply_of(&raw)
+}
+
+/// The liveness lines of a reply's body: each line that is exactly one LF
+/// (`is_liveness_line`), before the body's last line.
+fn liveness_lines(reply: &Reply) -> usize {
+    let lines: Vec<&[u8]> = reply.body.split(|byte| *byte == b'\n').collect();
+    lines[..lines.len().saturating_sub(1)]
+        .iter()
+        .filter(|line| line.is_empty())
+        .count()
+}
+
 /// [`infer`] for a frame the daemon may answer before it has read all of
 /// it: the body is written from its own task, whose write errors are
 /// ignored, and the reply is read until the daemon closes. The write half
@@ -715,6 +862,7 @@ fn tool_result() -> Part {
     Part::ToolResult {
         call_id: Id::new("toolu_01").unwrap(),
         content: Content::new("a b").unwrap(),
+        is_error: false,
     }
 }
 
@@ -2173,6 +2321,322 @@ fn stream_usage() -> Usage {
     }
 }
 
+/// The attempts of one call as the route holds them, each reported at its
+/// header stage by the serve loop's own call (`observe_header_stage`).
+fn header_stage_attempts(ends: &[HeaderStageEnd<'static>]) -> Vec<NativeAttempt> {
+    let context = NativeRouteContext::new(
+        hv_contracts::ports::inference::ControlsReceipt::default(),
+        std::collections::HashMap::new(),
+        None,
+        test_identity(),
+    );
+    for end in ends {
+        context.observe_header_stage(end, 1_500);
+    }
+    context.attempts()
+}
+
+// A-METERED-ATTEMPT-SENT-AND-UNANSWERED-NEVER-ANSWERS-CAPACITY (VIBE-3834,
+// gap 1's road that today's engine meets): the capacity answer releases the
+// operation's claim and the engine sends the same operation again. After an
+// attempt on a METERED lane that was sent and never answered, that second
+// send may be billed a second time. So the serve loop's 429 is then answered
+// as a failed call, which the engine never sends again.
+#[test]
+fn a_capacity_answer_is_never_given_after_a_metered_attempt_that_was_sent_and_never_answered() {
+    let exhausted = axum::http::StatusCode::TOO_MANY_REQUESTS;
+    for (what, ends) in [
+        (
+            "an overflow attempt whose connection broke before its head",
+            vec![header_stage(0, true, None, false)],
+        ),
+        (
+            "an overflow attempt that timed out before its head",
+            vec![header_stage(0, true, None, true)],
+        ),
+        (
+            "a subscription attempt the provider refused, then an overflow attempt that broke",
+            vec![
+                header_stage(0, false, Some(529), false),
+                header_stage(1, true, None, false),
+            ],
+        ),
+    ] {
+        let answer = unserved_answer(exhausted, &header_stage_attempts(&ends));
+        assert!(
+            matches!(answer, UnservedAnswer::Failed(_)),
+            "OBSERVED {answer:?} for the serve loop's 429 after {what}; EXPECTED a failed call: \
+             the capacity answer lets the engine send the same operation again, and the first \
+             send may still be billed"
+        );
+    }
+    // The same for an attempt the serve loop replaced before any content
+    // reached the route: its head came and its body was given up.
+    let mut replaced = header_stage_attempts(&[header_stage(0, true, Some(200), false)]);
+    replaced[0].header_stage = None;
+    replaced[0].parked = true;
+    let answer = unserved_answer(exhausted, &replaced);
+    assert!(
+        matches!(answer, UnservedAnswer::Failed(_)),
+        "OBSERVED {answer:?} for the serve loop's 429 after a replaced overflow attempt; \
+         EXPECTED a failed call"
+    );
+    // A key billed per call is metered too, whatever its lane.
+    let mut keyed = header_stage_attempts(&[header_stage(0, false, None, false)]);
+    keyed[0].api_key = true;
+    let answer = unserved_answer(exhausted, &keyed);
+    assert!(
+        matches!(answer, UnservedAnswer::Failed(_)),
+        "OBSERVED {answer:?} for the serve loop's 429 after an attempt on a key billed per call \
+         that broke before its head; EXPECTED a failed call"
+    );
+}
+
+// The control: where no metered attempt is left unanswered, the capacity
+// answer and the retry it allows stay; and every other status is a failed
+// call, as before.
+#[test]
+fn the_capacity_answer_stays_where_no_metered_attempt_was_sent_and_never_answered() {
+    let exhausted = axum::http::StatusCode::TOO_MANY_REQUESTS;
+    for (what, ends) in [
+        ("no attempt at all", vec![]),
+        (
+            "a subscription attempt whose connection broke before its head",
+            vec![header_stage(0, false, None, false)],
+        ),
+        (
+            "a subscription attempt that timed out before its head",
+            vec![header_stage(0, false, None, true)],
+        ),
+        (
+            "an overflow attempt the provider answered with a status",
+            vec![header_stage(0, true, Some(529), false)],
+        ),
+    ] {
+        assert_eq!(
+            unserved_answer(exhausted, &header_stage_attempts(&ends)),
+            UnservedAnswer::Capacity,
+            "after {what}"
+        );
+    }
+    let gateway = axum::http::StatusCode::BAD_GATEWAY;
+    assert_eq!(
+        unserved_answer(
+            gateway,
+            &header_stage_attempts(&[header_stage(0, true, None, false)])
+        ),
+        UnservedAnswer::Failed(gateway)
+    );
+}
+
+/// The route context of one call whose attempts the serve loop reported at
+/// their header stage; `api_key_accounts` names the accounts a key billed
+/// per call serves.
+fn header_stage_context(
+    ends: &[HeaderStageEnd<'static>],
+    api_key_accounts: &[&str],
+) -> NativeRouteContext {
+    let context = NativeRouteContext::new(
+        hv_contracts::ports::inference::ControlsReceipt::default(),
+        std::collections::HashMap::new(),
+        None,
+        test_identity(),
+    )
+    .with_api_key_accounts(
+        api_key_accounts
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    );
+    for end in ends {
+        context.observe_header_stage(end, 1_500);
+    }
+    context
+}
+
+/// The last line of the route's failed answer for `status` after the
+/// attempts of `context`.
+async fn failed_line(
+    status: axum::http::StatusCode,
+    context: &NativeRouteContext,
+) -> InferenceEvent {
+    let request = request(
+        CatalogRevision(0),
+        sonnet(),
+        vec![text(PromptRole::User, "go")],
+        None,
+    );
+    let response = throttle::native_inference::failed_response(status, &request, context);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the failed answer's body");
+    let events = decode_events(&Reply {
+        status: 200,
+        head: String::new(),
+        body: body.to_vec(),
+    });
+    events
+        .last()
+        .cloned()
+        .expect("a failed answer ends with a line")
+}
+
+// THE-FAILED-LINE-AFTER-AN-UNANSWERED-METERED-CALL-SAYS-IT-MAY-STILL-BE-BILLED
+// (CAD-3799, FINAL): a call that ends failed after an attempt on an account
+// billed per call (the paid overflow lane, or an API key) was sent and never
+// answered carries a reason word of its own, not retryable, so the engine
+// prints the ruled sentence for it and nothing invites the same call again.
+// The three roads of the case all end in this answer: the serve loop's "no
+// capacity" turned into a failed call (502), a transport end before the head
+// (502) and the request's time spent before the head (504).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_ends_failed_after_a_metered_attempt_sent_and_never_answered_has_its_own_word()
+{
+    let word = InferenceEvent::Failed {
+        reason: Name::new("metered_attempt_unanswered").unwrap(),
+        retryable: false,
+    };
+    let gateway = axum::http::StatusCode::BAD_GATEWAY;
+    let timeout = axum::http::StatusCode::GATEWAY_TIMEOUT;
+    for (what, status, ends, keyed) in [
+        (
+            "an overflow attempt whose connection broke before its head",
+            gateway,
+            vec![header_stage(0, true, None, false)],
+            &[][..],
+        ),
+        (
+            "an overflow attempt that timed out before its head",
+            timeout,
+            vec![header_stage(0, true, None, true)],
+            &[][..],
+        ),
+        (
+            "a subscription attempt the provider refused, then an overflow attempt that broke",
+            gateway,
+            vec![
+                header_stage(0, false, Some(529), false),
+                header_stage(1, true, None, false),
+            ],
+            &[][..],
+        ),
+        (
+            "an attempt on a key billed per call whose connection broke before its head",
+            gateway,
+            vec![header_stage(0, false, None, false)],
+            &["acct-1"][..],
+        ),
+        (
+            "an attempt on a key billed per call that timed out before its head",
+            timeout,
+            vec![header_stage(0, false, None, true)],
+            &["acct-1"][..],
+        ),
+    ] {
+        assert_eq!(
+            failed_line(status, &header_stage_context(&ends, keyed)).await,
+            word,
+            "OBSERVED the failed line after {what}; EXPECTED the case's own word, not retryable"
+        );
+    }
+}
+
+// The control: a call whose attempts were all on subscription accounts never
+// carries the word, nor does a call whose metered attempt the provider
+// answered with a status. Each keeps its status's word as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_ends_failed_with_no_metered_attempt_unanswered_keeps_its_status_word() {
+    let gateway = axum::http::StatusCode::BAD_GATEWAY;
+    let timeout = axum::http::StatusCode::GATEWAY_TIMEOUT;
+    for (what, status, ends) in [
+        ("no attempt at all", gateway, vec![]),
+        (
+            "a subscription attempt whose connection broke before its head",
+            gateway,
+            vec![header_stage(0, false, None, false)],
+        ),
+        (
+            "a subscription attempt that timed out before its head",
+            timeout,
+            vec![header_stage(0, false, None, true)],
+        ),
+        (
+            "two subscription attempts that broke before their heads",
+            gateway,
+            vec![
+                header_stage(0, false, None, false),
+                header_stage(1, false, None, false),
+            ],
+        ),
+        (
+            "an overflow attempt the provider answered with a status",
+            gateway,
+            vec![header_stage(0, true, Some(529), false)],
+        ),
+    ] {
+        assert_eq!(
+            failed_line(status, &header_stage_context(&ends, &[])).await,
+            InferenceEvent::Failed {
+                reason: Name::new(&format!("upstream_status_{}", status.as_u16())).unwrap(),
+                retryable: true,
+            },
+            "OBSERVED the failed line after {what}; EXPECTED the status's word, as before"
+        );
+    }
+}
+
+/// A provider stand-in that reads the start of a request and closes its
+/// connection with no response head, counting the requests it read.
+fn start_closing_upstream() -> (String, Arc<AtomicUsize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counted = seen.clone();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                return;
+            };
+            let mut bytes = [0u8; 4096];
+            if matches!(stream.read(&mut bytes), Ok(read) if read > 0) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            // Dropped here: the connection ends with nothing written.
+        }
+    });
+    (url, seen)
+}
+
+// The control through the handler itself: on a subscription account, the one
+// a personal install has, an attempt whose connection breaks before its head
+// still ends in the capacity answer (no other account can take the call), so
+// the engine's own wait sends the call again. Nothing here is metered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_attempt_that_breaks_before_its_head_still_answers_capacity() {
+    let (url, seen) = start_closing_upstream();
+    let handle = throttle::test_support::daemon::start_daemon(
+        throttle::test_support::daemon::DaemonSpec::new().upstream(url),
+    )
+    .await;
+    let daemon = daemon_from_handle(handle, Upstream::default());
+    let call = under_a_fresh_operation(&attributed(&daemon, "list files"));
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    let error = serde_json::from_slice::<InferenceError>(&reply.body);
+    assert!(
+        reply.status == 503 && matches!(error, Ok(InferenceError::Capacity { .. })),
+        "OBSERVED status {} and {error:?} ({}); EXPECTED the capacity answer after a \
+         subscription attempt that broke before its head",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        1,
+        "the serve loop sent the call once: its one account was tried"
+    );
+}
+
 #[test]
 fn a_header_stage_attempt_reads_unknown_and_is_never_served() {
     let context = NativeRouteContext::new(
@@ -2184,7 +2648,7 @@ fn a_header_stage_attempt_reads_unknown_and_is_never_served() {
     context.observe_header_stage(&header_stage(0, false, Some(400), false), 1_500);
     context.observe_header_stage(&header_stage(1, false, None, true), 1_500);
     context.observe_header_stage(&header_stage(2, true, None, false), 1_500);
-    let facts = attempt_facts(&context.attempts(), &sonnet(), &stream_usage());
+    let facts = attempt_facts(&context.attempts(), &sonnet(), &stream_usage(), &[]);
     let unknown = unknown_basis();
     for (fact, (number, reason, class)) in facts.iter().zip([
         (1, "http_400", CapacityClass::Subscription),
@@ -2242,7 +2706,7 @@ async fn only_the_serving_attempt_carries_the_stream_usage() {
         .attempts_after(std::time::Duration::from_secs(5))
         .await;
     assert_eq!(attempts.len(), 3);
-    let facts = attempt_facts(&attempts, &sonnet(), &stream_usage());
+    let facts = attempt_facts(&attempts, &sonnet(), &stream_usage(), &[]);
     assert_eq!(
         facts.iter().map(|fact| fact.attempt).collect::<Vec<_>>(),
         vec![1, 2, 3]
@@ -2313,6 +2777,94 @@ async fn a_failed_call_reports_its_attempt_and_cost_basis_before_the_failed_line
         .unwrap();
     assert!(text_at < attempt_at, "{events:#?}");
     assert_attempt_twins_go_red(&events, 1);
+}
+
+/// VIBE-3629 M2, red first: while the provider writes a tool call's input
+/// the route forwards nothing, since the input is sent whole at the block's
+/// stop. A reader that takes liveness lines (the accept parameter) hears one
+/// at least every `inference.stream.liveness_ms` meanwhile, and the call
+/// still completes with its tool call. Before, the route sent nothing for the
+/// whole quiet span, so a reader's 30 s idle bound cut such a call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_tool_input_sends_liveness_lines_to_a_reader_that_takes_them() {
+    quiet_call_sends_liveness_lines(QUIET_TOOL_INPUT).await;
+}
+
+/// VIBE-3629 M2, red first: a thinking block that sends no thinking delta
+/// (only its signature, after a pause) forwards nothing until it stops. A
+/// reader that takes liveness lines hears them meanwhile, and the call
+/// completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_thinking_block_sends_liveness_lines_to_a_reader_that_takes_them() {
+    quiet_call_sends_liveness_lines(QUIET_THINKING).await;
+}
+
+async fn quiet_call_sends_liveness_lines(marker: &str) {
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.liveness_ms = 40;
+    })
+    .await;
+    let reply = infer_accepting(
+        &daemon.socket,
+        &encode(&request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, marker)],
+            None,
+        )),
+        hv_contracts::ports::inference::INFERENCE_ACCEPT_WITH_LIVENESS,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let heard = liveness_lines(&reply);
+    assert!(
+        heard >= 2,
+        "OBSERVED {heard} liveness lines over a quiet span of about 320 ms at a 40 ms bound \
+         for {marker:?}; EXPECTED at least two: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let events = decode_events(&reply);
+    completed(&events);
+}
+
+/// VIBE-3629 M2: a reader that sent no liveness parameter (an engine of an
+/// earlier build) gets no liveness line over the same quiet span: its
+/// reader refuses an empty line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_did_not_ask_gets_no_liveness_line() {
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.liveness_ms = 40;
+    })
+    .await;
+    for marker in [QUIET_TOOL_INPUT, QUIET_THINKING] {
+        let reply = infer(
+            &daemon.socket,
+            &encode(&request(
+                daemon.revision,
+                sonnet(),
+                vec![text(PromptRole::User, marker)],
+                None,
+            )),
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(
+            liveness_lines(&reply),
+            0,
+            "OBSERVED a liveness line to a reader that did not ask, for {marker:?}"
+        );
+        completed(&decode_events(&reply));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3584,6 +4136,73 @@ async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_dig
     assert_eq!(daemon.sink.count(), facts, "no usage for a conflict");
 }
 
+/// One arrival of an operation the service has never seen: one dispatch, one
+/// request id on the operation's records (one arrival leaves more than one row
+/// there, all under its one request id) and one usage fact, counted at the
+/// provider stand-in, in the request record and at the usage sink.
+async fn assert_a_first_arrival_is_one_of_each(daemon: &Daemon, body_text: &str) {
+    let call = under_a_fresh_operation(&attributed(daemon, body_text));
+    let operation = call.operation_id.as_str().to_owned();
+    assert!(
+        rows_of_operation(daemon, &operation).is_empty(),
+        "the service has never seen this operation"
+    );
+    let calls = daemon.upstream.len();
+    let facts = daemon.sink.count();
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(reply.status, 200);
+    completed(&decode_events(&reply));
+    wait_until("the call's row and its fact", || {
+        !rows_of_operation(daemon, &operation).is_empty() && daemon.sink.count() > facts
+    })
+    .await;
+    assert_eq!(
+        daemon.upstream.len(),
+        calls + 1,
+        "OBSERVED {} calls at the provider stand-in for one arrival; EXPECTED 1",
+        daemon.upstream.len() - calls
+    );
+    let ids: std::collections::BTreeSet<String> = rows_of_operation(daemon, &operation)
+        .iter()
+        .map(|row| row.lineage.as_ref().unwrap().request_id.clone())
+        .collect();
+    assert_eq!(
+        ids.len(),
+        1,
+        "OBSERVED {} request ids on the operation's records for one arrival; EXPECTED 1: {ids:?}",
+        ids.len()
+    );
+    assert_eq!(
+        daemon.sink.count(),
+        facts + 1,
+        "OBSERVED {} usage facts for one arrival; EXPECTED 1",
+        daemon.sink.count() - facts
+    );
+}
+
+// What the engine's re-send after "nothing was sent" rests on, at the
+// service: the request a client held back because no byte of it was written
+// arrives here ONCE, as any first arrival does. The client's half is hv-agent's
+// `a_call_that_never_reached_the_daemon_and_is_started_again_reaches_it_once_with_the_same_frame`.
+// req: THR-FR-120
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_operation_the_service_never_saw_arrives_once_as_one_dispatch_one_record_one_fact() {
+    let daemon = start_daemon().await;
+    assert_a_first_arrival_is_one_of_each(&daemon, "list files").await;
+}
+
+// The same with nothing of any earlier operation in memory, as after a
+// restart: the route keeps no resolved operation (`keeping(0)`), and the store
+// already holds another operation's rows. Not a process restart: the child
+// process tests of native_inference_durability.rs drive those.
+// req: THR-FR-120
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_operation_kept_in_memory_a_never_seen_operation_still_arrives_once() {
+    let daemon = start_daemon_keeping(0).await;
+    assert_a_first_arrival_is_one_of_each(&daemon, "list files").await;
+    assert_a_first_arrival_is_one_of_each(&daemon, "list other files").await;
+}
+
 // CP17: the provider reads the committed database through an independent,
 // read-only connection at arrival, before it sends any response. A later
 // terminal write or background flush cannot repair this observation.
@@ -3875,6 +4494,139 @@ async fn the_same_reasoning_scope_sends_the_block_without_a_disposition() {
     );
 }
 
+/// VIBE-3642, table-driven over EVERY row the catalogue serves: a follow-up
+/// that names its first call's own scope is served, on each model. The scope
+/// was minted on the account's provider-default model and checked on the
+/// requested model, so only the default's own scope could be served again:
+/// a session on any other model failed right after its first tool result. A
+/// new catalogue row is covered by this table the day it is listed.
+// req: THR-FR-11
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_listed_models_first_scope_is_served_again_on_its_follow_up() {
+    let daemon = start_daemon().await;
+    let document = catalog(&daemon.socket).await;
+    let rows: Vec<ModelRef> = document
+        .models
+        .iter()
+        .filter(|row| row.admitted)
+        .map(|row| row.model.clone())
+        .collect();
+    assert!(
+        rows.len() >= 2,
+        "the table needs the default row and at least one other; OBSERVED {rows:?}"
+    );
+    let mut refused = Vec::new();
+    for model in rows {
+        let session = format!("scope-{}", model.model.as_str());
+        let first = request(
+            daemon.revision,
+            model.clone(),
+            vec![text(PromptRole::User, "list files")],
+            Some(&session),
+        );
+        let reply = infer(&daemon.socket, &encode(&first)).await;
+        assert_eq!(
+            reply.status,
+            200,
+            "the first call on {}: {}",
+            model.model.as_str(),
+            String::from_utf8_lossy(&reply.body)
+        );
+        let scope = completed(&decode_events(&reply))
+            .route
+            .and_then(|route| route.reasoning_scope)
+            .unwrap_or_else(|| {
+                panic!("the first call on {} names its scope", model.model.as_str())
+            });
+        let mut follow_up = request(
+            daemon.revision,
+            model.clone(),
+            vec![
+                text(PromptRole::User, "list files"),
+                message(PromptRole::Assistant, vec![tool_use()]),
+                message(PromptRole::User, vec![tool_result()]),
+            ],
+            Some(&session),
+        );
+        follow_up.reasoning_scope = Some(scope);
+        let reply = infer(&daemon.socket, &encode(&follow_up)).await;
+        if reply.status != 200 {
+            refused.push(format!(
+                "{} -> {} {}",
+                model.model.as_str(),
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "OBSERVED follow-ups refused with their own first call's scope: {refused:?}; EXPECTED \
+         every listed model served again on its own scope (VIBE-3642)"
+    );
+}
+
+/// VIBE-3642, the two-account road (rocket-review's read on the published
+/// C5 and C6): a home with a subscription account and an API-key account,
+/// whose provider defaults differ (claude-sonnet-4-6 and claude-haiku-5-5).
+/// When the API-key account serves the default model's first call, the
+/// scope was minted on THAT account's default and checked on the requested
+/// model, so even the catalogue's default model failed after its first tool
+/// result.
+// req: THR-FR-11
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_default_models_scope_is_served_again_when_an_account_of_another_provider_default_serves(
+) {
+    let daemon = start_daemon_with(|config| {
+        let mut api = config.accounts[0].clone();
+        api.name = "acct-api".into();
+        api.provider = throttle::provider::Provider::AnthropicApi;
+        api.credential = Some(throttle::credential::Credential::Apikey {
+            key: "native-route-api-key".into(),
+        });
+        config.accounts.push(api);
+    })
+    .await;
+    daemon.state.set_pinned(Some("acct-api".to_owned()));
+    let first = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, "list files")],
+        Some("two-account-scope"),
+    );
+    let reply = infer(&daemon.socket, &encode(&first)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "the first call: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let scope = completed(&decode_events(&reply))
+        .route
+        .and_then(|route| route.reasoning_scope)
+        .expect("the first call names its scope");
+    let mut follow_up = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(PromptRole::Assistant, vec![tool_use()]),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("two-account-scope"),
+    );
+    follow_up.reasoning_scope = Some(scope);
+    let reply = infer(&daemon.socket, &encode(&follow_up)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "OBSERVED {} {}; EXPECTED the default model's follow-up served on the scope the \
+         API-key account's first call named (VIBE-3642, the two-account road)",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unservable_reasoning_scope_refuses_before_dispatch() {
     let daemon = start_daemon().await;
@@ -3942,4 +4694,122 @@ fn the_scope_sabotage_twin_rejects_a_pinned_old_token() {
         .replay()
         .iter()
         .any(|disposition| matches!(disposition, ReplayDisposition::DroppedScopeChanged { .. })));
+}
+
+// ---------------------------------------------------------------------------
+// THR-CACHE-MARKS (PRD THR-FR-17; wave row 5b-11): the provider's cache marks
+// at the provider's door.
+// ---------------------------------------------------------------------------
+
+/// One cache mark, as a body carries it.
+const CACHE_MARK: &[u8] = br#""cache_control":{"type":"ephemeral"}"#;
+
+fn cache_marks_in(body: &[u8]) -> usize {
+    body.windows(CACHE_MARK.len())
+        .filter(|window| *window == CACHE_MARK)
+        .count()
+}
+
+/// `request` with the cache intent the engine sends on a main call.
+fn with_cache_intent(mut request: InferenceRequest) -> InferenceRequest {
+    request.cache_intent = Some(
+        serde_json::from_value(serde_json::json!({
+            "segment_ids": ["tools@d1", "history@t1", "turn@u1"],
+            "segment_revisions": [1, 2, 1],
+            "block_boundaries": [0, 1],
+            "stability_class": ["frozen", "session", "turn"],
+            "reuse_horizon": "turn",
+            "remaining_reuse": null,
+            "scope": "session",
+            "retention_ceiling": "inherit_strictest",
+            "deadline": null,
+            "permitted_profile": null
+        }))
+        .unwrap(),
+    );
+    request
+}
+
+/// m3 and m5 at the provider's door, through the real daemon. A call with the
+/// engine's cache intent reaches the provider with its mark (the control of
+/// the two "no mark" asserts); the same call with no intent reaches it with
+/// none; and when the provider answers the first attempt with 529 and the
+/// serve loop replays the call on the other account, the first attempt
+/// carried the mark and the replay carries none: a cache written on another
+/// account is one the conversation's next call does not read.
+// req: THR-FR-17
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cache_marks_reach_the_calls_first_account_and_never_a_replay_on_another() {
+    let daemon = start_daemon_with(|config| {
+        let mut second = config.accounts[0].clone();
+        second.name = "acct-2".into();
+        config.accounts.push(second);
+    })
+    .await;
+    let call = |body: &str| {
+        request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, body)],
+            None,
+        )
+    };
+
+    // The control: a call nothing refuses carries its mark to the provider.
+    let reply = infer(
+        &daemon.socket,
+        &encode(&with_cache_intent(call("list files"))),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(daemon.upstream.len(), 1);
+    let marked = cache_marks_in(&daemon.upstream.get(0).body);
+    assert_eq!(
+        marked, 1,
+        "OBSERVED {marked} cache marks on a served call with an intent; EXPECTED 1 (the conversation's last block: the request has no tool and no system text)"
+    );
+
+    // m5: the same call with no intent carries none.
+    let reply = infer(&daemon.socket, &encode(&call("list files"))).await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(daemon.upstream.len(), 2);
+    let plain = cache_marks_in(&daemon.upstream.get(1).body);
+    assert_eq!(
+        plain, 0,
+        "OBSERVED {plain} cache marks on a call with no intent"
+    );
+
+    // m3: the first attempt is refused for capacity and the call is replayed
+    // on the other account.
+    let reply = infer(
+        &daemon.socket,
+        &encode(&with_cache_intent(call(OVERLOADED_ONCE))),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        daemon.upstream.len(),
+        4,
+        "the refused call was not replayed: the provider saw {} attempts in all",
+        daemon.upstream.len()
+    );
+    let attempts = (
+        cache_marks_in(&daemon.upstream.get(2).body),
+        cache_marks_in(&daemon.upstream.get(3).body),
+    );
+    assert_eq!(
+        attempts,
+        (1, 0),
+        "OBSERVED (first attempt, replay) cache marks {attempts:?}; EXPECTED (1, 0)"
+    );
 }

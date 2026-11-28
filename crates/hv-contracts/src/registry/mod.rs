@@ -24,6 +24,24 @@ pub const SKILL_LISTING_MAX_BYTES: usize = 4096;
 pub const SKILL_DESCRIPTION_MAX_BYTES: usize = 250;
 /// Maximum bytes in one tool description in a listing.
 pub const TOOL_DESCRIPTION_MAX_BYTES: usize = 400;
+/// Maximum number of kinds, besides skills and tools, that one package
+/// revision declares. The extension contract accepts 28 kinds.
+pub const DECLARED_KINDS_MAX: usize = 64;
+/// Maximum number of contribution kinds one package entry lists: the
+/// declared kinds, skills and tools.
+pub const PACKAGE_KINDS_MAX: usize = DECLARED_KINDS_MAX + 2;
+
+/// The contribution kinds a host of this build applies, by their manifest
+/// table word. A kind enters this list only in the member that makes a host
+/// read it, with that host's test. Every other kind a package declares is
+/// listed as declared, not applied by this build (row 5c-15). Today no host
+/// on an installed node reads a package contribution, so the list is empty.
+pub const APPLIED_KINDS: [&str; 0] = [];
+
+/// Whether a host of this build applies the contribution kind `kind`.
+pub fn applied_by_this_build(kind: &str) -> bool {
+    APPLIED_KINDS.contains(&kind)
+}
 
 /// An ActionId contributed by a package. The command registry remains the
 /// authority for which ActionIds exist; this contract only projects names.
@@ -96,6 +114,27 @@ pub struct ToolContribution {
     pub exposure: Exposure,
 }
 
+/// A kind a package revision declares besides skills and tools, by its
+/// manifest table word, with the number of contributions of that kind.
+/// Skills and tools are carried item by item and never appear here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredKind {
+    pub kind: Name,
+    pub count: u32,
+}
+
+/// One contribution kind of a package, as the package listing shows it:
+/// the kind's manifest table word, how many contributions of it the
+/// revision declares, and whether a host of this build applies it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindStanding {
+    pub kind: Name,
+    pub count: u32,
+    pub applied: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageRevision {
@@ -117,6 +156,8 @@ pub struct PackageRevision {
     pub last_check: LastCheck,
     pub skills: BoundedVec<SkillContribution, CONTRIBUTIONS_MAX>,
     pub tools: BoundedVec<ToolContribution, CONTRIBUTIONS_MAX>,
+    /// The kinds the revision declares besides skills and tools.
+    pub declared: BoundedVec<DeclaredKind, DECLARED_KINDS_MAX>,
 }
 
 impl<'de> Deserialize<'de> for PackageRevision {
@@ -136,6 +177,7 @@ impl<'de> Deserialize<'de> for PackageRevision {
             last_check: LastCheck,
             skills: BoundedVec<SkillContribution, CONTRIBUTIONS_MAX>,
             tools: BoundedVec<ToolContribution, CONTRIBUTIONS_MAX>,
+            declared: BoundedVec<DeclaredKind, DECLARED_KINDS_MAX>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -152,6 +194,7 @@ impl<'de> Deserialize<'de> for PackageRevision {
             last_check: wire.last_check,
             skills: wire.skills,
             tools: wire.tools,
+            declared: wire.declared,
         })
     }
 }
@@ -160,6 +203,38 @@ impl<'de> Deserialize<'de> for PackageRevision {
 pub enum SnapshotError {
     #[error("capability registry package {package} has more than one published_default revision")]
     MultiplePublishedDefaults { package: PackageId },
+    #[error("capability registry package {package} declares the kind {kind} {reason}")]
+    DeclaredKind {
+        package: PackageId,
+        kind: Name,
+        reason: &'static str,
+    },
+}
+
+/// The kinds carried item by item, which a declared kind never names.
+const ITEM_KINDS: [&str; 2] = ["skills", "tools"];
+
+fn check_declared(package: &PackageRevision) -> Result<(), SnapshotError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for declared in &package.declared {
+        let reason = if ITEM_KINDS.contains(&declared.kind.as_str()) {
+            Some("among its declared kinds; skills and tools are carried item by item")
+        } else if declared.count == 0 {
+            Some("with no contribution")
+        } else if !seen.insert(declared.kind.as_str()) {
+            Some("twice")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Err(SnapshotError::DeclaredKind {
+                package: package.package.clone(),
+                kind: declared.kind.clone(),
+                reason,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -186,7 +261,9 @@ impl<'de> Deserialize<'de> for CapabilitySnapshot {
 }
 
 impl CapabilitySnapshot {
-    /// Construct a snapshot and refuse two published defaults for one package.
+    /// Construct a snapshot. Refuse two published defaults for one package,
+    /// and a declared kind that is repeated, has no contribution, or names
+    /// skills or tools.
     pub fn new(
         workspace: Id,
         revision: Revision,
@@ -194,6 +271,7 @@ impl CapabilitySnapshot {
     ) -> Result<Self, SnapshotError> {
         let mut published = std::collections::BTreeSet::new();
         for package in &packages {
+            check_declared(package)?;
             if package.generation == GenerationState::PublishedDefault
                 && !published.insert(package.package.clone())
             {
@@ -232,6 +310,35 @@ pub enum View {
     CompletionNames { kind: CompletionKind },
 }
 
+impl View {
+    /// The view's wire word, as a refusal names it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::SkillListing { .. } => "skill_listing",
+            Self::ToolListing => "tool_listing",
+            Self::PackageListing => "package_listing",
+            Self::CompletionNames { .. } => "completion_names",
+        }
+    }
+}
+
+/// A view that cannot be answered within one projection's bounds.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProjectionError {
+    /// The view would list more entries than one projection carries. A
+    /// snapshot inside its own bounds can reach this: 128 revisions of 128
+    /// contributions each list up to 16384 skills or tools. The view is
+    /// refused whole, never cut.
+    #[error(
+        "capability registry view {view} would list {entries} entries; one projection carries at most {max}"
+    )]
+    TooManyEntries {
+        view: &'static str,
+        entries: usize,
+        max: usize,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum ProjectionEntry {
@@ -264,6 +371,9 @@ pub enum ProjectionEntry {
         /// A soft block is in force; the package stays listed (PLG-FR-17).
         blocked: bool,
         last_check: LastCheck,
+        /// Every kind the revision contributes, in the order of the kind's
+        /// word, each with its count and whether this build applies it.
+        contributions: BoundedVec<KindStanding, PACKAGE_KINDS_MAX>,
     },
     #[serde(rename = "completion")]
     Completion { name: Id },
@@ -366,7 +476,10 @@ fn projection_digest(
 }
 
 fn eligible(package: &PackageRevision) -> bool {
-    package.generation == GenerationState::PublishedDefault && package.enabled && package.authorized
+    package.generation == GenerationState::PublishedDefault
+        && package.installed
+        && package.enabled
+        && package.authorized
 }
 
 fn description(
@@ -387,8 +500,51 @@ fn description(
     }
 }
 
+/// The package listing's contribution kinds for one revision: each declared
+/// kind, skills and tools when the revision has any, in the order of the
+/// kind's word, each marked with whether a host of this build applies it.
+fn kind_standings(package: &PackageRevision) -> BoundedVec<KindStanding, PACKAGE_KINDS_MAX> {
+    let item_kinds = [
+        ("skills", package.skills.len()),
+        ("tools", package.tools.len()),
+    ];
+    let mut standings = package
+        .declared
+        .iter()
+        .map(|declared| (declared.kind.clone(), declared.count))
+        .chain(
+            item_kinds
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| {
+                    (
+                        Name::new(kind).unwrap_or_else(|_| unreachable!("a kind word is a name")),
+                        u32::try_from(count)
+                            .unwrap_or_else(|_| unreachable!("a contribution list is bounded")),
+                    )
+                }),
+        )
+        .map(|(kind, count)| KindStanding {
+            applied: applied_by_this_build(kind.as_str()),
+            kind,
+            count,
+        })
+        .collect::<Vec<_>>();
+    standings.sort_by(|left, right| left.kind.cmp(&right.kind));
+    BoundedVec::new(standings)
+        .unwrap_or_else(|_| unreachable!("declared kinds and the two item kinds are in bounds"))
+}
+
 /// Project one deterministic capability registry view.
-pub fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudgets) -> Projection {
+///
+/// A view that would list more than [`PROJECTION_ENTRIES_MAX`] entries is
+/// refused with [`ProjectionError::TooManyEntries`], naming the view and the
+/// count; nothing is listed and nothing is cut.
+pub fn project(
+    snapshot: &CapabilitySnapshot,
+    view: &View,
+    budgets: &ListingBudgets,
+) -> Result<Projection, ProjectionError> {
     let mut output = Vec::new();
     match view {
         View::SkillListing { role } => {
@@ -491,6 +647,7 @@ pub fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudg
                     generation: package.generation,
                     blocked: package.blocked,
                     last_check: package.last_check.clone(),
+                    contributions: kind_standings(package),
                 });
             }
         }
@@ -517,10 +674,15 @@ pub fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudg
         }
     }
 
-    let entries = BoundedVec::new(output).unwrap_or_else(|_| unreachable!());
-    Projection {
+    let listed = output.len();
+    let entries = BoundedVec::new(output).map_err(|_| ProjectionError::TooManyEntries {
+        view: view.as_str(),
+        entries: listed,
+        max: PROJECTION_ENTRIES_MAX,
+    })?;
+    Ok(Projection {
         revision: snapshot.revision,
         digest: projection_digest(snapshot.revision, &entries),
         entries,
-    }
+    })
 }

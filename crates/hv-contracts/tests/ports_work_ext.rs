@@ -2875,6 +2875,23 @@ fn a_finished_commission_is_refused_commission_closed() {
     proves(probe_closed, Broken::Commission(CommissionRefusal::Closed));
 }
 
+/// A port that keeps no mark of its own answers the trait's default: none of
+/// its calls is "sent and not answered", before a call and after one,
+/// whatever the call answered.
+#[test]
+fn a_port_that_keeps_no_mark_never_says_its_last_call_ended_unanswered() {
+    let mut ledger = Ledger::default();
+    assert!(
+        !ledger.last_call_ended_unanswered(),
+        "OBSERVED the default say a call ended unanswered before any call; EXPECTED false"
+    );
+    let _ = ledger.status(&AttemptId("attempt-none".to_owned()));
+    assert!(
+        !ledger.last_call_ended_unanswered(),
+        "OBSERVED the default say a call ended unanswered after a call; EXPECTED false"
+    );
+}
+
 #[test]
 fn the_commission_refusal_words_and_their_place_in_work_error() {
     // The three words, frozen, in their order: `already_ended` joined with
@@ -3244,4 +3261,248 @@ fn proposal_details_match_the_scoped_registry_without_refusal_codes() {
         );
     }
     assert!(serde_json::from_str::<UnverifiableReason>("\"unknown\"").is_err());
+}
+
+/// C3.1 (the workspace track's work-view read): a page's read time is one
+/// optional member. An older writer's page, which has no such member, still
+/// decodes and reads as no read time; a stamped page round-trips; the member
+/// is never written as `null`, and a `null` is refused, so absent is its
+/// one spelling. Any other new member is still refused.
+#[test]
+fn a_tasks_page_carries_its_read_time_or_none_in_one_spelling() {
+    use hv_contracts::ports::work::TasksPage;
+    let older = json!({"tasks": [], "complete": true});
+    let page: TasksPage = serde_json::from_value(older.clone())
+        .expect("a page from a writer that does not stamp its read time decodes");
+    assert_eq!(page.read_at_unix_ms, None);
+    assert_eq!(
+        serde_json::to_value(&page).unwrap(),
+        older,
+        "an unstamped page is written with no read-time member, never null"
+    );
+
+    let stamped = json!({"tasks": [], "complete": false, "read_at_unix_ms": 1_700_000_000_000u64});
+    let page: TasksPage = serde_json::from_value(stamped.clone()).expect("a stamped page decodes");
+    assert_eq!(page.read_at_unix_ms, Some(1_700_000_000_000));
+    assert_eq!(serde_json::to_value(&page).unwrap(), stamped);
+
+    let null = json!({"tasks": [], "complete": true, "read_at_unix_ms": null});
+    assert!(
+        serde_json::from_value::<TasksPage>(null).is_err(),
+        "a null read time is refused: absent is the one spelling"
+    );
+    let unknown = json!({"tasks": [], "complete": true, "read_basis": "index"});
+    assert!(
+        serde_json::from_value::<TasksPage>(unknown).is_err(),
+        "the page keeps refusing members it does not name"
+    );
+}
+
+// S1, the Project in Work (contract, readers first): Work's Project id, the
+// task's one accounting Project in its TaskSpec, the list's Project member
+// and the list request's Project filter. Each member is additive: a document
+// written before it decodes unchanged and re-encodes byte for byte, absent is
+// its one spelling, and a present `null` is refused.
+
+const PROJECT: &str = "project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab";
+
+#[test]
+fn a_project_id_is_project_and_a_canonical_operation_id_and_nothing_else() {
+    use hv_contracts::ports::work::{PROJECT_ID_PREFIX, ProjectId};
+    let id = ProjectId::new(PROJECT).expect("the wire form's example");
+    assert_eq!(id.as_str(), PROJECT);
+    assert_eq!(id.as_str().len(), 44);
+    let operation = OperationId::new(&PROJECT[PROJECT_ID_PREFIX.len()..]).unwrap();
+    assert_eq!(ProjectId::of_operation(&operation), id);
+    assert_eq!(
+        serde_json::to_string(&id).unwrap(),
+        format!("\"{PROJECT}\"")
+    );
+    assert_eq!(
+        serde_json::from_str::<ProjectId>(&format!("\"{PROJECT}\"")).unwrap(),
+        id
+    );
+    for refused in [
+        "",
+        "project-",
+        "0193a1c2-7b3e-7c4d-8e5f-0123456789ab",
+        "task-0193a1c2-7b3e-7c4d-8e5f-0123456789ab",
+        "Project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab",
+        "project-0193A1C2-7b3e-7c4d-8e5f-0123456789ab",
+        "project-0193a1c2-7b3e-4c4d-8e5f-0123456789ab",
+        "project-0193a1c2-7b3e-7c4d-ce5f-0123456789ab",
+        "project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab0",
+        "project-0193a1c2-7b3e-7c4d-8e5f-0123456789ab ",
+        "project-my-project",
+    ] {
+        assert!(ProjectId::new(refused).is_err(), "built: {refused:?}");
+        assert!(
+            serde_json::from_value::<ProjectId>(json!(refused)).is_err(),
+            "decoded: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_task_spec_names_its_project_additively() {
+    use hv_contracts::ports::work::{CommissionAdmission, ProjectId};
+    let text = include_str!("fixtures/ports/work/commission/admit_new.json").trim_end();
+    let old: CommissionAdmission = serde_json::from_str(text).unwrap();
+    assert_eq!(old.spec.project, None);
+    assert_eq!(
+        serde_json::to_value(&old).unwrap(),
+        serde_json::from_str::<serde_json::Value>(text).unwrap(),
+        "a spec written before re-encodes unchanged"
+    );
+    assert!(
+        !serde_json::to_string(&old.spec)
+            .unwrap()
+            .contains("project")
+    );
+
+    let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+    value["spec"]["project"] = json!(PROJECT);
+    let named: CommissionAdmission = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(named.spec.project, Some(ProjectId::new(PROJECT).unwrap()));
+    assert_eq!(serde_json::to_value(&named).unwrap(), value);
+
+    value["spec"]["project"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<CommissionAdmission>(value.clone()).is_err(),
+        "a present null"
+    );
+    value["spec"]["project"] = json!("project-my-project");
+    assert!(
+        serde_json::from_value::<CommissionAdmission>(value).is_err(),
+        "not a Project id"
+    );
+}
+
+#[test]
+fn a_listed_task_and_the_list_request_carry_the_project_additively() {
+    use hv_contracts::ports::work::wire::WorkTasksRequest;
+    use hv_contracts::ports::work::{ProjectId, TaskSummary};
+    let summary = json!({
+        "task": "task-1", "scope": "scope-1", "revision": 1, "stage": "backlog",
+        "outcome": "An outcome"
+    });
+    let old: TaskSummary = serde_json::from_value(summary.clone()).unwrap();
+    assert_eq!(old.project, None);
+    assert_eq!(serde_json::to_value(&old).unwrap(), summary);
+    let mut named = summary.clone();
+    named["project"] = json!(PROJECT);
+    let read: TaskSummary = serde_json::from_value(named.clone()).unwrap();
+    assert_eq!(read.project, Some(ProjectId::new(PROJECT).unwrap()));
+    assert_eq!(serde_json::to_value(&read).unwrap(), named);
+    named["project"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<TaskSummary>(named).is_err(),
+        "a present null"
+    );
+
+    for request in [
+        json!({}),
+        json!({"after": null}),
+        json!({"after": "task-1"}),
+    ] {
+        let read: WorkTasksRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(read.project, None);
+        assert!(!serde_json::to_string(&read).unwrap().contains("project"));
+    }
+    let filtered: WorkTasksRequest =
+        serde_json::from_value(json!({"after": null, "project": PROJECT})).unwrap();
+    assert_eq!(filtered.project, Some(ProjectId::new(PROJECT).unwrap()));
+    assert_eq!(
+        serde_json::to_value(&filtered).unwrap(),
+        json!({"after": null, "project": PROJECT})
+    );
+    assert!(serde_json::from_value::<WorkTasksRequest>(json!({"project": null})).is_err());
+    assert!(serde_json::from_value::<WorkTasksRequest>(json!({"project": "task-1"})).is_err());
+}
+
+#[test]
+fn a_project_view_page_and_its_requests_have_one_strict_form() {
+    // S1 member 2. Mutations that must make this red: a state outside the
+    // two words; a name with a direction control; an unknown member; a
+    // present null for an optional member; an id of another form.
+    use hv_contracts::ports::work::wire::{
+        WorkProjectArchiveRequest, WorkProjectCreateRequest, WorkProjectRenameRequest,
+        WorkProjectShowRequest, WorkProjectsRequest,
+    };
+    use hv_contracts::ports::work::{PROJECTS_PAGE_MAX, ProjectState, ProjectView, ProjectsPage};
+    let view = json!({"project": PROJECT, "name": "Hypervibe", "state": "active", "revision": 1});
+    let read: ProjectView = serde_json::from_value(view.clone()).unwrap();
+    assert_eq!(read.state, ProjectState::Active);
+    assert_eq!(serde_json::to_value(&read).unwrap(), view);
+    for (member, value) in [
+        ("state", json!("deleted")),
+        ("name", json!("left\u{202e}right")),
+        ("name", json!("")),
+        ("name", json!("Docs\t")),
+        ("name", json!("two\nlines")),
+        ("name", json!(" Docs")),
+        ("name", json!("Docs\u{feff}")),
+        ("name", json!("x".repeat(65))),
+        ("project", json!("task-1")),
+    ] {
+        let mut bad = view.clone();
+        bad[member] = value.clone();
+        assert!(
+            serde_json::from_value::<ProjectView>(bad).is_err(),
+            "{member}: {value}"
+        );
+    }
+    let mut extra = view.clone();
+    extra["owner"] = json!("person-1");
+    assert!(serde_json::from_value::<ProjectView>(extra).is_err());
+
+    let page = json!({"projects": [view.clone()], "complete": true});
+    let read: ProjectsPage = serde_json::from_value(page.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), page);
+    let full: Vec<serde_json::Value> = (0..=PROJECTS_PAGE_MAX).map(|_| view.clone()).collect();
+    assert!(
+        serde_json::from_value::<ProjectsPage>(json!({"projects": full, "complete": false}))
+            .is_err(),
+        "a page past its bound"
+    );
+
+    let create: WorkProjectCreateRequest =
+        serde_json::from_value(json!({"name": "Hypervibe"})).unwrap();
+    assert_eq!(create.name.as_str(), "Hypervibe");
+    // The name is the one project label, strict on the wire: a form that
+    // `ProjectLabel::admit` would change, or refuse, is refused here too.
+    for refused in ["Docs\t", "two\nlines", " Docs", "Docs\u{feff}", ""] {
+        assert!(
+            serde_json::from_value::<WorkProjectCreateRequest>(json!({ "name": refused })).is_err(),
+            "{refused:?}"
+        );
+    }
+    assert!(
+        serde_json::from_value::<WorkProjectCreateRequest>(json!({ "name": "x".repeat(64) }))
+            .is_ok(),
+        "64 characters is a label"
+    );
+    assert!(
+        serde_json::from_value::<WorkProjectCreateRequest>(
+            json!({"name": "Hypervibe", "scope": "org-1"})
+        )
+        .is_err()
+    );
+    let rename: WorkProjectRenameRequest =
+        serde_json::from_value(json!({"project": PROJECT, "revision": 2, "name": "Hypervibe 0.7"}))
+            .unwrap();
+    assert_eq!(rename.revision, 2);
+    let archive: WorkProjectArchiveRequest =
+        serde_json::from_value(json!({"project": PROJECT, "revision": 3})).unwrap();
+    assert_eq!(archive.project.as_str(), PROJECT);
+    assert!(
+        serde_json::from_value::<WorkProjectArchiveRequest>(json!({"project": PROJECT})).is_err(),
+        "an archive names the revision it read"
+    );
+    let show: WorkProjectShowRequest = serde_json::from_value(json!({"project": PROJECT})).unwrap();
+    assert_eq!(show.project.as_str(), PROJECT);
+    let first: WorkProjectsRequest = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(first.after, None);
+    assert_eq!(serde_json::to_value(&first).unwrap(), json!({}));
+    assert!(serde_json::from_value::<WorkProjectsRequest>(json!({"after": null})).is_err());
 }

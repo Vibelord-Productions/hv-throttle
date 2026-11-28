@@ -167,20 +167,20 @@ fn fixtures_cover_every_method_result_and_event() {
         .copied()
         .filter(|method| *method != MethodName::Event && !method.is_work_port_method())
         .collect();
-    assert_eq!(ItemKind::ALL.len(), 19, "nineteen item kinds");
+    assert_eq!(ItemKind::ALL.len(), 20, "twenty item kinds");
     assert_eq!(event_kinds.len(), 17, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        59,
-        "36 client methods, 7 server requests, 1 notification, 15 Work port methods"
+        60,
+        "37 client methods, 7 server requests, 1 notification, 15 Work port methods"
     );
     assert_eq!(
         MethodName::ALL
             .iter()
             .filter(|method| !method.is_work_port_method())
             .count(),
-        44,
-        "the rocket.app/1 export: 36 client methods, 7 server requests, 1 notification"
+        45,
+        "the rocket.app/1 export: 37 client methods, 7 server requests, 1 notification"
     );
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
@@ -368,6 +368,64 @@ fn kind_wrappers_refuse_other_kinds() {
     }
 }
 
+/// A notification frame whose method is not `event` is refused as a method mismatch on both roads, with
+/// the same error: the notification-only road keeps the full decode's method check.
+#[test]
+fn a_notification_whose_method_is_not_event_is_refused_alike_on_both_roads() {
+    let mut checked = 0;
+    for (name, message) in fixtures() {
+        if !matches!(message, Message::Notification(_)) {
+            continue;
+        }
+        let mut value = serde_json::to_value(&message).expect("value");
+        value["method"] = serde_json::json!("thread/start");
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        let full = decode(&bytes, BODY_MAX).map(|_| ());
+        let only = decode_notification(&bytes, BODY_MAX).map(|_| ());
+        assert!(
+            matches!(full, Err(DecodeError::MethodMismatch { .. })),
+            "{name}: the full decode gives {full:?}"
+        );
+        assert_eq!(only, full, "{name}: the notification-only road");
+        checked += 1;
+    }
+    assert!(checked > 0, "the fixtures hold notifications");
+}
+
+/// The notification-only road (the browser's conversation module decodes events only, so it links no
+/// request, response or error decoder; the coordinator's decision of 20 Nov, hyper's job b6dafb450299):
+/// a frame of another kind is refused BY ITS KIND from its shape alone, before its body is read, so even a
+/// request, response or error whose body is malformed is refused as that kind, never decoded.
+#[test]
+fn decode_notification_refuses_another_kind_from_its_shape_before_its_body() {
+    for (name, message) in fixtures() {
+        let (member, found) = match &message {
+            Message::Request(_) => ("params", "request"),
+            Message::Response(_) => ("result", "response"),
+            Message::Error(_) => ("error", "error"),
+            Message::Notification(_) => continue,
+        };
+        let mut value = serde_json::to_value(&message).expect("value");
+        value[member] = serde_json::json!({"not_a_member_of_any_body": true});
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        assert!(
+            !matches!(
+                decode(&bytes, BODY_MAX),
+                Ok(_) | Err(DecodeError::WrongKind { .. })
+            ),
+            "{name}: the planted {member} is malformed for the full decode"
+        );
+        assert_eq!(
+            decode_notification(&bytes, BODY_MAX),
+            Err(DecodeError::WrongKind {
+                expected: "notification",
+                found
+            }),
+            "{name}: a {found} with a malformed {member} on the notification-only road"
+        );
+    }
+}
+
 #[test]
 fn whitespace_and_member_order_do_not_matter() {
     let bytes = br#" {
@@ -437,8 +495,10 @@ fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry(
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: common::name(EXECUTION_HOLDER_GONE),
         message: common::short("this session can no longer run commands"),
+        detail: None,
     };
     let json = serde_json::to_string(&error).expect("encode the error");
     assert!(json.contains(r#""code":"execution_holder_gone""#), "{json}");
@@ -1032,8 +1092,9 @@ fn every_added_method_is_a_named_capability() {
     }
     // Twenty-six before the Work socket family; fifteen more with `work/*`
     // (twelve, the offer of a verification among them since VIBE-3404),
-    // `work/execution` (two) and `workspace/enroll` (its own word).
-    assert_eq!(added, 41);
+    // `work/execution` (two) and `workspace/enroll` (its own word); then
+    // `workspace/files` (its own word, VIBE-3720 v2).
+    assert_eq!(added, 42);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(
@@ -1059,6 +1120,7 @@ fn every_added_method_is_a_named_capability() {
         MethodName::WorkflowStatus,
         MethodName::WorkflowList,
         MethodName::UsageRead,
+        MethodName::WorkspaceFiles,
     ] {
         assert!(!method.is_input_bearing(), "{method}");
     }
@@ -1113,4 +1175,53 @@ fn content_refs_hold_only_pageable_kinds() {
             bytes: 4
         })
     );
+}
+
+/// A `workspace/files` row is a path relative to the workspace root, checked
+/// at decode (integration's admission, 23 November 2026): an absolute path,
+/// a part that climbs (`..`), an empty or `.` part and a control character
+/// are refused, so a client is never handed a path outside the root.
+#[test]
+fn a_workspace_path_refuses_an_absolute_climbing_or_control_path_at_decode() {
+    for good in [
+        "note.txt",
+        "docs/notes/old-note.txt",
+        "a b/..c",
+        ".hidden/x",
+    ] {
+        let path: WorkspacePath = serde_json::from_value(serde_json::json!(good))
+            .unwrap_or_else(|error| panic!("OBSERVED {good:?} refused ({error}); EXPECTED kept"));
+        assert_eq!(path.as_str(), good);
+    }
+    for bad in [
+        "/etc/passwd",
+        "../outside.txt",
+        "docs/../../outside.txt",
+        "docs//note.txt",
+        "./note.txt",
+        "docs/",
+        "note\u{7}.txt",
+        "",
+    ] {
+        assert!(
+            serde_json::from_value::<WorkspacePath>(serde_json::json!(bad)).is_err(),
+            "OBSERVED {bad:?} decoded as a workspace path; EXPECTED it refused"
+        );
+    }
+    let long = "a".repeat(WORKSPACE_PATH_MAX_BYTES + 1);
+    assert!(WorkspacePath::new(&long).is_err());
+}
+
+/// Each method no record holds is a read with its own capability word, and
+/// never input-bearing, so no input disposition or exec line can name it
+/// (integration's ruling of 23 November 2026, record-format's condition).
+#[test]
+fn an_unrecorded_method_is_a_read_with_its_own_word_and_bears_no_input() {
+    assert_eq!(UNRECORDED_METHODS, &[MethodName::WorkspaceFiles]);
+    for method in UNRECORDED_METHODS {
+        assert!(!method.is_input_bearing(), "{method}");
+        assert!(method.is_client_method(), "{method}");
+        assert!(!method.is_work_port_method(), "{method}");
+        assert_eq!(method.capability(), Some(method.wire()), "{method}");
+    }
 }

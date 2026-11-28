@@ -27,6 +27,9 @@
 //!   order ([`feed::FactFeed::cursor_order`]), and the wire of the
 //!   owner-socket transport that carries it, `hv.graph.feed/1`
 //!   ([`feed::wire`]: messages and protocol steps, no I/O);
+//! * [`journal_encoding`], the projector journal's encodings and the one
+//!   reader of the document's `encoding` member that the projector and the
+//!   supervisor share;
 //! * [`seal`], the [`seal::ProjectionSeal`]: the watermark vector, content
 //!   versions, revisions, read basis and digest of one projection, and
 //!   whether it covers a required cut ([`seal::ProjectionSeal::cut_coverage`]);
@@ -57,6 +60,7 @@
 
 pub mod fact;
 pub mod feed;
+pub mod journal_encoding;
 pub mod products;
 pub mod projector_settings;
 pub mod read;

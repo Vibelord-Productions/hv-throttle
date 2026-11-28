@@ -17,6 +17,11 @@
 //! from its settings. [`deny_same_uid_process_state_inspection`] wraps
 //! `prctl`/`ptrace`.
 //!
+//! [`EndingWatch`] catches an interrupt, a termination or a hang-up of this
+//! process while a helper runs, and [`pass_on_to_group`] sends that signal
+//! on to the helper's process group; the last watch to end puts the earlier
+//! handlers back and raises the signal again (VIBE-3605).
+//!
 //! This module never constructs a command. [`crate::command`] holds the raw
 //! constructor and its fixed reserved-provider scrub. `throttle-base`
 //! re-exports the synchronous ordinary builder from there; its Tokio builder
@@ -133,11 +138,60 @@ pub fn continue_group(pgid: u32) -> std::io::Result<()> {
     }
 }
 
-/// The one `killpg(2)` behind [`kill_process_group`] and [`terminate_group`],
-/// so both refuse the same process groups and report the same errors. The
-/// two callers pass a fixed signal; nothing outside this module names one.
+/// A signal [`signal_group_found`] sends to a process group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupSignal {
+    /// `SIGTERM`: the catchable ending.
+    Terminate,
+    /// `SIGKILL`.
+    Kill,
+    /// Signal 0: nothing is sent; only whether the group has a member.
+    Probe,
+}
+
+/// Send `signal` to every process in the process group `pgid`, in-process,
+/// and say whether the group had a member to receive it: `Ok(true)` when it
+/// had, `Ok(false)` when it had none (`ESRCH`). It is the same `killpg(2)` as
+/// [`kill_process_group`] and [`terminate_group`], with the same refusals (a
+/// pgid of 0 or 1, or one outside `pid_t`, is `InvalidInput` and nothing is
+/// signalled), and no process is started for it. Any other failure, `EPERM`
+/// among them, is returned so the caller can say so. Non-unix: an
+/// `Unsupported` error.
+pub fn signal_group_found(pgid: u32, signal: GroupSignal) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let number = match signal {
+            GroupSignal::Terminate => libc::SIGTERM,
+            GroupSignal::Kill => libc::SIGKILL,
+            GroupSignal::Probe => 0,
+        };
+        killpg_found(pgid, number)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pgid, signal);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process groups are a unix facility",
+        ))
+    }
+}
+
+/// A group signal whose caller does not ask whether the group had a member:
+/// [`kill_process_group`], [`terminate_group`], [`continue_group`] and
+/// [`pass_on_to_group`]. A group that is already gone is success.
 #[cfg(unix)]
 fn signal_process_group(pgid: u32, signal: libc::c_int) -> std::io::Result<()> {
+    killpg_found(pgid, signal).map(drop)
+}
+
+/// The one `killpg(2)` of this module, behind every group signal it sends,
+/// so all of them refuse the same process groups and read the same errors.
+/// `Ok(true)` when the group had a member to receive the signal, `Ok(false)`
+/// when it had none (`ESRCH`). Every caller is in this module and passes a
+/// fixed signal; nothing outside it names a signal number.
+#[cfg(unix)]
+fn killpg_found(pgid: u32, signal: libc::c_int) -> std::io::Result<bool> {
     let pgid = libc::pid_t::try_from(pgid)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "pgid out of range"))?;
     // A pgid of 0 or 1 would signal this process's own group or init's;
@@ -149,15 +203,16 @@ fn signal_process_group(pgid: u32, signal: libc::c_int) -> std::io::Result<()> {
         ));
     }
     // SAFETY: killpg takes two integers, touches no memory, and signals only
-    // the named process group. `signal` is SIGKILL, SIGTERM or SIGCONT,
-    // fixed by this module's three callers.
+    // the named process group. `signal` is SIGKILL, SIGTERM, SIGCONT, one of
+    // the three [`Ending`] signals, or 0 (the probe, which sends nothing),
+    // fixed by this module's callers.
     let rc = unsafe { libc::killpg(pgid, signal) };
     if rc == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let error = std::io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
+        return Ok(false);
     }
     Err(error)
 }
@@ -582,6 +637,193 @@ pub fn child_exit_observed(child: &std::process::Child) -> std::io::Result<bool>
             std::io::ErrorKind::Unsupported,
             "observing a child without reaping it is not available",
         ))
+    }
+}
+
+/// A signal that ends this process and that a helper's process group is
+/// sent in turn: an interrupt (`SIGINT`, Ctrl-C), a termination (`SIGTERM`)
+/// or a hang-up (`SIGHUP`, a closed terminal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// `SIGINT`.
+    Interrupt,
+    /// `SIGTERM`.
+    Terminate,
+    /// `SIGHUP`.
+    HangUp,
+}
+
+#[cfg(unix)]
+impl Ending {
+    const ALL: [Ending; 3] = [Ending::Interrupt, Ending::Terminate, Ending::HangUp];
+
+    fn number(self) -> libc::c_int {
+        match self {
+            Ending::Interrupt => libc::SIGINT,
+            Ending::Terminate => libc::SIGTERM,
+            Ending::HangUp => libc::SIGHUP,
+        }
+    }
+
+    fn of(number: libc::c_int) -> Option<Ending> {
+        Ending::ALL
+            .into_iter()
+            .find(|ending| ending.number() == number)
+    }
+}
+
+/// Send `ending` to every process in the process GROUP `pgid`, in-process,
+/// with the refusals and errors of [`kill_process_group`]. Non-unix: an
+/// `Unsupported` error.
+pub fn pass_on_to_group(pgid: u32, ending: Ending) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        signal_process_group(pgid, ending.number())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pgid, ending);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process groups are a unix facility",
+        ))
+    }
+}
+
+/// While at least one watch is alive, an interrupt, a termination or a
+/// hang-up of this process is recorded instead of ending it, so that the
+/// helper it runs can be ended first. When the last watch ends, the handlers
+/// this process had before are put back, and a recorded signal is raised
+/// again: the process then ends, or goes on, exactly as it would have. A
+/// signal this process ignored when the first watch began stays ignored.
+/// Non-unix: a watch records nothing.
+pub struct EndingWatch {
+    _private: (),
+}
+
+#[cfg(unix)]
+mod ending_watch {
+    use super::Ending;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Mutex;
+
+    /// The signal recorded since the first watch began, or 0.
+    pub(super) static CAUGHT: AtomicI32 = AtomicI32::new(0);
+
+    /// How many watches are alive, and the handlers they replaced.
+    pub(super) static WATCHES: Mutex<(usize, Vec<(libc::c_int, libc::sigaction)>)> =
+        Mutex::new((0, Vec::new()));
+
+    /// The handler: it only stores the signal's number, which is
+    /// async-signal-safe.
+    extern "C" fn record(signal: libc::c_int) {
+        CAUGHT.store(signal, Ordering::SeqCst);
+    }
+
+    /// Install the recording handler for each ending signal this process
+    /// does not ignore, and return the handlers it replaced.
+    pub(super) fn install() -> std::io::Result<Vec<(libc::c_int, libc::sigaction)>> {
+        let mut replaced = Vec::new();
+        for ending in Ending::ALL {
+            let number = ending.number();
+            // SAFETY: an all-zero sigaction is a valid value: no handler, an
+            // empty mask, no flags.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            // A call the handler interrupts is restarted, so the run's own
+            // waits go on until the run looks at the record.
+            action.sa_flags = libc::SA_RESTART;
+            // SAFETY: sigemptyset writes only the mask it is handed, a field
+            // of a live local.
+            if unsafe { libc::sigemptyset(&mut action.sa_mask) } != 0 {
+                restore(&replaced);
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: as for `action`.
+            let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+            // SAFETY: sigaction reads `action` and writes `previous`, both
+            // live locals for the call; the handler only stores to an atomic.
+            if unsafe { libc::sigaction(number, &action, &mut previous) } != 0 {
+                let error = std::io::Error::last_os_error();
+                restore(&replaced);
+                return Err(error);
+            }
+            if previous.sa_sigaction == libc::SIG_IGN {
+                // Ignored before: it stays ignored, and is never recorded.
+                // SAFETY: as above; `previous` is the action just replaced.
+                unsafe { libc::sigaction(number, &previous, std::ptr::null_mut()) };
+                continue;
+            }
+            replaced.push((number, previous));
+        }
+        Ok(replaced)
+    }
+
+    /// Put back the handlers `install` replaced.
+    pub(super) fn restore(replaced: &[(libc::c_int, libc::sigaction)]) {
+        for (number, previous) in replaced {
+            // SAFETY: sigaction reads `previous`, a live element of the
+            // slice, and writes nothing.
+            unsafe { libc::sigaction(*number, previous, std::ptr::null_mut()) };
+        }
+    }
+
+    /// Raise `signal` in this process again, after `restore`.
+    pub(super) fn raise(signal: libc::c_int) {
+        // SAFETY: raise takes one integer, touches no memory, and sends the
+        // signal to this thread under the handler now in place.
+        unsafe { libc::raise(signal) };
+    }
+}
+
+impl EndingWatch {
+    /// Begin a watch; the first one alive installs the recording handlers.
+    pub fn begin() -> std::io::Result<EndingWatch> {
+        #[cfg(unix)]
+        {
+            let mut watches = ending_watch::WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if watches.0 == 0 {
+                ending_watch::CAUGHT.store(0, std::sync::atomic::Ordering::SeqCst);
+                watches.1 = ending_watch::install()?;
+            }
+            watches.0 += 1;
+        }
+        Ok(EndingWatch { _private: () })
+    }
+
+    /// The ending signal this process received since the first watch began.
+    pub fn caught(&self) -> Option<Ending> {
+        #[cfg(unix)]
+        {
+            Ending::of(ending_watch::CAUGHT.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+}
+
+impl Drop for EndingWatch {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let mut watches = ending_watch::WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            watches.0 = watches.0.saturating_sub(1);
+            if watches.0 == 0 {
+                let replaced = std::mem::take(&mut watches.1);
+                ending_watch::restore(&replaced);
+                let caught = ending_watch::CAUGHT.swap(0, std::sync::atomic::Ordering::SeqCst);
+                drop(watches);
+                if caught != 0 {
+                    ending_watch::raise(caught);
+                }
+            }
+        }
     }
 }
 
@@ -1263,6 +1505,74 @@ mod tests {
         kill_process_group(child.id()).expect("signal the child's process group");
         let status = child.wait().expect("reap the child");
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+    }
+
+    #[test]
+    fn signal_group_found_refuses_this_group_init_and_out_of_range_ids() {
+        // The probe is asked first for every id. It sends nothing, so a
+        // refusal that was lost fails this test before a real signal is
+        // asked of this process's own group or of init's.
+        for signal in [
+            GroupSignal::Probe,
+            GroupSignal::Terminate,
+            GroupSignal::Kill,
+        ] {
+            // 1 << 31 is the first pgid outside pid_t; u32::MAX the last.
+            for pgid in [0, 1, 1 << 31, u32::MAX] {
+                let error = signal_group_found(pgid, signal).expect_err("never signalled");
+                #[cfg(unix)]
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "{pgid} {signal:?}"
+                );
+                #[cfg(not(unix))]
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::Unsupported,
+                    "{pgid} {signal:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_group_found_says_whether_the_group_had_a_member() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+        let mut child = crate::command::child_command("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .expect("sleep spawns in its own process group");
+        let group = child.id();
+        assert!(
+            signal_group_found(group, GroupSignal::Probe).expect("probe a group that runs"),
+            "a group that runs has a member"
+        );
+        assert!(
+            signal_group_found(group, GroupSignal::Kill).expect("kill a group that runs"),
+            "the kill had a member to reach"
+        );
+        let status = child.wait().expect("reap the child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+        // Reaped, the group has no member. That is an answer, not an error.
+        // Only the probe is asked of an id this test no longer holds.
+        assert!(
+            !signal_group_found(group, GroupSignal::Probe)
+                .expect("a group that is gone is no error"),
+            "a group that is gone has no member"
+        );
+    }
+
+    /// The module's note says its group signals share one `killpg(2)`, so a
+    /// refused group and a group that is gone are read in one place. A second
+    /// call would carry its own copy of both.
+    #[test]
+    fn every_group_signal_goes_through_the_one_killpg_call() {
+        let call = concat!("libc::", "killpg(");
+        let calls = include_str!("process.rs").matches(call).count();
+        assert_eq!(calls, 1, "{call} is written {calls} times in process.rs");
     }
 
     #[test]

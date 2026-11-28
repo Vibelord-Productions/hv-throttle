@@ -662,6 +662,7 @@ fn load_credentials_strict(path: &Path) -> Result<CredentialsStore> {
 }
 
 #[cfg(unix)]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn validate_reserved_credential_store_metadata(
     path: &Path,
     metadata: &std::fs::Metadata,
@@ -689,6 +690,7 @@ fn validate_reserved_credential_store_metadata(
 }
 
 #[cfg(not(unix))]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn validate_reserved_credential_store_metadata(
     _path: &Path,
     _metadata: &std::fs::Metadata,
@@ -699,6 +701,7 @@ fn validate_reserved_credential_store_metadata(
     Ok(())
 }
 
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn load_credentials_strict_for_reserved_startup(path: &Path) -> Result<CredentialsStore> {
     let Some(bytes) = read_private_file_bounded_with_metadata_check(
         path,
@@ -1687,6 +1690,7 @@ impl CredentialsStore {
     /// The explicit path keeps the production composition root and isolated
     /// detector on the same reader without changing legacy best-effort call
     /// sites or mutating the store.
+    #[cfg(feature = "sqlite")]
     pub(crate) fn load_strict_for_reserved_startup_at(path: &Path) -> Result<Self> {
         load_credentials_strict_for_reserved_startup(path)
     }
@@ -1747,6 +1751,7 @@ impl CredentialsStore {
     /// this read-only view to prove that one of its fixed upstream keys has not
     /// already escaped into generic routing custody. Names are deliberately
     /// omitted: the comparison is over redacted keyed identities only.
+    #[cfg(feature = "sqlite")]
     pub(crate) fn credentials(&self) -> impl Iterator<Item = &Credential> {
         self.accounts
             .values()
@@ -2092,6 +2097,7 @@ struct RawInferenceOperations {
 struct RawInferenceStream {
     retained_bytes_max: Option<usize>,
     events_max: Option<usize>,
+    liveness_ms: Option<u64>,
 }
 
 /// Raw team usage read bounds; unknown settings are refused.
@@ -2132,6 +2138,8 @@ struct RawInferenceRemote {
     replay_keys_max: Option<u64>,
     #[serde(default)]
     replay_jtis_per_key_max: Option<u64>,
+    #[serde(default)]
+    campaign_cap_micro_usd: Option<u64>,
 }
 
 /// Raw `[inference.identity]`: the signer's session lease. Strict.
@@ -2211,6 +2219,17 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
     if enabled && raw.forward_peer_uid.is_none() {
         bail!("inference.remote.enabled = true needs inference.remote.forward_peer_uid");
     }
+    // No default: an unset cap stays unset, and every campaign trial call is
+    // refused. A value outside the range is refused here, never clamped.
+    let campaign_cap_micro_usd = match raw.campaign_cap_micro_usd {
+        Some(cap) => Some(ranged(
+            "campaign_cap_micro_usd",
+            Some(cap),
+            cap,
+            RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE,
+        )?),
+        None => None,
+    };
     Ok(RemoteInferenceConfig {
         enabled,
         socket_path: raw.socket_path.clone(),
@@ -2248,6 +2267,7 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
             defaults.replay_jtis_per_key_max,
             RemoteInferenceConfig::REPLAY_JTIS_PER_KEY_MAX_RANGE,
         )?,
+        campaign_cap_micro_usd,
     })
 }
 
@@ -2373,9 +2393,17 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             if !(min..=max).contains(&events_max) {
                 bail!("inference.stream.events_max = {events_max} is outside [{min}, {max}]");
             }
+            let liveness_ms = stream
+                .and_then(|stream| stream.liveness_ms)
+                .unwrap_or(defaults.stream.liveness_ms);
+            let (min, max) = InferenceStreamConfig::LIVENESS_MS_RANGE;
+            if !(min..=max).contains(&liveness_ms) {
+                bail!("inference.stream.liveness_ms = {liveness_ms} is outside [{min}, {max}]");
+            }
             InferenceStreamConfig {
                 retained_bytes_max,
                 events_max,
+                liveness_ms,
             }
         },
         remote_server,
@@ -3397,6 +3425,9 @@ impl Default for RawServer {
 /// lane used for warm-start (fast first prompts) and overflow (when the
 /// subscription pool is saturated), never as the steady-state default.
 #[derive(Debug, Clone, Deserialize, Default)]
+// VIBE-3641 R2: a key this table does not know is refused by name; it
+// decides money, so a misspelt limit never falls back to its default.
+#[serde(deny_unknown_fields)]
 struct RawApiOverflow {
     /// Master enable. Default false (opt-in).
     #[serde(default)]
@@ -3536,6 +3567,9 @@ struct RawTrafficControl {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+// VIBE-3641 R2: a key this table does not know is refused by name; it
+// decides money, so a misspelt limit never falls back to its default.
+#[serde(deny_unknown_fields)]
 struct RawClassifier {
     #[serde(default)]
     enabled: Option<bool>,
@@ -3922,6 +3956,9 @@ pub(crate) fn fable_credit_budget_micros(
 // / `fable_credit_budget_usd` are f64 config values; the duplicate-attachment
 // collapse only needs `PartialEq`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+// VIBE-3641 R2: a key an account does not know is refused by name; an
+// account's budget and provider decide money.
+#[serde(deny_unknown_fields)]
 struct RawAccount {
     name: String,
     /// The effective plan label plus whether this block declared it (DEF-625).
@@ -5201,6 +5238,11 @@ pub struct InferenceStreamConfig {
     pub retained_bytes_max: usize,
     /// `inference.stream.events_max = 65536` events.
     pub events_max: usize,
+    /// `inference.stream.liveness_ms = 10000` milliseconds (VIBE-3629 M2):
+    /// the longest the native route stays silent to a reader that takes
+    /// liveness lines, while the provider's stream is open and nothing else
+    /// is sent. It stays below the shipped reader's idle bound of 30 s.
+    pub liveness_ms: u64,
 }
 
 impl InferenceStreamConfig {
@@ -5208,6 +5250,9 @@ impl InferenceStreamConfig {
     pub const RETAINED_BYTES_MAX_RANGE: (usize, usize) = (1_048_576, 1_073_741_824);
     /// The descriptor's qualified range, in events.
     pub const EVENTS_MAX_RANGE: (usize, usize) = (256, 1_048_576);
+    /// The descriptor's qualified range, in milliseconds: at most 25 s, so a
+    /// reader whose idle bound is 30 s always hears a liveness line first.
+    pub const LIVENESS_MS_RANGE: (u64, u64) = (10, 25_000);
 }
 
 impl Default for InferenceStreamConfig {
@@ -5215,6 +5260,7 @@ impl Default for InferenceStreamConfig {
         Self {
             retained_bytes_max: 64 * 1024 * 1024,
             events_max: 65_536,
+            liveness_ms: 10_000,
         }
     }
 }
@@ -5261,6 +5307,12 @@ pub struct RemoteInferenceConfig {
     /// `inference.remote.replay_jtis_per_key_max = 4096`: the most unexpired
     /// `jti`s one proving key may hold in the cache.
     pub replay_jtis_per_key_max: u64,
+    /// `inference.remote.campaign_cap_micro_usd` (unset): the most, in
+    /// micro-dollars, the trials of one benchmark campaign may spend on this
+    /// team server in all (VIBE-3730). It never resets. It is this machine's
+    /// setting only: no team document and no request carries it. Unset
+    /// refuses every campaign trial call; no default ships.
+    pub campaign_cap_micro_usd: Option<u64>,
 }
 
 impl RemoteInferenceConfig {
@@ -5274,6 +5326,9 @@ impl RemoteInferenceConfig {
     pub const REPLAY_KEYS_MAX_RANGE: (u64, u64) = (16, 1_048_576);
     /// `inference.remote.replay_jtis_per_key_max`'s range.
     pub const REPLAY_JTIS_PER_KEY_MAX_RANGE: (u64, u64) = (16, 65_536);
+    /// `inference.remote.campaign_cap_micro_usd`'s range: one micro-dollar
+    /// to one million dollars.
+    pub const CAMPAIGN_CAP_MICRO_USD_RANGE: (u64, u64) = (1, 1_000_000_000_000);
 }
 
 impl Default for RemoteInferenceConfig {
@@ -5290,6 +5345,7 @@ impl Default for RemoteInferenceConfig {
             settings_timeout_ms: 5_000,
             replay_keys_max: 65_536,
             replay_jtis_per_key_max: 4_096,
+            campaign_cap_micro_usd: None,
         }
     }
 }
@@ -6018,11 +6074,11 @@ fn resolve_pool(raw: Option<RawPool>, kind: PoolKind, schema_version: u32) -> Re
     Ok(PoolConfig {
         port: raw.port.unwrap_or(defaults.port),
         stream_idle_timeout_secs: raw.stream_idle_timeout_secs,
-        routing_strategy: raw
-            .routing_strategy
-            .as_deref()
-            .and_then(RoutingStrategy::from_str)
-            .unwrap_or(defaults.routing_strategy),
+        routing_strategy: routing_strategy_word(
+            &format!("pools.{}.routing_strategy", kind.as_str()),
+            raw.routing_strategy.as_deref(),
+        )?
+        .unwrap_or(defaults.routing_strategy),
         traffic_control: resolve_traffic_control(raw.traffic_control, &defaults.traffic_control)?,
         overflow,
         daily_budget_usd,
@@ -6039,6 +6095,109 @@ fn scoped_account_name(kind: PoolKind, name: &str, schema_version: u32) -> Strin
     }
 }
 
+/// VIBE-3641 R3: an account's provider word, refused by name when this
+/// service does not know it. Case folding and aliases are accepted as
+/// [`Provider::from_known_name`] reads them; an unknown word never becomes
+/// the default provider, because the provider decides what a call costs.
+/// Absent is `None`: the pool's own default then applies.
+fn known_provider_word(account: &RawAccount) -> Result<Option<Provider>> {
+    let Some(word) = account.provider.as_deref() else {
+        return Ok(None);
+    };
+    match Provider::from_known_name(word) {
+        Some(provider) => Ok(Some(provider)),
+        None => {
+            let known: Vec<String> = Provider::all().map(|p| p.to_string()).collect();
+            bail!(
+                "Account '{}' names unknown provider '{}'; this service knows {}",
+                account.name,
+                word,
+                known.join(", ")
+            )
+        }
+    }
+}
+
+/// VIBE-3641 follow-on (3): the one account block a writer is about to
+/// append, read by this loader's own account parse and provider resolution,
+/// so the product never writes an account block whose shape or provider word
+/// its loader refuses: an unknown key, an unknown provider word, or a native
+/// provider outside its pool at schema 2 and later. The rest of the loader
+/// (plans, pools, routing, credentials) is not run here: a full load reads
+/// the env file, the credential store and provider CLI credentials, which a
+/// writer's check does not touch (rocket-review's read, F1). `block` is the exact text appended; `schema_version` is the
+/// file's. Only the parse and the provider are read here; the loader's later
+/// checks of an account's credential and plan are not run.
+pub(crate) fn check_written_account_block(block: &str, schema_version: u32) -> Result<()> {
+    let table: toml::Table =
+        toml::from_str(block).context("the account block to be written does not parse")?;
+    let (kind, accounts) = match (table.get("accounts"), table.get("pools")) {
+        (Some(accounts), None) => (PoolKind::Legacy, accounts),
+        (None, Some(toml::Value::Table(pools))) if pools.len() == 1 => {
+            let (pool, value) = pools.iter().next().context("one pool")?;
+            let kind: PoolKind = toml::Value::String(pool.clone())
+                .try_into()
+                .with_context(|| format!("the account block names pool '{pool}'"))?;
+            let accounts = value
+                .get("accounts")
+                .context("the account block names a pool and no accounts")?;
+            (kind, accounts)
+        }
+        _ => bail!("the account block to be written holds no single account table"),
+    };
+    let [account] = accounts.as_array().map(Vec::as_slice).unwrap_or_default() else {
+        bail!("the account block to be written holds no single account");
+    };
+    let account: RawAccount = account
+        .clone()
+        .try_into()
+        .context("the account to be written is refused by this service's loader")?;
+    resolved_account_provider(kind, &account, schema_version).map(|_| ())
+}
+
+/// The schema version a configuration text declares, as the loader reads it:
+/// absent is 1.
+pub(crate) fn config_text_schema_version(text: &str) -> Result<u32> {
+    let table: toml::Table = toml::from_str(text).context("the configuration does not parse")?;
+    match table.get("schema_version") {
+        None => Ok(1),
+        Some(value) => value
+            .as_integer()
+            .and_then(|version| u32::try_from(version).ok())
+            .context("schema_version is not a version number"),
+    }
+}
+
+/// VIBE-3641 R4: a routing word, refused naming its key when this service
+/// does not know it, so a misspelt word never becomes the default strategy.
+/// Absent is `None`: the caller's default then applies.
+fn routing_strategy_word(key: &str, word: Option<&str>) -> Result<Option<RoutingStrategy>> {
+    let Some(word) = word else {
+        return Ok(None);
+    };
+    match RoutingStrategy::from_str(word) {
+        Some(strategy) => Ok(Some(strategy)),
+        None => bail!(
+            "{key} names unknown routing strategy '{word}'; this service knows reaper, carousel, cushion, optimal, maximus and stagger"
+        ),
+    }
+}
+
+/// VIBE-3641 follow-on (2): from schema 2 `server.routing_strategy` decides
+/// nothing, because each pool's own `routing_strategy` decides (a pool with
+/// none takes the constant default, never this key). A word this service
+/// does not know is still refused, saying the key has no effect and can be
+/// removed, so a person is not told a money setting is wrong when it decides
+/// nothing. The sentence is rocket-ux-mockup's (r1, 23 Nov).
+fn unused_server_routing_word(word: Option<&str>, schema_version: u32) -> Result<()> {
+    match word {
+        Some(word) if RoutingStrategy::from_str(word).is_none() => bail!(
+            "server.routing_strategy names unknown routing strategy '{word}'. The model service's configuration is at schema version {schema_version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// Resolve one account's provider with the exact defaults, aliases, case
 /// folding, and pool-membership validation used by normal configuration
 /// loading.  Lock-owned automatic edits call this same function rather than
@@ -6048,18 +6207,14 @@ fn resolved_account_provider(
     account: &RawAccount,
     schema_version: u32,
 ) -> Result<Provider> {
-    let provider = account
-        .provider
-        .as_deref()
-        .map(Provider::from_str)
-        .unwrap_or_else(|| match kind {
-            PoolKind::Codex => Provider::OpenAI,
-            PoolKind::Kimi => Provider::Kimi,
-            PoolKind::DeepSeek => Provider::DeepSeek,
-            PoolKind::MuseCode => Provider::MuseCode,
-            PoolKind::Zai => Provider::Zai,
-            _ => Provider::Anthropic,
-        });
+    let provider = known_provider_word(account)?.unwrap_or(match kind {
+        PoolKind::Codex => Provider::OpenAI,
+        PoolKind::Kimi => Provider::Kimi,
+        PoolKind::DeepSeek => Provider::DeepSeek,
+        PoolKind::MuseCode => Provider::MuseCode,
+        PoolKind::Zai => Provider::Zai,
+        _ => Provider::Anthropic,
+    });
     match kind {
         PoolKind::Claude if !matches!(provider, Provider::Anthropic | Provider::AnthropicApi) => {
             bail!(
@@ -6384,12 +6539,644 @@ fn emit_test_egress_audit(
     let _ = err.flush();
 }
 
+/// The `inference.socket_path` the configuration file at `path` sets, read
+/// by the same bounded, no-follow private read as [`load_config`], and
+/// nothing else of the file (VIBE-3664): no secrets file, no credential
+/// store and no provider import is touched, so a caller that is not the
+/// daemon (hv-inferenced's migration owner) can ask where the daemon's
+/// socket, and so its lock, is. An absent file sets none (the built-in
+/// default sets none either); a file that is not TOML is an error.
+pub fn inference_socket_path_at(path: &Path) -> Result<Option<PathBuf>> {
+    #[derive(Deserialize)]
+    struct SocketOnly {
+        #[serde(default)]
+        inference: Option<InferenceSocketOnly>,
+    }
+    #[derive(Deserialize)]
+    struct InferenceSocketOnly {
+        #[serde(default)]
+        socket_path: Option<PathBuf>,
+    }
+    let Some(text) = read_private_config_text_bounded(path, "configuration")? else {
+        return Ok(None);
+    };
+    let only: SocketOnly = toml::from_str(&text)
+        .with_context(|| format!("Failed to parse config: {}", path.display()))?;
+    Ok(only.inference.and_then(|inference| inference.socket_path))
+}
+
+/// `[inference.remote] campaign_cap_micro_usd` of the configuration at
+/// `path`, read as [`inference_socket_path_at`] reads its key: that one key,
+/// by the same bounded private read, and nothing else of the file
+/// (VIBE-3730). A caller that is not the daemon (hv-inferenced's `trial`
+/// verbs) reads the cap back with it. An absent file or key sets none; a
+/// value outside [`RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE`] is
+/// an error, as it is when the daemon loads the file.
+pub fn campaign_cap_micro_usd_at(path: &Path) -> Result<Option<u64>> {
+    #[derive(Deserialize)]
+    struct CapOnly {
+        #[serde(default)]
+        inference: Option<InferenceOnly>,
+    }
+    #[derive(Deserialize)]
+    struct InferenceOnly {
+        #[serde(default)]
+        remote: Option<RemoteOnly>,
+    }
+    #[derive(Deserialize)]
+    struct RemoteOnly {
+        #[serde(default)]
+        campaign_cap_micro_usd: Option<u64>,
+    }
+    let Some(text) = read_private_config_text_bounded(path, "configuration")? else {
+        return Ok(None);
+    };
+    let only: CapOnly = toml::from_str(&text)
+        .with_context(|| format!("Failed to parse config: {}", path.display()))?;
+    let cap = only
+        .inference
+        .and_then(|inference| inference.remote)
+        .and_then(|remote| remote.campaign_cap_micro_usd);
+    let (min, max) = RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE;
+    if let Some(cap) = cap.filter(|cap| *cap < min || *cap > max) {
+        bail!("inference.remote.campaign_cap_micro_usd = {cap} is outside [{min}, {max}]");
+    }
+    Ok(cap)
+}
+
 /// Load and resolve config, resolving `website-broker` credentials inline.
 ///
 /// This is the credential-complete loader every production entry point uses;
 /// `config`'s own tests and non-serving call paths use [`load_config`], which
 /// defers broker resolution (leaving `website-broker` accounts with no
 /// credential) so plain config loading performs no Website3 I/O.
+/// VIBE-3641 follow-on (1): a configuration the loader refused, said as one
+/// record a reader beside the model service (the installation's readiness)
+/// can carry to the setup or update outcome: the file, the file's line when
+/// the refusal is about one line (a parse refusal, such as a key the loader
+/// does not know), and the loader's own reason on one line, within the
+/// contract's ShortText bytes (`TEXT_MAX_BYTES`), ending with `…` where it
+/// was cut. The reason repeats no value of the file (the coordinator's row
+/// on the residual class C): a refusal read after the parse names the line
+/// where its value sits when the value sits in one place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigRefusal {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub reason: String,
+}
+
+impl ConfigRefusal {
+    /// The refusal of loading the file at `path`. The line is counted in the
+    /// file's own text, read again by the bounded private reader the load
+    /// uses; when that text cannot be read, no line is claimed.
+    pub fn of_file(path: &Path, error: &anyhow::Error) -> Self {
+        let bytes = read_private_file_bounded(path, "configuration", PRIVATE_CONFIG_MAX_BYTES)
+            .ok()
+            .flatten();
+        let text = bytes
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
+        Self::of_text(path, text, error)
+    }
+
+    /// The refusal of loading `text` as the file at `path`.
+    ///
+    /// The reason leaves the process (the model service's last log line and
+    /// status Details), so it names the key and what is wrong, never a value
+    /// of the file (the coordinator's row on the residual class C, 23 Nov; a
+    /// key pasted into a wrong field must not come back). A parse refusal is
+    /// said in TOML's kind words; a sentence of the loader's that repeats a
+    /// value is reworded whole without it, in rocket-ux-mockup's words
+    /// (vibe3641 record r5, r6); any other sentence that would repeat one is
+    /// replaced by the fallback, which names the key and the line where the
+    /// value sits. The throttle CLI's own message is not changed.
+    pub fn of_text(path: &Path, text: Option<&str>, error: &anyhow::Error) -> Self {
+        let leaves = text.map(refusal_file_leaves).unwrap_or_default();
+        let parse = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<toml::de::Error>());
+        let span = parse.and_then(toml::de::Error::span);
+        let line_at = |offset: usize| {
+            text.and_then(|text| text.get(..offset))
+                .map(|before| before.matches('\n').count() + 1)
+        };
+        let mut line = span.as_ref().and_then(|span| line_at(span.start));
+        let reworded = match (parse, span.as_ref()) {
+            (Some(parse), span) => {
+                let key = span.and_then(|span| {
+                    leaves
+                        .leaves
+                        .iter()
+                        .find(|leaf| {
+                            leaf.span.start <= span.start
+                                && span.start < leaf.span.end.max(leaf.span.start + 1)
+                        })
+                        .map(|leaf| leaf.key.as_str())
+                });
+                key.and_then(|key| reworded_parse_refusal(parse.message(), key))
+            }
+            (None, _) => error.chain().find_map(|cause| {
+                let (reason, place) = reworded_load_refusal(&cause.to_string())?;
+                let at = match &place {
+                    RefusalPlace::Value { key, value } => leaves.place_of(key, value),
+                    RefusalPlace::AccountProvider(account) => {
+                        leaves.place_in_account(account, "provider")
+                    }
+                };
+                if let Some(at) = at {
+                    line = line_at(at);
+                }
+                Some(reason)
+            }),
+        };
+        let reason = match reworded {
+            Some(reason) => reason,
+            None => {
+                let said = match parse {
+                    Some(parse) => parse.message().to_owned(),
+                    None => format!("{error:#}"),
+                };
+                match leaves.repeated_in(&said) {
+                    None => said,
+                    Some(value) => {
+                        let places: Vec<&RefusalFileLeaf> = leaves
+                            .leaves
+                            .iter()
+                            .filter(|leaf| leaf.text.as_deref() == Some(value))
+                            .collect();
+                        match places.as_slice() {
+                            [one] => {
+                                line = line_at(one.span.start);
+                                format!("`{}` holds a value the model service can't use.", one.key)
+                            }
+                            _ => {
+                                line = None;
+                                "A value in this file can't be used by the model service."
+                                    .to_owned()
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        Self {
+            path: path.to_owned(),
+            line,
+            reason: drawn_on_one_line(&reason),
+        }
+    }
+
+    /// The record as the one definition both ends hold it
+    /// (`hv_contracts::installation::config_refusal`, VIBE-3798): the path
+    /// by its own bytes, the line, the loader's reason. The model service
+    /// prints it and the installation's supervisor reads it through the
+    /// same type.
+    pub fn shared(&self) -> hv_contracts::installation::config_refusal::ConfigRefusal {
+        use hv_contracts::installation::config_refusal::ConfigRefusal as Shared;
+        let line = self
+            .line
+            .map(|line| u64::try_from(line).unwrap_or(u64::MAX));
+        let reason = refusal_text(&self.reason);
+        // The path by its own bytes, the bytes the system names the file
+        // by. The shared record writes a path that is text as that text,
+        // and one holding a byte that is no text as its lossy text with
+        // the bytes beside it, so the reader gets the file's own path.
+        let own = self.path.as_os_str().as_encoded_bytes();
+        if let Ok(exact) = Shared::for_path(own, line, reason.clone()) {
+            return exact;
+        }
+        // The shared record refuses a path with a NUL or one over its
+        // bound. No system call names such a file; it is said as its
+        // text, without the NUL and cut at the bound.
+        let text = refusal_text(&self.path.to_string_lossy());
+        Shared::for_path(text.as_str().as_bytes(), line, reason)
+            .expect("a text with no NUL within the bound")
+    }
+
+    /// The whole line the model service prints, without its newline: the
+    /// shared definition's prefix and record.
+    pub fn to_line(&self) -> String {
+        self.shared().to_line()
+    }
+
+    /// The record: `{"line", "path", "reason"}`, `line` null when the
+    /// refusal is not about one line. Serialized, it is one line: the bytes
+    /// after the prefix on [`Self::to_line`].
+    pub fn record(&self) -> serde_json::Value {
+        serde_json::to_value(self.shared()).expect("a refusal record always serializes")
+    }
+}
+
+/// `value` as a text of the shared refusal record. That text refuses a NUL
+/// and more than its bound of bytes. A path cannot hold a NUL and a reason is
+/// drawn on one line within a smaller bound, so a record this loader makes
+/// has neither; were one to occur, the line is printed all the same: the NUL
+/// is taken out and the text is cut at a character boundary within the bound.
+fn refusal_text(value: &str) -> hv_contracts::installation::config_refusal::RefusalText {
+    use hv_contracts::installation::config_refusal::{RefusalText, REFUSAL_TEXT_MAX_BYTES};
+    if let Ok(text) = RefusalText::new(value) {
+        return text;
+    }
+    let mut kept: String = value.chars().filter(|c| *c != '\0').collect();
+    let mut end = kept.len().min(REFUSAL_TEXT_MAX_BYTES);
+    while !kept.is_char_boundary(end) {
+        end -= 1;
+    }
+    kept.truncate(end);
+    RefusalText::new(&kept).expect("a text with no NUL within the bound")
+}
+
+impl std::fmt::Display for ConfigRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(
+                f,
+                "configuration {} refused at line {line}: {}",
+                self.path.display(),
+                self.reason
+            ),
+            None => write!(
+                f,
+                "configuration {} refused: {}",
+                self.path.display(),
+                self.reason
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigRefusal {}
+
+/// Outside text a reader carries (rocket-review, Q3; its bidi nit): one line,
+/// every character the shared rule draws
+/// (`hv_contracts::ident::is_drawable_char`), whitespace said as one space,
+/// cut at a character boundary to the contract's ShortText bytes. A cut ends
+/// with the registry's truncation mark, counted inside the bound and never
+/// after a space, so it never reads as whole (rocket-ux-mockup).
+fn drawn_on_one_line(reason: &str) -> String {
+    const MARK: char = '\u{2026}';
+    let drawn = reason
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| hv_contracts::ident::is_drawable_char(*c))
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if drawn.len() <= hv_contracts::ident::TEXT_MAX_BYTES {
+        return drawn;
+    }
+    let mut end = hv_contracts::ident::TEXT_MAX_BYTES - MARK.len_utf8();
+    while !drawn.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut cut = drawn[..end].trim_end().to_owned();
+    cut.push(MARK);
+    cut
+}
+
+/// One value of a configuration file, with its place: the key that holds it,
+/// its byte span, its text when it is a string, and the table it stands in.
+#[derive(Debug)]
+struct RefusalFileLeaf {
+    key: String,
+    span: std::ops::Range<usize>,
+    text: Option<String>,
+    table: usize,
+}
+
+/// Every value of a configuration file and every key and table name in it.
+#[derive(Debug, Default)]
+struct RefusalFileLeaves {
+    leaves: Vec<RefusalFileLeaf>,
+    keys: BTreeSet<String>,
+}
+
+impl RefusalFileLeaves {
+    /// The byte offset of the first `key` whose string is `value`.
+    fn place_of(&self, key: &str, value: &str) -> Option<usize> {
+        self.leaves
+            .iter()
+            .find(|leaf| leaf.key == key && leaf.text.as_deref() == Some(value))
+            .map(|leaf| leaf.span.start)
+    }
+
+    /// The offset of `key` in the table where `name = account` stands: the
+    /// account's own line for its provider.
+    fn place_in_account(&self, account: &str, key: &str) -> Option<usize> {
+        let table = self
+            .leaves
+            .iter()
+            .find(|leaf| leaf.key == "name" && leaf.text.as_deref() == Some(account))?
+            .table;
+        self.leaves
+            .iter()
+            .find(|leaf| leaf.table == table && leaf.key == key)
+            .or_else(|| {
+                self.leaves
+                    .iter()
+                    .find(|leaf| leaf.table == table && leaf.key == "name")
+            })
+            .map(|leaf| leaf.span.start)
+    }
+
+    /// The first string value of the file `said` repeats: quoted, or at
+    /// word boundaries when it is 8 bytes or longer. A value that is also a
+    /// key or table name of the file is a name the person reads, not a
+    /// value, and is not withheld (rocket-ux-mockup, r5).
+    fn repeated_in(&self, said: &str) -> Option<&str> {
+        self.leaves.iter().find_map(|leaf| {
+            let value = leaf.text.as_deref()?;
+            if value.is_empty() || self.keys.contains(value) {
+                return None;
+            }
+            let quoted = [
+                format!("'{value}'"),
+                format!("`{value}`"),
+                format!("\"{value}\""),
+            ];
+            let repeated = quoted.iter().any(|q| said.contains(q.as_str()))
+                || (value.len() >= 8 && repeats_as_a_word(said, value));
+            repeated.then_some(value)
+        })
+    }
+}
+
+fn repeats_as_a_word(said: &str, value: &str) -> bool {
+    let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    said.match_indices(value).any(|(at, _)| {
+        !joins(said[..at].chars().next_back()) && !joins(said[at + value.len()..].chars().next())
+    })
+}
+
+/// The values of `text` with their places, read with the spans the parser
+/// keeps; a text that does not parse has none.
+fn refusal_file_leaves(text: &str) -> RefusalFileLeaves {
+    let mut out = RefusalFileLeaves::default();
+    if let Ok(document) = toml_edit::ImDocument::parse(text) {
+        let mut next = 0;
+        refusal_file_leaves_table(&document, 0, &mut next, &mut out);
+    }
+    out
+}
+
+fn refusal_file_leaves_value(
+    key: &str,
+    value: &toml_edit::Value,
+    table: usize,
+    next: &mut usize,
+    out: &mut RefusalFileLeaves,
+) {
+    match value {
+        toml_edit::Value::Array(array) => {
+            for item in array.iter() {
+                refusal_file_leaves_value(key, item, table, next, out);
+            }
+        }
+        toml_edit::Value::InlineTable(inline) => {
+            *next += 1;
+            let id = *next;
+            for (inner_key, item) in inline.iter() {
+                out.keys.insert(inner_key.to_owned());
+                refusal_file_leaves_value(inner_key, item, id, next, out);
+            }
+        }
+        other => {
+            if let Some(span) = other.span() {
+                out.leaves.push(RefusalFileLeaf {
+                    key: key.to_owned(),
+                    span,
+                    text: other.as_str().map(str::to_owned),
+                    table,
+                });
+            }
+        }
+    }
+}
+
+fn refusal_file_leaves_table(
+    table: &toml_edit::Table,
+    id: usize,
+    next: &mut usize,
+    out: &mut RefusalFileLeaves,
+) {
+    for (key, item) in table.iter() {
+        out.keys.insert(key.to_owned());
+        match item {
+            toml_edit::Item::Value(value) => refusal_file_leaves_value(key, value, id, next, out),
+            toml_edit::Item::Table(inner) => {
+                *next += 1;
+                let inner_id = *next;
+                refusal_file_leaves_table(inner, inner_id, next, out);
+            }
+            toml_edit::Item::ArrayOfTables(array) => {
+                for inner in array.iter() {
+                    *next += 1;
+                    let inner_id = *next;
+                    refusal_file_leaves_table(inner, inner_id, next, out);
+                }
+            }
+            toml_edit::Item::None => {}
+        }
+    }
+}
+
+/// A parse refusal in TOML's kind words (rocket-ux-mockup, r5 and r7): the
+/// key, what it expects and what the file has, never the file's value and
+/// never serde's own words. An expectation the table does not map, and any
+/// other form of parse refusal about a key, takes the fallback for that key.
+/// `None` only for the refusals that name a key and no value (an unknown,
+/// missing or duplicate field), which read as the parser said them.
+fn reworded_parse_refusal(message: &str, key: &str) -> Option<String> {
+    let fallback = || format!("`{key}` holds a value the model service can't use.");
+    if let Some(rest) = message.strip_prefix("invalid type: ") {
+        let Some((found, expected)) = rest.rsplit_once(", expected ") else {
+            return Some(fallback());
+        };
+        let Some(expected) = toml_kind_expected(expected.trim()) else {
+            return Some(fallback());
+        };
+        return Some(match toml_kind_found(found) {
+            Some(found) => format!("`{key}`: expected {expected}, found {found}"),
+            None => format!("`{key}`: expected {expected}"),
+        });
+    }
+    if let Some(rest) = message.strip_prefix("invalid value: ") {
+        return Some(
+            rest.rsplit_once(", expected ")
+                .and_then(|(_, expected)| toml_kind_expected(expected.trim()))
+                .map(|expected| format!("`{key}`: expected {expected}"))
+                .unwrap_or_else(fallback),
+        );
+    }
+    if let Some(rest) = message.strip_prefix("unknown variant ") {
+        let words: Vec<&str> = rest
+            .rsplit_once(", expected ")
+            .map(|(_, expected)| {
+                expected
+                    .trim()
+                    .trim_start_matches("one of ")
+                    .split([',', ' '])
+                    .filter(|word| word.starts_with('`') && word.ends_with('`') && word.len() > 1)
+                    .map(|word| &word[1..word.len() - 1])
+                    .collect()
+            })
+            .unwrap_or_default();
+        if words.is_empty() {
+            return Some(fallback());
+        }
+        return Some(format!("`{key}`: expected one of {}", words.join(", ")));
+    }
+    if ["unknown field ", "missing field ", "duplicate field "]
+        .iter()
+        .any(|form| message.starts_with(form))
+    {
+        return None;
+    }
+    Some(fallback())
+}
+
+/// What serde expected, in TOML's words (rocket-ux-mockup r7): an integer
+/// narrower than TOML's own states its range, a signed one is "an integer",
+/// an unsigned 64-bit one is "an integer of 0 or more". `None` for an
+/// expectation the table does not map, which is never repeated.
+fn toml_kind_expected(expected: &str) -> Option<&'static str> {
+    Some(match expected {
+        "u8" => "an integer from 0 to 255",
+        "u16" => "an integer from 0 to 65535",
+        "u32" => "an integer from 0 to 4294967295",
+        "u64" | "usize" => "an integer of 0 or more",
+        "i8" => "an integer from -128 to 127",
+        "i16" => "an integer from -32768 to 32767",
+        "i32" => "an integer from -2147483648 to 2147483647",
+        "i64" | "isize" => "an integer",
+        "f32" | "f64" => "a float",
+        "a boolean" => "a boolean",
+        "a string" | "a borrowed string" | "path string" | "a character" => "a string",
+        "a sequence" => "an array",
+        "a map" => "a table",
+        other if other.starts_with("struct ") => "a table",
+        _ => return None,
+    })
+}
+
+/// What the file holds, in TOML's words, from serde's `Unexpected` (whose
+/// value is never repeated).
+fn toml_kind_found(found: &str) -> Option<&'static str> {
+    [
+        ("boolean", "a boolean"),
+        ("integer", "an integer"),
+        ("floating point", "a float"),
+        ("string", "a string"),
+        ("character", "a string"),
+        ("sequence", "an array"),
+        ("map", "a table"),
+    ]
+    .into_iter()
+    .find(|(serde, _)| found.starts_with(serde))
+    .map(|(_, toml)| toml)
+}
+
+/// The loader's sentences that repeat a value, reworded whole without it
+/// (rocket-ux-mockup, r6), with the key and value whose place is the line.
+/// Where a reworded refusal's value sits, for the record's line.
+#[derive(Debug)]
+enum RefusalPlace {
+    /// The first `key` whose string is the value.
+    Value { key: &'static str, value: String },
+    /// The provider of the account of this name.
+    AccountProvider(String),
+}
+
+fn reworded_load_refusal(said: &str) -> Option<(String, RefusalPlace)> {
+    const ROUTING: &str = "reaper, carousel, cushion, optimal, maximus, stagger";
+    const SOURCES: &str = "local-store, provider-cli, env-file, website-broker, none, recorded";
+    let between = |text: &str, open: &str, close: &str| -> Option<String> {
+        let rest = &text[text.find(open)? + open.len()..];
+        Some(rest[..rest.find(close)?].to_owned())
+    };
+    if said.contains(" names unknown provider '") {
+        let word = between(said, " names unknown provider '", "'; this service knows ")?;
+        let known = &said[said.find("; this service knows ")? + "; this service knows ".len()..];
+        return Some((
+            format!("`provider`: expected one of {known}"),
+            RefusalPlace::Value {
+                key: "provider",
+                value: word,
+            },
+        ));
+    }
+    if said.starts_with("server.routing_strategy names unknown routing strategy '") {
+        let word = between(said, "unknown routing strategy '", "'")?;
+        let version = between(said, "is at schema version ", ",")?;
+        return Some((
+            format!(
+                "`server.routing_strategy` names an unknown routing strategy. The model service's configuration is at schema version {version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+            ),
+            RefusalPlace::Value { key: "routing_strategy", value: word },
+        ));
+    }
+    if said.contains(" names unknown routing strategy '") {
+        let word = between(said, " names unknown routing strategy '", "'")?;
+        return Some((
+            format!("`routing_strategy`: expected one of {ROUTING}"),
+            RefusalPlace::Value {
+                key: "routing_strategy",
+                value: word,
+            },
+        ));
+    }
+    if let Some(rest) = said.strip_prefix("Unsupported credential_source '") {
+        let word = rest.strip_suffix('\'').unwrap_or(rest).to_owned();
+        return Some((
+            format!("`credential_source`: expected one of {SOURCES}"),
+            RefusalPlace::Value {
+                key: "credential_source",
+                value: word,
+            },
+        ));
+    }
+    if said.starts_with("Upstream URL must use http or https")
+        || said.starts_with("Invalid upstream URL: ")
+    {
+        let url = match said.strip_prefix("Invalid upstream URL: ") {
+            Some(url) => url.to_owned(),
+            None => said[said.find("': ")? + 3..].to_owned(),
+        };
+        return Some((
+            "`upstream_url`: expected an http or https URL".to_owned(),
+            RefusalPlace::Value {
+                key: "upstream_url",
+                value: url,
+            },
+        ));
+    }
+    if let Some(url) =
+        said.strip_prefix("Upstream URL must not point to loopback or link-local addresses: ")
+    {
+        return Some((
+            "`upstream_url`: must not point to a loopback or link-local address".to_owned(),
+            RefusalPlace::Value {
+                key: "upstream_url",
+                value: url.to_owned(),
+            },
+        ));
+    }
+    if let Some(at) = said.find(" pool account '") {
+        let pool = &said[..at];
+        let rest = &said[at + " pool account '".len()..];
+        let (account, wanted) = rest.split_once("' must use provider ")?;
+        return Some((
+            format!("`provider`: expected {wanted} for an account in a {pool} pool"),
+            RefusalPlace::AccountProvider(account.to_owned()),
+        ));
+    }
+    None
+}
+
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
     load_config_with_broker(path, None)
 }
@@ -6723,6 +7510,19 @@ fn load_config_text_with_broker(
     let lanes_binding = raw.server.lanes_binding.clone().unwrap_or_default();
     lanes_binding.validate_for_listener(raw.server.remote_key.is_some())?;
 
+    // VIBE-3641 R4: the word is read at every schema version, so a word this
+    // service does not know is refused rather than becoming the default. From
+    // schema 2 the key decides nothing (each pool's own word does), and the
+    // refusal says so (follow-on 2).
+    let server_routing_strategy = if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
+        unused_server_routing_word(raw.server.routing_strategy.as_deref(), schema_version)?;
+        None
+    } else {
+        routing_strategy_word(
+            "server.routing_strategy",
+            raw.server.routing_strategy.as_deref(),
+        )?
+    };
     let server = ServerConfig {
         host: raw.server.host,
         port: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
@@ -6743,11 +7543,7 @@ fn load_config_text_with_broker(
         routing_strategy: if schema_version >= NATIVE_POOLS_SCHEMA_VERSION {
             pools.claude.routing_strategy
         } else {
-            raw.server
-                .routing_strategy
-                .as_deref()
-                .and_then(RoutingStrategy::from_str)
-                .unwrap_or_default()
+            server_routing_strategy.unwrap_or_default()
         },
         request_timeout_secs,
         connect_timeout_secs,
@@ -9924,7 +10720,7 @@ mod tests {
                       socket_path = \"/var/lib/hyper/run/hv-inferenced/remote.sock\"\n\
                       introspection_timeout = 2000\nsettings_poll_interval = 5\n\
                       settings_timeout = 1000\nreplay_keys_max = 16\n\
-                      replay_jtis_per_key_max = 16\n";
+                      replay_jtis_per_key_max = 16\ncampaign_cap_micro_usd = 250000000\n";
         let set = load_config_text(&path, &format!("{base}{remote}")).expect("the table resolves");
         let remote = &set.inference().remote;
         assert!(remote.enabled);
@@ -9938,6 +10734,9 @@ mod tests {
         assert_eq!(remote.settings_timeout_ms, 1_000);
         assert_eq!(remote.replay_keys_max, 16);
         assert_eq!(remote.replay_jtis_per_key_max, 16);
+        // VIBE-3730: the campaign cap has no default; it is set or absent.
+        assert_eq!(remote.campaign_cap_micro_usd, Some(250_000_000));
+        assert_eq!(inference.remote.campaign_cap_micro_usd, None);
         assert!(is_public_origin("https://team.example:8443"));
         assert!(!is_public_origin("https://user@team.example"));
         assert!(!is_public_origin("https://team.example?x=1"));
@@ -9982,6 +10781,14 @@ mod tests {
             (
                 "[inference.remote]\nreplay_jtis_per_key_max = 70000\n",
                 "replay_jtis_per_key_max",
+            ),
+            (
+                "[inference.remote]\ncampaign_cap_micro_usd = 0\n",
+                "campaign_cap_micro_usd",
+            ),
+            (
+                "[inference.remote]\ncampaign_cap_micro_usd = 1000000000001\n",
+                "campaign_cap_micro_usd",
             ),
             (
                 "[inference.remote]\npublic_base_url = \"http://team.example\"\n",
@@ -10079,6 +10886,817 @@ mod tests {
         toml::from_str::<RawConfig>("unrelated_root_key = true\n[router]\n")
             .expect("the root stays permissive beside a strict [router]");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R2: a key in a table that decides money is refused by name
+    /// when this service does not know it. Before, a misspelt overflow budget,
+    /// classifier limit or account budget was dropped without a word and its
+    /// default applied. Each arm also loads the correctly spelt key, so the
+    /// refusal is the key's and nothing else's. SABOTAGE: drop
+    /// `deny_unknown_fields` on `RawApiOverflow`, `RawClassifier` or
+    /// `RawAccount` and that arm turns red.
+    #[test]
+    fn a_mistyped_key_in_a_table_that_decides_money_is_refused_by_name() {
+        let dir = temp_dir("config-money-table-keys");
+        let path = dir.join("config.toml");
+        let base = "schema_version = 4\n[pools.claude]\nport = 8082\n\
+                    [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                    credential_source = \"throttle_store\"\ncredential_id = \"main\"\n";
+        for (spelt, mistyped, key) in [
+            (
+                "[pools.claude.overflow]\ndaily_budget_usd = 5.0\n",
+                "[pools.claude.overflow]\ndaily_budget_us = 5.0\n",
+                "daily_budget_us",
+            ),
+            (
+                "[classifier]\nmax_rpm = 30\n",
+                "[classifier]\nmax_rmp = 30\n",
+                "max_rmp",
+            ),
+            (
+                "fable_credit_budget_usd = 5.0\n",
+                "fable_credit_budget_us = 5.0\n",
+                "fable_credit_budget_us",
+            ),
+        ] {
+            load_config_text(&path, &format!("{base}{spelt}"))
+                .unwrap_or_else(|error| panic!("the spelt key loads: {spelt:?}: {error:#}"));
+            let error = load_config_text(&path, &format!("{base}{mistyped}"))
+                .expect_err("a mistyped key in a money table is refused, not dropped");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("unknown field") && message.contains(key),
+                "the refusal names the unknown key {key}: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R3: an account's provider word this service does not know is
+    /// refused naming the account and the word. Before, an unknown word became
+    /// the default provider (Anthropic) without a word, so under
+    /// `[pools.claude]` a misspelt provider served as the default. The
+    /// accepted spellings (case folding and aliases) still load. SABOTAGE:
+    /// return the alias-aware parse's default for an unknown word and the
+    /// refusal arms turn red.
+    #[test]
+    fn an_unknown_provider_word_is_refused_naming_the_account_and_the_word() {
+        let dir = temp_dir("config-provider-word");
+        let path = dir.join("config.toml");
+        let account = |pool: &str, provider: &str| {
+            let port = if pool == "codex" { 8083 } else { 8082 };
+            format!(
+                "schema_version = 4\n[pools.{pool}]\nport = {port}\n\
+                 [[pools.{pool}.accounts]]\nname = \"main\"\nprovider = \"{provider}\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        for (pool, provider) in [("claude", "ANTHROPIC"), ("codex", "codex")] {
+            load_config_text(&path, &account(pool, provider)).unwrap_or_else(|error| {
+                panic!("an accepted spelling loads: {pool} {provider}: {error:#}")
+            });
+        }
+        for (pool, provider) in [("claude", "antropic"), ("codex", "opneai")] {
+            let error = load_config_text(&path, &account(pool, provider))
+                .expect_err("an unknown provider word is refused, not defaulted");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("'main'") && message.contains(&format!("'{provider}'")),
+                "the refusal names the account and the word {provider}: {message}"
+            );
+            assert!(
+                message.contains("unknown provider"),
+                "the refusal says the word is unknown, not only that the pool refuses it: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 R4: a routing word this service does not know is refused
+    /// naming the key and the word. Before, an unknown word under
+    /// `[pools.<pool>]` or `[server]` became the default (maximus) without a
+    /// word. The accepted words still load. SABOTAGE: map an unknown word to
+    /// the default again and the refusal arms turn red.
+    #[test]
+    fn an_unknown_routing_word_is_refused_naming_the_key_and_the_word() {
+        let dir = temp_dir("config-routing-word");
+        let path = dir.join("config.toml");
+        let config = |server: &str, pool: &str| {
+            format!(
+                "schema_version = 4\n[server]\nhost = \"127.0.0.1\"\n{server}\
+                 [pools.claude]\nport = 8082\n{pool}\
+                 [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        let resolved = load_config_text(&path, &config("", "routing_strategy = \"round-robin\"\n"))
+            .unwrap_or_else(|error| panic!("an accepted routing word loads: {error:#}"));
+        assert_eq!(resolved.server.routing_strategy, RoutingStrategy::Carousel);
+        load_config_text(&path, &config("routing_strategy = \"stagger\"\n", ""))
+            .unwrap_or_else(|error| panic!("an accepted [server] routing word loads: {error:#}"));
+        for (server, pool, key) in [
+            (
+                "",
+                "routing_strategy = \"maximun\"\n",
+                "pools.claude.routing_strategy",
+            ),
+            (
+                "routing_strategy = \"maximun\"\n",
+                "",
+                "server.routing_strategy",
+            ),
+        ] {
+            let error = load_config_text(&path, &config(server, pool))
+                .expect_err("an unknown routing word is refused, not defaulted");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains(key) && message.contains("'maximun'"),
+                "the refusal names {key} and the word: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 follow-on (1), rocket-review's read (Q3): the refusal record's
+    /// reason is outside text a reader beside the service carries, so it is
+    /// one line and bounded to the contract's ShortText bytes, cut at a
+    /// character boundary, however long the loader's message is. A cut reason
+    /// ends with the truncation mark `…`, counted inside the bound, so it never
+    /// reads as whole (rocket-ux-mockup); a whole one carries no mark.
+    #[test]
+    fn a_refused_configurations_reason_is_one_bounded_line() {
+        let long = format!("{}\n{}", "\u{e9}".repeat(3000), "tail");
+        let error = anyhow::anyhow!("{long}");
+        let refusal = ConfigRefusal::of_text(Path::new("/c/config.toml"), None, &error);
+        assert!(
+            refusal.reason.len() <= hv_contracts::ident::TEXT_MAX_BYTES
+                && !refusal.reason.contains('\n')
+                && refusal.reason.starts_with('\u{e9}')
+                && refusal.reason.ends_with('\u{2026}'),
+            "OBSERVED a reason of {} bytes (newline {}, ending {:?}); EXPECTED one line within {} bytes, ending with the truncation mark",
+            refusal.reason.len(),
+            refusal.reason.contains('\n'),
+            refusal.reason.chars().last(),
+            hv_contracts::ident::TEXT_MAX_BYTES
+        );
+        assert_eq!(refusal.line, None);
+        // A reason within the bound is whole and carries no mark.
+        let short = ConfigRefusal::of_text(
+            Path::new("/c/config.toml"),
+            None,
+            &anyhow::anyhow!("unknown field `x`"),
+        );
+        assert_eq!(short.reason, "unknown field `x`");
+    }
+
+    /// The configuration refusal's values (coordinator's row, 23 Nov; the
+    /// residual class C of VIBE-3641 follow-on (1)): a full configuration the
+    /// loader takes, the leaves of its file walked in order.
+    const REFUSAL_FIXTURE: &str = "schema_version = 4\n\
+        \n\
+        [server]\n\
+        host = \"127.0.0.1\"\n\
+        control_port = 19581\n\
+        telemetry = false\n\
+        health_check_enabled = false\n\
+        \n\
+        [classifier]\n\
+        enabled = false\n\
+        \n\
+        [inference]\n\
+        socket_path = \"/run/hv-refusal-census/inference.sock\"\n\
+        \n\
+        [pools.claude]\n\
+        port = 18582\n\
+        routing_strategy = \"reaper\"\n\
+        \n\
+        [[pools.claude.accounts]]\n\
+        name = \"main\"\n\
+        provider = \"anthropic\"\n\
+        credential_source = \"throttle_store\"\n\
+        credential_id = \"main\"\n\
+        upstream_url = \"https://api.anthropic.com\"\n\
+        model = \"claude-sonnet-4-6\"\n";
+
+    /// A value a person might paste into the wrong field: it must never come
+    /// back in the refusal record.
+    const PLANTED_VALUE: &str = "sk-ant-api03-PLANTEDvalue0123456789abcdefABCDEF";
+
+    /// One step of a path to a leaf of a TOML document.
+    #[derive(Clone, Debug)]
+    enum LeafStep {
+        Key(String),
+        Index(usize),
+    }
+
+    fn refusal_leaves(
+        item: &toml_edit::Item,
+        at: &mut Vec<LeafStep>,
+        out: &mut Vec<Vec<LeafStep>>,
+    ) {
+        match item {
+            toml_edit::Item::Table(table) => {
+                for (key, item) in table.iter() {
+                    at.push(LeafStep::Key(key.to_owned()));
+                    refusal_leaves(item, at, out);
+                    at.pop();
+                }
+            }
+            toml_edit::Item::ArrayOfTables(array) => {
+                for (index, table) in array.iter().enumerate() {
+                    at.push(LeafStep::Index(index));
+                    for (key, item) in table.iter() {
+                        at.push(LeafStep::Key(key.to_owned()));
+                        refusal_leaves(item, at, out);
+                        at.pop();
+                    }
+                    at.pop();
+                }
+            }
+            toml_edit::Item::Value(_) => out.push(at.clone()),
+            toml_edit::Item::None => {}
+        }
+    }
+
+    fn plant_refusal_leaf(item: &mut toml_edit::Item, at: &[LeafStep], planted: &str) {
+        match at {
+            [] => *item = toml_edit::value(planted),
+            [LeafStep::Key(key), rest @ ..] => {
+                plant_refusal_leaf(&mut item[key.as_str()], rest, planted)
+            }
+            [LeafStep::Index(index), LeafStep::Key(key), rest @ ..] => {
+                let table = item
+                    .as_array_of_tables_mut()
+                    .and_then(|array| array.get_mut(*index))
+                    .expect("the leaf's table is in the fixture");
+                plant_refusal_leaf(&mut table[key.as_str()], rest, planted)
+            }
+            [LeafStep::Index(_), ..] => panic!("an index is followed by a key"),
+        }
+    }
+
+    fn leaf_name(at: &[LeafStep]) -> String {
+        at.iter()
+            .map(|step| match step {
+                LeafStep::Key(key) => key.clone(),
+                LeafStep::Index(index) => format!("[{index}]"),
+            })
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    /// The refusal of `text` as the loader and the record say it.
+    fn refusal_of(path: &Path, text: &str) -> Option<ConfigRefusal> {
+        load_config_text(path, text)
+            .err()
+            .map(|error| ConfigRefusal::of_text(path, Some(text), &error))
+    }
+
+    /// The line of `text` that holds `needle` first.
+    fn line_holding(text: &str, needle: &str) -> usize {
+        text.lines()
+            .position(|line| line.contains(needle))
+            .map(|index| index + 1)
+            .unwrap_or_else(|| panic!("the fixture holds {needle:?}"))
+    }
+
+    /// The census (coordinator's row, rocket-review's residual class C): the
+    /// refusal record leaves the process (the model service's last log line
+    /// and status Details), so it repeats no value of the file. Every leaf of
+    /// a full configuration is planted in turn with a pasted secret, as a
+    /// string and inside a URL's user part; whenever the loader refuses, the
+    /// record holds neither. Leaves the loader takes as they are count as
+    /// loads; the census fails if nothing refused, so it never passes empty.
+    /// Every leaf whose reason is the fallback sentence is printed, so the
+    /// table of reworded sentences can grow by name.
+    #[test]
+    fn a_refused_configurations_record_repeats_no_value_of_the_file() {
+        let dir = temp_dir("config-refusal-census");
+        let path = dir.join("config.toml");
+        load_config_text(&path, REFUSAL_FIXTURE)
+            .unwrap_or_else(|error| panic!("the census fixture loads: {error:#}"));
+        let document: toml_edit::DocumentMut = REFUSAL_FIXTURE.parse().unwrap();
+        let mut leaves = Vec::new();
+        refusal_leaves(document.as_item(), &mut Vec::new(), &mut leaves);
+        let in_url = format!("https://user:{PLANTED_VALUE}@example.com/v1");
+        let (mut refused, mut loaded) = (0, 0);
+        let mut leaked = Vec::new();
+        let mut fallback = Vec::new();
+        let mut wordless = Vec::new();
+        let mut unread = Vec::new();
+        for leaf in &leaves {
+            for planted in [PLANTED_VALUE, in_url.as_str()] {
+                let mut document = document.clone();
+                plant_refusal_leaf(document.as_item_mut(), leaf, planted);
+                let text = document.to_string();
+                let Some(refusal) = refusal_of(&path, &text) else {
+                    loaded += 1;
+                    continue;
+                };
+                refused += 1;
+                let record = refusal.record().to_string();
+                if record.contains(PLANTED_VALUE) || record.contains("PLANTED") {
+                    leaked.push(format!("{} = {planted:?}: {record}", leaf_name(leaf)));
+                }
+                // Every refusal says something a person can read (the
+                // coordinator's ruling on VIBE-3798): its reason is not
+                // empty and begins with a character that is drawn.
+                if !refusal
+                    .reason
+                    .chars()
+                    .next()
+                    .is_some_and(hv_contracts::ident::is_drawable_char)
+                {
+                    wordless.push(format!("{}: {:?}", leaf_name(leaf), refusal.reason));
+                }
+                // The line the service prints is the shared definition's,
+                // and the shared reader takes it back whole.
+                let line = refusal.to_line();
+                let read =
+                    hv_contracts::installation::config_refusal::ConfigRefusal::from_line(&line);
+                if read.as_ref() != Some(&refusal.shared()) || line != former_line(&refusal) {
+                    unread.push(format!("{}: {line}", leaf_name(leaf)));
+                }
+                if refusal
+                    .reason
+                    .ends_with("holds a value the model service can't use.")
+                    || refusal.reason == "A value in this file can't be used by the model service."
+                {
+                    fallback.push(format!("{}: {}", leaf_name(leaf), refusal.reason));
+                }
+            }
+        }
+        println!(
+            "observed census: {} leaves, {refused} refusals, {loaded} loads, {} on the fallback sentence",
+            leaves.len(),
+            fallback.len()
+        );
+        for line in &fallback {
+            println!("observed fallback: {line}");
+        }
+        assert!(
+            refused > 0,
+            "OBSERVED no refusal in the census; EXPECTED some leaf refused"
+        );
+        // The fallback is a detector of its own (a sentence no table row
+        // rewords): the census must reach it, or it proves only the table.
+        assert!(
+            !fallback.is_empty(),
+            "OBSERVED no leaf on the fallback sentence; EXPECTED the inference socket path's refusal there"
+        );
+        assert!(
+            leaked.is_empty(),
+            "OBSERVED {} refusal records repeating the planted value:\n{}",
+            leaked.len(),
+            leaked.join("\n")
+        );
+        assert!(
+            wordless.is_empty(),
+            "OBSERVED {} refusals whose reason is empty or begins with a character that is not \
+             drawn:\n{}",
+            wordless.len(),
+            wordless.join("\n")
+        );
+        assert!(
+            unread.is_empty(),
+            "OBSERVED {} refusal lines the shared reader does not take back whole, or that differ \
+             from the bytes printed before the shared definition:\n{}",
+            unread.len(),
+            unread.join("\n")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The line as the model service printed it before the shared
+    /// definition (VIBE-3641 follow-on (1)): its own prefix and the record
+    /// built member by member. The census holds the shared line to these
+    /// bytes for every refusal it meets.
+    fn former_line(refusal: &ConfigRefusal) -> String {
+        format!(
+            "hv-inferenced configuration refused {}",
+            serde_json::json!({
+                "path": refusal.path.to_string_lossy(),
+                "line": refusal.line,
+                "reason": refusal.reason,
+            })
+        )
+    }
+
+    /// VIBE-3798, the path carried exactly: the loader's record names the
+    /// refused file by its own bytes. A path with a byte that is no text is
+    /// given back exactly by the shared reader, beside its lossy text; a
+    /// path that is text prints as every build before printed it, with no
+    /// second member (the control).
+    #[cfg(unix)]
+    #[test]
+    fn the_refusal_record_carries_a_path_that_is_no_text_by_its_own_bytes() {
+        use hv_contracts::installation::config_refusal::ConfigRefusal as SharedRefusal;
+        use std::os::unix::ffi::OsStrExt as _;
+        let stray: &[u8] = b"/srv/h\xffx/config/throttle/config.toml";
+        let refusal = ConfigRefusal {
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(stray)),
+            line: Some(6),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let line = refusal.to_line();
+        let read = SharedRefusal::from_line(&line).expect("the line reads");
+        assert_eq!(
+            read.exact_path().as_deref(),
+            Some(stray),
+            "OBSERVED the path the reader gives back for {line}; EXPECTED the file's own bytes"
+        );
+        assert_eq!(read.path_bytes(), stray);
+        assert_eq!(
+            read.path_text(),
+            "/srv/h\u{fffd}x/config/throttle/config.toml",
+            "the text beside it is the lossy one a person reads in the log"
+        );
+
+        let text = ConfigRefusal {
+            path: PathBuf::from("/srv/h\\x/config/throttle/config.toml"),
+            line: Some(6),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&text.to_line()).expect("the line reads");
+        assert_eq!(read.exact_path(), None, "a text path has no second member");
+        assert_eq!(text.to_line(), former_line(&text));
+        assert!(!text.to_line().contains("path_hex"));
+    }
+
+    /// The shared record's text refuses a NUL and more than its bound of
+    /// bytes. No record of this loader has either (a path cannot hold a NUL;
+    /// a reason is drawn on one line within a smaller bound). Were one to
+    /// occur, the line is still printed and the shared reader takes it: the
+    /// NUL is taken out, and a longer text is cut at a character boundary.
+    #[test]
+    fn a_refusal_with_a_nul_or_an_overlong_text_still_prints_a_line_the_shared_reader_takes() {
+        use hv_contracts::installation::config_refusal::{
+            ConfigRefusal as SharedRefusal, REFUSAL_TEXT_MAX_BYTES,
+        };
+        let with_nul = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/config.toml"),
+            line: Some(7),
+            reason: "the key `a\0b` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&with_nul.to_line()).expect("the line reads");
+        assert_eq!(read.reason.as_str(), "the key `ab` is not known");
+        assert_eq!(read.line, Some(7));
+        assert_eq!(read.path_text(), "/etc/hv/config.toml");
+
+        // Two-byte characters, one byte past the bound: the cut falls on a
+        // character boundary, so the text is one byte short of the bound.
+        let overlong = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/config.toml"),
+            line: None,
+            reason: format!("x{}", "\u{e9}".repeat(REFUSAL_TEXT_MAX_BYTES / 2)),
+        };
+        assert_eq!(overlong.reason.len(), REFUSAL_TEXT_MAX_BYTES + 1);
+        let read = SharedRefusal::from_line(&overlong.to_line()).expect("the line reads");
+        assert_eq!(read.reason.as_str().len(), REFUSAL_TEXT_MAX_BYTES - 1);
+        assert!(overlong.reason.starts_with(read.reason.as_str()));
+        assert_eq!(read.line, None);
+
+        // The control: a text with neither is carried whole.
+        let plain = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/config.toml"),
+            line: Some(1),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        assert_eq!(plain.shared().reason.as_str(), plain.reason);
+        assert_eq!(plain.to_line(), former_line(&plain));
+    }
+
+    /// A path the shared record refuses, one with a NUL or one over its
+    /// bound, is still said: as its text, without the NUL and cut at the
+    /// bound, as every build before said it. Beside them the control: a
+    /// path at the bound is carried whole.
+    #[test]
+    fn a_path_the_shared_record_refuses_is_still_said_as_its_cut_text() {
+        use hv_contracts::installation::config_refusal::{
+            ConfigRefusal as SharedRefusal, REFUSAL_TEXT_MAX_BYTES,
+        };
+        let with_nul = ConfigRefusal {
+            path: PathBuf::from("/etc/hv/con\0fig.toml"),
+            line: Some(7),
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&with_nul.to_line()).expect("the line reads");
+        assert_eq!(read.path_text(), "/etc/hv/config.toml");
+        assert_eq!(read.exact_path(), None);
+        assert_eq!(read.reason.as_str(), "the key `a` is not known");
+        assert_eq!(read.line, Some(7));
+
+        let at_bound = format!("/{}", "a".repeat(REFUSAL_TEXT_MAX_BYTES - 1));
+        let overlong = ConfigRefusal {
+            path: PathBuf::from(format!("{at_bound}b")),
+            line: None,
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&overlong.to_line()).expect("the line reads");
+        assert_eq!(read.path_text(), at_bound);
+        assert_eq!(read.reason.as_str(), "the key `a` is not known");
+
+        // The control: a path at the bound is carried whole.
+        let whole = ConfigRefusal {
+            path: PathBuf::from(&at_bound),
+            line: None,
+            reason: "the key `a` is not known".to_owned(),
+        };
+        let read = SharedRefusal::from_line(&whole.to_line()).expect("the line reads");
+        assert_eq!(read.path_text(), at_bound);
+        assert_eq!(whole.to_line(), former_line(&whole));
+    }
+
+    /// VIBE-3816: the largest record this loader can make is within the
+    /// shared definition's bound on a line and is read back whole. A path is
+    /// at most 4,095 bytes here, and the two paths that cost the most bytes
+    /// in the record are one of control characters (text, so six bytes a
+    /// character in the record and nothing beside) and one of bytes that are
+    /// no text (three bytes a byte as text and two more as its own bytes).
+    /// The reason is the loader's own at its bound, of characters the record
+    /// writes as two bytes each. Both lines are larger than 16 KiB, the size
+    /// a reader of this line once stopped at.
+    #[cfg(unix)]
+    #[test]
+    fn the_largest_refusal_record_the_loader_can_make_is_within_the_line_bound_and_read_back_whole()
+    {
+        use hv_contracts::installation::config_refusal::{
+            ConfigRefusal as SharedRefusal, LINE_MAX_BYTES, REFUSAL_TEXT_MAX_BYTES,
+        };
+        use std::os::unix::ffi::OsStrExt as _;
+        // The system's bound on a path, without its closing NUL.
+        const PATH_BYTES: usize = 4095;
+        let reason = drawn_on_one_line(&"\"".repeat(2 * REFUSAL_TEXT_MAX_BYTES));
+        assert_eq!(
+            reason.len(),
+            REFUSAL_TEXT_MAX_BYTES,
+            "the loader cuts a reason at the shared text bound, its mark inside it"
+        );
+        for (case, byte, record_bytes_a_path_byte) in [
+            ("control characters", 0x01_u8, 6_usize),
+            ("bytes that are no text", 0xff_u8, 5_usize),
+        ] {
+            let mut path = vec![b'/'];
+            path.resize(PATH_BYTES, byte);
+            let refusal = ConfigRefusal {
+                path: PathBuf::from(std::ffi::OsStr::from_bytes(&path)),
+                line: Some(usize::MAX),
+                reason: reason.clone(),
+            };
+            let line = refusal.to_line();
+            let least = record_bytes_a_path_byte * (PATH_BYTES - 1) + 2 * (reason.len() - 3);
+            assert!(
+                least > 16 * 1024 && line.len() >= least && line.len() <= LINE_MAX_BYTES,
+                "OBSERVED a line of {} bytes for a path of {case}; EXPECTED at least {least} \
+                 (the case is the large one it claims) and at most {LINE_MAX_BYTES}",
+                line.len()
+            );
+            let read = SharedRefusal::from_line(&line).unwrap_or_else(|| {
+                panic!("OBSERVED the shared reader refusing the loader's largest line ({case})")
+            });
+            assert_eq!(
+                (
+                    read.path_bytes(),
+                    read.reason.as_str(),
+                    read.line.map(|line| line.to_string())
+                ),
+                (path, reason.as_str(), Some(usize::MAX.to_string())),
+                "OBSERVED (path, reason, line) read back ({case}); EXPECTED each whole"
+            );
+        }
+    }
+
+    /// The ruled words (rocket-ux-mockup, vibe3641 record r5 and r6): a parse
+    /// refusal names the key and the kinds in TOML's words; a word outside a
+    /// closed list says the list; each sentence that repeated a value is
+    /// reworded whole without it; the record's line is where the value sits.
+    #[test]
+    fn a_refusal_names_the_key_and_the_kind_in_the_ruled_words_and_never_the_value() {
+        let dir = temp_dir("config-refusal-words");
+        let path = dir.join("config.toml");
+        let known: Vec<String> = Provider::all().map(|p| p.to_string()).collect();
+        let routing = "reaper, carousel, cushion, optimal, maximus, stagger";
+        let cases: Vec<(&str, String, String, String)> = vec![
+            (
+                "a string in a port",
+                REFUSAL_FIXTURE.replace("port = 18582", &format!("port = \"{PLANTED_VALUE}\"")),
+                "`port`: expected an integer from 0 to 65535, found a string".to_owned(),
+                "port = \"sk-".to_owned(),
+            ),
+            (
+                "a boolean in a port",
+                REFUSAL_FIXTURE.replace("control_port = 19581", "control_port = true"),
+                "`control_port`: expected an integer from 0 to 65535, found a boolean".to_owned(),
+                "control_port = ".to_owned(),
+            ),
+            (
+                "an unknown provider",
+                REFUSAL_FIXTURE.replace("provider = \"anthropic\"", &format!("provider = \"{PLANTED_VALUE}\"")),
+                format!("`provider`: expected one of {}", known.join(", ")),
+                "provider = ".to_owned(),
+            ),
+            (
+                "an unknown pool routing word",
+                REFUSAL_FIXTURE.replace("routing_strategy = \"reaper\"", &format!("routing_strategy = \"{PLANTED_VALUE}\"")),
+                format!("`routing_strategy`: expected one of {routing}"),
+                "routing_strategy = ".to_owned(),
+            ),
+            (
+                "an unknown credential source",
+                REFUSAL_FIXTURE.replace("credential_source = \"throttle_store\"", &format!("credential_source = \"{PLANTED_VALUE}\"")),
+                "`credential_source`: expected one of local-store, provider-cli, env-file, website-broker, none, recorded".to_owned(),
+                "credential_source = ".to_owned(),
+            ),
+            (
+                "a URL that is not http or https",
+                REFUSAL_FIXTURE.replace("https://api.anthropic.com", &format!("ftp://user:{PLANTED_VALUE}@example.com")),
+                "`upstream_url`: expected an http or https URL".to_owned(),
+                "upstream_url = ".to_owned(),
+            ),
+            (
+                "a URL at the loopback",
+                REFUSAL_FIXTURE.replace("https://api.anthropic.com", &format!("https://127.0.0.1/{PLANTED_VALUE}")),
+                "`upstream_url`: must not point to a loopback or link-local address".to_owned(),
+                "upstream_url = ".to_owned(),
+            ),
+            (
+                "an account in a Claude pool naming another provider",
+                REFUSAL_FIXTURE.replace("provider = \"anthropic\"", "provider = \"openai\""),
+                "`provider`: expected anthropic or anthropic-api for an account in a Claude pool".to_owned(),
+                "provider = ".to_owned(),
+            ),
+            (
+                "a string in an unsigned 64-bit key",
+                REFUSAL_FIXTURE.replace(
+                    "socket_path = \"/run/hv-refusal-census/inference.sock\"\n",
+                    &format!("socket_path = \"/run/hv-refusal-census/inference.sock\"\nreasoning_block_retention = \"{PLANTED_VALUE}\"\n"),
+                ),
+                "`reasoning_block_retention`: expected an integer of 0 or more, found a string".to_owned(),
+                "reasoning_block_retention = ".to_owned(),
+            ),
+            (
+                "a server routing word at schema 4",
+                REFUSAL_FIXTURE.replace("health_check_enabled = false\n", &format!("health_check_enabled = false\nrouting_strategy = \"{PLANTED_VALUE}\"\n")),
+                "`server.routing_strategy` names an unknown routing strategy. The model service's configuration is at schema version 4, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger.".to_owned(),
+                "routing_strategy = \"sk-".to_owned(),
+            ),
+        ];
+        for (case, text, reason, at) in cases {
+            let refusal = refusal_of(&path, &text)
+                .unwrap_or_else(|| panic!("OBSERVED the {case} loaded; EXPECTED a refusal"));
+            assert_eq!(refusal.reason, reason, "OBSERVED the reason for {case}");
+            assert_eq!(
+                refusal.line,
+                Some(line_holding(&text, &at)),
+                "OBSERVED line {:?} for {case}; EXPECTED the line where the value sits",
+                refusal.line
+            );
+            let record = refusal.record().to_string();
+            assert!(
+                !record.contains("PLANTED") && !record.contains("'main'"),
+                "OBSERVED a value of the file in the record for {case}: {record}"
+            );
+        }
+        // The fallback: a value no reworded sentence covers. In one place it
+        // names its key and its line; in several, neither.
+        let relative = "relative/PLANTED.env";
+        let once = format!("{REFUSAL_FIXTURE}\n[secrets]\nenv_file = \"{relative}\"\n");
+        let refusal = refusal_of(&path, &once).expect("a relative secrets file is refused");
+        assert_eq!(
+            refusal.reason,
+            "`env_file` holds a value the model service can't use."
+        );
+        assert_eq!(refusal.line, Some(line_holding(&once, "env_file = ")));
+        let twice = once.replace(
+            "model = \"claude-sonnet-4-6\"",
+            &format!("model = \"{relative}\""),
+        );
+        let refusal = refusal_of(&path, &twice).expect("a relative secrets file is refused");
+        assert_eq!(
+            refusal.reason,
+            "A value in this file can't be used by the model service."
+        );
+        assert_eq!(refusal.line, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// rocket-ux-mockup r7: serde's own expectation is never repeated. An
+    /// expectation the kind table does not map, a malformed form and any
+    /// other parse refusal about a key take that key's fallback; a signed
+    /// 64-bit integer is "an integer"; the refusals that name only a key read
+    /// as the parser said them.
+    #[test]
+    fn an_expectation_the_kind_table_does_not_map_takes_the_keys_fallback() {
+        let fallback = "`budget` holds a value the model service can't use.";
+        for message in [
+            "invalid type: string \"x\", expected a decimal USD string",
+            "invalid value: integer `5`, expected a decimal USD string",
+            "invalid type: string \"x\"",
+            "unknown variant `x`, there are no variants",
+            "invalid length 2, expected a pair",
+        ] {
+            assert_eq!(
+                reworded_parse_refusal(message, "budget").as_deref(),
+                Some(fallback),
+                "OBSERVED the rewording of {message:?}"
+            );
+        }
+        assert_eq!(
+            reworded_parse_refusal("invalid type: string \"x\", expected i64", "budget").as_deref(),
+            Some("`budget`: expected an integer, found a string")
+        );
+        assert_eq!(
+            reworded_parse_refusal("unknown field `x`, expected `y`", "budget"),
+            None
+        );
+    }
+
+    /// rocket-review's nit on VIBE-3641 follow-on (1) and rocket-ux-mockup's:
+    /// the reason is drawn on one line, so a control character and a
+    /// bidirectional formatting character are dropped by the shared rule
+    /// (`hv_contracts::ident::is_drawable_char`), and a cut reason never ends
+    /// with a space before its mark.
+    #[test]
+    fn a_refusal_reason_drops_undrawable_characters_and_cuts_without_a_space_before_the_mark() {
+        let dir = temp_dir("config-refusal-drawable");
+        let path = dir.join("config.toml");
+        let text = REFUSAL_FIXTURE.replace(
+            "routing_strategy = \"reaper\"\n",
+            "routing_strategy = \"reaper\"\n\n[pools.claude.overflow]\nenabled = false\n\"a\\u001b\\u202eb\" = false\n",
+        );
+        let refusal = refusal_of(&path, &text).expect("an unknown key is refused");
+        assert!(
+            refusal
+                .reason
+                .chars()
+                .all(hv_contracts::ident::is_drawable_char)
+                && refusal.reason.contains("`ab`"),
+            "OBSERVED {:?}; EXPECTED the key without its ESC and U+202E",
+            refusal.reason
+        );
+        let words = "word ".repeat(2000);
+        let cut = ConfigRefusal::of_text(
+            Path::new("/c/config.toml"),
+            None,
+            &anyhow::anyhow!("{words}"),
+        );
+        assert!(
+            cut.reason.ends_with('\u{2026}') && !cut.reason.ends_with(" \u{2026}"),
+            "OBSERVED a cut ending {:?}; EXPECTED the mark straight after a word",
+            cut.reason.chars().rev().take(3).collect::<String>()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VIBE-3641 follow-on (2): at schema 2 and later `server.routing_strategy`
+    /// decides nothing (each pool's own word does), so a misspelt word there
+    /// is refused saying the key has no effect and can be removed, in
+    /// rocket-ux-mockup's words (r1, 23 Nov). At version 1 the key decides,
+    /// and today's sentence stands.
+    #[test]
+    fn a_misspelt_server_routing_word_says_the_key_has_no_effect_from_schema_2() {
+        let dir = temp_dir("config-server-routing-no-effect");
+        let path = dir.join("config.toml");
+        let pooled = |version: u32, server: &str| {
+            format!(
+                "schema_version = {version}\n[server]\nhost = \"127.0.0.1\"\n{server}\
+                 [pools.claude]\nport = 8082\n\
+                 [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        for version in [2, 4] {
+            let error =
+                load_config_text(&path, &pooled(version, "routing_strategy = \"maximun\"\n"))
+                    .expect_err("a misspelt server routing word is refused");
+            let message = format!("{error:#}");
+            let expected = format!(
+                "server.routing_strategy names unknown routing strategy 'maximun'. The model service's configuration is at schema version {version}, where this key has no effect: each pool's routing_strategy decides. Remove it, or write one of reaper, carousel, cushion, optimal, maximus or stagger."
+            );
+            assert!(
+                message.contains(&expected),
+                "OBSERVED {message:?}; EXPECTED the no-effect sentence {expected:?}"
+            );
+        }
+        let version_one = |server: &str| {
+            format!(
+                "[server]\nhost = \"127.0.0.1\"\nport = 8082\n{server}\
+                 [[accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                 credential_source = \"throttle_store\"\ncredential_id = \"main\"\n"
+            )
+        };
+        let resolved = load_config_text(&path, &version_one("routing_strategy = \"stagger\"\n"))
+            .unwrap_or_else(|error| panic!("a version 1 server routing word loads: {error:#}"));
+        assert_eq!(resolved.server.routing_strategy, RoutingStrategy::Stagger);
+        let error = load_config_text(&path, &version_one("routing_strategy = \"maximun\"\n"))
+            .expect_err("a misspelt version 1 server routing word is refused");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("server.routing_strategy names unknown routing strategy 'maximun'; this service knows reaper, carousel, cushion, optimal, maximus and stagger")
+                && !message.contains("no effect"),
+            "OBSERVED {message:?}; EXPECTED today's sentence at version 1, where the key decides"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

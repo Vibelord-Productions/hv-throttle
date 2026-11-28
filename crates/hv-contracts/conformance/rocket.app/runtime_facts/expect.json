@@ -42,7 +42,8 @@
       ],
       "risk_flags": [],
       "status": "interrupted",
-      "status_role": "warning"
+      "status_role": "warning",
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -61,7 +62,8 @@
       ],
       "risk_flags": [],
       "status": "failed",
-      "status_role": "warning"
+      "status_role": "warning",
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -77,8 +79,10 @@
       ],
       "risk_flags": [],
       "status": "failed",
-      "status_role": "status-error"
+      "status_role": "status-error",
+      "status_role_absent": null
     }
   ],
+  "status_row": null,
   "stream": "runtime_facts"
 }

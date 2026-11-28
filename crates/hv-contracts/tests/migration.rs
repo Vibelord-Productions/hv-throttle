@@ -1670,6 +1670,44 @@ fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
     );
 }
 
+/// The probe's refusal (A5-1; integration's ruling of 19 November 2026):
+/// its word's spelling, and each reader answers only its own word.
+#[test]
+fn a_cutover_refusal_by_the_probe_is_read_by_its_opening_word() {
+    assert_eq!(
+        CUTOVER_PEER_ADMISSION_UNAVAILABLE,
+        "peer_admission_unavailable"
+    );
+    for (detail, probe, ambiguous) in [
+        (
+            "peer_admission_unavailable: this host's kernel names no peer program",
+            true,
+            false,
+        ),
+        ("peer_admission_unavailable:", true, false),
+        (
+            "ambiguous_store: source and target have different heads",
+            false,
+            true,
+        ),
+        ("peer_admission_unavailable", false, false),
+        ("x peer_admission_unavailable: y", false, false),
+        ("peer_admission_unavailables: y", false, false),
+        ("", false, false),
+    ] {
+        assert_eq!(
+            cutover_refusal_is_peer_admission_unavailable(detail),
+            probe,
+            "the probe's reader of {detail:?}"
+        );
+        assert_eq!(
+            cutover_refusal_is_ambiguous_store(detail),
+            ambiguous,
+            "the ambiguous store's reader of {detail:?}"
+        );
+    }
+}
+
 #[test]
 fn a_cutover_refusal_past_the_fence_is_read_by_its_opening_word() {
     assert_eq!(CUTOVER_AMBIGUOUS_STORE, "ambiguous_store");
@@ -1690,6 +1728,45 @@ fn a_cutover_refusal_past_the_fence_is_read_by_its_opening_word() {
             cutover_refusal_is_ambiguous_store(detail),
             expected,
             "OBSERVED another reading of {detail:?}; EXPECTED {expected}"
+        );
+    }
+}
+
+/// Row 5a-17 C2 (rocket-review's final word): ONE rule names an owner's backup
+/// copy, called by the owner that writes it and by the activation that checks
+/// it. Its form is fixed, and nothing in it can leave the backup folder.
+#[test]
+fn an_owners_backup_copy_has_one_form_and_never_leaves_its_folder() {
+    let home = std::path::Path::new("/h");
+    let op = OperationId::new("01927d1e-6f6a-7b3c-8d4e-5f6a7b8c9d0e").expect("an operation id");
+    let store = Id::new("inference-sqlite").expect("a store");
+    assert_eq!(
+        owner_backup_copy(home, "throttle", &op, &store),
+        Ok(std::path::PathBuf::from(
+            "/h/state/throttle/backup/01927d1e-6f6a-7b3c-8d4e-5f6a7b8c9d0e/inference-sqlite.sqlite"
+        ))
+    );
+    for bad in [
+        "",
+        "..",
+        "a/b",
+        "a\u{1}b",
+        "Throttle",
+        "a.b",
+        &"a".repeat(65),
+    ] {
+        assert_eq!(
+            owner_backup_copy(home, bad, &op, &store),
+            Err(BackupPathError::StateDir),
+            "state dir {bad:?}"
+        );
+    }
+    for bad in ["..", "a/b", "a.b", "store.sqlite", "UPPER", &"s".repeat(65)] {
+        let store = Id::new(bad).expect("an id the token alphabet takes");
+        assert_eq!(
+            owner_backup_copy(home, "throttle", &op, &store),
+            Err(BackupPathError::Store),
+            "store {bad:?}"
         );
     }
 }

@@ -1,0 +1,1 @@
+{"role":"user","parts":[{"tool_result":{"call_id":"toolu_01","content":"not run","is_error":true}}],"provenance":"tool"}

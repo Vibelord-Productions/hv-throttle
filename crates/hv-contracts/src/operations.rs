@@ -5,7 +5,16 @@
 //! One document holds the readings of the items one principal may see, at
 //! one read. Each reading is the item's id, its scope when it has one, and
 //! exactly one of a value in its kind's shape or `absent` with one of nine
-//! closed codes and the owner's word. The shape is the design system's
+//! closed codes and the owner's word. A reading may also carry the owner's
+//! need mark (`needs_person`, written only when true) and when the owner
+//! observed it (`observed_at_unix_ms`); a scope may name a conversation.
+//! A reading may carry the owner's `title`, a figure its `unit` (a closed
+//! word, [`Unit`]), and a state the owner's `word` for its key, so a
+//! reader prints a figure in its unit and never bare.
+//! Each was added in place under the pre-release rule (rows 5a-11 and
+//! operations' wire labels of 21 November 2026): every
+//! reader ships in the writer's release set, and a reading without them is
+//! written byte for byte as before. The shape is the design system's
 //! `OperationsReading` (design release 9.0.0, `components/index.d.ts`), so a
 //! web module hands the readings to the design system's models unchanged.
 //!
@@ -29,7 +38,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 pub mod schema;
 
-use crate::ident::{BoundedVec, Text, Token};
+use crate::ident::{BoundedVec, Label, Text, Token};
 
 /// The schema id every document carries.
 pub const SCHEMA: &str = "hypervibe.operations-readings/1";
@@ -120,6 +129,27 @@ pub struct Reading {
     /// Set for a live document past its bound: its age in milliseconds. The
     /// value is kept.
     pub stale_age_ms: Option<u64>,
+    /// Whether the owner's state set marks this reading as asking a person
+    /// to act. Only the owner's mark sets it, never a figure, an age or
+    /// another item; it is written only when true.
+    pub needs_person: bool,
+    /// When the owner observed the value, in Unix milliseconds; `None` for
+    /// a reading no owner observed.
+    pub observed_at_unix_ms: Option<u64>,
+    /// The owner's title for the item, for a person.
+    pub title: Option<Label>,
+    /// The unit a figure is written in; written only beside a figure or a
+    /// partial, and always beside a partial.
+    pub unit: Option<Unit>,
+    /// What a figure, or a partial, stands for (OPS-FR-05); written only
+    /// beside one of the two. `None` means not stated, never `measurement`.
+    pub standing: Option<Standing>,
+    /// Beside `absent` `not_measured` only: the part of a sum that could be
+    /// counted, and how many parts could not. It is never a figure: a reader
+    /// writes it as "at least" its counted part (OPS-FR-03).
+    /// Its standing, when stated, is `measurement`: an "at least" sum is never
+    /// a target or a limit (integration, 23 November 2026).
+    pub partial: Option<Partial>,
 }
 
 /// A value, or why there is none: exactly one of the two members.
@@ -143,6 +173,18 @@ struct ReadingWire {
     absent: Option<Absent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stale_age_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    needs_person: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_at_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<Label>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit: Option<Unit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    standing: Option<Standing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    partial: Option<Partial>,
 }
 
 impl TryFrom<ReadingWire> for Reading {
@@ -155,11 +197,53 @@ impl TryFrom<ReadingWire> for Reading {
             (Some(_), Some(_)) => return Err("a reading holds a value or absent, not both"),
             (None, None) => return Err("a reading holds a value or absent"),
         };
+        let needs_person = match wire.needs_person {
+            None => false,
+            Some(true) => true,
+            Some(false) => return Err("needs_person is written only when true"),
+        };
+        let figure = matches!(&outcome, Outcome::Value(value) if value.is_figure());
+        if let Some(partial) = &wire.partial {
+            match &outcome {
+                Outcome::Value(_) => {
+                    return Err("a partial is written beside absent, never a value");
+                }
+                Outcome::Absent(absent) if absent.code != AbsentCode::NotMeasured => {
+                    return Err("a partial is written only beside not_measured");
+                }
+                Outcome::Absent(_) => {}
+            }
+            if partial.uncounted == 0 {
+                return Err("a partial leaves something uncounted; a whole sum is a figure");
+            }
+            if wire.unit.is_none() {
+                return Err("a partial carries its unit");
+            }
+            if wire
+                .standing
+                .is_some_and(|standing| standing != Standing::Measurement)
+            {
+                return Err("a partial stands only as a measurement");
+            }
+        }
+        let partial = wire.partial.is_some();
+        if wire.unit.is_some() && !figure && !partial {
+            return Err("unit is written only beside a figure or a partial");
+        }
+        if wire.standing.is_some() && !figure && !partial {
+            return Err("standing is written only beside a figure or a partial");
+        }
         Ok(Self {
             id: wire.id,
             scope: wire.scope,
             outcome,
             stale_age_ms: wire.stale_age_ms,
+            needs_person,
+            observed_at_unix_ms: wire.observed_at_unix_ms,
+            title: wire.title,
+            unit: wire.unit,
+            standing: wire.standing,
+            partial: wire.partial,
         })
     }
 }
@@ -176,11 +260,18 @@ impl From<Reading> for ReadingWire {
             value,
             absent,
             stale_age_ms: reading.stale_age_ms,
+            needs_person: reading.needs_person.then_some(true),
+            observed_at_unix_ms: reading.observed_at_unix_ms,
+            title: reading.title,
+            unit: reading.unit,
+            standing: reading.standing,
+            partial: reading.partial,
         }
     }
 }
 
-/// What a reading is about: the node or the workspace it names.
+/// What a reading is about: the node, the workspace or the conversation it
+/// names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
@@ -190,6 +281,10 @@ pub struct Scope {
     /// The workspace, by its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<Text<SCOPE_MAX>>,
+    /// The conversation, by its id: for a fact of one conversation, such as
+    /// an update that a restart of this session finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<Token<SCOPE_MAX>>,
 }
 
 /// Why a reading has no value: the contract's nine closed codes.
@@ -231,7 +326,85 @@ impl AbsentCode {
     ];
 }
 
+crate::model::wire_enum! {
+    /// What a figure stands for (OPS-FR-05: "A figure that can be mistaken
+    /// for a limit must carry its standing"). A reading without it states
+    /// none; a reader never takes its absence for `measurement`.
+    pub enum Standing {
+        /// A value an instrument or an owner's record measured. A reader may
+        /// claim it happened; it is not a limit.
+        Measurement = "measurement",
+        /// A target that already stands. A reader may name it a target,
+        /// never a limit.
+        ExistingTarget = "existing_target",
+        /// A target proposed and not adopted: "A proposed target is never
+        /// drawn as a limit." A reader names it proposed.
+        ProposedTarget = "proposed_target",
+        /// A limit a release or a setting adopted. A reader may name it a
+        /// limit.
+        AdoptedLimit = "adopted_limit",
+    }
+}
+
+/// The counted part of a sum that cannot be stated whole, beside `absent`
+/// `not_measured` (integration, 23 November 2026). `counted` is in the
+/// reading's unit and is never negative; `uncounted` is at least 1, or the
+/// sum would be whole and written as a figure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Partial {
+    /// The sum of the parts that could be counted, in the reading's unit.
+    pub counted: u64,
+    /// How many parts could not be counted.
+    pub uncounted: u32,
+}
+
 /// A reading with no value.
+/// The unit a figure is written in, named in its small part so every value
+/// is a whole number. The one source of the unit words (integration, 21
+/// November 2026): `hv-operations`' `registry::DRAWN_UNITS` stays equal to
+/// [`Unit::ALL`] by a test in `hv-service`, which links both crates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    /// A count of things.
+    Count,
+    /// Milliseconds.
+    Ms,
+    /// Bytes.
+    Bytes,
+    /// Millionths of a US dollar.
+    MicroUsd,
+    /// Hundredths of a percent.
+    CentiPercent,
+    /// Model tokens.
+    Tokens,
+}
+
+impl Unit {
+    /// Every unit, in `DRAWN_UNITS`' order.
+    pub const ALL: [Self; 6] = [
+        Self::Count,
+        Self::Ms,
+        Self::Bytes,
+        Self::MicroUsd,
+        Self::CentiPercent,
+        Self::Tokens,
+    ];
+
+    /// The unit's wire word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Ms => "ms",
+            Self::Bytes => "bytes",
+            Self::MicroUsd => "micro_usd",
+            Self::CentiPercent => "centi_percent",
+            Self::Tokens => "tokens",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Absent {
@@ -256,6 +429,13 @@ pub enum Value {
     Table(TableValue),
 }
 
+impl Value {
+    /// Whether the value is a figure, the one kind a unit may stand beside.
+    fn is_figure(&self) -> bool {
+        matches!(self, Self::Figure(_))
+    }
+}
+
 /// A state reading.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -268,6 +448,9 @@ pub struct StateValue {
     /// When the state began, in Unix milliseconds on the owner's clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_unix_ms: Option<u64>,
+    /// The owner's word for the key, for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<Label>,
 }
 
 /// A table reading.

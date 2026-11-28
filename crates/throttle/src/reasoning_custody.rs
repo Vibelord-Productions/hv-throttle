@@ -45,7 +45,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hv_contracts::ident::Id;
 use hv_contracts::model::Engine;
+#[cfg(feature = "sqlite")]
 use hv_sys::crypto_init::ensure;
+#[cfg(feature = "sqlite")]
 use sha2::{Digest, Sha256};
 
 /// Everything a stored block is keyed by. A lookup matches only when every
@@ -139,6 +141,7 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// The prefix of every issued `block_ref`.
 pub const BLOCK_REF_PREFIX: &str = "rb_";
 
+#[cfg(feature = "sqlite")]
 fn digest_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }

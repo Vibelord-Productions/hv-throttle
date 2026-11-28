@@ -149,6 +149,14 @@ impl Provider {
         data::from_name(s)
     }
 
+    /// Parse a provider name as [`Provider::from_str`] does (case-insensitive,
+    /// alias-aware), but an unknown name is `None` rather than the default
+    /// provider. A reader whose choice decides money refuses `None` by name
+    /// (VIBE-3641).
+    pub fn from_known_name(s: &str) -> Option<Self> {
+        data::from_known_name(s)
+    }
+
     /// Every provider the edge can serve, in matrix order — one per variant
     /// (`data::MATRIX` carries exactly one row per variant, and `facts()`
     /// panics otherwise). Composition crates that map the edge's provider

@@ -1,0 +1,19 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "throttle/paid",
+      "absent": {
+        "code": "not_measured"
+      },
+      "title": "paid today",
+      "unit": "micro_usd",
+      "standing": "measurement",
+      "partial": {
+        "counted": 4129999,
+        "uncounted": 3
+      }
+    }
+  ]
+}

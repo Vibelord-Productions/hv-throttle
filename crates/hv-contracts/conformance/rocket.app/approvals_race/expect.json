@@ -24,7 +24,8 @@
         "network"
       ],
       "status": "completed",
-      "status_role": null
+      "status_role": null,
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -43,7 +44,8 @@
         "network"
       ],
       "status": "denied",
-      "status_role": "muted"
+      "status_role": "muted",
+      "status_role_absent": null
     },
     {
       "actions": [
@@ -62,8 +64,10 @@
         "network"
       ],
       "status": "cancelled",
-      "status_role": "muted"
+      "status_role": "muted",
+      "status_role_absent": null
     }
   ],
+  "status_row": null,
   "stream": "approvals_race"
 }

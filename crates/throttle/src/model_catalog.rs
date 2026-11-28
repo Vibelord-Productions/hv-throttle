@@ -1030,7 +1030,9 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
                 controls,
                 replay_rule: None,
                 binding_scope: None,
-                cache_mechanism: None,
+                // Every listed row is a row of the Claude table (it has
+                // controls): its provider takes cache marks in the request.
+                cache_mechanism: Some(crate::native_inference::cache_marks::mechanism()),
                 thinking_modes: None,
                 tool_choice_under_thinking: None,
                 tariff: None,
@@ -2104,6 +2106,44 @@ mod tests {
         }
     }
 
+    /// THR-FR-17: every model the document lists states how its provider
+    /// caches a prompt: marks in the request, at most four, with the
+    /// provider's two lifetimes. The native route's entry of the same row
+    /// states the same, so the route marks only what the catalogue cites.
+    // req: THR-FR-17
+    #[test]
+    fn a_listed_claude_model_states_the_providers_cache_mechanism() {
+        let expected = port::CacheMechanism::ExplicitBreakpoints {
+            max: 4,
+            ttls: hv_contracts::ident::BoundedVec::new(vec![300, 3600]).unwrap(),
+        };
+        let snapshot = snapshot(&claude_config()).unwrap();
+        let document = catalog_document(&snapshot).unwrap();
+        assert!(!document.models.as_slice().is_empty());
+        for listed in document.models.as_slice() {
+            assert_eq!(
+                listed.cache_mechanism,
+                Some(expected.clone()),
+                "OBSERVED the cache mechanism {:?} on the listed model {}",
+                listed.cache_mechanism,
+                listed.model.model
+            );
+            let entry = crate::native_inference::catalog::entry(
+                &snapshot,
+                listed.model.pool.as_str(),
+                listed.model.model.as_str(),
+            )
+            .expect("a listed model has its entry");
+            assert_eq!(
+                entry.cache_mechanism,
+                Some(expected.clone()),
+                "OBSERVED the cache mechanism {:?} on the native entry of {}",
+                entry.cache_mechanism,
+                listed.model.model
+            );
+        }
+    }
+
     // req: THR-FR-22
     #[test]
     fn catalog_document_lists_only_models_the_daemon_can_dispatch() {
@@ -2140,5 +2180,78 @@ mod tests {
         let mut disabled = claude_config();
         disabled.pools.model_catalog.models[1].enabled = false;
         assert_eq!(listed(&disabled), ["claude-opus-5"]);
+    }
+
+    /// MODEL-CAPS-NEWEST: a claude pool that reads only the bundled list
+    /// serves Claude Fable 5.2 and Claude Mythos 5.2, each with the cells of
+    /// its own table row: the speed option is among its controls. The
+    /// control beside it: Claude Fable 5.1, on the older row of the same
+    /// family, is served without that option.
+    // req: THR-FR-22
+    #[test]
+    fn the_served_catalogue_lists_fable_5_2_and_mythos_5_2_with_the_speed_option() {
+        let mut automatic = config(vec![account(Provider::Anthropic)]);
+        automatic.pools.model_catalog = ModelCatalogConfig::default();
+        let document = catalog_document(&snapshot(&automatic).unwrap()).unwrap();
+        let entry = |id: &str| {
+            document
+                .models
+                .as_slice()
+                .iter()
+                .find(|entry| entry.model.model.as_str() == id)
+                .unwrap_or_else(|| panic!("{id} is served"))
+        };
+        let takes_speed = |id: &str| {
+            entry(id)
+                .controls
+                .supported
+                .as_slice()
+                .contains(&port::Control::FamilyOptions)
+        };
+        for id in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            assert!(entry(id).admitted, "{id}");
+            assert_eq!(entry(id).context_window, Some(1_000_000), "{id}");
+            assert!(takes_speed(id), "{id} takes the speed option");
+        }
+        assert!(!takes_speed("claude-fable-5-1"));
+    }
+
+    /// MODEL-CAPS-FROM-PAGE: the served catalogue offers the effort control
+    /// with the provider's five levels on Claude Opus 5.5, Claude Sonnet 5.5,
+    /// Claude Fable 5.2 and Claude Mythos 5.2 (the effort page read on
+    /// 2026-11-25 names each for all five). The control beside it: Claude
+    /// Fable 5.1, whose row cites no ladder, is served with no level.
+    // req: THR-FR-22
+    #[test]
+    fn the_served_catalogue_offers_all_five_effort_levels_on_the_newest_models() {
+        let mut automatic = config(vec![account(Provider::Anthropic)]);
+        automatic.pools.model_catalog = ModelCatalogConfig::default();
+        let document = catalog_document(&snapshot(&automatic).unwrap()).unwrap();
+        let efforts = |id: &str| -> Vec<String> {
+            document
+                .models
+                .as_slice()
+                .iter()
+                .find(|entry| entry.model.model.as_str() == id)
+                .unwrap_or_else(|| panic!("{id} is served"))
+                .efforts
+                .as_slice()
+                .iter()
+                .map(|level| level.as_str().to_owned())
+                .collect()
+        };
+        for id in [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+        ] {
+            assert_eq!(
+                efforts(id),
+                ["low", "medium", "high", "xhigh", "max"],
+                "{id}"
+            );
+        }
+        assert!(efforts("claude-fable-5-1").is_empty());
     }
 }

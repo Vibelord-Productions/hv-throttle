@@ -25,7 +25,9 @@ use super::commission::{
     CommissionAnswer, CommissionCard, CommissionDecision, CommissionRecipe, CommissionSource,
     CommissionState, CommissionTerms,
 };
-use super::conformance::{ConformanceLeg, Expectation, ItemExpectation, Role};
+use super::conformance::{
+    ConformanceLeg, Expectation, ItemExpectation, Role, StatusRowExpectation,
+};
 use super::exec::{ExecLine, ExecResult, ExitReason, HeadlessHandling};
 use super::extensions::{DiscoveryEmptyReason, HookEntry, McpServerStatus, SkillEntry};
 use super::ids::{AgentId, ConnectionId, Cursor, ItemId, RequestId, RunId, ThreadId, TurnId};
@@ -49,13 +51,14 @@ use super::method::{
     ItemPageResult, McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams,
     ModelListResult, PageDirection, Params, REGISTERED_WORD_PATTERN, ResultBody, ReviewScope,
     ReviewStartParams, SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult,
-    TURN_WAITING_CAUSES, ThreadArchiveParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
-    ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult, ThreadResult,
-    ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary, ThreadUpdateParams,
-    TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams, TurnSteerParams,
-    TurnWaiting, UsageReadParams, WorkflowListParams, WorkflowListResult, WorkflowResult,
-    WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams,
-    WorkflowStatusParams,
+    TURN_WAITING_CAUSES, TURN_WAITING_SCOPES, ThreadArchiveParams, ThreadForkParams,
+    ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams, ThreadReadParams,
+    ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams, ThreadStartParams,
+    ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult, TurnResult,
+    TurnStartParams, TurnSteerParams, TurnWaiting, UsageReadParams, WORKSPACE_PATH_MAX_BYTES,
+    WorkflowListParams, WorkflowListResult, WorkflowResult, WorkflowResumeParams,
+    WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams, WorkflowStatusParams,
+    WorkspaceFilesParams, WorkspaceFilesResult, WorkspacePath,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -82,14 +85,14 @@ use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, NAME_MAX_BYTES, Name,
     Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText,
-    TABLE_COLUMNS_MAX,
+    TABLE_COLUMNS_MAX, Text,
 };
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::identity::NativeSessionId;
 
 use crate::ports::checkout::GitObjectId;
-use crate::ports::inference::{ArtefactKind, CapacityScope, ReplaySubstitute};
+use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
 
 pub use crate::schema::*;
 
@@ -224,6 +227,11 @@ macro_rules! wire_enum_schemas {
 }
 
 wire_enum_schemas!(
+    crate::ports::policy::RuleEffect,
+    crate::ports::policy::PermissionMode,
+    crate::ports::policy::WorkspaceTrust,
+    crate::ports::hooks::HookClass,
+    crate::conversation::index::AnsweredVia,
     crate::model::Engine,
     crate::model::RequestClass,
     crate::model::ReasoningForm,
@@ -235,6 +243,16 @@ wire_enum_schemas!(
     super::item::ApprovalDecision,
     super::request::WithdrawnCode,
     super::thread::TurnState,
+    super::item::ToolOperation,
+    super::item::MessagePart,
+    super::item::ToolRefusalKind,
+    super::item::LeftOutReach,
+    crate::mention::MentionKind,
+    crate::model::GrantScope,
+    super::turn_instructions::InstructionSource,
+    super::turn_instructions::NotAppliedReason,
+    crate::ports::work::DispositionRefusal,
+    crate::run_receipt::UnknownReason,
     super::outcome::Execution,
     super::outcome::Validation,
     super::outcome::Durability,
@@ -267,6 +285,7 @@ wire_enum_schemas!(
     ContextEditor,
     OmissionReason,
     crate::ports::inference::InferenceRefusal,
+    crate::ports::inference::RefusalCategory,
     crate::ports::inference::Control,
     crate::ports::inference::StripReason,
     crate::tools::effect::IsolationMechanism,
@@ -354,6 +373,7 @@ impl WireSchema for Item {
             required::<super::item::ItemStatus>("status"),
             required::<BoundedVec<ActionId, LIST_MAX>>("actions"),
             required::<ItemBody>("body"),
+            optional::<super::item::StretchSummary>("stretch_summary"),
         ])
     }
 }
@@ -383,6 +403,10 @@ impl WireSchema for ItemBody {
                 (ItemKind::Artifact.wire(), ArtifactBody::schema()),
                 (ItemKind::Result.wire(), ResultCard::schema()),
                 (ItemKind::Commission.wire(), CommissionCard::schema()),
+                (
+                    ItemKind::Explainer.wire(),
+                    super::item::ExplainerBody::schema(),
+                ),
             ],
         )
     }
@@ -395,6 +419,24 @@ impl WireSchema for MessageBody {
             required_nullable::<super::item::ReplyControls>("controls"),
             required_nullable::<Content>("text"),
             required::<bool>("truncated"),
+            optional::<
+                BoundedVec<crate::upload::UploadRef, { super::item::MESSAGE_ATTACHMENTS_MAX }>,
+            >("attachments"),
+            optional::<super::item::MessagePart>("part"),
+        ])
+    }
+}
+
+/// A stored copy in the uploads place (`crate::upload::UploadRef`), as a
+/// message attaches it (record word 4, R11).
+impl WireSchema for crate::upload::UploadRef {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("id"),
+            required::<Name>("name"),
+            required::<Name>("media_type"),
+            required_schema("bytes", json!({ "type": "integer", "minimum": 1 })),
+            required::<Name>("sha256"),
         ])
     }
 }
@@ -468,7 +510,157 @@ impl WireSchema for ToolBody {
             required_nullable::<McpCallOutcome>("mcp_outcome"),
             required_nullable::<TableBody>("structured"),
             required_nullable::<AttemptOwner>("attempt_owner"),
+            optional::<super::item::ToolOrigin>("origin"),
+            optional::<super::item::ToolOperation>("operation"),
+            optional::<super::item::ToolTarget>("target"),
+            optional::<super::item::AdmittedBy>("admitted_by"),
+            optional::<super::item::ToolRefusal>("refusal"),
+            optional::<super::item::ToolDecisionSource>("refused_by"),
+            optional::<crate::mention::MentionRef>("mention"),
         ])
+    }
+}
+
+impl WireSchema for super::item::ToolTarget {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<Label>("path"),
+            required_nullable::<Label>("host"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::AdmittedBy {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("asked", empty()),
+                ("rule", object(vec![required::<Name>("rule")])),
+                (
+                    "grant",
+                    object(vec![required::<crate::model::GrantScope>("scope")]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for super::item::ToolRefusal {
+    fn schema() -> Value {
+        object(vec![
+            required::<super::item::ToolRefusalKind>("kind"),
+            required::<Content>("pattern"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::AllToolsCeiling {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<super::item::LeftOutReach, 5>>("except"),
+            required::<u64>("expires_at_unix_ms"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::StretchSummary {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("text"),
+            required::<ItemId>("first_item"),
+            required::<OperationId>("summary_call"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::ExplainerBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("title"),
+            required::<Content>("markup"),
+            required::<Content>("text_fallback"),
+            required::<u32>("height_max"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::ToolOrigin {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("built_in", empty()),
+                (
+                    "package",
+                    object(vec![
+                        // An id's schema, not `PackageId`'s pattern: the Swift
+                        // generator reads no `pattern` on a plain string. The Rust
+                        // decoder still refuses an id that is not reverse-domain.
+                        required_schema("package", crate::ident::Id::schema()),
+                        required::<Digest>("generation"),
+                    ]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for super::turn_instructions::InstructionsDigest {
+    fn schema() -> Value {
+        Digest::schema()
+    }
+}
+
+impl WireSchema for super::turn_instructions::TurnInstructions {
+    fn schema() -> Value {
+        object(vec![
+            required::<super::turn_instructions::InstructionsDigest>("composed"),
+            required::<
+                BoundedVec<
+                    super::turn_instructions::InstructionSourceRecord,
+                    { super::turn_instructions::INSTRUCTION_SOURCES_MAX },
+                >,
+            >("sources"),
+        ])
+    }
+}
+
+impl WireSchema for super::turn_instructions::InstructionSourceRecord {
+    fn schema() -> Value {
+        object(vec![
+            required::<super::turn_instructions::InstructionSource>("source"),
+            required::<Label>("name"),
+            required::<super::turn_instructions::InstructionState>("state"),
+        ])
+    }
+}
+
+impl WireSchema for super::turn_instructions::InstructionState {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                (
+                    "applied",
+                    object(vec![
+                        required::<Digest>("digest"),
+                        required_nullable::<Revision>("revision"),
+                    ]),
+                ),
+                ("off", empty()),
+                ("none", empty()),
+                (
+                    "not_applied",
+                    object(vec![
+                        required::<super::turn_instructions::NotAppliedReason>("reason"),
+                    ]),
+                ),
+            ],
+        )
     }
 }
 
@@ -548,6 +740,9 @@ impl WireSchema for ApprovalBody {
             required_nullable::<super::item::GrantCeiling>("always"),
             required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
             required_nullable::<super::item::ApprovalDecision>("decision"),
+            optional::<super::item::AllToolsCeiling>("all_tools"),
+            optional::<bool>("summary_cut"),
+            optional::<crate::conversation::index::AnsweredVia>("answered_via"),
         ])
     }
 }
@@ -561,7 +756,38 @@ impl WireSchema for ResultCard {
             required::<Generation>("generation"),
             required::<ResultRequest>("result"),
             required_nullable::<ResultAnswer>("decision"),
+            optional::<super::result::RecordedOutcome>("recorded"),
         ])
+    }
+}
+
+impl WireSchema for super::result::RecordedOutcome {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("accepted", empty()),
+                (
+                    "rejected",
+                    object(vec![required::<RejectCategory>("category")]),
+                ),
+                (
+                    "rejected_with_revision",
+                    object(vec![
+                        required::<RejectCategory>("category"),
+                        required::<crate::ports::work::CommissionId>("revision"),
+                    ]),
+                ),
+                (
+                    "refused",
+                    object(vec![required::<crate::ports::work::DispositionRefusal>(
+                        "code",
+                    )]),
+                ),
+                ("no_decision", empty()),
+            ],
+        )
     }
 }
 
@@ -711,6 +937,17 @@ impl WireSchema for ErrorBody {
             required_nullable::<UnresolvedState>("unresolved"),
             required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
             required_nullable::<super::item::EffectChange>("effect_change"),
+            optional::<crate::ports::inference::ProviderRefusal>("declined"),
+            optional_schema("detail", error_detail_schema()),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::inference::ProviderRefusal {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ports::inference::RefusalCategory>("category"),
+            required_nullable::<ShortText>("explanation"),
         ])
     }
 }
@@ -892,6 +1129,76 @@ impl WireSchema for ArtifactBody {
             required_nullable::<ItemId>("source"),
             required_nullable::<i64>("exit_code"),
             required_nullable::<ContentRef>("content"),
+            optional::<Label>("title"),
+            optional::<crate::mention::MentionRef>("mention"),
+        ])
+    }
+}
+
+/// `ErrorBody.detail`: every word of [`super::item::ERROR_DETAILS`].
+fn error_detail_schema() -> Value {
+    let words: Vec<Value> = super::item::ERROR_DETAILS
+        .iter()
+        .flat_map(|row| row.details.iter().map(|word| Value::from(*word)))
+        .collect();
+    json!({ "type": "string", "enum": words })
+}
+
+impl WireSchema for super::item::ToolDecisionSource {
+    fn schema() -> Value {
+        use crate::ports::policy::{PermissionMode, RuleEffect, WorkspaceTrust};
+        tagged(
+            "kind",
+            "body",
+            vec![
+                (
+                    "protected_floor",
+                    object(vec![required::<Label>("pattern")]),
+                ),
+                (
+                    "rule",
+                    object(vec![required::<Id>("id"), required::<RuleEffect>("effect")]),
+                ),
+                ("grant", object(vec![required::<Id>("request")])),
+                (
+                    "grant_expired",
+                    object(vec![
+                        required::<Id>("request"),
+                        required::<u64>("expires_at_unix_ms"),
+                    ]),
+                ),
+                ("mode", object(vec![required::<PermissionMode>("mode")])),
+                ("trust", object(vec![required::<WorkspaceTrust>("trust")])),
+                (
+                    "hook",
+                    object(vec![
+                        required::<Id>("id"),
+                        required::<crate::ports::hooks::HookClass>("class"),
+                    ]),
+                ),
+                ("sandbox", empty()),
+                ("opaque", empty()),
+                (
+                    "approval",
+                    object(vec![
+                        required::<Id>("request"),
+                        required_nullable::<Name>("answered_via"),
+                    ]),
+                ),
+                ("expiry", object(vec![required::<Id>("request")])),
+            ],
+        )
+    }
+}
+
+impl WireSchema for crate::mention::MentionRef {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("provider"),
+            required::<crate::mention::MentionKind>("kind"),
+            required::<Opaque>("id"),
+            required::<Opaque>("revision"),
+            required::<Label>("label"),
         ])
     }
 }
@@ -998,6 +1305,9 @@ fn server_request_schema(only: &[&str]) -> Value {
         required::<u64>("opened_at_unix_ms"),
         required::<DecisionFields>("decision"),
         required_schema("payload", server_request_payload_schema(only)),
+        optional::<BoundedVec<super::item::ApprovalDecision, { super::request::OFFERED_MAX }>>(
+            "offered",
+        ),
     ])
 }
 
@@ -1126,6 +1436,10 @@ impl WireSchema for ResultRequest {
             required_nullable::<ContentRef>("diff"),
             required::<PrincipalRef>("producer"),
             required_nullable::<PrincipalRef>("receiver"),
+            optional::<crate::ports::work::CommissionId>("commission"),
+            optional::<Id>("task"),
+            optional::<super::turn_instructions::TurnInstructions>("instructions"),
+            optional::<u64>("elapsed_ms"),
         ])
     }
 }
@@ -1237,7 +1551,12 @@ impl WireSchema for ResultCost {
             vec![
                 ("known", object(vec![required::<Label>("line")])),
                 ("pending", empty()),
-                ("unknown", empty()),
+                (
+                    "unknown",
+                    object(vec![optional::<crate::run_receipt::UnknownReason>(
+                        "reason",
+                    )]),
+                ),
             ],
         )
     }
@@ -1384,6 +1703,7 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListParams::schema(),
         MethodName::ModelCapabilities => ModelCapabilitiesParams::schema(),
         MethodName::UsageRead => UsageReadParams::schema(),
+        MethodName::WorkspaceFiles => WorkspaceFilesParams::schema(),
         MethodName::WorkPropose
         | MethodName::WorkAdmit
         | MethodName::WorkSubmit
@@ -1446,6 +1766,7 @@ fn result_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListResult::schema(),
         MethodName::ModelCapabilities => ModelCapabilities::schema(),
         MethodName::UsageRead => UsageReport::schema(),
+        MethodName::WorkspaceFiles => WorkspaceFilesResult::schema(),
         MethodName::WorkPropose
         | MethodName::WorkAdmit
         | MethodName::WorkSubmit
@@ -1760,19 +2081,15 @@ fn registered_words(words: &[&str]) -> Value {
 }
 
 /// The body of a `turn_waiting` event. Every member is required and none
-/// admits null. `scope` registers exactly the inference port's
-/// [`CapacityScope`] words; the two durations are integers of 0 to
-/// `u32::MAX` milliseconds.
+/// admits null. `scope` registers exactly [`TURN_WAITING_SCOPES`] (the
+/// inference port's `CapacityScope` words and `service`); the two durations
+/// are integers of 0 to `u32::MAX` milliseconds.
 impl WireSchema for TurnWaiting {
     fn schema() -> Value {
-        let scopes: Vec<&str> = CapacityScope::ALL
-            .iter()
-            .map(|scope| scope.wire())
-            .collect();
         object(vec![
             required::<TurnId>("turn"),
             required_schema("cause", registered_words(TURN_WAITING_CAUSES)),
-            required_schema("scope", registered_words(&scopes)),
+            required_schema("scope", registered_words(TURN_WAITING_SCOPES)),
             required::<u32>("retry_in_ms"),
             required::<u32>("gives_up_in_ms"),
         ])
@@ -1917,6 +2234,34 @@ impl WireSchema for ThreadListResult {
         object(vec![
             required::<BoundedVec<ThreadSummary, PAGE_MAX_ITEMS>>("threads"),
             required_nullable::<ThreadId>("next"),
+        ])
+    }
+}
+
+impl WireSchema for WorkspacePath {
+    fn schema() -> Value {
+        Text::<WORKSPACE_PATH_MAX_BYTES>::schema()
+    }
+}
+
+impl WireSchema for WorkspaceFilesParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("query_id"),
+            required_nullable::<Text<256>>("query"),
+            required::<Limit<PAGE_MAX_ITEMS>>("limit"),
+            required_nullable::<Cursor>("cursor"),
+        ])
+    }
+}
+
+impl WireSchema for WorkspaceFilesResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("query_id"),
+            required::<BoundedVec<WorkspacePath, PAGE_MAX_ITEMS>>("rows"),
+            required_nullable::<Cursor>("next"),
+            required::<bool>("partial"),
         ])
     }
 }
@@ -2525,6 +2870,18 @@ impl WireSchema for Expectation {
             required::<BoundedVec<Label, LIST_MAX>>("hidden_text"),
             required::<BoundedVec<ItemId, LIST_MAX>>("gaps"),
             required::<super::thread::TurnState>("final_turn_state"),
+            required_nullable::<StatusRowExpectation>("status_row"),
+        ])
+    }
+}
+
+impl WireSchema for StatusRowExpectation {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<Label, LIST_MAX>>("must_show"),
+            required::<BoundedVec<Label, LIST_MAX>>("must_hide"),
+            required_nullable::<Role>("role"),
+            required_nullable::<Role>("role_absent"),
         ])
     }
 }
@@ -2536,6 +2893,7 @@ impl WireSchema for ItemExpectation {
             required::<ItemKind>("kind"),
             required::<super::item::ItemStatus>("status"),
             required_nullable::<Role>("status_role"),
+            required_nullable::<Role>("status_role_absent"),
             required::<BoundedVec<Label, LIST_MAX>>("must_show"),
             required::<BoundedVec<Label, LIST_MAX>>("must_hide"),
             required::<bool>("collapsed_by_default"),

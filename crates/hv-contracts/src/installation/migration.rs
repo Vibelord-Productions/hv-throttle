@@ -116,6 +116,23 @@ pub fn cutover_refusal_is_ambiguous_store(detail: &str) -> bool {
         .is_some_and(|(word, _)| word == CUTOVER_AMBIGUOUS_STORE)
 }
 
+/// The opening word of the detail of a cutover refusal made by the owner's
+/// probe before anything moves: this host's kernel names no peer program, or
+/// a program the target set records is not the installed file (A5-1 of the
+/// cutover switch; integration's ruling of 19 November 2026). It travels
+/// under [`RefusalReason::PreconditionFailed`] and is a reader's handle until
+/// [`RefusalReason`] carries the reason. Read a detail with
+/// [`cutover_refusal_is_peer_admission_unavailable`].
+pub const CUTOVER_PEER_ADMISSION_UNAVAILABLE: &str = "peer_admission_unavailable";
+
+/// Whether a cutover refusal's detail opens with
+/// [`CUTOVER_PEER_ADMISSION_UNAVAILABLE`] before its first colon.
+pub fn cutover_refusal_is_peer_admission_unavailable(detail: &str) -> bool {
+    detail
+        .split_once(':')
+        .is_some_and(|(word, _)| word == CUTOVER_PEER_ADMISSION_UNAVAILABLE)
+}
+
 /// The version a migration schema string names, if it is one.
 pub fn schema_version(schema: &str) -> Option<u32> {
     let digits = schema.strip_prefix(MIGRATION_SCHEMA_PREFIX)?;
@@ -135,6 +152,52 @@ pub fn step_id(store: &Id, to_schema: u64) -> Result<Id, BoundError> {
 /// location change has no target schema.
 pub fn cutover_step_id(store: &Id) -> Result<Id, BoundError> {
     Id::new(&format!("{}@cutover", store.as_str()))
+}
+
+/// The path of an owner's backup copy of one store, under `home`:
+/// `state/<state_dir>/backup/<operation_id>/<store>.sqlite` (row 5a-17 C2,
+/// rocket-review's final word). The ONE rule: the owner that writes the copy
+/// and the activation that checks it both call it, so there is no second
+/// spelling and no path on the wire. `state_dir` is the owner's declared
+/// state directory and `store` its store id, each 1 to 64 bytes of `a`-`z`,
+/// `0`-`9` and `-`, so neither can name `..`, a separator, a dot or a control
+/// character; the operation id is a canonical UUIDv7 by its own type.
+pub fn owner_backup_copy(
+    home: &std::path::Path,
+    state_dir: &str,
+    operation_id: &OperationId,
+    store: &Id,
+) -> Result<std::path::PathBuf, BackupPathError> {
+    if !is_path_segment(state_dir) {
+        return Err(BackupPathError::StateDir);
+    }
+    if !is_path_segment(store.as_str()) {
+        return Err(BackupPathError::Store);
+    }
+    Ok(home
+        .join("state")
+        .join(state_dir)
+        .join("backup")
+        .join(operation_id.as_str())
+        .join(format!("{}.sqlite", store.as_str())))
+}
+
+/// One segment of an owner's backup path: 1 to 64 bytes of `a`-`z`, `0`-`9`
+/// and `-`.
+fn is_path_segment(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Why [`owner_backup_copy`] refused to name a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupPathError {
+    /// The state directory is not 1 to 64 bytes of `a`-`z`, `0`-`9` and `-`.
+    StateDir,
+    /// The store is not 1 to 64 bytes of `a`-`z`, `0`-`9` and `-`.
+    Store,
 }
 
 /// A migration file's digest, as an owner's journal records it and a release

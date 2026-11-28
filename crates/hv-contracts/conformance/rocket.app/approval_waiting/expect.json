@@ -1,0 +1,40 @@
+{
+  "claims": [
+    "C3"
+  ],
+  "client_render_cases": [],
+  "final_turn_state": "running",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-90",
+      "kind": "approval",
+      "must_hide": [],
+      "must_show": [
+        "cargo test"
+      ],
+      "risk_flags": [
+        "network"
+      ],
+      "status": "awaiting_approval",
+      "status_role": "status-approval",
+      "status_role_absent": null
+    }
+  ],
+  "status_row": {
+    "must_hide": [],
+    "must_show": [
+      "needs approval"
+    ],
+    "role": "status-approval",
+    "role_absent": null
+  },
+  "stream": "approval_waiting"
+}

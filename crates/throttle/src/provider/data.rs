@@ -276,10 +276,15 @@ pub(super) fn facts(provider: &Provider) -> &'static Facts {
 /// Resolve a user-supplied provider name (case-insensitive, alias-aware).
 /// Unknown names fall back to the default provider.
 pub(super) fn from_name(name: &str) -> Provider {
+    from_known_name(name).unwrap_or_default()
+}
+
+/// Resolve a user-supplied provider name (case-insensitive, alias-aware);
+/// an unknown name is `None`, never the default provider (VIBE-3641).
+pub(super) fn from_known_name(name: &str) -> Option<Provider> {
     let lower = name.to_ascii_lowercase();
     MATRIX
         .iter()
         .find(|f| f.display == lower || f.aliases.contains(&lower.as_str()))
         .map(|f| f.provider.clone())
-        .unwrap_or_default()
 }

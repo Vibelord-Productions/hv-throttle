@@ -28,7 +28,9 @@ use common::{
     BODY_MAX, T0, cursor, item, item_id, labels, message, name, server_requests, short, thread,
     thread_id, turn_completed, turn_running,
 };
-use hv_contracts::conversation::rocket_app::codec::{decode_document, decode_notification, encode};
+use hv_contracts::conversation::rocket_app::codec::{
+    decode, decode_document, decode_notification, encode,
+};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::eval::{Outcome, RejectCategory};
 
@@ -144,12 +146,22 @@ fn status_role(item: &Item) -> Option<Role> {
     match item.status {
         ItemStatus::Running => Some(Role::StatusWorking),
         ItemStatus::Failed | ItemStatus::Refused => Some(Role::StatusError),
+        // A Result awaiting acceptance is not an approval: no role is
+        // required, and status-approval is excluded (status_role_absent).
+        ItemStatus::AwaitingApproval if matches!(item.body, ItemBody::Result(_)) => None,
         ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
         ItemStatus::AwaitingInput => Some(Role::StatusInput),
         ItemStatus::Substituted | ItemStatus::Interrupted => Some(Role::Warning),
         ItemStatus::Cancelled | ItemStatus::Denied => Some(Role::Muted),
         ItemStatus::Completed | ItemStatus::Pending => None,
     }
+}
+
+/// The role no span of `item`'s row may carry: status-approval for a Result
+/// awaiting acceptance (member 14), none for every other item.
+fn status_role_absent(item: &Item) -> Option<Role> {
+    (matches!(item.body, ItemBody::Result(_)) && item.status == ItemStatus::AwaitingApproval)
+        .then_some(Role::StatusApproval)
 }
 
 /// The expectation for `item` as the stream leaves it.
@@ -168,6 +180,7 @@ fn expect_item(
         kind: item.body.kind(),
         status: item.status,
         status_role: status_role(item),
+        status_role_absent: status_role_absent(item),
         must_show: labels(must_show),
         must_hide: labels(must_hide),
         collapsed_by_default: collapsed,
@@ -192,7 +205,69 @@ fn expectation(
         hidden_text: labels(hidden_text),
         gaps: BoundedVec::new(gaps).expect("gaps"),
         final_turn_state,
+        status_row: None,
     }
+}
+
+/// The status row a stream leaves when the requests open at its end are the
+/// session's: an approval reads "needs approval" in status-approval, a
+/// Result awaiting acceptance reads neither (the coordinator's placement of
+/// 21 November 2026; Lanes' repair makes the terminal hold it).
+fn status_row(needs_approval: bool) -> StatusRowExpectation {
+    if needs_approval {
+        StatusRowExpectation {
+            must_show: labels(&["needs approval"]),
+            must_hide: BoundedVec::empty(),
+            role: Some(Role::StatusApproval),
+            role_absent: None,
+        }
+    } else {
+        StatusRowExpectation {
+            must_show: BoundedVec::empty(),
+            must_hide: labels(&["needs approval"]),
+            role: None,
+            role_absent: Some(Role::StatusApproval),
+        }
+    }
+}
+
+/// C3, the status row's positive half: a running turn whose one approval
+/// waits for its answer. The session's status row reads "needs approval",
+/// painted in status-approval.
+fn approval_waiting() -> Built {
+    // Its own item id (i-90): every reader that folds the kit's streams
+    // together by item id (hv-client's all_kinds goldens) keeps
+    // approvals_race's i-8 as that stream leaves it.
+    let waiting = item(
+        90,
+        ItemStatus::AwaitingApproval,
+        common::approval_of(1, ApprovalKind::Command, None),
+    );
+    let request = ServerRequest {
+        item: waiting.id.clone(),
+        ..server_requests()[0].clone()
+    };
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: waiting.clone(),
+    });
+    stream.durable(EventPayload::RequestOpened { request });
+    // The stream is read while the approval waits: it ends on a lagged
+    // resync, as checkpoint_watermark does, which keeps what the client
+    // holds (no reread), so the turn still runs and the request is open.
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
+    let mut expected = expectation(
+        "approval_waiting",
+        &[ConformanceLeg::C3],
+        vec![expect_item(&waiting, &["cargo test"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Running,
+    );
+    expected.status_row = Some(status_row(true));
+    (stream.events, expected)
 }
 
 /// C1: messages, tools, file changes and errors, with their compact forms
@@ -221,8 +296,10 @@ fn transcript() -> Built {
             unresolved: None,
             inference_refusal: None,
             effect_change: None,
+            declined: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
+            detail: None,
         }),
     );
     let mut stream = Stream::new();
@@ -239,7 +316,7 @@ fn transcript() -> Built {
         vec![
             expect_item(&you, &["Make select faster"], &[], false),
             expect_item(&text, &["Select now reads"], &[], false),
-            expect_item(&tool, &["shell"], &[], false),
+            expect_item(&tool, &["cargo test"], &[], false),
             expect_item(&failed, &["linear.search"], &[], false),
             expect_item(&edit, &["select.rs", "+14"], &[], false),
             expect_item(&error, &["The stream was cut"], &[], false),
@@ -603,7 +680,7 @@ fn artifacts_usage() -> Built {
         "artifacts_usage",
         &[ConformanceLeg::C8],
         vec![
-            expect_item(&tool, &["shell"], &[], false),
+            expect_item(&tool, &["cargo test"], &[], false),
             expect_item(&artifact, &["unsaved", "-1"], &[], false),
         ],
         &[],
@@ -719,6 +796,7 @@ fn card_of(
             generation: request.generation,
             result: result.clone(),
             decision,
+            recorded: None,
         }),
     )
 }
@@ -871,7 +949,7 @@ fn result_cards() -> Built {
     let unknown_cost = result_request_of(
         8,
         VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
-        ResultCost::Unknown {},
+        ResultCost::Unknown { reason: None },
     );
     let late = card_of(15, &unknown_cost, ItemStatus::AwaitingApproval, None);
     let mut stream = Stream::new();
@@ -897,7 +975,7 @@ fn result_cards() -> Built {
         )
         .expect("withdrawal"),
     });
-    let expected = expectation(
+    let mut expected = expectation(
         "result_cards",
         &[ConformanceLeg::C10],
         vec![
@@ -927,7 +1005,12 @@ fn result_cards() -> Built {
             ),
             expect_item(
                 &late,
-                &["inconclusive", "cost unknown", "receiver usr-host"],
+                &[
+                    "inconclusive",
+                    "cost unknown",
+                    "receiver usr-host",
+                    "no decision yet",
+                ],
                 &["pass"],
                 false,
             ),
@@ -936,6 +1019,10 @@ fn result_cards() -> Built {
         Vec::new(),
         TurnState::Completed,
     );
+    // Two Results wait for acceptance, no turn runs, nothing else is open:
+    // the status row reads no approval (the coordinator's placement of 21
+    // November 2026).
+    expected.status_row = Some(status_row(false));
     (
         stream.completed_then_cards(&[(late.clone(), unknown_cost.clone())]),
         expected,
@@ -1027,6 +1114,8 @@ fn runtime_facts() -> Built {
             }),
             inference_refusal: None,
             effect_change: None,
+            declined: None,
+            detail: None,
         }),
     );
     stream.run(unresolved.clone());
@@ -1039,6 +1128,8 @@ fn runtime_facts() -> Built {
             unresolved: None,
             inference_refusal: None,
             effect_change: None,
+            declined: None,
+            detail: None,
         }),
     );
     stream.run(store.clone());
@@ -1161,6 +1252,13 @@ fn announced(tool: &str, summary: &str, call: &str) -> ToolBody {
         mcp_outcome: None,
         structured: None,
         attempt_owner: None,
+        origin: None,
+        operation: None,
+        admitted_by: None,
+        refusal: None,
+        target: None,
+        refused_by: None,
+        mention: None,
     }
 }
 
@@ -1274,7 +1372,7 @@ fn tool_cancelled() -> Built {
     let expected = expectation(
         "tool_cancelled",
         &[ConformanceLeg::C1],
-        vec![expect_item(&stopped, &["shell"], &[], false)],
+        vec![expect_item(&stopped, &["cargo bench"], &[], false)],
         &[],
         Vec::new(),
         TurnState::Completed,
@@ -1338,7 +1436,7 @@ fn tool_denied() -> Built {
         "tool_denied",
         &[ConformanceLeg::C3],
         vec![
-            expect_item(&call, &["shell"], &[], false),
+            expect_item(&call, &["cargo test"], &[], false),
             expect_item(&denied, &["cargo test"], &[], false),
         ],
         &[],
@@ -1371,7 +1469,7 @@ fn tool_refused() -> Built {
     let expected = expectation(
         "tool_refused",
         &[ConformanceLeg::C1],
-        vec![expect_item(&refused, &["shell"], &[], false)],
+        vec![expect_item(&refused, &["rm -rf"], &[], false)],
         &[],
         Vec::new(),
         TurnState::Completed,
@@ -1447,7 +1545,7 @@ fn tool_interrupted() -> Built {
     let expected = expectation(
         "tool_interrupted",
         &[ConformanceLeg::C1],
-        vec![expect_item(&cut, &["shell"], &[], false)],
+        vec![expect_item(&cut, &["cargo test"], &[], false)],
         &[],
         Vec::new(),
         TurnState::Interrupted,
@@ -1460,6 +1558,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("transcript", transcript()),
         ("streaming_resume", streaming_resume()),
         ("approvals_race", approvals_race()),
+        ("approval_waiting", approval_waiting()),
         ("reasoning_forms", reasoning_forms()),
         ("pty_block", pty_block()),
         ("agents_workflow", agents_workflow()),
@@ -1516,8 +1615,9 @@ fn the_checked_in_streams_match_the_builders() {
         .collect();
     assert_eq!(
         built.len(),
-        19,
-        "twelve streams, S15's commission_cards and the six scenes of 20 November 2026"
+        20,
+        "twelve streams, S15's commission_cards, the six scenes of 20 November 2026 and \
+         approval_waiting (the kit's status row, 21 November 2026)"
     );
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
@@ -1809,6 +1909,27 @@ fn turn_waiting_is_live_only_in_the_kit() {
     assert!(problems.contains(&wanted), "missed {wanted}: {problems:?}");
 }
 
+/// The notification-only road gives, for every line of every recorded stream, exactly the value the full
+/// decode gives (the browser's conversation module decodes events by that road only).
+#[test]
+fn every_recorded_line_decodes_on_the_notification_only_road_as_the_full_decode_does() {
+    let mut lines_read = 0;
+    for (name, events, expected) in streams() {
+        let [(_, lines), _] = files_of(&events, &expected);
+        for (index, line) in lines.lines().enumerate() {
+            let full = match decode(line.as_bytes(), BODY_MAX) {
+                Ok(Message::Notification(notification)) => *notification,
+                other => panic!("{name} line {index}: the full decode gives {other:?}"),
+            };
+            let only = decode_notification(line.as_bytes(), BODY_MAX)
+                .unwrap_or_else(|error| panic!("{name} line {index}: {error}"));
+            assert_eq!(only, full, "{name} line {index}");
+            lines_read += 1;
+        }
+    }
+    assert!(lines_read > 0, "the recorded set holds lines");
+}
+
 #[test]
 fn every_line_and_expectation_decodes_strictly() {
     for (name, events, expected) in streams() {
@@ -2008,4 +2129,82 @@ fn start_order_problems(name: &str, events: &[Event]) -> Vec<String> {
         started.insert(&item.id);
     }
     problems
+}
+
+/// Member 14's kit statement (integration's form of 21 November 2026, Rocket!'s
+/// (a)): a Result awaiting acceptance is not an approval, so its expectation
+/// requires no status role and names `status-approval` as a role no span of its
+/// row may carry; every other item excludes none. Read from the committed kit,
+/// so the statement is the kit's, not the leg's.
+#[test]
+fn a_waiting_result_states_that_its_row_carries_no_approval_role() {
+    let path = conformance_dir().join("result_cards").join("expect.json");
+    let text = fs::read_to_string(&path).expect("result_cards/expect.json");
+    let expect: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let items = expect["items"].as_array().expect("items");
+    for item in items {
+        let id = item["item"].as_str().expect("item id");
+        let waiting_result = item["kind"] == "result" && item["status"] == "awaiting_approval";
+        let (role, absent) = (&item["status_role"], item.get("status_role_absent"));
+        if waiting_result {
+            assert!(
+                role.is_null(),
+                "{id}: a waiting Result requires no status role"
+            );
+            assert_eq!(
+                absent.and_then(|value| value.as_str()),
+                Some("status-approval"),
+                "{id}: a waiting Result names status-approval as absent"
+            );
+        } else {
+            assert!(
+                absent.is_some_and(|value| value.is_null()),
+                "{id}: no role is excluded, written null"
+            );
+        }
+    }
+}
+
+/// The kit's status row (rocket-review's finding on member 14, class C; the
+/// coordinator's placement of 21 November 2026): `result_cards`, whose only
+/// open requests at its end are Results awaiting acceptance, states a row
+/// that reads no "needs approval" and never status-approval;
+/// `approval_waiting`, with one approval waiting, states a row that reads
+/// "needs approval" in status-approval; every other stream states none,
+/// written null. Read from the committed kit, so the statement is the kit's.
+#[test]
+fn the_kit_states_the_status_row_of_a_waiting_result_and_of_a_waiting_approval() {
+    let mut stated = Vec::new();
+    for entry in fs::read_dir(conformance_dir()).expect("the kit") {
+        let dir = entry.expect("an entry").path();
+        let Ok(text) = fs::read_to_string(dir.join("expect.json")) else {
+            continue;
+        };
+        let expect: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let stream = expect["stream"].as_str().expect("stream").to_owned();
+        let row = expect.get("status_row").expect("status_row is written");
+        if row.is_null() {
+            continue;
+        }
+        let (show, hide) = (&row["must_show"], &row["must_hide"]);
+        let needs = serde_json::json!(["needs approval"]);
+        match stream.as_str() {
+            "result_cards" => {
+                assert_eq!(hide, &needs, "{stream}: hides the approval words");
+                assert_eq!(show, &serde_json::json!([]), "{stream}");
+                assert!(row["role"].is_null(), "{stream}: any role will do");
+                assert_eq!(row["role_absent"], "status-approval", "{stream}");
+            }
+            "approval_waiting" => {
+                assert_eq!(show, &needs, "{stream}: shows the approval words");
+                assert_eq!(hide, &serde_json::json!([]), "{stream}");
+                assert_eq!(row["role"], "status-approval", "{stream}");
+                assert!(row["role_absent"].is_null(), "{stream}");
+            }
+            other => panic!("{other}: a status row the kit does not name"),
+        }
+        stated.push(stream);
+    }
+    stated.sort();
+    assert_eq!(stated, ["approval_waiting", "result_cards"]);
 }

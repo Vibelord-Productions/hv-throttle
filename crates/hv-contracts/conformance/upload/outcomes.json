@@ -1,0 +1,218 @@
+{
+  "schema": "hypervibe.upload-outcomes/1",
+  "contract": "crates/hv-contracts/src/upload.rs UploadOutcome",
+  "readers": [
+    "crates/hv-contracts/tests/upload.rs (the contract's own decoder)",
+    "apps/hyper-web/test/uploads.test.mjs (the Hyper page's list)"
+  ],
+  "about": "wire is the JSON text of one outcome as it came; ok is whether the contract takes it; page_ok, where present, is the Hyper page's reader where it differs, page_note says why. A taken case is the type's own encoding: decoding then encoding gives the same value. A size past 2^53 - 1 decodes exactly in Rust and Swift, but JSON.parse rounds it: a JavaScript reader refuses any size above 2^53 - 1 (as the Hyper page does) or reads bytes as a string, never as a rounded number.",
+  "cases": [
+    {
+      "why": "an unknown member",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"},\"note\":\"x\"}",
+      "ok": false
+    },
+    {
+      "why": "a stored outcome with a refusal",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"},\"refusal\":\"too_large\"}",
+      "ok": false
+    },
+    {
+      "why": "a stored outcome without its reference",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\"}",
+      "ok": false
+    },
+    {
+      "why": "a stored outcome whose reference is null",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":null}",
+      "ok": false
+    },
+    {
+      "why": "a refused outcome with a reference",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"too_large\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a refused outcome without its word",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\"}",
+      "ok": false
+    },
+    {
+      "why": "a refusal word the contract does not have",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"virus\"}",
+      "ok": false
+    },
+    {
+      "why": "an outcome word the contract does not have",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"kept\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "an unknown member of the reference",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"path\":\"/home/x/a.pdf\"}}",
+      "ok": false
+    },
+    {
+      "why": "a missing member of the reference",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000}}",
+      "ok": false
+    },
+    {
+      "why": "an id that climbs",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"../up\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "an id that begins with a dot",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\".up\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "an id over 64 bytes",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a stored name with a slash",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"x/notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a stored name that begins with a dash",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"-notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a stored name over 64 bytes",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a digest in capitals",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a digest of 63 digits",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a copy of no bytes",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":0,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a negative size",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":-1,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a size that is not a whole number",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1.5,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a media type with a quote",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/\\\"pdf\\\"\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a media type over 64 bytes",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "an empty dropped name",
+      "wire": "{\"dropped\":\"\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a dropped name with a control character",
+      "wire": "{\"dropped\":\"a\\u0007.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a dropped name with a carriage return",
+      "wire": "{\"dropped\":\"a\\r.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a dropped name with a lone surrogate",
+      "wire": "{\"dropped\":\"half\\ud800.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "a dropped name over 256 bytes",
+      "wire": "{\"dropped\":\"\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": false
+    },
+    {
+      "why": "no object at all",
+      "wire": "\"stored\"",
+      "ok": false
+    },
+    {
+      "why": "a stored outcome",
+      "wire": "{\"dropped\":\"notes.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": true
+    },
+    {
+      "why": "the edges: a tab and a newline in the dropped name, a 64-byte stored name, a size of 2^53 - 1",
+      "wire": "{\"dropped\":\"a\\tb\\n.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.pdf\",\"media_type\":\"application/pdf\",\"bytes\":9007199254740991,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": true
+    },
+    {
+      "why": "the edges: a 256-byte dropped name and a 64-byte media type",
+      "wire": "{\"dropped\":\"\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"bytes\":1000,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": true
+    },
+    {
+      "why": "a size past 2^53 - 1",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"stored\",\"upload\":{\"id\":\"up-0001\",\"name\":\"notes.pdf\",\"media_type\":\"application/pdf\",\"bytes\":9007199254740992,\"sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}",
+      "ok": true,
+      "page_ok": false,
+      "page_note": "the page's codec refuses a size above 2^53 - 1 (a JavaScript number is exact only that far)"
+    },
+    {
+      "why": "refused: too_large",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"too_large\"}",
+      "ok": true
+    },
+    {
+      "why": "refused: too_many",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"too_many\"}",
+      "ok": true
+    },
+    {
+      "why": "refused: place_full",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"place_full\"}",
+      "ok": true
+    },
+    {
+      "why": "refused: kind_refused",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"kind_refused\"}",
+      "ok": true
+    },
+    {
+      "why": "refused: not_the_input_holder",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"not_the_input_holder\"}",
+      "ok": true
+    },
+    {
+      "why": "refused: other_machine",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"other_machine\"}",
+      "ok": true
+    },
+    {
+      "why": "refused: interrupted",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"interrupted\"}",
+      "ok": true
+    },
+    {
+      "why": "refused: empty",
+      "wire": "{\"dropped\":\"a.pdf\",\"outcome\":\"refused\",\"refusal\":\"empty\"}",
+      "ok": true
+    }
+  ]
+}

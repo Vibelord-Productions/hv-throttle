@@ -80,6 +80,7 @@
 //! context's ledger (`crate::strip_ledger`). The response stream is decoded
 //! by [`stream::SseDecoder`].
 
+pub(crate) mod cache_marks;
 pub mod catalog;
 pub mod operations;
 pub(crate) mod pacing;
@@ -89,11 +90,12 @@ pub mod run_budget;
 pub mod socket;
 mod stream;
 pub mod team_budget;
+pub mod trial_budget;
 pub mod usage;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
-pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StreamLimits};
+pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StopDetails, StreamLimits};
 pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
 
 /// A test-only guard that disables the native stream's aggregate retention
@@ -128,12 +130,13 @@ use futures_util::StreamExt as _;
 use hv_contracts::ident::{BoundedVec, Id, Name, ShortText};
 use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
-    AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
-    Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
-    QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
-    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
-    INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
+    AttemptCostBasis, AttemptFact, AttemptOwner, CacheWriteBucket, CapacityCause, CapacityClass,
+    CapacityScope, Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent,
+    InferenceOutcome, InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters,
+    ProviderRefusal, QuotaMovement, QuotaMovements, QuotaWindow, ReasoningDisposition,
+    RedeliveredContent, RefusalCategory, RefusedControl, ReplayDisposition, ServedRoute,
+    Settlement, SettlementStatus, StopReason, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES,
+    REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -712,6 +715,9 @@ pub struct NativeServices {
     /// The team budget authority (team wave PR 6). A call of a team
     /// principal is refused, fail closed, when the composition mounted none.
     pub team_budget: Option<team_budget::TeamBudgetMount>,
+    /// The campaign trial gate (VIBE-3730). A campaign trial's call is
+    /// refused, fail closed, when the composition mounted none.
+    pub trial_budget: Option<trial_budget::TrialBudgetMount>,
     /// The per-commission run-budget authority checked before upstream bytes.
     pub run_budget: Option<run_budget::RunBudgetMount>,
     /// The operation index (L24 A02): one dispatch per operation while its
@@ -796,6 +802,25 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         Err("commission ledger reader is unavailable".to_owned())
     }
 
+    /// The ledger of one commission and scope AND which of `request_ids`
+    /// have a usage fact of that commission, read in ONE snapshot
+    /// (VIBE-3660a). The default refuses, so a gate that asks it fails
+    /// closed on a reader that cannot answer.
+    fn commission_ledger_with_facts(
+        &self,
+        _scope: &str,
+        _commission_id: &str,
+        _request_ids: &[String],
+    ) -> Result<
+        (
+            hv_inference::store::fact::RunLedger,
+            std::collections::BTreeSet<String>,
+        ),
+        String,
+    > {
+        Err("commission ledger with facts reader is unavailable".to_owned())
+    }
+
     /// Read the facts of one session and scope, where a budgeted request
     /// names no commission (VIBE-3289). `session_id` is the native session
     /// id's 128 bits in canonical UUID text, the form the writer stores.
@@ -834,6 +859,7 @@ impl NativeServices {
         Self {
             custody,
             team_budget: None,
+            trial_budget: None,
             run_budget: None,
             operations: Arc::new(operations::NativeOperations::new(
                 config.operations.settled_max,
@@ -883,6 +909,29 @@ impl std::fmt::Debug for NativeInferenceMount {
     }
 }
 
+/// The provider's token counts for one attempt, as the serve loop's row
+/// states them (VIBE-3730, the metered settlement of a campaign trial).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttemptUsage {
+    /// Uncached prompt tokens.
+    pub input: u64,
+    /// Output tokens the provider generated.
+    pub output: u64,
+    /// Cache-read prompt tokens.
+    pub cache_read: u64,
+    /// Cache-write prompt tokens: one figure, with no five-minute or
+    /// one-hour split.
+    pub cache_creation: u64,
+    /// The attempt was dispatched at the fast speed, which bills at the fast
+    /// rate.
+    pub fast: bool,
+    /// The counts are whole: a provider terminal was observed with explicit
+    /// input and output counts. Counts that are not whole (a stream cut
+    /// before its end, no usage stated, a malformed usage) understate what
+    /// the provider bills, and are never priced.
+    pub whole: bool,
+}
+
 /// One attempt the serve loop recorded for a native-route request. Its
 /// utilisation readings are floats, so it is `PartialEq` only.
 #[derive(Clone, Debug, PartialEq)]
@@ -928,6 +977,9 @@ pub struct NativeAttempt {
     /// `transport`). The body tap never measured it, so its cost basis is
     /// `unknown`.
     pub header_stage: Option<String>,
+    /// The provider's token counts, when the serve loop's row carries them;
+    /// `None` for an attempt that ended at the header stage.
+    pub usage: Option<AttemptUsage>,
 }
 
 impl NativeAttempt {
@@ -1089,6 +1141,47 @@ pub fn durable_match(
         .map_err(|error| error.to_string())
 }
 
+/// The claim row of a served call on the local socket: its identity, its
+/// frame digest, and the billing of the pool it was admitted under.
+fn claim_row(
+    identity: &NativeIdentity,
+    catalog_revision: String,
+    billing: run_budget::PoolBilling,
+    now_ms: u64,
+) -> hv_inference::store::request::RequestRow {
+    hv_inference::store::request::RequestRow {
+        // The gate's own word for the pool the call was admitted under,
+        // written once with the claim (VIBE-3660, second part). After a
+        // restart it tells a cut subscription call, which nothing bills,
+        // from one an API key may have billed.
+        dispatch_billing: Some(billing.wire().to_owned()),
+        request_id: identity.request_id.clone(),
+        operation_id: Some(identity.operation_id.clone()),
+        principal_id: Some(identity.principal.clone()),
+        organization_id: identity.organization.clone(),
+        payload_digest: Some(identity.payload_digest.clone()),
+        request_class: Some(identity.request_class.clone()),
+        catalog_revision: Some(catalog_revision),
+        received_at_us: i64::try_from(now_ms.saturating_mul(1000)).unwrap_or(i64::MAX),
+        ingress: "uds".to_owned(),
+        route: "served".to_owned(),
+        attribution: serde_json::to_string(&identity.attribution).ok(),
+        ..Default::default()
+    }
+}
+
+/// The claim row of the call `context` serves: its identity, and the billing
+/// of the pool that serves it, both read from the route context, so the
+/// handler names neither.
+fn claim_row_of(
+    context: &NativeRouteContext,
+    catalog_revision: String,
+    now_ms: u64,
+) -> hv_inference::store::request::RequestRow {
+    let billing = run_budget::PoolBilling::of(context);
+    claim_row(context.identity(), catalog_revision, billing, now_ms)
+}
+
 /// Claim custody and acknowledge its durable row before the caller dispatches.
 /// The index serializes concurrent requests within this daemon. A dropped
 /// future retains custody; only a confirmed failure before commit releases it.
@@ -1096,9 +1189,10 @@ pub async fn claim_before_dispatch(
     state: &crate::state::StateStore,
     operations: &Arc<operations::NativeOperations>,
     request: &InferenceRequest,
-    identity: &NativeIdentity,
+    context: &NativeRouteContext,
     now_ms: u64,
 ) -> Result<operations::OperationClaim, operations::Decision> {
+    let identity = context.identity();
     let key = identity.operation_key();
     let claim = operations.claim(
         key.clone(),
@@ -1110,20 +1204,7 @@ pub async fn claim_before_dispatch(
     let lineage = display.lineage.as_mut().expect("native lineage");
     lineage.route = crate::inference_outcome::RouteReason::Unknown;
     identity.stamp(lineage, true);
-    let row = hv_inference::store::request::RequestRow {
-        request_id: identity.request_id.clone(),
-        operation_id: Some(identity.operation_id.clone()),
-        principal_id: Some(identity.principal.clone()),
-        organization_id: identity.organization.clone(),
-        payload_digest: Some(identity.payload_digest.clone()),
-        request_class: Some(identity.request_class.clone()),
-        catalog_revision: Some(request.catalog_revision.0.to_string()),
-        received_at_us: i64::try_from(now_ms.saturating_mul(1000)).unwrap_or(i64::MAX),
-        ingress: "uds".to_owned(),
-        route: "served".to_owned(),
-        attribution: serde_json::to_string(&identity.attribution).ok(),
-        ..Default::default()
-    };
+    let row = claim_row_of(context, request.catalog_revision.0.to_string(), now_ms);
     #[cfg(feature = "test-support")]
     if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
         return Ok(claim.defer_commit(state.clone(), row, display));
@@ -1348,6 +1429,9 @@ pub fn reconciled_response(
 /// serve loop as a request extension.
 #[derive(Debug)]
 pub struct NativeRouteContext {
+    /// What the body sent to the provider held (VIBE-3682), for the terminal
+    /// log line; zeros until the route sets it.
+    request_shape: Mutex<RequestShape>,
     ledger: StripLedger,
     base: ControlsReceipt,
     capability_epoch: Option<u64>,
@@ -1370,6 +1454,136 @@ pub struct NativeRouteContext {
     /// the outcome's `request_id` is the request record's, and stamps it on
     /// every row it writes for the call.
     identity: NativeIdentity,
+    /// The body's twin with the provider's cache marks, and where it may be
+    /// sent ([`Self::marked_body_for`]); `None` for a call the route does not
+    /// mark.
+    cache_twin: Mutex<Option<CacheTwin>>,
+}
+
+/// A marked call's two bodies (THR-FR-17): the plain one the serve loop
+/// starts from, its twin with the cache marks, and the first account the loop
+/// asked the twin for.
+struct CacheTwin {
+    plain: Bytes,
+    marked: Bytes,
+    first_account: Option<String>,
+}
+
+/// Counts and the account's name only: the two bodies are a person's
+/// conversation and never go into a debug line.
+impl std::fmt::Debug for CacheTwin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheTwin")
+            .field("plain_bytes", &self.plain.len())
+            .field("marked_bytes", &self.marked.len())
+            .field("first_account", &self.first_account)
+            .finish()
+    }
+}
+
+/// What the body sent to the provider held, counted (VIBE-3682): the
+/// request's replayed reasoning blocks, forwarded and refused, and its
+/// messages by role as sent. No content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RequestShape {
+    /// Reasoning blocks replayed byte for byte.
+    pub reasoning_forwarded: u64,
+    /// Reasoning parts not replayed (custody did not hold them).
+    pub reasoning_refused: u64,
+    /// `user` messages in the body.
+    pub user_messages: u64,
+    /// `assistant` messages in the body.
+    pub assistant_messages: u64,
+}
+
+/// The [`RequestShape`] of a planned and rendered request (VIBE-3682).
+pub fn request_shape(plan: &Plan, rendered: &Rendered) -> RequestShape {
+    let mut shape = RequestShape {
+        user_messages: rendered.user_messages,
+        assistant_messages: rendered.assistant_messages,
+        ..RequestShape::default()
+    };
+    for disposition in &plan.reasoning {
+        match disposition {
+            ReasoningDisposition::ForwardedVerbatim { .. } => {
+                shape.reasoning_forwarded = shape.reasoning_forwarded.saturating_add(1);
+            }
+            ReasoningDisposition::Refused { .. } => {
+                shape.reasoning_refused = shape.reasoning_refused.saturating_add(1);
+            }
+        }
+    }
+    shape
+}
+
+/// VIBE-3682 part 1a: the provider's refusal categories (its refusal page,
+/// read 23 Nov 2026). An unknown category is logged as `other` and never as
+/// itself.
+const STOP_CATEGORIES: &[&str] = &[
+    "cyber",
+    "bio",
+    "frontier_llm",
+    "reasoning_extraction",
+    "general_harms",
+];
+
+/// The category of a stop as a closed word for the "native call ended"
+/// line: a provider category, `other` for an unknown one, `uncategorized`
+/// when stop_details named none, `no_details` when stop_details was null and
+/// `absent` when none was read. The explanation never reaches the line.
+fn stop_category_word(details: &StopDetails) -> &'static str {
+    match details {
+        StopDetails::Absent => "absent",
+        StopDetails::Null => "no_details",
+        StopDetails::Category(None) => "uncategorized",
+        StopDetails::Category(Some(word)) => STOP_CATEGORIES
+            .iter()
+            .copied()
+            .find(|known| *known == word)
+            .unwrap_or("other"),
+    }
+}
+
+/// The provider's stop words the terminal line names as they are
+/// (VIBE-3682). Any other word is logged as `other`.
+const STOP_WORDS: &[&str] = &[
+    "end_turn",
+    "max_tokens",
+    "tool_use",
+    "stop_sequence",
+    "refusal",
+    "pause_turn",
+    "model_context_window_exceeded",
+];
+
+/// How many characters of an unknown stop word the line keeps.
+const STOP_RAW_CHARS: usize = 64;
+
+/// The stop word the terminal line logs, from a closed set (VIBE-3682
+/// review, class C). The provider's string is never written raw into a
+/// person-read log: a known word is logged as itself, an absent one as
+/// `none`, and any other as `other` with the word itself beside it, cut to
+/// [`STOP_RAW_CHARS`] characters (a cut word ends in `~`) and escaped so
+/// it holds printable ASCII and no space.
+fn stop_word(raw: Option<&str>) -> (&'static str, Option<String>) {
+    let Some(word) = raw else {
+        return ("none", None);
+    };
+    if let Some(known) = STOP_WORDS.iter().copied().find(|known| *known == word) {
+        return (known, None);
+    }
+    let mut shown = String::new();
+    for c in word.chars().take(STOP_RAW_CHARS) {
+        if c == ' ' {
+            shown.push_str("\\u{20}");
+        } else {
+            shown.extend(c.escape_default());
+        }
+    }
+    if word.chars().nth(STOP_RAW_CHARS).is_some() {
+        shown.push('~');
+    }
+    ("other", Some(shown))
 }
 
 /// One opaque block held for this request. The scope is the token carried by
@@ -1419,6 +1633,7 @@ impl NativeRouteContext {
         identity: NativeIdentity,
     ) -> Self {
         Self {
+            request_shape: Mutex::new(RequestShape::default()),
             ledger: StripLedger::new(),
             base,
             capability_epoch,
@@ -1431,7 +1646,71 @@ impl NativeRouteContext {
             fact_noted: tokio::sync::Notify::new(),
             fact_expected: std::sync::atomic::AtomicBool::new(false),
             identity,
+            cache_twin: Mutex::new(None),
         }
+    }
+
+    /// Give the call its marked twin: `plain` is the body the serve loop
+    /// starts from, `marked` the same body with the provider's cache marks.
+    pub fn set_marked_body(&self, plain: Bytes, marked: Bytes) {
+        *self.cache_twin.lock() = Some(CacheTwin {
+            plain,
+            marked,
+            first_account: None,
+        });
+    }
+
+    /// The marked twin, when this attempt may send it: the attempt goes to
+    /// the call's first account (the first one this is asked for), and
+    /// `current`, the body the serve loop holds for the attempt, is still the
+    /// plain body byte for byte. `None` for an attempt replayed to another
+    /// account (a cache written there is one the conversation's next call
+    /// does not read), for a body the loop rewrote (a strip, a reasoning
+    /// block dropped for the account), and for a call with no twin: the
+    /// attempt then sends what the loop holds, with no mark.
+    pub fn marked_body_for(&self, account: &str, current: &[u8]) -> Option<Bytes> {
+        let mut state = self.cache_twin.lock();
+        let twin = state.as_mut()?;
+        let first = twin.first_account.get_or_insert_with(|| account.to_owned());
+        (first.as_str() == account && twin.plain.as_ref() == current).then(|| twin.marked.clone())
+    }
+
+    /// Take a rendered call's marked twin, when it has one
+    /// ([`Self::set_marked_body`]), and answer the body the budgets hold the
+    /// call for: the twin with its marks, the longer of the two bodies and
+    /// the one the first attempt sends, or the plain body of a call that is
+    /// not marked.
+    pub fn take_marked_twin<'a>(&self, rendered: &'a Rendered) -> &'a [u8] {
+        match rendered.marked_body.as_deref() {
+            Some(marked) => {
+                self.set_marked_body(
+                    Bytes::copy_from_slice(&rendered.body),
+                    Bytes::copy_from_slice(marked),
+                );
+                marked
+            }
+            None => &rendered.body,
+        }
+    }
+
+    /// The two bodies of one attempt on `account`, each prepared for the
+    /// account's `scope` ([`Self::prepare_reasoning_body`]): the body the
+    /// serve loop holds, and beside it the call's marked twin when this
+    /// attempt may send it ([`Self::marked_body_for`], asked on the body as
+    /// the loop holds it, before it is prepared).
+    pub fn prepare_attempt_bodies(
+        &self,
+        account: &str,
+        body: &[u8],
+        scope: String,
+    ) -> (Bytes, Option<Bytes>) {
+        let marked = self
+            .marked_body_for(account, body)
+            .map(|marked| Bytes::from(self.prepare_reasoning_body(&marked, scope.clone())));
+        (
+            Bytes::from(self.prepare_reasoning_body(body, scope)),
+            marked,
+        )
     }
 
     /// Whether an API-key account can serve this call: the pool holds one.
@@ -1499,6 +1778,16 @@ impl NativeRouteContext {
     pub fn with_api_key_accounts(mut self, names: HashSet<String>) -> Self {
         self.api_key_accounts = names;
         self
+    }
+
+    /// Record what the body sent to the provider held (VIBE-3682).
+    pub fn set_request_shape(&self, shape: RequestShape) {
+        *self.request_shape.lock() = shape;
+    }
+
+    /// What the body sent to the provider held; zeros until set.
+    pub fn request_shape(&self) -> RequestShape {
+        *self.request_shape.lock()
     }
 
     /// Attach the request's held opaque blocks before the serve loop starts.
@@ -1639,6 +1928,16 @@ impl NativeRouteContext {
             after,
             parked: lineage.parked,
             header_stage: None,
+            usage: Some(AttemptUsage {
+                input: log.input_tokens,
+                output: log.output_tokens,
+                cache_read: log.cache_read_tokens,
+                cache_creation: log.cache_creation_tokens,
+                fast: log.fast,
+                whole: log.outcome.as_ref().is_some_and(|outcome| {
+                    outcome.usage_completeness == crate::quota::UsageCompleteness::Definitive
+                }),
+            }),
         };
         self.push(attempt);
     }
@@ -1670,6 +1969,7 @@ impl NativeRouteContext {
             after: (None, None),
             parked: false,
             header_stage: Some(reason),
+            usage: None,
         });
     }
 
@@ -1770,14 +2070,16 @@ pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
 }
 
 /// One recorded attempt as the port's attempt fact. `serving` is the
-/// decoder's usage, which only the serving attempt
-/// ([`NativeAttempt::serves`]) carries as its counters; every other
+/// decoder's usage and `cache_write` its cache write by billed lifetime
+/// ([`stream::SseDecoder::cache_write_buckets`]), which only the serving
+/// attempt ([`NativeAttempt::serves`]) carries as its counters; every other
 /// attempt's counters are unknown.
 pub fn attempt_fact(
     attempt: &NativeAttempt,
     number: u32,
     requested: &ModelRef,
     serving: Option<&Usage>,
+    cache_write: &[CacheWriteBucket],
 ) -> AttemptFact {
     use crate::inference_outcome::SettlementStatus as Observed;
     let served = attempt.serves();
@@ -1791,7 +2093,7 @@ pub fn attempt_fact(
         (true, Some(usage)) => NativeCounters {
             input: usage.input_tokens,
             cache_read: usage.cache_read_tokens,
-            cache_write: Vec::new(),
+            cache_write: cache_write.to_vec(),
             output: usage.output_tokens,
             reasoning: usage.reasoning_tokens,
             reported_total_input: None,
@@ -1832,19 +2134,20 @@ fn terminal_reason(attempt: &NativeAttempt) -> String {
 
 /// Every recorded attempt as the port's attempt fact, in record order: the
 /// facts the stream reports as `Attempt` events and `Completed` lists in
-/// `outcome.attempts`. `usage` is the stream's; only the serving attempt
-/// carries it.
+/// `outcome.attempts`. `usage` and `cache_write` are the stream's; only the
+/// serving attempt carries them.
 pub fn attempt_facts(
     attempts: &[NativeAttempt],
     requested: &ModelRef,
     usage: &Usage,
+    cache_write: &[CacheWriteBucket],
 ) -> Vec<AttemptFact> {
     attempts
         .iter()
         .enumerate()
         .map(|(index, attempt)| {
             let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            attempt_fact(attempt, number, requested, Some(usage))
+            attempt_fact(attempt, number, requested, Some(usage), cache_write)
         })
         .collect()
 }
@@ -1852,6 +2155,51 @@ pub fn attempt_facts(
 /// The outcome of a completed call: the served model and usage the stream
 /// reported, the serve loop's request id, the receipt and every recorded
 /// attempt with its cost basis.
+/// The provider's refusal for the outcome (VIBE-3682 part 1b; integration's
+/// contract member 050c66d7ef67): present only beside [`StopReason::Refused`],
+/// its category a closed word (an unknown word is [`RefusalCategory::Other`]
+/// and is never forwarded; none named, a null stop_details or none read is
+/// [`RefusalCategory::Unstated`]) and its explanation the decoder's cleaned,
+/// bounded text, absent when there is none.
+fn provider_refusal(decoder: &SseDecoder) -> Option<ProviderRefusal> {
+    if decoder.stop_reason().and_then(stop_reason_of) != Some(StopReason::Refused) {
+        return None;
+    }
+    let category = match decoder.stop_details() {
+        StopDetails::Category(Some(word)) => match word.as_str() {
+            "cyber" => RefusalCategory::Cyber,
+            "bio" => RefusalCategory::Bio,
+            "frontier_llm" => RefusalCategory::FrontierLlm,
+            "reasoning_extraction" => RefusalCategory::ReasoningExtraction,
+            "general_harms" => RefusalCategory::GeneralHarms,
+            _ => RefusalCategory::Other,
+        },
+        StopDetails::Category(None) | StopDetails::Null | StopDetails::Absent => {
+            RefusalCategory::Unstated
+        }
+    };
+    Some(ProviderRefusal {
+        category,
+        explanation: decoder
+            .refusal_explanation()
+            .and_then(|text| ShortText::new(text).ok()),
+    })
+}
+
+/// The closed [`StopReason`] for a provider's own stop word (VIBE-3682 item
+/// 2). A word this writer does not know claims nothing: the outcome's
+/// `stop` stays absent, never a guess.
+pub fn stop_reason_of(word: &str) -> Option<StopReason> {
+    match word {
+        "end_turn" => Some(StopReason::EndTurn),
+        "max_tokens" => Some(StopReason::OutputLimit),
+        "tool_use" => Some(StopReason::ToolUse),
+        "stop_sequence" => Some(StopReason::StopSequence),
+        "refusal" => Some(StopReason::Refused),
+        _ => None,
+    }
+}
+
 pub fn outcome(
     request: &InferenceRequest,
     decoder: &SseDecoder,
@@ -1860,7 +2208,12 @@ pub fn outcome(
     now_ms: u64,
 ) -> InferenceOutcome {
     let usage = decoder.usage();
-    let facts = attempt_facts(attempts, &request.model, &usage);
+    let facts = attempt_facts(
+        attempts,
+        &request.model,
+        &usage,
+        &decoder.cache_write_buckets(),
+    );
     let paid: Vec<&AttemptFact> = facts
         .iter()
         .filter(|fact| fact.capacity_class == Some(CapacityClass::Overflow))
@@ -1916,6 +2269,8 @@ pub fn outcome(
         turn_key: request.attribution.turn_key.clone(),
         controls: receipt,
         replay: context.replay(),
+        stop: decoder.stop_reason().and_then(stop_reason_of),
+        refusal: provider_refusal(decoder),
     }
 }
 
@@ -2276,7 +2631,7 @@ fn report_settled(
         .position(NativeAttempt::serves)
         .map_or(attempts.len(), |at| start + at);
     // None of these is the serving attempt: the stream's usage is not theirs.
-    let facts = attempt_facts(&attempts[..end], requested, &Usage::default());
+    let facts = attempt_facts(&attempts[..end], requested, &Usage::default(), &[]);
     *reported = end;
     emitter.report(&facts[start..])
 }
@@ -2435,8 +2790,30 @@ pub fn stream_response(
         // The metadata lines the operation settles with.
         let mut record: Vec<u8> = Vec::new();
         let mut open = true;
+        // VIBE-3629 M2: when the route last sent a byte. While the provider's
+        // stream is open and nothing else is sent (a tool call's input is
+        // held whole until its block stops; a thinking block may send no
+        // delta), a reader that takes liveness lines hears one at least every
+        // `liveness_every`, so its idle bound does not end the call.
+        let mut last_sent = tokio::time::Instant::now();
         while open && !emitter.cut {
-            let decoded = match data.next().await {
+            let next = match limits.liveness_every {
+                Some(every) => {
+                    let quiet = every.saturating_sub(last_sent.elapsed());
+                    match tokio::time::timeout(quiet, data.next()).await {
+                        Ok(next) => next,
+                        Err(_) => {
+                            yield Ok::<Bytes, std::convert::Infallible>(Bytes::from_static(
+                                hv_contracts::ports::inference::INFERENCE_LIVENESS_LINE,
+                            ));
+                            last_sent = tokio::time::Instant::now();
+                            continue;
+                        }
+                    }
+                }
+                None => data.next().await,
+            };
+            let decoded = match next {
                 Some(Ok(chunk)) => decoder.push_limited(&chunk, limits),
                 // The provider's stream ended (or failed): what remains.
                 _ => {
@@ -2455,7 +2832,8 @@ pub fn stream_response(
                     if head {
                         record.extend_from_slice(&bytes);
                     }
-                    yield Ok::<Bytes, std::convert::Infallible>(Bytes::from(bytes));
+                    last_sent = tokio::time::Instant::now();
+                    yield Ok(Bytes::from(bytes));
                 }
                 if head && !emitter.cut {
                     // The attempts that ended before this response's head
@@ -2481,7 +2859,12 @@ pub fn stream_response(
         // yet on the stream before the terminal line.
         drop(data);
         let attempts = context.attempts_after(ATTEMPT_RECORD_WAIT).await;
-        let facts = attempt_facts(&attempts, &request.model, &decoder.usage());
+        let facts = attempt_facts(
+            &attempts,
+            &request.model,
+            &decoder.usage(),
+            &decoder.cache_write_buckets(),
+        );
         let bytes = emitter.report(&facts[reported.min(facts.len())..]);
         if !bytes.is_empty() {
             record.extend_from_slice(&bytes);
@@ -2564,6 +2947,31 @@ pub fn stream_response(
         // The outcome is recorded before its line is sent: a caller that
         // hangs up now is answered with it on an identical repeat.
         record.extend_from_slice(&last);
+        // VIBE-3682: one line for every call that ends, with the provider's
+        // stop reason as a closed word (`stop_word`) and what its stream
+        // held by kind. No content: a turn that ended with no answer says
+        // from here whether text was sent and why the provider stopped.
+        let seen = decoder.seen();
+        let sent = context.request_shape();
+        let (stop, stop_raw) = stop_word(decoder.stop_reason());
+        tracing::info!(
+            request_id = %context.request_id(),
+            stop_reason = %stop,
+            stop_raw = stop_raw.as_deref().map(tracing::field::display),
+            stop_category = %stop_category_word(decoder.stop_details()),
+            thinking = seen.thinking,
+            redacted = seen.redacted,
+            text = seen.text,
+            text_bytes = seen.text_bytes,
+            tool_use = seen.tool_use,
+            other = seen.other,
+            skipped = seen.skipped,
+            req_reasoning_forwarded = sent.reasoning_forwarded,
+            req_reasoning_refused = sent.reasoning_refused,
+            req_user_messages = sent.user_messages,
+            req_assistant_messages = sent.assistant_messages,
+            "native call ended"
+        );
         claim.settle(record);
         yield Ok(Bytes::from(last));
     };
@@ -2575,15 +2983,105 @@ pub fn stream_response(
     response
 }
 
+/// What the route answers a dispatched call whose serve loop answered
+/// without a stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnservedAnswer {
+    /// The pool has no capacity now: the port's capacity answer, with the
+    /// operation's claim released. The caller may send the same operation
+    /// again, and the engine does.
+    Capacity,
+    /// A failed call: the attempts' lines and one `Failed` line under this
+    /// status. The engine sends nothing again on it.
+    Failed(StatusCode),
+}
+
+/// The answer for `status` after `attempts`: the serve loop's 429 (no
+/// account can take the call now) is the capacity answer, and every other
+/// status is a failed call.
+///
+/// One 429 is a failed call too: the one that follows an attempt on a
+/// metered lane (the overflow lane, or a key billed per call) that was sent
+/// and never answered: its header stage ended by a timeout or a transport
+/// end, or the serve loop replaced it before any content reached the route.
+/// That attempt may still be billed, and the capacity answer would have the
+/// engine send the same operation again, to be billed a second time. It is
+/// answered as the transport end it was (502), which the engine never sends
+/// again. On a prepaid subscription account nothing is billed twice, so the
+/// capacity answer and the retry it allows stay.
+pub fn unserved_answer(status: StatusCode, attempts: &[NativeAttempt]) -> UnservedAnswer {
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        return UnservedAnswer::Failed(status);
+    }
+    if metered_attempt_unanswered(attempts) {
+        UnservedAnswer::Failed(StatusCode::BAD_GATEWAY)
+    } else {
+        UnservedAnswer::Capacity
+    }
+}
+
+/// The reason word of a call that ended failed after an attempt on an
+/// account billed per call was sent and never answered (CAD-3799): the
+/// engine prints its own sentence for it, and the call is marked not
+/// retryable, because sending the same call again is what can be billed
+/// twice.
+pub const METERED_UNANSWERED_REASON: &str = "metered_attempt_unanswered";
+
+/// Whether one of `attempts` was on an account billed per call (the paid
+/// overflow lane, or a key billed per call) and was sent and never
+/// answered: its header stage ended by a timeout or a transport end, or the
+/// serve loop replaced it before any content reached the route. Such an
+/// attempt may still be billed. An attempt on a subscription account never
+/// counts, so a call whose attempts were all on subscription accounts never
+/// carries [`METERED_UNANSWERED_REASON`].
+pub fn metered_attempt_unanswered(attempts: &[NativeAttempt]) -> bool {
+    attempts.iter().any(|attempt| {
+        (attempt.paid || attempt.api_key)
+            && (attempt.parked
+                || matches!(
+                    attempt.header_stage.as_deref(),
+                    Some("timeout" | "transport")
+                ))
+    })
+}
+
+/// Answer a dispatched call whose serve loop answered without a stream, and
+/// end its claim with that answer ([`unserved_answer`]): the capacity answer
+/// releases the claim as a refusal, a failed call releases it as known.
+pub fn answer_unserved(
+    claim: operations::OperationClaim,
+    status: StatusCode,
+    headers: &HeaderMap,
+    request: &InferenceRequest,
+    context: &NativeRouteContext,
+) -> Response {
+    match unserved_answer(status, &context.attempts()) {
+        UnservedAnswer::Capacity => {
+            claim.release_refused();
+            capacity_response(headers, "the pool has no capacity for this call now")
+        }
+        UnservedAnswer::Failed(status) => {
+            claim.release();
+            failed_response(status, request, context)
+        }
+    }
+}
+
 /// A dispatched request whose serve loop answered something other than a
 /// stream or a capacity refusal: the fact of every attempt it made, as
-/// `Attempt` lines (BEY-7675), then one `Failed` line.
+/// `Attempt` lines (BEY-7675), then one `Failed` line. Its reason is the
+/// status's (`upstream_status_<status>`, retryable for a server error),
+/// except after an attempt on an account billed per call that was sent and
+/// never answered ([`metered_attempt_unanswered`]): then it is
+/// [`METERED_UNANSWERED_REASON`], not retryable, whichever of the three roads
+/// (the serve loop's "no capacity", a transport end, the request's time
+/// spent) ended the call.
 pub fn failed_response(
     status: StatusCode,
     request: &InferenceRequest,
     context: &NativeRouteContext,
 ) -> Response {
-    let facts = attempt_facts(&context.attempts(), &request.model, &Usage::default());
+    let facts = attempt_facts(&context.attempts(), &request.model, &Usage::default(), &[]);
     let (mut body, refused) = attempt_lines(&facts);
     let event = match refused {
         Some(refused) => {
@@ -2594,6 +3092,11 @@ pub fn failed_response(
                 retryable: false,
             }
         }
+        None if metered_attempt_unanswered(&context.attempts()) => InferenceEvent::Failed {
+            reason: hv_contracts::ident::Name::new(METERED_UNANSWERED_REASON)
+                .expect("static reason word"),
+            retryable: false,
+        },
         None => InferenceEvent::Failed {
             reason: hv_contracts::ident::Name::new(&format!("upstream_status_{}", status.as_u16()))
                 .expect("HTTP status is a bounded integer"),
@@ -2666,6 +3169,7 @@ mod tests {
             after: (Some(0.12), None),
             parked: false,
             header_stage: None,
+            usage: None,
         }
     }
 
@@ -2687,6 +3191,82 @@ mod tests {
             pool: Name::new("claude").unwrap(),
             model: Name::new("claude-sonnet-4-6").unwrap(),
             effort: None,
+        }
+    }
+
+    /// VIBE-3660, second part: the claim row says under which billing the
+    /// call was admitted, in the store's own three words, so a restarted
+    /// service can tell a cut subscription call from one an API key may
+    /// have billed. The value is the gate's own, never the caller's.
+    #[test]
+    fn a_claim_row_carries_the_billing_its_call_was_admitted_under() {
+        use run_budget::PoolBilling;
+        for (billing, word) in [
+            (PoolBilling::SubscriptionOnly, "subscription_only"),
+            (PoolBilling::ApiKeyCanServe, "api_key_can_serve"),
+            (PoolBilling::TeamSettled, "team_settled"),
+        ] {
+            let row = claim_row(&identity(), "7".to_owned(), billing, 5);
+            assert_eq!(
+                (
+                    row.dispatch_billing.as_deref(),
+                    row.route.as_str(),
+                    row.outcome.as_deref(),
+                    row.is_live_claim(),
+                ),
+                (Some(word), "served", None, true),
+                "OBSERVED (billing, route, outcome, a claim) of the claim row of a call \
+                 admitted under {billing:?}; EXPECTED the word {word:?} on a served claim"
+            );
+        }
+    }
+
+    /// The route hands the claim its context and nothing else: the claim
+    /// row's billing is the context's own pool billing, and its identity the
+    /// context's. A team's call is team-settled whatever accounts the pool
+    /// holds.
+    #[test]
+    fn the_claim_row_of_a_call_takes_its_billing_and_its_identity_from_the_route_context() {
+        for (organization, api_key, word) in [
+            (None, false, "subscription_only"),
+            (None, true, "api_key_can_serve"),
+            (
+                Some("0192a4c2-7d3e-7a10-8b2c-0000000000aa"),
+                true,
+                "team_settled",
+            ),
+        ] {
+            let mut identity = identity();
+            identity.organization = organization.map(str::to_owned);
+            let mut context = NativeRouteContext::new(
+                ControlsReceipt::default(),
+                HashMap::new(),
+                None,
+                identity.clone(),
+            );
+            if api_key {
+                context = context.with_api_key_accounts(HashSet::from(["main".to_owned()]));
+            }
+            let row = claim_row_of(&context, "7".to_owned(), 5);
+            assert_eq!(
+                (
+                    row.dispatch_billing.as_deref(),
+                    row.request_id.as_str(),
+                    row.operation_id.as_deref(),
+                    row.organization_id.as_deref(),
+                    row.is_live_claim(),
+                ),
+                (
+                    Some(word),
+                    identity.request_id.as_str(),
+                    Some(identity.operation_id.as_str()),
+                    organization,
+                    true,
+                ),
+                "OBSERVED (billing, request id, operation id, organization, a claim) of the \
+                 claim row of a call with organization {organization:?} on a pool where an API \
+                 key can serve = {api_key}; EXPECTED the context's own"
+            );
         }
     }
 
@@ -2918,6 +3498,43 @@ mod tests {
         assert!(!account_serves_native_route(&Provider::OpenAI, true, false));
     }
 
+    /// THR-FR-17: the attempt that served the call carries the stream's
+    /// cache write by billed lifetime in its counters; an attempt that did
+    /// not serve carries none (the control).
+    // req: THR-FR-17
+    #[test]
+    fn the_serving_attempts_counters_carry_the_cache_write_by_lifetime() {
+        let usage = Usage {
+            input_tokens: Some(120),
+            output_tokens: Some(10),
+            cache_read_tokens: Some(30_000),
+            cache_write_tokens: Some(2_700),
+            ..Usage::default()
+        };
+        let buckets = [
+            CacheWriteBucket {
+                lifetime_s: Some(300),
+                tokens: 2_000,
+            },
+            CacheWriteBucket {
+                lifetime_s: Some(3_600),
+                tokens: 700,
+            },
+        ];
+        let served = attempt(false, 200);
+        assert!(served.serves());
+        let fact = attempt_fact(&served, 1, &requested(), Some(&usage), &buckets);
+        assert_eq!(fact.counters.cache_write, buckets);
+        assert_eq!(fact.counters.cache_read, Some(30_000));
+        assert_eq!(fact.counters.input, Some(120));
+
+        let refused = attempt(false, 529);
+        assert!(!refused.serves());
+        let fact = attempt_fact(&refused, 1, &requested(), Some(&usage), &buckets);
+        assert!(fact.counters.cache_write.is_empty());
+        assert_eq!(fact.counters, NativeCounters::default());
+    }
+
     /// VIBE-3166: an attempt an API-key account served outside the paid lane
     /// is API-key capacity on the fact, with an unknown cost basis: never a
     /// subscription, never paid-and-settled, never free.
@@ -2926,7 +3543,7 @@ mod tests {
         let mut served = attempt(false, 200);
         served.api_key = true;
         assert_eq!(served.capacity_class(), CapacityClass::ApiKey);
-        let fact = attempt_fact(&served, 1, &requested(), None);
+        let fact = attempt_fact(&served, 1, &requested(), None, &[]);
         assert_eq!(fact.capacity_class, Some(CapacityClass::ApiKey));
         assert_eq!(fact.settled_micros, None);
         let basis = fact.cost_basis.unwrap();
@@ -3035,7 +3652,7 @@ mod tests {
 
     #[test]
     fn native_inference_cost_basis_subscription_reports_quota_movement_and_unknown_fee() {
-        let fact = attempt_fact(&attempt(false, 200), 1, &requested(), None);
+        let fact = attempt_fact(&attempt(false, 200), 1, &requested(), None, &[]);
         let basis = fact.cost_basis.unwrap();
         assert_eq!(basis.basis, CostBasisKind::Subscription);
         assert_eq!(
@@ -3060,7 +3677,7 @@ mod tests {
         let mut settled = attempt(true, 200);
         settled.settlement = Observed::Exact;
         settled.settled_micros = Some(1_234);
-        let fact = attempt_fact(&settled, 1, &requested(), None);
+        let fact = attempt_fact(&settled, 1, &requested(), None, &[]);
         assert_eq!(fact.settled_micros, Some(1_234));
         assert_eq!(fact.capacity_class, Some(CapacityClass::Overflow));
         assert_eq!(fact.cost_basis.unwrap().basis, CostBasisKind::Paid);
@@ -3068,11 +3685,88 @@ mod tests {
         let mut unpriced = attempt(true, 200);
         unpriced.settlement = Observed::Unresolved;
         unpriced.settled_micros = None;
-        let fact = attempt_fact(&unpriced, 1, &requested(), None);
+        let fact = attempt_fact(&unpriced, 1, &requested(), None, &[]);
         assert_eq!(fact.settled_micros, None);
         let json = serde_json::to_value(&fact).unwrap();
         assert!(json["settled_micros"].is_null());
         assert!(json["cost_basis"]["allocated_fee"].is_null());
+    }
+
+    /// THR-FR-17: the handler's one call takes a rendered call's twin and
+    /// answers the body the budgets hold: the marked one. A call that is not
+    /// marked leaves no twin and is held for its plain body (the control).
+    // req: THR-FR-17
+    #[test]
+    fn a_rendered_calls_twin_is_taken_and_the_budgets_hold_the_marked_body() {
+        let rendered = |marked: Option<&[u8]>| Rendered {
+            body: br#"{"model":"m","messages":[]}"#.to_vec(),
+            betas: Vec::new(),
+            user_messages: 0,
+            assistant_messages: 0,
+            marked_body: marked.map(<[u8]>::to_vec),
+        };
+        let context =
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity());
+        let plain = rendered(None);
+        assert_eq!(context.take_marked_twin(&plain), plain.body.as_slice());
+        assert_eq!(context.marked_body_for("acct-1", &plain.body), None);
+
+        let twin: &[u8] = br#"{"model":"m","messages":[],"mark":1}"#;
+        let marked = rendered(Some(twin));
+        let context =
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity());
+        assert_eq!(context.take_marked_twin(&marked), twin);
+        assert_eq!(
+            context.marked_body_for("acct-1", &marked.body).as_deref(),
+            Some(twin),
+            "the first attempt is handed the twin the handler took"
+        );
+    }
+
+    /// THR-FR-17, m3: the marked twin goes to the call's first account, on
+    /// the body's own bytes, and nowhere else. The first two asserts are the
+    /// control of every `None` below: the twin IS handed out.
+    // req: THR-FR-17
+    #[test]
+    fn the_marked_twin_goes_to_the_calls_first_account_on_the_bodys_own_bytes_and_nowhere_else() {
+        let plain = Bytes::from_static(br#"{"model":"m","messages":[]}"#);
+        let marked = Bytes::from_static(br#"{"model":"m","messages":[],"mark":1}"#);
+        let context =
+            NativeRouteContext::new(ControlsReceipt::default(), HashMap::new(), None, identity());
+        assert_eq!(
+            context.marked_body_for("acct-1", &plain),
+            None,
+            "a call with no twin has none to send"
+        );
+        context.set_marked_body(plain.clone(), marked.clone());
+        let first = context.marked_body_for("acct-1", &plain);
+        assert_eq!(
+            first.as_ref(),
+            Some(&marked),
+            "OBSERVED {first:?} for the first attempt of the call; EXPECTED the marked twin"
+        );
+        let again = context.marked_body_for("acct-1", &plain);
+        assert_eq!(
+            again.as_ref(),
+            Some(&marked),
+            "OBSERVED {again:?} for a second attempt on the first account; EXPECTED the marked twin"
+        );
+        let replayed = context.marked_body_for("acct-2", &plain);
+        assert_eq!(
+            replayed, None,
+            "OBSERVED the twin for an attempt replayed to another account"
+        );
+        let rewritten = context.marked_body_for("acct-1", br#"{"model":"m","messages":[],"x":0}"#);
+        assert_eq!(
+            rewritten, None,
+            "OBSERVED the twin for a body the serve loop rewrote"
+        );
+        let back = context.marked_body_for("acct-1", &plain);
+        assert_eq!(
+            back.as_ref(),
+            Some(&marked),
+            "OBSERVED {back:?} for the first account after a replay elsewhere; EXPECTED the marked twin"
+        );
     }
 
     #[test]
@@ -3156,6 +3850,7 @@ mod tests {
             "inference.recorded.max_account_record_bytes",
             "inference.recorded.max_bytes",
             "inference.recorded.recordings_directory",
+            "inference.remote.campaign_cap_micro_usd",
             "inference.remote.enabled",
             "inference.remote.forward_peer_uid",
             "inference.remote.introspection_socket",
@@ -3178,6 +3873,7 @@ mod tests {
             "inference.runtime.stream_tap",
             "inference.socket_path",
             "inference.stream.events_max",
+            "inference.stream.liveness_ms",
             "inference.stream.retained_bytes_max",
             "inference.team.daily_budget",
             "inference.team.default_model",
@@ -3294,6 +3990,14 @@ mod tests {
         assert_eq!(integer("inference.stream.events_max"), (256, 1_048_576));
         assert_eq!(events.unit, hv_contracts::settings::Unit::Events);
         assert_eq!(events.scopes, vec![hv_contracts::settings::Scope::Machine]);
+        let liveness = descriptor("inference.stream.liveness_ms");
+        assert_eq!(liveness.default, serde_json::json!(stream.liveness_ms));
+        assert_eq!(integer("inference.stream.liveness_ms"), (10, 25_000));
+        assert_eq!(liveness.unit, hv_contracts::settings::Unit::Milliseconds);
+        assert_eq!(
+            liveness.scopes,
+            vec![hv_contracts::settings::Scope::Machine]
+        );
         for (key, default, range) in [
             (
                 "inference.reasoning_block_retention",
@@ -3361,9 +4065,22 @@ mod tests {
             "inference.remote.public_base_url",
             "inference.remote.introspection_socket",
             "inference.remote.service_socket",
+            "inference.remote.campaign_cap_micro_usd",
         ] {
             assert!(descriptor(key).default.is_null(), "{key}");
         }
+        // VIBE-3730: the campaign cap is this machine's setting only (no
+        // team document carries it), with no default and the code's range.
+        assert_eq!(remote.campaign_cap_micro_usd, None);
+        assert_eq!(
+            integer("inference.remote.campaign_cap_micro_usd"),
+            widen(crate::config::RemoteInferenceConfig::CAMPAIGN_CAP_MICRO_USD_RANGE)
+        );
+        assert_eq!(
+            descriptor("inference.remote.campaign_cap_micro_usd").scopes,
+            vec![hv_contracts::settings::Scope::Machine],
+            "the campaign cap is settable on the team server's machine only"
+        );
         for (key, default, range) in [
             (
                 "inference.remote.introspection_timeout",
@@ -3605,6 +4322,7 @@ mod tests {
             StreamLimits {
                 retained_bytes_max: 1 << 20,
                 events_max: 10_000,
+                liveness_every: None,
             },
         );
         (response, context, feed)
@@ -3629,6 +4347,324 @@ mod tests {
     /// that served the call, written once and noted on the call's context.
     /// The provider bills what it wrote before the cut, so the call must not
     /// be invisible to the receipt.
+    /// VIBE-3682: the request's shape counts the replayed reasoning by its
+    /// disposition and takes the rendered body's messages by role.
+    #[test]
+    fn the_request_shape_counts_replayed_reasoning_and_messages_by_role() {
+        let plan = Plan {
+            reasoning: vec![
+                ReasoningDisposition::ForwardedVerbatim {
+                    block_ref: hv_contracts::ident::Id::new("blk_forwarded").unwrap(),
+                },
+                ReasoningDisposition::Refused {
+                    block_ref: hv_contracts::ident::Id::new("blk_refused").unwrap(),
+                    reason: InferenceRefusal::ReasoningBlockUnavailable,
+                },
+                ReasoningDisposition::Refused {
+                    block_ref: hv_contracts::ident::Id::new("blk_refused_2").unwrap(),
+                    reason: InferenceRefusal::ReasoningBlockUnavailable,
+                },
+            ],
+            ..Plan::default()
+        };
+        let rendered = Rendered {
+            body: Vec::new(),
+            betas: Vec::new(),
+            user_messages: 2,
+            assistant_messages: 1,
+            marked_body: None,
+        };
+        assert_eq!(
+            request_shape(&plan, &rendered),
+            RequestShape {
+                reasoning_forwarded: 1,
+                reasoning_refused: 2,
+                user_messages: 2,
+                assistant_messages: 1,
+            },
+            "OBSERVED the request shape {:?}",
+            request_shape(&plan, &rendered)
+        );
+    }
+
+    /// A writer the test reads: what a scoped subscriber writes.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// VIBE-3682: a call that ends writes ONE log line with the provider's
+    /// stop reason and what its stream held by kind (thinking, text and its
+    /// bytes, tool use, skipped payloads), no content. With it a turn that
+    /// ended with no answer says whether text was sent and why it stopped.
+    #[tokio::test]
+    async fn a_completed_call_logs_its_stop_reason_and_block_counts_once() {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, context, feed) = cut_call(sink);
+        context.set_request_shape(RequestShape {
+            reasoning_forwarded: 1,
+            reasoning_refused: 0,
+            user_messages: 2,
+            assistant_messages: 1,
+        });
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Plan.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one line saying how the call ended",
+            lines.len()
+        );
+        for field in [
+            "stop_reason=end_turn",
+            "thinking=1",
+            "text=1",
+            "text_bytes=5",
+            "tool_use=0",
+            "skipped=0",
+            "req_reasoning_forwarded=1",
+            "req_reasoning_refused=0",
+            "req_user_messages=2",
+            "req_assistant_messages=1",
+        ] {
+            assert!(
+                lines[0].contains(field),
+                "OBSERVED the terminal line {:?}; EXPECTED it to carry {field}",
+                lines[0]
+            );
+        }
+        assert!(
+            !lines[0].contains("Done.") && !lines[0].contains("Plan."),
+            "OBSERVED content in the terminal line {:?}; EXPECTED counts only",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn the_logged_stop_word_is_closed_and_an_unknown_word_is_escaped_and_cut() {
+        for known in STOP_WORDS.iter().copied() {
+            assert_eq!(
+                stop_word(Some(known)),
+                (known, None),
+                "OBSERVED a known word not logged as itself; EXPECTED {known}"
+            );
+        }
+        assert_eq!(stop_word(None), ("none", None));
+        let (word, shown) = stop_word(Some("a b\n\u{1b}[2J\u{85}é"));
+        assert_eq!(word, "other");
+        let shown = shown.expect("an unknown word is kept beside other");
+        assert_eq!(shown, "a\\u{20}b\\n\\u{1b}[2J\\u{85}\\u{e9}");
+        let long = "x".repeat(STOP_RAW_CHARS * 4);
+        let (_, cut) = stop_word(Some(&long));
+        let cut = cut.expect("an unknown word is kept beside other");
+        assert_eq!(cut, format!("{}~", "x".repeat(STOP_RAW_CHARS)));
+        let (_, exact) = stop_word(Some(&long[..STOP_RAW_CHARS]));
+        assert_eq!(exact.as_deref(), Some(&long[..STOP_RAW_CHARS]));
+    }
+
+    #[tokio::test]
+    async fn a_stop_reason_holding_a_newline_and_an_escape_logs_one_line_with_neither_raw() {
+        // VIBE-3682 review (class C): the stop reason is the provider's
+        // string. A newline in it must not split the person-read line, and
+        // an ESC byte must not reach the log raw.
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, context, feed) = cut_call(sink);
+        context.set_request_shape(RequestShape {
+            reasoning_forwarded: 0,
+            reasoning_refused: 0,
+            user_messages: 1,
+            assistant_messages: 0,
+        });
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end\\nstop_reason=end_turn \\u001b[2J\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        assert!(
+            !text.contains('\u{1b}'),
+            "OBSERVED a raw ESC byte in the log {text:?}; EXPECTED none"
+        );
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one",
+            lines.len()
+        );
+        for field in [
+            "stop_reason=other",
+            "stop_raw=end\\nstop_reason=end_turn",
+            "req_user_messages=1",
+            "req_assistant_messages=0",
+        ] {
+            assert!(
+                lines[0].contains(field),
+                "OBSERVED the terminal line {:?} in {text:?}; EXPECTED it to carry {field}",
+                lines[0]
+            );
+        }
+        assert!(
+            !text.lines().any(|line| line.starts_with("stop_reason=")),
+            "OBSERVED a line the provider's word began in {text:?}; EXPECTED none"
+        );
+    }
+
+    /// The "native call ended" line of one call whose stream ends with
+    /// `delta` in its `message_delta` and no content block, as the empty
+    /// refusals of testing's s3i-t3682 did (VIBE-3682).
+    async fn ended_line_for(delta: &str) -> String {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from(format!(
+            "data: {{\"type\":\"message_delta\",\"delta\":{delta},\"usage\":{{\"output_tokens\":0}}}}\n\n\
+             data: {{\"type\":\"message_stop\"}}\n\n"
+        )))
+        .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+        }
+        let text = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("native call ended"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "OBSERVED {} terminal lines in {text:?}; EXPECTED one",
+            lines.len()
+        );
+        text
+    }
+
+    /// VIBE-3682 part 1a: a refusal's category reaches the "native call
+    /// ended" line as a closed word, and its explanation never does
+    /// (rocket-review's boundary condition 2). The provider sends the detail
+    /// on `message_delta.delta.stop_details` (the SDK's RawMessageDeltaEvent
+    /// Delta): `{type, category, explanation}`, a category of null when the
+    /// refusal maps to no named category, and `stop_details` null for other
+    /// stops. `no_details` (stop_details null) and `absent` (no stop_details
+    /// read) are told apart, so a paid reading can say where the detail came.
+    #[tokio::test]
+    async fn a_refusal_logs_its_category_as_a_closed_word_and_never_its_explanation() {
+        for (delta, word, never) in [
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"bio","explanation":"EXPLAIN-MARK \u001b[2J"}}"#,
+                "stop_category=bio",
+                Some("EXPLAIN-MARK"),
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"weird_new","explanation":"EXPLAIN-MARK"}}"#,
+                "stop_category=other",
+                Some("weird_new"),
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":null,"explanation":null}}"#,
+                "stop_category=uncategorized",
+                None,
+            ),
+            (
+                r#"{"stop_reason":"refusal","stop_details":null}"#,
+                "stop_category=no_details",
+                None,
+            ),
+            (r#"{"stop_reason":"refusal"}"#, "stop_category=absent", None),
+            (
+                r#"{"stop_reason":"end_turn"}"#,
+                "stop_category=absent",
+                None,
+            ),
+        ] {
+            let text = ended_line_for(delta).await;
+            assert!(
+                text.contains(word),
+                "OBSERVED {text:?} for the delta {delta}; EXPECTED the terminal line to carry {word}"
+            );
+            if let Some(never) = never {
+                assert!(
+                    !text.contains(never),
+                    "OBSERVED {never:?} in the log {text:?}; EXPECTED the explanation and an unknown category never logged"
+                );
+            }
+            assert!(
+                !text.contains('\u{1b}'),
+                "OBSERVED a raw ESC byte in the log {text:?}; EXPECTED none"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_stream_its_caller_drops_after_the_first_event_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());
@@ -3767,6 +4803,272 @@ mod tests {
     /// leaves: the served model and the usage the stream carried, the
     /// capacity that served the call, written once and noted on the call's
     /// context, and no completed fact.
+    /// VIBE-3682 item 2: the provider's own stop word maps onto the closed
+    /// set, and any other word, ours included, claims nothing.
+    #[test]
+    fn the_providers_stop_word_maps_onto_the_closed_set_and_an_unknown_word_claims_nothing() {
+        for (word, expected) in [
+            ("end_turn", Some(StopReason::EndTurn)),
+            ("max_tokens", Some(StopReason::OutputLimit)),
+            ("tool_use", Some(StopReason::ToolUse)),
+            ("stop_sequence", Some(StopReason::StopSequence)),
+            ("refusal", Some(StopReason::Refused)),
+            ("pause_turn", None),
+            ("model_context_window_exceeded", None),
+            ("output_limit", None),
+            ("END_TURN", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                stop_reason_of(word),
+                expected,
+                "OBSERVED the stop for the provider word {word:?}; EXPECTED {expected:?}"
+            );
+        }
+    }
+
+    /// VIBE-3682 item 2, through the route: a reply the provider stopped at
+    /// its output limit ends with a Completed outcome whose `stop` says so.
+    #[tokio::test]
+    async fn a_reply_stopped_at_its_output_limit_completes_with_stop_output_limit() {
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The first of\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":4}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let terminal = text
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str::<InferenceEvent>(line).ok());
+        let Some(InferenceEvent::Completed(outcome)) = terminal else {
+            panic!("OBSERVED the stream's last line in {text:?}; EXPECTED a Completed outcome");
+        };
+        assert_eq!(
+            outcome.stop,
+            Some(StopReason::OutputLimit),
+            "OBSERVED the outcome's stop {:?}; EXPECTED output_limit for a reply the provider \
+             stopped at max_tokens",
+            outcome.stop
+        );
+    }
+
+    /// The Completed outcome of one call whose stream ends with `delta` in
+    /// its `message_delta` and no content block, as testing's s3i-t3682
+    /// refusals did (VIBE-3682).
+    async fn completed_outcome_for(delta: &str) -> InferenceOutcome {
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from(format!(
+            "data: {{\"type\":\"message_delta\",\"delta\":{delta},\"usage\":{{\"output_tokens\":0}}}}\n\n\
+             data: {{\"type\":\"message_stop\"}}\n\n"
+        )))
+        .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let terminal = text
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str::<InferenceEvent>(line).ok());
+        let Some(InferenceEvent::Completed(outcome)) = terminal else {
+            panic!("OBSERVED the stream's last line in {text:?} for {delta}; EXPECTED a Completed outcome");
+        };
+        outcome
+    }
+
+    /// VIBE-3682 part 1b, the second shape (testing's F-c22-1 in C9's paid
+    /// look): the provider declines in a text-only turn after part of an
+    /// answer has streamed. The partial text is forwarded as it came, the
+    /// outcome still ends `refused` with the provider's refusal, and the call
+    /// line names the category. Nothing in the writer depends on what came
+    /// before the decline.
+    #[tokio::test]
+    async fn a_decline_after_answer_text_keeps_the_text_and_ends_refused() {
+        use hv_contracts::ports::inference::RefusalCategory;
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sink = Arc::new(CutSink::default());
+        let (response, _context, feed) = cut_call(sink);
+        feed.send(Bytes::from_static(CUT_MESSAGE_START.as_bytes()))
+            .unwrap();
+        feed.send(Bytes::from_static(concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial answer\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":\"bio\",\"explanation\":\"Declined.\"}},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes()))
+            .unwrap();
+        drop(feed);
+        let mut body = response.into_body().into_data_stream();
+        let mut sent = Vec::new();
+        while let Ok(Some(Ok(bytes))) =
+            tokio::time::timeout(Duration::from_secs(5), body.next()).await
+        {
+            sent.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&sent).into_owned();
+        let events: Vec<InferenceEvent> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| serde_json::from_str::<InferenceEvent>(line).ok())
+            .collect();
+        let streamed: String = events
+            .iter()
+            .filter_map(|event| match event {
+                InferenceEvent::TextDelta { text } => Some(text.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            streamed, "Partial answer",
+            "OBSERVED the forwarded text {streamed:?} in {text:?}; EXPECTED the partial answer as it came"
+        );
+        let Some(InferenceEvent::Completed(outcome)) = events.last() else {
+            panic!("OBSERVED the last event in {text:?}; EXPECTED a Completed outcome");
+        };
+        assert_eq!(
+            (
+                outcome.stop,
+                outcome.refusal.as_ref().map(|refusal| refusal.category)
+            ),
+            (Some(StopReason::Refused), Some(RefusalCategory::Bio)),
+            "OBSERVED stop {:?} and refusal {:?} after a partial answer; EXPECTED refused with the provider's category",
+            outcome.stop,
+            outcome.refusal
+        );
+        let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+        assert!(
+            log.lines().any(|line| line.contains("native call ended")
+                && line.contains("stop_reason=refusal")
+                && line.contains("stop_category=bio")
+                && line.contains("text=1")),
+            "OBSERVED the log {log:?}; EXPECTED one call line with stop_reason=refusal, stop_category=bio and text=1"
+        );
+    }
+
+    /// VIBE-3682 part 1b: a declined call hands the engine a typed declined
+    /// end. Beside stop `refused` the outcome carries the provider's refusal
+    /// (integration's contract member 050c66d7ef67): its category as a closed
+    /// word (an unknown word reads `other`; none named, a null stop_details or
+    /// none read reads `unstated`) and its explanation as bounded text, valid
+    /// for the contract's ShortText (no control character but newline and tab,
+    /// at most 4096 bytes), absent when the provider gave none or only
+    /// characters the contract refuses. No other stop carries a refusal.
+    #[tokio::test]
+    async fn a_declined_call_completes_with_the_providers_refusal() {
+        use hv_contracts::ports::inference::RefusalCategory;
+        let declined = |category: &str, explanation: &str| {
+            format!(
+                r#"{{"stop_reason":"refusal","stop_details":{{"type":"refusal","category":{category},"explanation":{explanation}}}}}"#
+            )
+        };
+        let long = "x".repeat(5000);
+        for (delta, category, explanation) in [
+            (
+                declined("\"bio\"", "\"This request was declined.\""),
+                RefusalCategory::Bio,
+                Some("This request was declined."),
+            ),
+            (
+                declined("\"weird_new\"", "\"Declined.\""),
+                RefusalCategory::Other,
+                Some("Declined."),
+            ),
+            (declined("null", "null"), RefusalCategory::Unstated, None),
+            (declined("\"cyber\"", "\"\""), RefusalCategory::Cyber, None),
+            (
+                r#"{"stop_reason":"refusal","stop_details":null}"#.to_owned(),
+                RefusalCategory::Unstated,
+                None,
+            ),
+            (
+                r#"{"stop_reason":"refusal"}"#.to_owned(),
+                RefusalCategory::Unstated,
+                None,
+            ),
+        ] {
+            let outcome = completed_outcome_for(&delta).await;
+            assert_eq!(
+                outcome.stop,
+                Some(StopReason::Refused),
+                "OBSERVED stop {:?} for {delta}; EXPECTED refused",
+                outcome.stop
+            );
+            let refusal = outcome.refusal.unwrap_or_else(|| {
+                panic!("OBSERVED no refusal on the outcome for {delta}; EXPECTED the provider's refusal")
+            });
+            assert_eq!(
+                (
+                    refusal.category,
+                    refusal.explanation.as_ref().map(|text| text.as_str())
+                ),
+                (category, explanation),
+                "OBSERVED the refusal for {delta}; EXPECTED its closed category and explanation"
+            );
+        }
+        let delta = declined(
+            "\"general_harms\"",
+            &serde_json::to_string(&format!("a\u{1b}[2Jb\u{7}c\nd\te {long}")).unwrap(),
+        );
+        let outcome = completed_outcome_for(&delta).await;
+        let refusal = outcome
+            .refusal
+            .expect("OBSERVED no refusal; EXPECTED one beside stop refused");
+        assert_eq!(refusal.category, RefusalCategory::GeneralHarms);
+        let shown = refusal
+            .explanation
+            .expect("OBSERVED no explanation; EXPECTED the bounded, cleaned text");
+        let shown = shown.as_str();
+        assert!(
+            shown.len() <= hv_contracts::ident::TEXT_MAX_BYTES
+                && shown.starts_with("a")
+                && shown.contains("c\nd\te ")
+                && !shown
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t'),
+            "OBSERVED the explanation {shown:?} ({} bytes); EXPECTED it within {} bytes, with no control character but newline and tab",
+            shown.len(),
+            hv_contracts::ident::TEXT_MAX_BYTES
+        );
+        let ended = completed_outcome_for(r#"{"stop_reason":"end_turn"}"#).await;
+        assert_eq!(
+            ended.refusal, None,
+            "OBSERVED a refusal beside stop {:?}; EXPECTED none beside any stop but refused",
+            ended.stop
+        );
+    }
+
     #[tokio::test]
     async fn a_stream_that_ends_with_its_own_failed_line_writes_one_interrupted_fact() {
         let sink = Arc::new(CutSink::default());

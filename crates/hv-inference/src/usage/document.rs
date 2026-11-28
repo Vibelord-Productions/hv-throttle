@@ -380,8 +380,10 @@ pub struct FactLine {
     pub fact_seq: u64,
     /// The basis; `null` when the fact does not record one.
     pub basis: Option<FactBasis>,
-    /// The recorded capacity axis, distinct from the valuation basis.
-    /// Incomplete historical provenance makes the route unavailable.
+    /// The recorded capacity axis, distinct from the valuation basis. `null`
+    /// only on a fact that states nothing of its cost or pool and whose
+    /// settlement is unknown (a call whose cost could not be known); any
+    /// other fact without it makes the route unavailable.
     pub capacity_basis: Option<CapacityClass>,
     /// The recorded team or person holding the pool, never the caller.
     pub holder: Option<Id>,

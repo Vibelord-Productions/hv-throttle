@@ -23,9 +23,12 @@ Unknown or incomplete records must not acquire guessed limits or tool support.
   deployment's Git revision. No immutable Git revision is asserted for these API
   bytes.** The API hash, not a presumed repository/deployment correspondence,
   pins this dataset.
-- Frozen exact-metadata projection: **584 records, 134,630 bytes**, SHA-256
-  `6009167bf5d2179ab709f2b3a38ea0f5734c9f9a6e551b09d07508d18c5d2155`.
-  This supersedes `aa682d93…` (582 records, 134,170 bytes) only by adding the
+- Maintained exact-metadata projection: **586 records, 135,084 bytes**, SHA-256
+  `c2915870c755a7d4901636f3831ac4aecb2e9f3dc88eb9c0e3f34a78b1a86dd8`.
+  BEY-7887 adds the two supplemental Claude 5.2 records qualified below to
+  `6009167bf5d2179ab709f2b3a38ea0f5734c9f9a6e551b09d07508d18c5d2155`
+  (584 records, 134,630 bytes).
+  That 584-record predecessor superseded `aa682d93…` (582 records, 134,170 bytes) only by adding the
   two supplemental GPT-6.1 Terra records qualified below (BEY-7181), which
   supersedes `841d0b02…` only for the seven native context/input ceilings
   qualified below, and supersedes the resulting `ae81c224…` (580 records,
@@ -46,7 +49,7 @@ Anthropic API and subscription attachments share `claude`; the supplemental
 
 | Surface | Logical `provider_id` | models.dev provider | Scanned | Included | Explicit `tools=false` |
 | --- | --- | --- | ---: | ---: | ---: |
-| `claude` | `anthropic` | `anthropic` | 17 | 17 | 0 |
+| `claude` | `anthropic` | `anthropic` | 19 | 19 | 0 |
 | `codex` | `openai` | `openai`, joined to native Codex IDs below | 15 | 14 | 0 |
 | `deepseek` | `deepseek` | `deepseek` | 4 | 2 | 0 |
 | `fireworks` | `fireworks` | `fireworks-ai` | 23 | 23 | 0 |
@@ -59,13 +62,14 @@ Anthropic API and subscription attachments share `claude`; the supplemental
 | `openrouter` | `openrouter` | `openrouter` | 386 | 386 | 71 |
 | `together` | `together` | `togetherai` | 29 | 18 | 1 |
 | `zai` | `zai-coding-plan` | `zai-coding-plan` | 7 | 2 | 0 |
-| **Total across surfaces** | | | **663** | **584** | **84** |
+| **Total across surfaces** | | | **665** | **586** | **84** |
 
 The scanned total counts 647 provider records plus 14 native Codex candidates
 from the 2026-10-16 snapshot, plus the two supplemental GPT-6.1 Terra records
 (one `codex`, one `openai-api`) qualified under "Supplemental GPT-6.1 Terra
 records" below; the same OpenAI model can legitimately have different
-native/API surface facts.
+native/API surface facts. The two supplemental Claude 5.2 records below add
+two to both the scanned and included totals (BEY-7887).
 `local` has no bound public provider namespace: an arbitrary local server does
 not inherit Ollama Cloud, LM Studio, or any other hosted inventory. No record is
 invented for an absent default ID.
@@ -400,10 +404,11 @@ returns the upstream catalog bytes, including each `visibility`, unchanged
   flash model's image/video/pdf inputs are upstream model capabilities and
   the pool's Messages wire may not carry all of them; consistent with the
   disclaimer above, metadata presence is not endpoint proof.
-- Claude includes all **17** valid Anthropic records for exact lookup, including
+- Claude includes all **17** snapshot records plus the **2** supplements below
+  for exact lookup, including
   the current Sonnet and Opus families (`claude-sonnet-5-5`, `claude-opus-5-5`),
   instead of guessing one default from the existing provider's default-model
-  setting. Automatic membership is the **15** of them with a strict API price
+  setting. Automatic membership is the **18** of them with a strict API price
   row; see the price qualification above.
 - Native Kimi uses only the `kimi-code-plan-cn` coding namespace, matching the
   existing Kimi provider target. It never borrows generic Moonshot API maxima.
@@ -429,6 +434,19 @@ returns the upstream catalog bytes, including each `visibility`, unchanged
   defaults nor pricing. Other providers' exact namespaces are not globally
   retired just because an ID resembles a retired native model.
 
+### Supplemental Claude 5.2 records (BEY-7887, 2026-11-10)
+
+`claude-fable-5-2` and `claude-mythos-5-2` supplement the October snapshot;
+its source `revision` remains the original API hash. The Fable record is
+ported from #1038, with the corresponding Mythos record under BEY-7887:
+1,000,000 context, 128,000 output, tools, text/image/PDF input and text output.
+Fable's [model reference](https://platform.claude.com/docs/en/models/fable-5-2/overview)
+is the source for these 5.2 metadata values; reusing them for Mythos is INFERRED.
+The price and caps decisions are documented in
+[request and routing](../../docs/architecture/throttle-request-and-routing.md).
+These two priced records raise Claude exact lookup from 17 to 19 and automatic
+membership to 18; the unpriced dated Opus 4.5 record stays lookup-only.
+
 ## Read-only validation
 
 The stdlib-only script below reads the projection and retained public files; it
@@ -436,7 +454,9 @@ does not fetch, write, compile, run services, or inspect credentials. Supply the
 API bytes with the SHA above, the two native bundles in current/earlier order,
 and the pinned 0.166.0 bundle that qualifies the two supplemental GPT-6.1 Terra
 records (whose sources are not in the API snapshot; their exact values are
-fixed in `SUPPLEMENTAL`). It checks every field against its exact source, complete eligible membership,
+fixed in `SUPPLEMENTAL`), alongside the two Claude 5.2 supplements above.
+It checks snapshot fields against their exact sources, supplemental records
+against their stated qualifications, complete eligible membership,
 all 84 explicit false-tool records, bounds, native overrides, order independence,
 and byte-repeatable serialization. Fifteen in-memory negative controls must
 fail; no compiled source or on-disk fixture is sabotaged. These checks are data
@@ -464,6 +484,15 @@ PINNED_SHA = '1384625c0b6b3e67d3c60da29becea2b017f2c283fc1e2d05b8edafb4698eb10'
 # BEY-7181: records absent from the 2026-10-16 API snapshot, added from the
 # models.dev record at f290f5f6 (blob 62354651) and the pinned 0.166.0 bundle.
 SUPPLEMENTAL = {
+    # BEY-7887: maintained Claude 5.2 supplements, qualified above.
+    ('claude', 'claude-fable-5-2'): {
+        'surface': 'claude', 'provider_id': 'anthropic', 'id': 'claude-fable-5-2',
+        'name': 'Claude Fable 5.2', 'limits': {'context': 1000000, 'output': 128000},
+        'capabilities': {'tools': True, 'input': ['text', 'image', 'pdf'], 'output': ['text']}},
+    ('claude', 'claude-mythos-5-2'): {
+        'surface': 'claude', 'provider_id': 'anthropic', 'id': 'claude-mythos-5-2',
+        'name': 'Claude Mythos 5.2', 'limits': {'context': 1000000, 'output': 128000},
+        'capabilities': {'tools': True, 'input': ['text', 'image', 'pdf'], 'output': ['text']}},
     ('codex', 'gpt-6.1-terra'): {
         'surface': 'codex', 'provider_id': 'openai', 'id': 'gpt-6.1-terra', 'name': 'GPT-6.1 Terra',
         'limits': {'context': 872000, 'output': 128000, 'input': 872000},
@@ -483,7 +512,7 @@ SOURCES = {
     'openai-api': ('openai', 'openai'), 'openrouter': ('openrouter', 'openrouter'),
     'together': ('together', 'togetherai'), 'zai': ('zai-coding-plan', 'zai-coding-plan'),
 }
-COUNTS = {'claude': 17, 'codex': 14, 'deepseek': 2, 'fireworks': 23,
+COUNTS = {'claude': 19, 'codex': 14, 'deepseek': 2, 'fireworks': 23,
            'gemini': 29, 'groq': 12, 'kimi': 4, 'mistral': 16, 'ollama': 26,
            'openai-api': 35, 'openrouter': 386, 'together': 18, 'zai': 2}
 # The native zai pool serves only these two ids (its static /v1/models list);
@@ -582,7 +611,7 @@ def validate(catalog, api, native, pinned):
     assert catalog['source_url'] == 'https://models.dev/api.json'
     rows = catalog['models']
     assert type(rows) is list and 0 < len(rows) <= 16384
-    assert len(rows) == 584 and Counter(r['surface'] for r in rows) == COUNTS
+    assert len(rows) == 586 and Counter(r['surface'] for r in rows) == COUNTS
     keys = [(r['surface'], r['id']) for r in rows]
     assert keys == sorted(keys) == sorted(sorted(keys)) and len(keys) == len(set(keys))
     for r in rows:
@@ -650,7 +679,7 @@ def main():
     lines += ['  "models": ['] + ['    ' + json.dumps(r, ensure_ascii=False, separators=(',', ':'))
               + (',' if i + 1 < len(catalog['models']) else '') for i, r in enumerate(catalog['models'])]
     encoded = ('\n'.join(lines + ['  ]', '}']) + '\n').encode()
-    assert encoded == raw and len(raw) == 134630
+    assert encoded == raw and len(raw) == 135084
     sabotages = [
         ('duplicate identity', lambda c: c['models'].__setitem__(1, deepcopy(c['models'][0]))),
         ('unsorted rows', lambda c: c['models'].reverse()),
@@ -681,7 +710,7 @@ def main():
         pass
     else:
         raise AssertionError('detector missed duplicate JSON field')
-    print('PASS: 584 rows (582 snapshot + 2 supplemental), 13 surfaces, 84 explicit tools=false, exact public/native provenance')
+    print('PASS: 586 rows (582 snapshot + 4 supplemental), 13 surfaces, 84 explicit tools=false, stated snapshot/supplemental provenance')
     print('PASS: identity/shape/limit bounds, repeated serialization/sort, 15 isolated sabotages')
     print('metadata.json SHA256:', hashlib.sha256(raw).hexdigest())
 

@@ -332,6 +332,13 @@ contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
 `LeasePort::list` takes the shared bounded page limit and an optional opaque
 continuation from the preceding page.
 
+`ports::check_job` asks how a check's job stands at the build service, for a
+holder of the Work store about to give the check once more (M35):
+`CheckJobPort` takes an attempt id and a bound and answers one of the four
+words of `CheckJobState`, and only "waiting or running" spares a try. The
+caller names the bound; each holder defines its own. No wire type: nothing
+of it crosses a socket or is kept.
+
 ## Package identities and the run pin
 
 `package::RunPin` is the one identity of what a run pins (AR-3): one
@@ -390,22 +397,42 @@ and `tests/fixtures/settings-registry.contract.json`, through
 registry, each with its authority and ticket. The pinned copies stay
 verbatim, and a test checks that neither holds an overlay word.
 
+## Whose a run is
+
+`identity::run_subject` holds the answer to whose a run is (row 5a-16). A
+`RunSubject` is exactly two ids, the person's `account` and this
+installation's `device`, with no other member. A `RunSubjectAnswer` names its
+`outcome`: `subject` with the subject, or `no_subject` with one closed
+`NoSubjectReason` (`another_user`, `no_installation`, `record_not_trusted`,
+`home_in_workspace`) and no subject. hv-control's one function answers it
+from the installation record and a uid the kernel read; the engine and the
+service return the same value by type. The ids are derived from the
+installation's operation id alone, so they are ids, never a credential or an
+identity claim: the kernel's uid and the files' owners separate users, not
+the ids. Nothing reads or writes the answer at the line yet.
+
 ## Session introspection
 
 `identity::introspection` holds `hypervibe.session-introspection/1`, the
 documents of the socket a team server's inference daemon asks (S2,
 BEY-7637). It has two documents. The request carries a session id and the
 RFC 7638 thumbprint of the key that signed the client's DPoP proof, which the
-caller has verified. The answer is either a live person session or a refusal
+caller has verified. The answer is either a live session or a refusal
 with one of seven reasons. A live session has the principal, the machine,
 the grant subject, the teams, the expiry, the person's `MembershipRole`
 (`member`, `admin` or `owner`) and the `SessionMethod`. The method words are
 the platform's: `browser_pkce`, `device_code`, `web_pkce`,
-`machine_standing` and `device_token`.
+`machine_standing` and `device_token`, plus `campaign_trial`.
 
-v1 answers person sessions only. `LiveSession::new` and the decoder refuse a
-live answer for a `machine_standing` or `device_token` session, and a
-`device_code` session with any role but `member`. `hv-service` serves the
+v1 answers person sessions, and one machine session: a campaign trial's
+(VIBE-3730). `LiveSession::new` and the decoder refuse a live answer for a
+`machine_standing` or `device_token` session, and a `device_code` session
+with any role but `member`. A `campaign_trial` session is built by
+`LiveSession::campaign_trial` alone and is answered live only with its
+`trial` member (`TrialGrant`: the trial's execution id, the one model row and
+the ceiling in micro-dollars). Its principal is a dedicated machine principal,
+never a person, its role is `member`, and it carries at most one team, the campaign's own; its `expires_at` is the trial's
+expiry. The team gate enforces the grant. `hv-service` serves the
 socket. `ports::identity::SessionIntrospectionPort` is the caller's port.
 
 The golden documents in `tests/fixtures/identity/introspection/` are
@@ -542,6 +569,18 @@ and fails on any difference. To regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
+
+`run_receipt::record` is `hypervibe.run-record/1`: the run record, the Work
+half of a receipt and the first input of `run_receipt::assemble`, as one
+strict, bounded document. The store's owner answers it at one cut, and the
+program that composes the receipt reads it. An attempt is written by its
+number; the sums of model-call operations and of jobs over all attempts are
+bounded by the lines a receipt holds, by the decoder, not by the schema, and
+a document that decodes always has a record. Its schema is
+`schema/run-receipt/run_record.schema.json`, beside the receipt's, and its
+golden documents are `conformance/run-record/`. The same test file
+regenerates them; `HV_CONFORMANCE_OUT_RECORD=$BUILD_ARTIFACT_DIR/conformance-record`
+names the copy of the golden documents.
 
 ## The graph contracts
 

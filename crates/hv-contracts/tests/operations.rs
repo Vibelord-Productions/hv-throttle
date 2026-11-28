@@ -2,7 +2,9 @@
 //!
 //! Two pages decode and encode back to the same value: the glance's twelve
 //! items all `not_served`, and one mixed page with every kind of this
-//! version, absent cells, a scope, an owner's word and a stale age. Three
+//! version, absent cells, a scope, an owner's word and a stale age; and a
+//! page with the owner's need mark, each reading's observed time and a scope
+//! naming a conversation (row 5a-11). Three
 //! pages are refused: an absent code outside the nine, a reading with both
 //! a value and `absent`, and one reading over the list's bound. Inline cases
 //! refuse what the form keeps closed: unknown members, free JSON as a value,
@@ -13,7 +15,7 @@ use std::path::PathBuf;
 
 use hv_contracts::operations::{
     AbsentCode, CELL_TEXT_MAX, Cell, MAX_DOCUMENT_BYTES, MAX_READINGS, Outcome, ReadingsDocument,
-    ReadingsError, SCHEMA, Value, decode as decode_bytes, encode, schema,
+    ReadingsError, SCHEMA, Unit, Value, decode as decode_bytes, encode, schema,
 };
 use hv_contracts::schema::{DIALECT, render};
 use serde_json::{Value as Json, json};
@@ -87,6 +89,243 @@ fn a_mixed_page_decodes_each_kind_and_encodes_back() {
     assert_eq!(level.key.as_str(), "busy");
     assert_eq!(level.since_unix_ms, Some(1_794_999_990_000));
     assert_eq!(readings[3].stale_age_ms, Some(61_000));
+}
+
+#[test]
+fn a_page_with_the_need_mark_each_observed_time_and_a_conversation_encodes_back() {
+    // Through the bytes, so the check reads the members by their wire names.
+    let document = round_trip("needs-and-age.json");
+    let bytes = encode(&document).expect("encodes");
+    let written: Json = serde_json::from_slice(&bytes).expect("JSON");
+    let readings = written["readings"].as_array().expect("a list");
+    assert_eq!(readings[0]["needs_person"], json!(true));
+    assert_eq!(
+        readings[0]["observed_at_unix_ms"],
+        json!(1_794_999_995_000_u64)
+    );
+    assert_eq!(readings[0]["scope"]["conversation"], json!("s-7f3a"));
+    assert!(
+        readings[1].get("needs_person").is_none(),
+        "no mark is no need"
+    );
+    assert_eq!(
+        readings[1]["observed_at_unix_ms"],
+        json!(1_794_999_930_000_u64)
+    );
+    assert!(readings[2].get("observed_at_unix_ms").is_none());
+}
+
+#[test]
+fn a_reading_without_the_new_members_writes_neither() {
+    let document = round_trip("all-not-served.json");
+    let text = String::from_utf8(encode(&document).expect("encodes")).expect("UTF-8");
+    assert!(!text.contains("needs_person"), "{text}");
+    assert!(!text.contains("observed_at_unix_ms"), "{text}");
+    assert!(!text.contains("conversation"), "{text}");
+}
+
+#[test]
+fn a_page_with_titles_units_and_state_words_encodes_back() {
+    // Through the bytes, so the check reads the members by their wire names.
+    let document = round_trip("titles-units-words.json");
+    let bytes = encode(&document).expect("encodes");
+    let written: Json = serde_json::from_slice(&bytes).expect("JSON");
+    let readings = written["readings"].as_array().expect("a list");
+    assert_eq!(readings[0]["title"], json!("paid today"));
+    assert_eq!(readings[0]["unit"], json!("micro_usd"));
+    assert_eq!(readings[1]["value"]["word"], json!("held"));
+    assert!(readings[1].get("unit").is_none(), "a state has no unit");
+    assert_eq!(readings[2]["unit"], json!("centi_percent"));
+    assert!(readings[2].get("title").is_none(), "no title is left out");
+    assert_eq!(readings[3]["title"], json!("hosts"));
+}
+
+#[test]
+fn a_figure_with_its_standing_encodes_back_by_the_four_words() {
+    // OPS-FR-05: a figure that can be mistaken for a limit carries its
+    // standing. Read by wire names, so the check holds whatever the type.
+    let document = round_trip("standing.json");
+    let written: Json = serde_json::from_slice(&encode(&document).expect("encodes")).expect("JSON");
+    let words: Vec<&str> = written["readings"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|reading| reading["standing"].as_str().expect("a standing"))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "measurement",
+            "existing_target",
+            "proposed_target",
+            "adopted_limit"
+        ]
+    );
+}
+
+#[test]
+fn a_standing_is_refused_beside_anything_but_a_figure_and_outside_its_four_words() {
+    let base =
+        |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
+    for (case, document) in [
+        (
+            "beside a state",
+            base(json!({"id": "a/b", "value": {"key": "ok"}, "standing": "measurement"})),
+        ),
+        (
+            "beside absent",
+            base(json!({"id": "a/b", "absent": {"code": "not_served"}, "standing": "measurement"})),
+        ),
+        (
+            "a word outside the four",
+            base(json!({"id": "a/b", "value": 1, "unit": "count", "standing": "estimate"})),
+        ),
+    ] {
+        assert!(decode(&document.to_string()).is_err(), "{case} decoded");
+    }
+    // The same figure with a standing decodes: the refusals above are the
+    // standing's own, not the figure's.
+    let figure = base(json!({"id": "a/b", "value": 1, "unit": "count", "standing": "measurement"}));
+    assert!(
+        decode(&figure.to_string()).is_ok(),
+        "a figure with its standing"
+    );
+}
+
+#[test]
+fn a_partial_beside_not_measured_encodes_back_with_its_unit() {
+    // A sum that cannot be stated whole: absent not_measured, with the
+    // counted part and the count left out, typed, never a figure (OPS-FR-03).
+    let document = round_trip("partial.json");
+    let written: Json = serde_json::from_slice(&encode(&document).expect("encodes")).expect("JSON");
+    let reading = &written["readings"][0];
+    assert_eq!(reading["absent"]["code"], json!("not_measured"));
+    assert!(reading.get("value").is_none(), "a partial is never a value");
+    assert_eq!(
+        reading["partial"],
+        json!({"counted": 4_129_999, "uncounted": 3})
+    );
+    assert_eq!(reading["unit"], json!("micro_usd"));
+}
+
+#[test]
+fn a_partial_is_refused_beside_a_value_another_code_with_nothing_uncounted_or_no_unit() {
+    let base =
+        |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
+    let partial = json!({"counted": 5, "uncounted": 1});
+    for (case, document) in [
+        (
+            "beside a value",
+            base(json!({"id": "a/b", "value": 5, "unit": "micro_usd", "partial": partial})),
+        ),
+        (
+            "beside another absent code",
+            base(
+                json!({"id": "a/b", "absent": {"code": "no_reading"}, "unit": "micro_usd", "partial": partial}),
+            ),
+        ),
+        (
+            "with nothing uncounted",
+            base(
+                json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "partial": {"counted": 5, "uncounted": 0}}),
+            ),
+        ),
+        (
+            "with no unit",
+            base(json!({"id": "a/b", "absent": {"code": "not_measured"}, "partial": partial})),
+        ),
+        (
+            "a member added to a partial",
+            base(
+                json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "partial": {"counted": 5, "uncounted": 1, "sum": 6}}),
+            ),
+        ),
+        (
+            "a unit beside absent with no partial",
+            base(json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd"})),
+        ),
+    ] {
+        assert!(decode(&document.to_string()).is_err(), "{case} decoded");
+    }
+    let whole = base(
+        json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "partial": partial}),
+    );
+    assert!(
+        decode(&whole.to_string()).is_ok(),
+        "a partial beside not_measured with its unit"
+    );
+}
+
+#[test]
+fn a_partial_stands_only_as_a_measurement() {
+    // integration's word (23 November 2026, rocket-review's class C): an
+    // "at least" sum is a measurement by its nature; a target or a limit
+    // beside it is refused, never printed as if it were one.
+    let base =
+        |reading: Json| json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [reading]});
+    for standing in ["existing_target", "proposed_target", "adopted_limit"] {
+        let document = base(
+            json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "standing": standing, "partial": {"counted": 5, "uncounted": 1}}),
+        );
+        assert!(
+            decode(&document.to_string()).is_err(),
+            "{standing} beside a partial decoded"
+        );
+    }
+    let measured = base(
+        json!({"id": "a/b", "absent": {"code": "not_measured"}, "unit": "micro_usd", "standing": "measurement", "partial": {"counted": 5, "uncounted": 1}}),
+    );
+    assert!(decode(&measured.to_string()).is_ok(), "a measured partial");
+}
+
+#[test]
+fn a_reading_without_titles_units_or_words_writes_none() {
+    // Read by wire names: an absent reading's own `word` is not a state's.
+    for name in ["all-not-served.json", "mixed.json", "needs-and-age.json"] {
+        let document = round_trip(name);
+        let written: Json =
+            serde_json::from_slice(&encode(&document).expect("encodes")).expect("JSON");
+        for reading in written["readings"].as_array().expect("a list") {
+            assert!(reading.get("title").is_none(), "{name}: {reading}");
+            assert!(reading.get("unit").is_none(), "{name}: {reading}");
+            assert!(reading.get("standing").is_none(), "{name}: {reading}");
+            assert!(reading.get("partial").is_none(), "{name}: {reading}");
+            if let Some(value) = reading.get("value").filter(|v| v.get("key").is_some()) {
+                assert!(value.get("word").is_none(), "{name}: {reading}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_six_units_are_written_by_their_own_words_in_order() {
+    let words: Vec<String> = Unit::ALL
+        .iter()
+        .map(|unit| {
+            serde_json::to_value(unit)
+                .expect("a word")
+                .as_str()
+                .expect("a string")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "count",
+            "ms",
+            "bytes",
+            "micro_usd",
+            "centi_percent",
+            "tokens"
+        ]
+    );
+    for unit in Unit::ALL {
+        assert_eq!(
+            serde_json::to_value(unit).expect("a word"),
+            json!(unit.as_str())
+        );
+    }
 }
 
 #[test]
@@ -169,7 +408,7 @@ fn what_the_form_keeps_closed_is_refused() {
         ),
         (
             "a member added to a reading",
-            base(json!({"id": "a/b", "value": 1, "unit": "count"})),
+            base(json!({"id": "a/b", "value": 1, "label": "x"})),
         ),
         (
             "a member added to a state",
@@ -204,6 +443,70 @@ fn what_the_form_keeps_closed_is_refused() {
             json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [], "x": 1}),
         ),
         ("no schema", json!({"read_at_unix_ms": 1, "readings": []})),
+        (
+            "the need mark written as false",
+            base(json!({"id": "a/b", "value": 1, "needs_person": false})),
+        ),
+        (
+            "the need mark as a word",
+            base(json!({"id": "a/b", "value": 1, "needs_person": "yes"})),
+        ),
+        (
+            "an observed time below zero",
+            base(json!({"id": "a/b", "value": 1, "observed_at_unix_ms": -1})),
+        ),
+        (
+            "a conversation with a space",
+            base(json!({"id": "a/b", "value": 1, "scope": {"conversation": "s 1"}})),
+        ),
+        (
+            "a conversation over its bound",
+            base(json!({"id": "a/b", "value": 1, "scope": {"conversation": "s".repeat(129)}})),
+        ),
+        (
+            "a member added to a scope",
+            base(json!({"id": "a/b", "value": 1, "scope": {"session": "s1"}})),
+        ),
+        (
+            "a unit outside the six",
+            base(json!({"id": "a/b", "value": 1, "unit": "furlongs"})),
+        ),
+        (
+            "a unit as a number",
+            base(json!({"id": "a/b", "value": 1, "unit": 100})),
+        ),
+        (
+            "a unit beside a state",
+            base(json!({"id": "a/b", "value": {"key": "ok"}, "unit": "count"})),
+        ),
+        (
+            "a unit beside a table",
+            base(json!({"id": "a/b", "value": {"rows": []}, "unit": "count"})),
+        ),
+        (
+            "a unit beside absent",
+            base(json!({"id": "a/b", "absent": {"code": "no_reading"}, "unit": "count"})),
+        ),
+        (
+            "an empty title",
+            base(json!({"id": "a/b", "value": 1, "title": ""})),
+        ),
+        (
+            "a title over its bound",
+            base(json!({"id": "a/b", "value": 1, "title": "t".repeat(257)})),
+        ),
+        (
+            "a title with a control character",
+            base(json!({"id": "a/b", "value": 1, "title": "a\u{1b}b"})),
+        ),
+        (
+            "an empty state word",
+            base(json!({"id": "a/b", "value": {"key": "ok", "word": ""}})),
+        ),
+        (
+            "a state word over its bound",
+            base(json!({"id": "a/b", "value": {"key": "ok", "word": "w".repeat(257)}})),
+        ),
     ];
     // The detector reads a sound document first.
     assert!(
@@ -339,10 +642,42 @@ fn the_schema_names_its_dialect_stays_in_the_subset_and_names_the_nine_codes() {
         .map(|code| serde_json::to_value(code).expect("a word"))
         .collect();
     assert_eq!(words.len(), 9);
-    let reading = &document["properties"]["readings"]["items"]["oneOf"][1];
+    // Two branches name `absent`: the general one, whose code is any of the
+    // nine, and the partial's, whose code is `not_measured` alone.
+    let branches = document["properties"]["readings"]["items"]["oneOf"]
+        .as_array()
+        .expect("the reading's branches");
+    let absent: Vec<&Json> = branches
+        .iter()
+        .filter(|branch| branch["properties"].get("absent").is_some())
+        .collect();
     assert_eq!(
-        reading["properties"]["absent"]["properties"]["code"]["enum"],
+        absent.len(),
+        2,
+        "the general absent branch and the partial's"
+    );
+    let general: Vec<&&Json> = absent
+        .iter()
+        .filter(|branch| branch["properties"].get("partial").is_none())
+        .collect();
+    assert_eq!(general.len(), 1, "one general absent branch");
+    assert_eq!(
+        general[0]["properties"]["absent"]["properties"]["code"]["enum"],
         json!(words)
+    );
+    let partial: Vec<&&Json> = absent
+        .iter()
+        .filter(|branch| branch["properties"].get("partial").is_some())
+        .collect();
+    assert_eq!(partial.len(), 1, "one partial branch");
+    assert_eq!(
+        partial[0]["properties"]["absent"]["properties"]["code"]["const"],
+        json!("not_measured")
+    );
+    assert_eq!(
+        partial[0]["required"],
+        json!(["id", "absent", "unit", "partial"]),
+        "a partial carries its unit"
     );
     for word in &words {
         let page = json!({"schema": SCHEMA, "read_at_unix_ms": 1, "readings": [{"id": "a/b", "absent": {"code": word}}]});

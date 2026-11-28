@@ -1,8 +1,8 @@
 //! The raw and opaque child-command constructors required by A25 and XC-08.
 //!
-//! The raw [`child_command`] and [`tokio_child_command`] constructors remove
+//! The raw [`child_command`] and `tokio_child_command` (feature `tokio`) constructors remove
 //! the fixed reserved-provider environment names. The opaque
-//! [`ordinary_child_command`] and [`ordinary_tokio_child_command`] builders
+//! [`ordinary_child_command`] and `ordinary_tokio_child_command` (feature `tokio`) builders
 //! remove those names again immediately before launch. Callers choose stdin,
 //! working directory, environment allowlists, and all other process settings.
 //! This module makes no domain decision.

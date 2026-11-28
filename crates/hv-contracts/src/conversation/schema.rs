@@ -216,7 +216,7 @@ fn index_key() -> Value {
 fn index_option() -> Value {
     object(vec![
         ("option_id", id()),
-        ("label", text(INDEX_OPTION_LABEL_MAX_BYTES)),
+        ("label", nullable(text(INDEX_OPTION_LABEL_MAX_BYTES))),
         ("role", nullable(wire::<OptionRole>())),
     ])
 }
@@ -269,7 +269,7 @@ pub fn index_row_document() -> Value {
         ("lane_label", nullable(label())),
         ("host_id", nullable(id())),
         ("kind", wire::<DecisionKind>()),
-        ("title", text(INDEX_TITLE_MAX_BYTES)),
+        ("title", nullable(text(INDEX_TITLE_MAX_BYTES))),
         (
             "question_count",
             json!({ "type": "integer", "minimum": 1, "maximum": PROMPT_QUESTIONS_MAX }),

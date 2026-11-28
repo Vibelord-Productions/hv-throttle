@@ -32,6 +32,7 @@ impl SnapshotQuery {
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) fn checked_limit(limit: usize) -> Result<i64, ReservedError> {
     i64::try_from(limit).map_err(|_| {
         ReservedError::new(

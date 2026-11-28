@@ -84,6 +84,7 @@ use crate::ports::inference::Usage;
 use crate::ports::work::{AttemptStatus, RunAttemptId};
 
 pub mod join;
+pub mod record;
 pub mod schema;
 
 /// The receipt's encoding of [`RunReceipt::disposition`]: the one
@@ -1122,7 +1123,8 @@ impl MemoryEvents {
     }
 }
 
-/// The cost of one line: exactly one of settled, estimated or unknown.
+/// The cost of one line: exactly one of settled, estimated, unknown or not
+/// sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LineCost {
@@ -1143,14 +1145,33 @@ pub enum LineCost {
         /// Why it is not known.
         reason: UnknownReason,
     },
+    /// The call was refused before any byte of it reached the provider, so
+    /// it cost nothing: a known zero with the refusal's cause, never an
+    /// unknown cost and never a bare zero. Inference lines only. It is a
+    /// before-send refusal at the head (a closed cause, today
+    /// `commission_budget`, which the model service answers at admission),
+    /// with no upstream attempt, no usage fact and no reservation taken. Its
+    /// ONE source is the engine's own stored record of that operation's
+    /// refusal (row 5b-9's follow-up, the coordinator's form of 21 November
+    /// 2026; the boundary at the provider, rocket-review's corrected
+    /// condition); it is never inferred from absent fields (no request id,
+    /// no usage fact, no tokens). A call whose request reached upstream, or
+    /// whose stream began, is [`LineCost::Unknown`] (`call_not_completed`)
+    /// or priced, never not sent.
+    NotSent {
+        /// Why the call was refused before it reached the provider.
+        cause: NotSentCause,
+    },
 }
 
 impl LineCost {
-    /// The amount of a settled or estimated line; `None` for an unknown one.
+    /// The amount of a settled or estimated line, zero for a line not sent;
+    /// `None` for an unknown one.
     pub fn amount(&self) -> Option<MicroDollars> {
         match self {
             LineCost::Settled { micros } | LineCost::Estimated { micros, .. } => Some(*micros),
             LineCost::Unknown { .. } => None,
+            LineCost::NotSent { .. } => Some(MicroDollars(0)),
         }
     }
 
@@ -1206,6 +1227,33 @@ wire_enum! {
         /// attempt or a usage fact before its settlement. It carries no
         /// amount. Inference lines.
         PendingSettlement = "pending_settlement",
+        /// The call ended before the provider reported its use (row 5b-4).
+        /// Inference lines.
+        CallNotCompleted = "call_not_completed",
+        /// The provider did not report how much the call used (row 5b-4).
+        /// Inference lines.
+        UsageNotReported = "usage_not_reported",
+        /// The served model, or the speed asked for, has no listed price
+        /// (row 5b-4). Inference lines.
+        RateNotListed = "rate_not_listed",
+        /// The computed amount does not fit the stored integer (row 5b-4).
+        /// Inference lines.
+        AmountOutOfRange = "amount_out_of_range",
+    }
+}
+
+wire_enum! {
+    /// Why a call was refused before any byte of it reached the provider:
+    /// the cause of a [`LineCost::NotSent`] line, a closed word of a
+    /// before-send refusal at the head, with no upstream attempt, no usage
+    /// fact and no reservation taken.
+    pub enum NotSentCause {
+        /// The commission's sealed budget does not cover the call (row 5b-9).
+        CommissionBudget = "commission_budget",
+        /// A daily budget, the person's own or the team's, does not cover
+        /// the call (record word 6's readers; the receipt is assembled at
+        /// read time, so the value is no record row).
+        Budget = "budget",
     }
 }
 
@@ -1230,7 +1278,7 @@ pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
         Some(Outcome::Pass) => ("pass", "\u{2713}", "+"),
         Some(Outcome::Fail) => ("fail", "\u{d7}", "x"),
         Some(Outcome::Inconclusive) => ("inconclusive", "?", "?"),
-        Some(Outcome::Error) => ("error", "\u{26a0}", "!"),
+        Some(Outcome::Error) => ("error", "\u{26a0}", "^"),
         None => ("not checked", "\u{b7}", "."),
     };
     Shown { word, glyph, ascii }
@@ -1343,6 +1391,11 @@ impl CostTotals {
                     totals.unknown_lines = count(totals.unknown_lines)?;
                     totals.complete = false;
                 }
+                // A known zero: it adds nothing to a sum and keeps the total
+                // complete. The totals carry no count of their own for it (the
+                // export's subset requires every member), and a reader counts
+                // such lines by their state.
+                LineCost::NotSent { .. } => {}
             }
         }
         totals.tokens = tokens_known.then_some(tokens);
@@ -1820,6 +1873,13 @@ fn check_lines<'a>(
                                 "usage fact {fact_seq} is marked as missing"
                             )));
                         }
+                        // A call refused before any byte reached the provider
+                        // has no usage fact (R14-03, VIBE-3669).
+                        if matches!(cost, LineCost::NotSent { .. }) {
+                            return Err(invalid(format!(
+                                "usage fact {fact_seq}: a call that was not sent has no usage fact"
+                            )));
+                        }
                     }
                     (None, cost) => {
                         if *tokens != Usage::default() {
@@ -1860,9 +1920,23 @@ fn check_lines<'a>(
                                     stand_in = true;
                                 }
                             }
+                            // Refused at the head before it reached the
+                            // provider: it names its operation (its one source
+                            // is that operation's stored refusal), no request,
+                            // and no outcome but a refusal (R14-03).
+                            LineCost::NotSent { .. } => {
+                                if operation_id.is_none()
+                                    || request_id.is_some()
+                                    || matches!(sent, Some(outcome) if *outcome != SentOutcome::Refused)
+                                {
+                                    return Err(invalid(
+                                        "a line not sent names its operation, no request, and no outcome but refused",
+                                    ));
+                                }
+                            }
                             _ => {
                                 return Err(invalid(
-                                    "a line without a usage fact must be pending_fact or no_usage_fact",
+                                    "a line without a usage fact must be pending_fact, no_usage_fact or not_sent",
                                 ));
                             }
                         }
@@ -1963,8 +2037,13 @@ fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
                         | UnknownReason::PendingFact
                         | UnknownReason::NotPriced
                         | UnknownReason::PendingSettlement
+                        | UnknownReason::CallNotCompleted
+                        | UnknownReason::UsageNotReported
+                        | UnknownReason::RateNotListed
+                        | UnknownReason::AmountOutOfRange
                 )
         }
+        LineCost::NotSent { .. } => inference,
     };
     if fits {
         Ok(())

@@ -392,7 +392,7 @@ fn the_turn_words_are_the_engines_own() {
     use hv_contracts::conversation::rocket_app::thread::TurnState;
     let open: Vec<&str> = words::<TurnState>()
         .into_iter()
-        .filter(|word| !["completed", "interrupted", "failed"].contains(word))
+        .filter(|word| !["completed", "interrupted", "failed", "cancelled"].contains(word))
         .collect();
     assert_eq!(words::<OpenTurnState>(), open);
     assert_eq!(words::<TurnEnd>(), words::<Execution>());

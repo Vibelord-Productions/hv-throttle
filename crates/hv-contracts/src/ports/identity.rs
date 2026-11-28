@@ -24,6 +24,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::session_list::ThreadRef;
 use crate::ident::{BoundedVec, Generation, Opaque, PAGE_MAX_ITEMS};
 use crate::identity::introspection::{IntrospectionAnswer, IntrospectionRequest};
 use crate::ports::GrammarError;
@@ -170,6 +171,84 @@ grammar_string! {
     }
 }
 
+/// The longest canonical workspace root, in bytes (integration's ruling of
+/// 22 November 2026 for row 5c-1a).
+pub const WORKSPACE_ROOT_MAX_BYTES: usize = 4096;
+
+/// The longest Lanes workspace id, in bytes: lanes-core's identifier bound
+/// (`IDENT_MAX_BYTES`, `crates/lanes-core/src/ident/grammar.rs`).
+pub const LANES_WORKSPACE_ID_MAX_BYTES: usize = 128;
+
+/// Whether `text` is an absolute, canonical path within the bound: it begins
+/// with `/`, holds no NUL, no empty segment (`//` or a trailing `/`, except
+/// the root `/` itself) and no `.` or `..` segment, and is at most
+/// [`WORKSPACE_ROOT_MAX_BYTES`] bytes.
+fn is_canonical_root(text: &str) -> bool {
+    if text.len() > WORKSPACE_ROOT_MAX_BYTES || text.contains('\0') {
+        return false;
+    }
+    let Some(rest) = text.strip_prefix('/') else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// Whether `text` is a Lanes workspace id: lanes-core's identifier grammar,
+/// `[A-Za-z0-9_][A-Za-z0-9_.-]*`, 1 to [`LANES_WORKSPACE_ID_MAX_BYTES`]
+/// bytes. The shared cases in `conformance/lanes-workspace-id/cases.json`
+/// hold this grammar and lanes-core's together.
+fn is_lanes_workspace_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let first = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    bytes.len() <= LANES_WORKSPACE_ID_MAX_BYTES
+        && bytes.first().is_some_and(first)
+        && bytes
+            .iter()
+            .all(|byte| first(byte) || *byte == b'.' || *byte == b'-')
+}
+
+grammar_string! {
+    /// The canonical root of a session's workspace: an absolute path on the
+    /// person's own machine, canonicalised by the engine before it
+    /// registers. A relative path, a `.` or `..` segment, an empty segment,
+    /// NUL, or more than [`WORKSPACE_ROOT_MAX_BYTES`] bytes never parses
+    /// (rocket-review's point 2 for row 5c-1a). It travels only over the
+    /// local socket to the local service: no relay, phone or team-server
+    /// encoder carries it (point 5).
+    ///
+    /// ```
+    /// use hv_contracts::ports::identity::CanonicalWorkspaceRoot;
+    ///
+    /// assert!(CanonicalWorkspaceRoot::parse("/home/person/work").is_ok());
+    /// assert!(CanonicalWorkspaceRoot::parse("work").is_err());
+    /// ```
+    CanonicalWorkspaceRoot,
+    "canonical workspace root",
+    is_canonical_root
+}
+
+grammar_string! {
+    /// A Lanes workspace (board) id, as the registration names it. It
+    /// mirrors lanes-core's `WorkspaceId::parse`, the reading of an EXISTING
+    /// id: the first byte `[A-Za-z0-9_]`, then `[A-Za-z0-9_.-]`, at most
+    /// [`LANES_WORKSPACE_ID_MAX_BYTES`] bytes. The 64-byte rule for a NEW
+    /// workspace (`WorkspaceId::new_for_registration`) is not part of this
+    /// form. The wire form is the plain string.
+    ///
+    /// ```
+    /// use hv_contracts::ports::identity::LanesWorkspaceId;
+    ///
+    /// assert!(LanesWorkspaceId::parse("hypervibe").is_ok());
+    /// assert!(LanesWorkspaceId::parse("-board").is_err());
+    /// ```
+    LanesWorkspaceId,
+    "lanes workspace id",
+    is_lanes_workspace_id
+}
+
 /// What the engine registers when a session starts (launcher-first
 /// registration, T10).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +259,7 @@ pub struct SessionRegistration {
     /// The harness, from the closed harness enum (PRD RKT-LN-10).
     pub harness: String,
     /// The Lanes workspace, when the session is embedded.
-    pub workspace: Option<String>,
+    pub workspace: Option<LanesWorkspaceId>,
     /// The registered lane address, when embedded (PRD RKT-LN-2). Metadata
     /// only.
     pub lane: Option<LaneAddress>,
@@ -189,6 +268,16 @@ pub struct SessionRegistration {
     pub parent: Option<NativeSessionId>,
     /// The name a person asked for.
     pub custom_name: Option<CustomName>,
+    /// The canonical workspace root, when the engine knows it. Absent on the
+    /// wire when `None`, so an older registration still decodes. It is for
+    /// the local service only (see [`CanonicalWorkspaceRoot`]). A new
+    /// member: absent, never null (a present null is refused).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub workspace_root: Option<CanonicalWorkspaceRoot>,
 }
 
 /// What the registry answered.
@@ -263,13 +352,17 @@ pub struct SessionRow {
     pub registered_at_unix_ms: u64,
 }
 
-/// One principal's sessions in ascending registration mint time, then ULID.
+/// One principal's sessions in the order of the read that answered it:
+/// ascending registration mint time, then ULID, from
+/// [`SessionRegistryPort::list_own`]; descending from
+/// [`SessionRegistryPort::list_own_newest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionPage {
     /// At most the shared page bound of rows, with no foreign rows counted.
     pub rows: BoundedVec<SessionRow, PAGE_MAX_ITEMS>,
-    /// Continuation after the last returned row, absent at the end.
+    /// Continuation after the last returned row in the order of the read
+    /// that answered the page, absent at the end. It is for that read only.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -280,8 +373,16 @@ pub struct SessionPage {
 
 /// A metadata-only observation of a session (DM-SESSION-OBSERVATION, T10).
 /// It has no field for content.
+///
+/// `turn` is the ordinal `n` of the engine's turn key `turn-<n>`, carried
+/// only by a `turn_started` observation (the turn ordinal of the project
+/// binding log's `after_turn`; the coordinator's form of record, 23 November
+/// 2026). It is absent when the engine does not send it, never `null`, and a
+/// decode refuses it on any other kind. The engine mints the ordinal from one
+/// counter per session that only rises, recovery included, so it orders a
+/// session's turns as a number, never as text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SessionObservationWire", into = "SessionObservationWire")]
 pub struct SessionObservation {
     /// The session.
     pub native_session_id: NativeSessionId,
@@ -291,6 +392,73 @@ pub struct SessionObservation {
     pub kind: ObservationKind,
     /// When, as the caller's time.
     pub at_unix_ms: u64,
+    /// The started turn's ordinal, on `turn_started` only.
+    pub turn: Option<u64>,
+}
+
+/// The wire form of [`SessionObservation`]: the same members, `turn`
+/// omitted when absent.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionObservationWire {
+    native_session_id: NativeSessionId,
+    generation: Generation,
+    kind: ObservationKind,
+    at_unix_ms: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    turn: Option<u64>,
+}
+
+impl TryFrom<SessionObservationWire> for SessionObservation {
+    type Error = String;
+
+    fn try_from(wire: SessionObservationWire) -> Result<Self, Self::Error> {
+        if wire.turn.is_some() && wire.kind != ObservationKind::TurnStarted {
+            return Err("a turn ordinal is carried by a turn_started observation only".to_owned());
+        }
+        Ok(Self {
+            native_session_id: wire.native_session_id,
+            generation: wire.generation,
+            kind: wire.kind,
+            at_unix_ms: wire.at_unix_ms,
+            turn: wire.turn,
+        })
+    }
+}
+
+impl From<SessionObservation> for SessionObservationWire {
+    fn from(observation: SessionObservation) -> Self {
+        Self {
+            native_session_id: observation.native_session_id,
+            generation: observation.generation,
+            kind: observation.kind,
+            at_unix_ms: observation.at_unix_ms,
+            turn: observation.turn,
+        }
+    }
+}
+
+/// One thread an engine minted in a session, as the engine reports it to the
+/// session registry (the engine's thread report: S2's reader, form B as the
+/// coordinator ruled on 23 November 2026). Every member is required.
+///
+/// The creation time identifies the thread for the life of its record: the
+/// same report replays, and the same thread with another creation time is
+/// refused. It is never shown to a person as a time and never orders
+/// threads across sessions (rocket-review's boundary 9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadReport {
+    /// The session the thread belongs to; the caller must have registered it.
+    pub native_session_id: NativeSessionId,
+    /// The thread's id as the engine minted it.
+    pub thread: ThreadRef,
+    /// When the engine started the thread: the time of its start event.
+    pub created_at_unix_ms: u64,
 }
 
 /// What an observation reports.
@@ -335,13 +503,45 @@ pub enum IdentityError {
         reason: String,
     },
     /// The request is malformed: a page limit outside `1..=PAGE_MAX_ITEMS`,
-    /// or a cursor this registry did not issue for this scope. The same
-    /// request always gets the same answer, so a caller never retries it.
+    /// or a cursor this registry did not issue for this scope or for this
+    /// read. The same request always gets the same answer, so a caller never
+    /// retries it.
     #[error("invalid registry request: {reason}")]
     Invalid {
         /// Why, for a person.
         reason: String,
     },
+    /// This registry does not serve the method; nothing was read and nothing
+    /// was written. It is what the provided body of a method added to the
+    /// port answers, so a registry or a double that does not implement the
+    /// method refuses by name and never answers another method's result
+    /// under it. It says the REGISTRY cannot, never that the caller asked
+    /// badly ([`IdentityError::Invalid`]) or that a retry may pass
+    /// ([`IdentityError::Unavailable`]).
+    #[error("this registry does not serve {method}; nothing was read")]
+    Unsupported {
+        /// The port method, by its name.
+        method: crate::ident::Name,
+    },
+}
+
+/// The name [`IdentityError::Unsupported`] carries for
+/// [`SessionRegistryPort::list_own_newest`].
+pub const LIST_OWN_NEWEST_METHOD: &str = "list_own_newest";
+
+impl IdentityError {
+    /// An [`IdentityError::Unsupported`] for the port method `method`. Every
+    /// name this crate passes is a valid token (a test pins each); a text
+    /// that is not one is refused [`IdentityError::Invalid`], so the call
+    /// still refuses and reads nothing.
+    pub fn unsupported(method: &'static str) -> IdentityError {
+        match crate::ident::Name::new(method) {
+            Ok(method) => IdentityError::Unsupported { method },
+            Err(_) => IdentityError::Invalid {
+                reason: format!("this registry does not serve {method}"),
+            },
+        }
+    }
 }
 
 /// The session registry port. The registry mints ULIDs and aliases; the
@@ -376,6 +576,46 @@ pub trait SessionRegistryPort {
         after: Option<&SessionCursor>,
         limit: u32,
     ) -> Result<SessionPage, IdentityError>;
+
+    /// [`SessionRegistryPort::list_own`] newest first: `caller`'s own
+    /// sessions in descending registration mint time, then ULID, with the
+    /// same scope, limit and live-listing rules. Its cursor continues this
+    /// read only: a cursor of [`SessionRegistryPort::list_own`] given here,
+    /// or one of this read given there, is refused
+    /// [`IdentityError::Invalid`], never read the other way.
+    ///
+    /// The provided body reads nothing and refuses
+    /// [`IdentityError::Unsupported`] with [`LIST_OWN_NEWEST_METHOD`]: the
+    /// registry implements the read. A registry or a double that does not
+    /// refuses by name and can never answer the ascending order under this
+    /// method (the conversation list read newest first, VIBE-3848, 27
+    /// November 2026).
+    fn list_own_newest(
+        &self,
+        caller: &str,
+        after: Option<&SessionCursor>,
+        limit: u32,
+    ) -> Result<SessionPage, IdentityError> {
+        let _ = (caller, after, limit);
+        Err(IdentityError::unsupported(LIST_OWN_NEWEST_METHOD))
+    }
+
+    /// Record the engine's report of one thread it minted in a registered
+    /// session ([`ThreadReport`], form B). The report is create-only and
+    /// keyed by the thread, as the registry's keeper rules: the same report
+    /// replays as `Ok`, and the same thread with another creation time is
+    /// refused [`IdentityError::Invalid`]. A session at the registry's
+    /// per-session thread bound is refused [`IdentityError::Invalid`] too,
+    /// since waiting does not clear it, and a session this registry did not
+    /// register is [`IdentityError::NotFound`]. No refusal's reason names
+    /// the thread or the session. `now_unix_ms` is the registry's record
+    /// time, never the thread's creation time. The engine counts a failure
+    /// and never stops a session over one.
+    fn record_thread(
+        &mut self,
+        report: ThreadReport,
+        now_unix_ms: u64,
+    ) -> Result<(), IdentityError>;
 }
 
 /// Why a caller got no session-introspection answer at all. An answer that

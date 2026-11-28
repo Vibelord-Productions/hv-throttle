@@ -105,6 +105,21 @@
       "x-lanes-alphabet": "token",
       "x-lanes-max-bytes": 128
     },
+    "offered": {
+      "items": {
+        "enum": [
+          "allow_once",
+          "allow_always",
+          "deny",
+          "edit",
+          "allow_tool",
+          "allow_all_tools"
+        ],
+        "type": "string"
+      },
+      "maxItems": 6,
+      "type": "array"
+    },
     "opened_at_unix_ms": {
       "minimum": 0,
       "type": "integer"
@@ -466,6 +481,13 @@
                   ],
                   "type": "object"
                 },
+                "commission": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
                 "cost": {
                   "oneOf": [
                     {
@@ -521,7 +543,24 @@
                       "properties": {
                         "body": {
                           "additionalProperties": false,
-                          "properties": {},
+                          "properties": {
+                            "reason": {
+                              "enum": [
+                                "no_usage_fact",
+                                "pending_fact",
+                                "not_priced",
+                                "no_job_receipt",
+                                "not_rated",
+                                "pending",
+                                "pending_settlement",
+                                "call_not_completed",
+                                "usage_not_reported",
+                                "rate_not_listed",
+                                "amount_out_of_range"
+                              ],
+                              "type": "string"
+                            }
+                          },
                           "required": [],
                           "type": "object"
                         },
@@ -618,6 +657,10 @@
                     }
                   ]
                 },
+                "elapsed_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "evidence": {
                   "items": {
                     "additionalProperties": false,
@@ -652,6 +695,170 @@
                   },
                   "maxItems": 64,
                   "type": "array"
+                },
+                "instructions": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "composed": {
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "type": "string",
+                      "x-lanes-alphabet": "payload-digest",
+                      "x-lanes-max-bytes": 71
+                    },
+                    "sources": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-lanes-alphabet": "text",
+                            "x-lanes-max-bytes": 256
+                          },
+                          "source": {
+                            "enum": [
+                              "personal",
+                              "folder",
+                              "package"
+                            ],
+                            "type": "string"
+                          },
+                          "state": {
+                            "oneOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "body": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "digest": {
+                                        "maxLength": 71,
+                                        "minLength": 71,
+                                        "type": "string",
+                                        "x-lanes-alphabet": "payload-digest",
+                                        "x-lanes-max-bytes": 71
+                                      },
+                                      "revision": {
+                                        "oneOf": [
+                                          {
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "digest",
+                                      "revision"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "kind": {
+                                    "const": "applied"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "body"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "body": {
+                                    "additionalProperties": false,
+                                    "properties": {},
+                                    "required": [],
+                                    "type": "object"
+                                  },
+                                  "kind": {
+                                    "const": "off"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "body"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "body": {
+                                    "additionalProperties": false,
+                                    "properties": {},
+                                    "required": [],
+                                    "type": "object"
+                                  },
+                                  "kind": {
+                                    "const": "none"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "body"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "body": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "reason": {
+                                        "enum": [
+                                          "no_yes",
+                                          "untrusted",
+                                          "undecided",
+                                          "over_bound",
+                                          "unreadable",
+                                          "declared_only",
+                                          "not_offered"
+                                        ],
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "reason"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "kind": {
+                                    "const": "not_applied"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "body"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "source",
+                          "name",
+                          "state"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 16,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "composed",
+                    "sources"
+                  ],
+                  "type": "object"
                 },
                 "limitations": {
                   "items": {
@@ -738,6 +945,13 @@
                       "type": "null"
                     }
                   ]
+                },
+                "task": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
                 },
                 "verdict": {
                   "additionalProperties": false,

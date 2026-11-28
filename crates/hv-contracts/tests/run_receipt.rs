@@ -11,7 +11,8 @@ use std::num::NonZeroU32;
 
 use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::ident::{
-    BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, Name, OperationId, ShortText, TEXT_MAX_BYTES,
+    BoundError, BoundedVec, ID_MAX_BYTES, NAME_MAX_BYTES, Name, OperationId, ShortText,
+    TEXT_MAX_BYTES,
 };
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
@@ -2431,13 +2432,44 @@ fn the_disposition_display_follows_the_glyph_tokens() {
         );
         assert_eq!(none.word, "no decision yet", "{verdict:?}");
     }
-    // Every disposition token is one this display can show, and no other
-    // token is in the set: a fifth one fails here until it has a reading.
-    assert_eq!(
-        token_keys(&tokens, "disposition"),
-        ["accepted", "awaiting", "none", "rejected"]
-    );
+    // Every disposition token is one this display can show, or is named in
+    // DISPOSITION_DESIGN_ONLY with the reason no 0.7 surface produces it; no
+    // other token is in the set: a new one fails here until it has a reading
+    // or its own named reason.
+    let mut shown: Vec<String> = token_keys(&tokens, "disposition")
+        .into_iter()
+        .filter(|key| {
+            !DISPOSITION_DESIGN_ONLY
+                .iter()
+                .any(|(token, _)| token == key)
+        })
+        .collect();
+    shown.sort();
+    assert_eq!(shown, ["accepted", "awaiting", "none", "rejected"]);
+    for (token, reason) in DISPOSITION_DESIGN_ONLY {
+        assert!(
+            tokens["disposition"].get(token).is_some(),
+            "OBSERVED no disposition.{token} in the tokens; EXPECTED a design-only name to stand in the design ({reason})"
+        );
+        assert!(!reason.is_empty(), "{token} names no reason");
+    }
 }
+
+/// The disposition tokens the design defines that no 0.7 surface produces,
+/// each with its reason, so the display never draws a word it cannot be
+/// true about (the coordinator's ruling on the 9.0.2 reading, 22 November
+/// 2026). An entry leaves this list, and gains a reading in
+/// `disposition_shown`, in the member that makes its fact true.
+const DISPOSITION_DESIGN_ONLY: [(&str, &str); 2] = [
+    (
+        "timedOut",
+        "it reads a recorded timeout of the decision (HVS-AC-06); Work records no decision timeout in 0.7",
+    ),
+    (
+        "unconfirmed",
+        "it reads the view's own fact, an accept or reject sent and its reply not read; no surface sends that act until the service's one disposition admission lands",
+    ),
+];
 
 // ------------------------------------------------------------ run attempt ids
 
@@ -2858,4 +2890,132 @@ fn a_fact_counts_once_whatever_its_settlement() {
         ),
         Err(ReceiptError::DuplicateFact { fact_seq: 1 })
     ));
+}
+
+// ------------------------------------------------------------ row 5b-4 and "not sent"
+
+/// Row 5b-4: four more reasons say why an inference cost is unknown, as
+/// closed words beside `not_priced`, which stays for older facts.
+#[test]
+fn the_four_unpriced_reasons_are_closed_words_of_an_unknown_cost() {
+    for word in [
+        "call_not_completed",
+        "usage_not_reported",
+        "rate_not_listed",
+        "amount_out_of_range",
+    ] {
+        let wire = json!({"state": "unknown", "reason": word});
+        let cost: LineCost = serde_json::from_value(wire.clone())
+            .unwrap_or_else(|e| panic!("{word} must be a reason: {e}"));
+        assert!(cost.is_unknown(), "{word}");
+        assert_eq!(cost.amount(), None, "{word}: an unknown cost has no amount");
+        assert_eq!(to_value(&cost), wire, "{word}");
+    }
+}
+
+/// `receipt` with its first attempt's first line costed `cost`, and the
+/// totals recomputed as [`RunReceipt::check`] computes them, so a refusal
+/// can only come from the line itself (R14-03's whole-receipt fixtures).
+fn recosted(mut receipt: RunReceipt, cost: LineCost) -> RunReceipt {
+    let mut attempts: Vec<AttemptCost> = receipt.attempts.as_slice().to_vec();
+    let mut lines: Vec<CostLine> = attempts[0].lines.as_slice().to_vec();
+    match &mut lines[0] {
+        CostLine::Inference {
+            cost: line_cost, ..
+        } => *line_cost = cost,
+        CostLine::Job { .. } => panic!("an inference line first"),
+    }
+    attempts[0].lines = BoundedVec::new(lines).expect("the lines stay bounded");
+    attempts[0].totals = CostTotals::of(attempts[0].lines.iter()).expect("attempt totals");
+    receipt.attempts = BoundedVec::new(attempts).expect("the attempts stay bounded");
+    let mut totals = CostTotals::of(receipt.lines()).expect("receipt totals");
+    if !matches!(receipt.coverage.attribution, AttributionCoverage::Complete)
+        || matches!(receipt.coverage.journal, JournalState::Unavailable)
+    {
+        totals.complete = false;
+    }
+    receipt.totals = totals;
+    receipt
+}
+
+/// R14-03, the two directions in whole receipts. A call the head refused
+/// before any byte reached the provider has no usage fact, so a `not_sent`
+/// line WITHOUT a usage fact is a valid receipt; a `not_sent` line that
+/// carries a usage fact contradicts itself and is refused.
+// req: INT-FR-21
+#[test]
+fn a_not_sent_line_has_no_usage_fact_and_one_with_a_fact_is_refused() {
+    let not_sent = LineCost::NotSent {
+        cause: NotSentCause::CommissionBudget,
+    };
+    let without = recosted(
+        assembled(
+            run(vec![calls(attempt(1, &[]), [1])]),
+            Vec::new(),
+            Vec::new(),
+        ),
+        not_sent,
+    );
+    without
+        .check()
+        .expect("a not_sent line with no usage fact is a valid receipt");
+    let with = recosted(
+        assembled(
+            run(vec![calls(attempt(1, &[]), [1])]),
+            vec![fact(1, 1, Some(30), None)],
+            Vec::new(),
+        ),
+        not_sent,
+    );
+    let refused = with
+        .check()
+        .expect_err("a not_sent line carrying a usage fact is refused");
+    assert!(
+        refused.to_string().contains("not sent"),
+        "OBSERVED {refused}; EXPECTED the refusal to name the call as not sent"
+    );
+}
+
+/// Row 5b-9's follow-up: a call the engine refused before anything was sent
+/// reads `not_sent`, a known cost of zero with the refusal's cause word,
+/// never an unknown cost and never a bare zero. Its cause is a closed word,
+/// and it carries no amount on the wire.
+#[test]
+fn a_call_refused_before_sending_reads_not_sent_with_its_cause() {
+    let wire = json!({"state": "not_sent", "cause": "commission_budget"});
+    let cost: LineCost = serde_json::from_value(wire.clone()).expect("not_sent decodes");
+    assert!(!cost.is_unknown());
+    assert_eq!(cost.amount(), Some(MicroDollars(0)));
+    assert_eq!(to_value(&cost), wire);
+    for refused in [
+        json!({"state": "not_sent"}),
+        json!({"state": "not_sent", "cause": "guessed"}),
+        json!({"state": "not_sent", "cause": "commission_budget", "micros": 0}),
+        json!({"state": "not_sent", "cause": "commission_budget", "reason": "not_priced"}),
+    ] {
+        assert!(
+            serde_json::from_value::<LineCost>(refused.clone()).is_err(),
+            "{refused} must be refused"
+        );
+    }
+}
+
+/// A line not sent is a known zero: it adds nothing to a sum and keeps the
+/// total complete; the totals carry no count of their own for it.
+#[test]
+fn a_line_not_sent_keeps_the_total_complete_and_is_counted_apart() {
+    let not_sent = LineCost::NotSent {
+        cause: NotSentCause::CommissionBudget,
+    };
+    let lines = [(settled(30), None), (not_sent, None)];
+    let totals =
+        CostTotals::of_costs(lines.iter().map(|(cost, usage)| (cost, *usage))).expect("totals");
+    assert!(totals.complete);
+    assert_eq!(totals.settled_micros, Some(MicroDollars(30)));
+    assert_eq!(totals.unknown_lines, 0);
+    assert!(to_value(&totals).get("not_sent_lines").is_none());
+    assert_eq!(
+        NotSentCause::ALL,
+        [NotSentCause::CommissionBudget, NotSentCause::Budget]
+    );
 }

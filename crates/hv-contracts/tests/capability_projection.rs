@@ -7,9 +7,11 @@ use hv_contracts::effect::Exposure;
 use hv_contracts::ident::{BoundedVec, Digest, Id, Name, Revision, Text};
 use hv_contracts::package::PackageId;
 use hv_contracts::registry::{
-    CapabilitySnapshot, CompletionKind, GenerationState, LastCheck, ListingBudgets,
-    PackageRevision, Projection, ProjectionEntry, SkillContribution, SnapshotError,
-    ToolContribution, View, project,
+    APPLIED_KINDS, CONTRIBUTIONS_MAX, CapabilitySnapshot, CompletionKind, DECLARED_KINDS_MAX,
+    DeclaredKind, GenerationState, KindStanding, LastCheck, ListingBudgets, PACKAGE_REVISIONS_MAX,
+    PROJECTION_ENTRIES_MAX, PackageRevision, Projection, ProjectionEntry, ProjectionError,
+    SkillContribution, SnapshotError, ToolContribution, View, applied_by_this_build,
+    project as try_project,
 };
 
 const ROLE: &str = "developer";
@@ -32,6 +34,19 @@ fn name(value: &str) -> Name {
 
 fn text(value: &str) -> Text<4096> {
     Text::new(value).expect("text")
+}
+
+fn declared(kinds: &[(&str, u32)]) -> BoundedVec<DeclaredKind, DECLARED_KINDS_MAX> {
+    BoundedVec::new(
+        kinds
+            .iter()
+            .map(|(kind, count)| DeclaredKind {
+                kind: name(kind),
+                count: *count,
+            })
+            .collect(),
+    )
+    .expect("declared kinds")
 }
 
 fn package(
@@ -65,7 +80,86 @@ fn package(
             exposure: Exposure::Common,
         }])
         .expect("tools"),
+        declared: declared(&[]),
     }
+}
+
+/// The projection of a view the test keeps inside its bound.
+fn project(snapshot: &CapabilitySnapshot, view: &View, budgets: &ListingBudgets) -> Projection {
+    try_project(snapshot, view, budgets).expect("projection within its entry bound")
+}
+
+/// One published, installed, enabled and authorized revision with
+/// `contributions` skills (for the test role) and as many tools, every name
+/// distinct across revisions.
+fn wide_package(index: usize, contributions: usize) -> PackageRevision {
+    PackageRevision {
+        package: PackageId::new(&format!("ai.wide{index}")).expect("package id"),
+        version: name("1.0.0"),
+        manifest_digest: digest('0'),
+        artifact_digest: digest('1'),
+        installed: true,
+        enabled: true,
+        authorized: true,
+        generation: GenerationState::PublishedDefault,
+        blocked: false,
+        last_check: LastCheck::NotChecked {},
+        skills: BoundedVec::new(
+            (0..contributions)
+                .map(|n| SkillContribution {
+                    id: name(&format!("skill-{index}-{n}")),
+                    roles: BoundedVec::new(vec![name(ROLE)]).expect("roles"),
+                    description: text("d"),
+                })
+                .collect(),
+        )
+        .expect("skills"),
+        tools: BoundedVec::new(
+            (0..contributions)
+                .map(|n| ToolContribution {
+                    action: name(&format!("action.wide{index}.t{n}")),
+                    description: text("d"),
+                    exposure: Exposure::Common,
+                })
+                .collect(),
+        )
+        .expect("tools"),
+        declared: declared(&[]),
+    }
+}
+
+/// A snapshot whose active views each list `total` skills, tools, skill
+/// names and tool names, spread over revisions of at most
+/// [`CONTRIBUTIONS_MAX`] contributions.
+fn wide_snapshot(total: usize) -> CapabilitySnapshot {
+    let mut packages = Vec::new();
+    let mut left = total;
+    while left > 0 {
+        let count = left.min(CONTRIBUTIONS_MAX);
+        packages.push(wide_package(packages.len(), count));
+        left -= count;
+    }
+    snapshot(packages)
+}
+
+/// The views whose entries grow with contributions, with their wire words.
+fn contribution_views() -> Vec<(View, &'static str)> {
+    vec![
+        (View::SkillListing { role: name(ROLE) }, "skill_listing"),
+        (View::ToolListing, "tool_listing"),
+        (
+            View::CompletionNames {
+                kind: CompletionKind::Skill,
+            },
+            "completion_names",
+        ),
+        (
+            View::CompletionNames {
+                kind: CompletionKind::Tool,
+            },
+            "completion_names",
+        ),
+    ]
 }
 
 fn snapshot(packages: Vec<PackageRevision>) -> CapabilitySnapshot {
@@ -345,7 +439,15 @@ fn every_wire_type_refuses_an_unknown_field() {
         ),
         (
             "package",
-            r#"{"package":"ai.x","version":"1.0.0","manifest_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","artifact_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","installed":true,"enabled":true,"authorized":true,"generation":"published_default","blocked":false,"last_check":{"verdict":"not_checked"},"skills":[],"tools":[],"extra":true}"#,
+            r#"{"package":"ai.x","version":"1.0.0","manifest_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","artifact_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","installed":true,"enabled":true,"authorized":true,"generation":"published_default","blocked":false,"last_check":{"verdict":"not_checked"},"skills":[],"tools":[],"declared":[],"extra":true}"#,
+        ),
+        (
+            "declared_kind",
+            r#"{"kind":"themes","count":1,"extra":true}"#,
+        ),
+        (
+            "kind_standing",
+            r#"{"kind":"themes","count":1,"applied":false,"extra":true}"#,
         ),
         (
             "snapshot",
@@ -380,6 +482,8 @@ fn every_wire_type_refuses_an_unknown_field() {
             "skill" => serde_json::from_str::<SkillContribution>(json).is_err(),
             "tool" => serde_json::from_str::<ToolContribution>(json).is_err(),
             "package" => serde_json::from_str::<PackageRevision>(json).is_err(),
+            "declared_kind" => serde_json::from_str::<DeclaredKind>(json).is_err(),
+            "kind_standing" => serde_json::from_str::<KindStanding>(json).is_err(),
             "snapshot" => serde_json::from_str::<CapabilitySnapshot>(json).is_err(),
             "view" => serde_json::from_str::<View>(json).is_err(),
             "entry" => serde_json::from_str::<ProjectionEntry>(json).is_err(),
@@ -621,4 +725,247 @@ fn last_check_words_are_closed_and_a_failure_names_its_reason() {
         .expect_err("a failed check without its reason");
     assert!(reasonless.to_string().contains("reason"), "{reasonless}");
     println!("observation: unknown verdict words and a failure without a reason are refused");
+}
+
+#[test]
+fn a_view_at_the_entry_bound_is_listed_whole() {
+    let snapshot = wide_snapshot(PROJECTION_ENTRIES_MAX);
+    let budgets = ListingBudgets::default();
+    for (view, _) in contribution_views() {
+        let projection = try_project(&snapshot, &view, &budgets).expect("at the bound");
+        assert_eq!(projection.entries.len(), PROJECTION_ENTRIES_MAX, "{view:?}");
+    }
+    println!(
+        "observation: each contribution view lists exactly {PROJECTION_ENTRIES_MAX} entries whole"
+    );
+}
+
+#[test]
+fn a_view_over_the_entry_bound_is_refused_by_name_and_count() {
+    let budgets = ListingBudgets::default();
+    for total in [PROJECTION_ENTRIES_MAX + 1, 5 * CONTRIBUTIONS_MAX] {
+        let snapshot = wide_snapshot(total);
+        for (view, word) in contribution_views() {
+            assert_eq!(
+                try_project(&snapshot, &view, &budgets),
+                Err(ProjectionError::TooManyEntries {
+                    view: word,
+                    entries: total,
+                    max: PROJECTION_ENTRIES_MAX,
+                }),
+                "{view:?} at {total}"
+            );
+        }
+    }
+    println!("observation: 513 and 640 entries are refused by view and count, never cut");
+}
+
+#[test]
+fn the_largest_snapshot_the_wire_admits_is_refused_and_does_not_stop_the_process() {
+    let total = PACKAGE_REVISIONS_MAX * CONTRIBUTIONS_MAX;
+    let snapshot = wide_snapshot(total);
+    let budgets = ListingBudgets::default();
+    for (view, word) in contribution_views() {
+        let refusal = try_project(&snapshot, &view, &budgets).expect_err("over the bound");
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "capability registry view {word} would list {total} entries; one projection carries at most {PROJECTION_ENTRIES_MAX}"
+            )
+        );
+    }
+    assert_eq!(
+        project(&snapshot, &View::PackageListing, &budgets)
+            .entries
+            .len(),
+        PACKAGE_REVISIONS_MAX
+    );
+    println!(
+        "observation: a snapshot of 128 revisions of 128 contributions is refused by view, the package listing still answers"
+    );
+}
+
+#[test]
+fn a_revision_not_installed_is_absent_from_active_views_and_listed_as_not_installed() {
+    let mut removed = package(
+        "ai.removed",
+        GenerationState::PublishedDefault,
+        true,
+        true,
+        "removed",
+        "removed",
+    );
+    removed.installed = false;
+    let snapshot = snapshot(vec![removed]);
+    let budgets = ListingBudgets::default();
+    for view in [
+        View::SkillListing { role: name(ROLE) },
+        View::ToolListing,
+        View::CompletionNames {
+            kind: CompletionKind::Skill,
+        },
+        View::CompletionNames {
+            kind: CompletionKind::Tool,
+        },
+        View::CompletionNames {
+            kind: CompletionKind::Package,
+        },
+    ] {
+        assert!(
+            project(&snapshot, &view, &budgets).entries.is_empty(),
+            "{view:?}"
+        );
+    }
+    let listed = project(&snapshot, &View::PackageListing, &budgets);
+    assert!(
+        matches!(
+            listed.entries.as_slice(),
+            [ProjectionEntry::Package {
+                installed: false,
+                ..
+            }]
+        ),
+        "{listed:?}"
+    );
+    println!(
+        "observation: a revision not installed leaves every active view and is listed as not installed"
+    );
+}
+
+/// One kind of a package entry: (kind, count, applied).
+type Standing = (String, u32, bool);
+
+/// A declared-kind refusal case: the kinds, the refused word, the reason.
+type DeclaredCase = (&'static [(&'static str, u32)], &'static str, &'static str);
+
+/// Each package entry's kinds, by package.
+fn package_kinds(projection: &Projection) -> Vec<(String, Vec<Standing>)> {
+    projection
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ProjectionEntry::Package {
+                package,
+                contributions,
+                ..
+            } => Some((
+                package.as_id().as_str().to_owned(),
+                contributions
+                    .iter()
+                    .map(|standing| {
+                        (
+                            standing.kind.as_str().to_owned(),
+                            standing.count,
+                            standing.applied,
+                        )
+                    })
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_package_listing_names_every_kind_a_package_contributes_as_declared_not_applied() {
+    let mut styled = package(
+        "ai.styled",
+        GenerationState::PublishedDefault,
+        true,
+        true,
+        "styled",
+        "styled",
+    );
+    styled.declared = declared(&[("themes", 2), ("conversation_styles", 1)]);
+    let mut bare = package(
+        "ai.bare",
+        GenerationState::PublishedDefault,
+        false,
+        true,
+        "bare",
+        "bare",
+    );
+    bare.skills = BoundedVec::new(Vec::new()).expect("no skills");
+    bare.tools = BoundedVec::new(Vec::new()).expect("no tools");
+    let listed = project(
+        &snapshot(vec![styled, bare]),
+        &View::PackageListing,
+        &ListingBudgets::default(),
+    );
+    let kinds = |rows: &[(&str, u32)]| -> Vec<Standing> {
+        rows.iter()
+            .map(|(kind, count)| ((*kind).to_owned(), *count, false))
+            .collect()
+    };
+    assert_eq!(
+        package_kinds(&listed),
+        vec![
+            ("ai.bare".to_owned(), kinds(&[])),
+            (
+                "ai.styled".to_owned(),
+                kinds(&[
+                    ("conversation_styles", 1),
+                    ("skills", 1),
+                    ("themes", 2),
+                    ("tools", 1),
+                ])
+            ),
+        ]
+    );
+    assert!(APPLIED_KINDS.is_empty());
+    for (_, standings) in package_kinds(&listed) {
+        for (kind, _, applied) in standings {
+            assert_eq!(applied, applied_by_this_build(&kind), "{kind}");
+        }
+    }
+    println!(
+        "observation: the package listing names conversation_styles 1, skills 1, themes 2 and tools 1, each declared, not applied by this build"
+    );
+}
+
+#[test]
+fn a_declared_kind_that_repeats_is_empty_or_names_skills_or_tools_is_refused_by_name() {
+    let cases: [DeclaredCase; 4] = [
+        (&[("themes", 1), ("themes", 2)], "themes", "twice"),
+        (&[("panels", 0)], "panels", "with no contribution"),
+        (&[("skills", 1)], "skills", "carried item by item"),
+        (&[("tools", 3)], "tools", "carried item by item"),
+    ];
+    for (kinds, word, reason) in cases {
+        let mut revision = package(
+            "ai.alpha",
+            GenerationState::PublishedDefault,
+            true,
+            true,
+            "alpha",
+            "alpha",
+        );
+        revision.declared = declared(kinds);
+        let wire = serde_json::json!({
+            "workspace": "workspace-main",
+            "revision": 7,
+            "packages": [serde_json::to_value(&revision).expect("revision value")],
+        });
+        let refusal = CapabilitySnapshot::new(
+            Id::new("workspace-main").expect("workspace"),
+            Revision(7),
+            BoundedVec::new(vec![revision]).expect("packages"),
+        )
+        .expect_err("declared kind refused");
+        assert!(
+            matches!(&refusal, SnapshotError::DeclaredKind { kind, .. } if kind.as_str() == word),
+            "{refusal:?}"
+        );
+        let text = refusal.to_string();
+        for part in ["ai.alpha", word, reason] {
+            assert!(text.contains(part), "{text} lacks {part}");
+        }
+        let over_the_wire = serde_json::from_value::<CapabilitySnapshot>(wire)
+            .expect_err("declared kind refused on the wire")
+            .to_string();
+        assert!(over_the_wire.contains(reason), "{over_the_wire}");
+    }
+    println!(
+        "observation: a repeated kind, a kind with no contribution, and skills or tools among declared kinds are refused by package, kind and reason"
+    );
 }

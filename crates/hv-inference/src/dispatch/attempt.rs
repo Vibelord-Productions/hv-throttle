@@ -349,13 +349,16 @@ impl AttemptMachine {
                 self.state = AttemptState::Committed;
                 Ok(vec![AttemptAction::Commit])
             }
-            Verdict::RateLimited | Verdict::Overloaded => self.rotate_or_settle(),
-            Verdict::RetryableFailure => self.retry_or_settle(),
-            Verdict::AuthenticationRejected
+            Verdict::RateLimited
+            | Verdict::Overloaded
+            | Verdict::AuthenticationRejected
             | Verdict::ModelUnavailable
-            | Verdict::RequestRejected
-            | Verdict::BalanceExhausted
-            | Verdict::TerminalFailure => {
+            | Verdict::BalanceExhausted => self.rotate_or_settle(),
+            // The driver owns the replay-safe and no-unheld-spend conditions
+            // for this rotation (HV-TRR-45). The machine lacks those facts, so
+            // this arm does not mean an unconditional rotation.
+            Verdict::RetryableFailure => self.rotate_or_settle(),
+            Verdict::RequestRejected | Verdict::TerminalFailure => {
                 self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
             }
         }
@@ -479,6 +482,66 @@ mod tests {
     }
 
     #[test]
+    fn headers_verdicts_follow_the_legacy_loops() {
+        const VERDICTS: [Verdict; 9] = [
+            // Legacy arm proxy.rs:15995 and proxy.rs:13420.
+            Verdict::Accepted,
+            // Legacy arm proxy.rs:16352-16490 and proxy.rs:13229-13387.
+            Verdict::RateLimited,
+            // Legacy arm proxy.rs:16492-16503 and proxy.rs:13105 (529).
+            Verdict::Overloaded,
+            // Legacy arm proxy.rs:16505-16739, 16742-16778, proxy.rs:13105-13228, 13548-13568.
+            Verdict::AuthenticationRejected,
+            // Legacy arm quota.rs:275-300 and proxy.rs:13465-13590.
+            Verdict::ModelUnavailable,
+            // Legacy arm proxy.rs:16779, 16955 and proxy.rs:13576-13594.
+            Verdict::RequestRejected,
+            // Legacy arm proxy.rs:16352-16490 and quota.rs:275-300.
+            Verdict::BalanceExhausted,
+            // Legacy arm proxy.rs:16903 and proxy.rs:13105-13387.
+            Verdict::RetryableFailure,
+            // Legacy arm proxy.rs:16955 and proxy.rs:13596.
+            Verdict::TerminalFailure,
+        ];
+        assert_eq!(VERDICTS.len(), 9);
+
+        for verdict in VERDICTS {
+            let expected = match verdict {
+                Verdict::Accepted => AttemptAction::Commit,
+                Verdict::RateLimited
+                | Verdict::Overloaded
+                | Verdict::AuthenticationRejected
+                | Verdict::ModelUnavailable
+                | Verdict::BalanceExhausted
+                | Verdict::RetryableFailure => AttemptAction::Rotate(LeaseOutcome::Failed),
+                Verdict::RequestRejected | Verdict::TerminalFailure => {
+                    AttemptAction::Settle(unknown_facts(false, TerminalEvent::UpstreamError))
+                }
+            };
+            let mut machine = AttemptMachine::new(2).unwrap();
+            machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();
+            machine.step(AttemptEvent::RequestSent).unwrap();
+            assert_eq!(machine.step(headers(verdict)).unwrap(), vec![expected]);
+        }
+
+        for verdict in VERDICTS {
+            if verdict == Verdict::Accepted {
+                continue;
+            }
+            let mut machine = AttemptMachine::new(1).unwrap();
+            machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();
+            machine.step(AttemptEvent::RequestSent).unwrap();
+            assert_eq!(
+                machine.step(headers(verdict)).unwrap(),
+                vec![AttemptAction::Settle(unknown_facts(
+                    false,
+                    TerminalEvent::UpstreamError,
+                ))]
+            );
+        }
+    }
+
+    #[test]
     fn property_random_events_never_retry_after_commit() {
         let mut checked = 0;
         // Steps taken from `Committed`: the property is vacuous unless the walk
@@ -492,7 +555,7 @@ mod tests {
                 state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
                 // High bits: the low bits of an LCG cycle with period 8, which
                 // would make every seed walk the same event sequence.
-                let event = match (state >> 33) % 8 {
+                let event = match (state >> 33) % 9 {
                     0 => AttemptEvent::SendFailedBeforeBytes,
                     1 => AttemptEvent::RequestSent,
                     2 => headers(Verdict::Accepted),
@@ -500,10 +563,11 @@ mod tests {
                     4 => AttemptEvent::TransportError,
                     5 => AttemptEvent::Deadline,
                     6 => AttemptEvent::ClientGone,
-                    _ => AttemptEvent::StreamEnd(stream(
+                    7 => AttemptEvent::StreamEnd(stream(
                         UsageFacts::Unknown,
                         TerminalEvent::Complete,
                     )),
+                    _ => AttemptEvent::LeaseGranted(lease(seed)),
                 };
                 let was_committed = machine.state() == AttemptState::Committed;
                 if let Ok(actions) = machine.step(event) {
@@ -528,6 +592,7 @@ mod tests {
             committed_checked > 0,
             "the random walk must step from Committed at least once"
         );
+        println!("committed_checked: {committed_checked}");
         println!("observed random event steps: {checked}, from Committed: {committed_checked}");
     }
 

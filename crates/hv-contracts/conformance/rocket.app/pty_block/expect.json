@@ -27,8 +27,10 @@
       ],
       "risk_flags": [],
       "status": "completed",
-      "status_role": null
+      "status_role": null,
+      "status_role_absent": null
     }
   ],
+  "status_row": null,
   "stream": "pty_block"
 }

@@ -42,7 +42,8 @@
         "paused",
         "completed",
         "interrupted",
-        "failed"
+        "failed",
+        "cancelled"
       ],
       "type": "string"
     },
@@ -113,7 +114,8 @@
               "omission",
               "artifact",
               "result",
-              "commission"
+              "commission",
+              "explainer"
             ],
             "type": "string"
           },
@@ -203,6 +205,40 @@
                 "type": "null"
               }
             ]
+          },
+          "status_role_absent": {
+            "oneOf": [
+              {
+                "enum": [
+                  "plain",
+                  "fg",
+                  "muted",
+                  "faint",
+                  "accent",
+                  "info",
+                  "success",
+                  "warning",
+                  "danger",
+                  "reasoning",
+                  "diff-add",
+                  "diff-remove",
+                  "selection",
+                  "selection-fg",
+                  "rule",
+                  "status-approval",
+                  "status-input",
+                  "status-working",
+                  "status-done",
+                  "status-error",
+                  "status-shell",
+                  "status-idle"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -210,6 +246,7 @@
           "kind",
           "status",
           "status_role",
+          "status_role_absent",
           "must_show",
           "must_hide",
           "collapsed_by_default",
@@ -220,6 +257,115 @@
       },
       "maxItems": 500,
       "type": "array"
+    },
+    "status_row": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "must_hide": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 256
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "must_show": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 256
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "role": {
+              "oneOf": [
+                {
+                  "enum": [
+                    "plain",
+                    "fg",
+                    "muted",
+                    "faint",
+                    "accent",
+                    "info",
+                    "success",
+                    "warning",
+                    "danger",
+                    "reasoning",
+                    "diff-add",
+                    "diff-remove",
+                    "selection",
+                    "selection-fg",
+                    "rule",
+                    "status-approval",
+                    "status-input",
+                    "status-working",
+                    "status-done",
+                    "status-error",
+                    "status-shell",
+                    "status-idle"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "role_absent": {
+              "oneOf": [
+                {
+                  "enum": [
+                    "plain",
+                    "fg",
+                    "muted",
+                    "faint",
+                    "accent",
+                    "info",
+                    "success",
+                    "warning",
+                    "danger",
+                    "reasoning",
+                    "diff-add",
+                    "diff-remove",
+                    "selection",
+                    "selection-fg",
+                    "rule",
+                    "status-approval",
+                    "status-input",
+                    "status-working",
+                    "status-done",
+                    "status-error",
+                    "status-shell",
+                    "status-idle"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "must_show",
+            "must_hide",
+            "role",
+            "role_absent"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "stream": {
       "maxLength": 64,
@@ -236,7 +382,8 @@
     "items",
     "hidden_text",
     "gaps",
-    "final_turn_state"
+    "final_turn_state",
+    "status_row"
   ],
   "title": "Conformance expectation rocket.app/1 (PRD 5B.12)",
   "type": "object"

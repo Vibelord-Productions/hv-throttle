@@ -83,8 +83,22 @@ pub const ALPHABET_TEXT: &str = "text";
 pub const ALPHABET_PAYLOAD_DIGEST: &str = "payload-digest";
 /// The lowercase snake_case alphabet of an [`OwnerCode`].
 pub const ALPHABET_OWNER_CODE: &str = "owner-code";
+/// The alphabet a [`PersonLabel`] refusal names: the text alphabet without
+/// the nine direction controls ([`is_direction_control`]). The schema form
+/// stays `text` (the wire shape is a plain string either way); the decoder
+/// is the stricter judge.
+pub const ALPHABET_PERSON_LABEL: &str = "person-label";
 
 const DIGEST_PREFIX: &str = "sha256:";
+
+/// Whether `c` is one of the nine direction controls a [`PersonLabel`]
+/// refuses (Lanes W22, MA-0016 section 8.6): U+202A to U+202E (the
+/// embeddings, the overrides and their pop) and U+2066 to U+2069 (the
+/// isolates and their pop). The three direction marks U+061C, U+200E and
+/// U+200F are not among them and pass byte for byte.
+pub fn is_direction_control(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
 
 /// Whether `byte` may appear in a [`Token`]: visible ASCII other than `"`
 /// and `\` (lanes2 `limits.rs` `is_token_byte`).
@@ -96,6 +110,85 @@ pub fn is_token_byte(byte: u8) -> bool {
 /// newline and tab (lanes2 `limits.rs` `is_text_char`).
 pub fn is_text_char(c: char) -> bool {
     !c.is_control() || c == '\n' || c == '\t'
+}
+
+/// Whether `c` may stand in one line a host draws as text: no control
+/// character and no bidirectional formatting character (rocket-review's C
+/// note on the readiness glance, closed at the source), and no line or
+/// paragraph separator, which would break a one-line row (integration's
+/// addition). The one shared rule for outside text drawn on one line: the
+/// readiness document's person name and the model service's configuration
+/// refusal reason both read it from here (coordinator's ruling, 23 Nov).
+pub fn is_drawable_char(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{061C}' | '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// A path as a sentence shows it (moved from hv-node-runtime's `activation::outcome_text`, integration's form of
+/// 27 November 2026: pure, and read by any crate that draws a path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownPath {
+    /// The path itself when every character of it can be shown; otherwise
+    /// the path written as codes.
+    pub text: String,
+    /// Whether `text` is written as codes, so that it is not the path on
+    /// disk and no command may carry it.
+    pub coded: bool,
+}
+
+/// `path` for a sentence a terminal draws (rocket-review's form, 25 Nov
+/// 2026). A path whose every character the one shared rule draws
+/// ([`is_drawable_char`]) is shown unchanged. Any other
+/// path is never shown with a character dropped or replaced, which would
+/// name another folder: it is written as codes that read back to exactly
+/// that path. Each character that cannot be shown is `\u{XXXX}`, each byte
+/// that is no text is `\x{XX}`, and a backslash of the path is doubled.
+pub fn shown_path(path: &std::path::Path) -> ShownPath {
+    shown_bytes(path.as_os_str().as_encoded_bytes(), |_| true)
+}
+
+/// The same for a path RECEIVED as text from another program, which may
+/// have written a byte that was no text as the replacement mark U+FFFD (the
+/// model service's line does). The shared rule draws that mark, so the path
+/// would be shown unchanged though it is not the path on disk. Here the mark
+/// counts as a character that cannot be shown: it is written as its code,
+/// and the path is said to be written as codes (rocket-review's f1).
+pub fn shown_received_path(path: &str) -> ShownPath {
+    shown_bytes(path.as_bytes(), |c| c != char::REPLACEMENT_CHARACTER)
+}
+
+/// `bytes` shown unchanged where every character is drawn by the shared
+/// rule and passes `also`; otherwise written as codes.
+fn shown_bytes(bytes: &[u8], also: impl Fn(char) -> bool) -> ShownPath {
+    let shows = |c: char| is_drawable_char(c) && also(c);
+    let coded = bytes
+        .utf8_chunks()
+        .any(|chunk| !chunk.invalid().is_empty() || chunk.valid().chars().any(|c| !shows(c)));
+    if !coded {
+        return ShownPath {
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            coded: false,
+        };
+    }
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\\' {
+                text.push_str("\\\\");
+            } else if shows(c) {
+                text.push(c);
+            } else {
+                text.push_str(&format!("\\u{{{:04X}}}", u32::from(c)));
+            }
+        }
+        for byte in chunk.invalid() {
+            text.push_str(&format!("\\x{{{byte:02X}}}"));
+        }
+    }
+    ShownPath { text, coded: true }
 }
 
 /// Whether `text` is a payload digest: `sha256:` and exactly 64 lowercase hex
@@ -134,7 +227,8 @@ pub enum BoundError {
     #[error("bound: {alphabet} alphabet refuses {byte_or_char}")]
     Alphabet {
         /// One of [`ALPHABET_TOKEN`], [`ALPHABET_TEXT`],
-        /// [`ALPHABET_PAYLOAD_DIGEST`] or [`ALPHABET_OWNER_CODE`].
+        /// [`ALPHABET_PAYLOAD_DIGEST`], [`ALPHABET_OWNER_CODE`] or
+        /// [`ALPHABET_PERSON_LABEL`].
         alphabet: &'static str,
         /// The offending character, or `a short value`.
         byte_or_char: String,
@@ -182,6 +276,7 @@ impl BoundError {
                 ALPHABET_TEXT,
                 ALPHABET_PAYLOAD_DIGEST,
                 ALPHABET_OWNER_CODE,
+                ALPHABET_PERSON_LABEL,
             ]
             .into_iter()
             .find(|known| *known == alphabet)?;
@@ -278,6 +373,17 @@ fn check_text(value: &str, max: usize) -> Result<(), BoundError> {
     match value.chars().find(|c| !is_text_char(*c)) {
         Some(c) => Err(BoundError::Alphabet {
             alphabet: ALPHABET_TEXT,
+            byte_or_char: describe(c),
+        }),
+        None => Ok(()),
+    }
+}
+
+fn check_person_label(value: &str) -> Result<(), BoundError> {
+    check_text(value, LABEL_MAX_BYTES)?;
+    match value.chars().find(|c| is_direction_control(*c)) {
+        Some(c) => Err(BoundError::Alphabet {
+            alphabet: ALPHABET_PERSON_LABEL,
             byte_or_char: describe(c),
         }),
         None => Ok(()),
@@ -445,6 +551,19 @@ impl<const MAX: usize> WireStr for Text<MAX> {
     }
 }
 
+impl WireStr for PersonLabel {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "a label of at most {LABEL_MAX_BYTES} bytes with no direction override or isolate"
+        )
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
 impl WireStr for Digest {
     fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("sha256: and 64 lowercase hex digits")
@@ -502,6 +621,55 @@ impl<const MAX: usize> Text<MAX> {
     #[doc(hidden)]
     pub fn from_unchecked_for_test(value: impl Into<String>) -> Self {
         Self(value.into())
+    }
+}
+
+/// A label a person writes and another person may read: a session's custom
+/// name, a conversation's project label, a lane's label, a board title
+/// (Lanes W22; MA-0016 section 8.6: integration owns the shared label type,
+/// and the service refuses a failing label before storing it).
+///
+/// It is a [`Label`] (non-empty, at most [`LABEL_MAX_BYTES`], no control
+/// character other than newline and tab) that also refuses the nine
+/// direction controls ([`is_direction_control`]), so a label cannot reorder
+/// the row or the sentence it is drawn in. The three direction marks
+/// U+061C, U+200E and U+200F are kept. The wire shape is a plain string, as
+/// a [`Label`]'s is; an earlier decoder reads every PersonLabel unchanged.
+///
+/// [`Label`] itself stays the general bounded text of the protocols (paths,
+/// commands, tool summaries, previews), which may carry these characters as
+/// content; drawing them safely is each surface's draw (hv-terminal's
+/// DisplayText, W22a). Only members a person names take this type.
+///
+/// A stored value an earlier build wrote may fail the check: read an
+/// optional stored member with [`PersonLabel::from_stored`] or
+/// [`stored_person_label`], which read it as absent.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PersonLabel(String);
+
+string_type!(PersonLabel, check_person_label);
+
+impl PersonLabel {
+    /// Read a stored label that an earlier build may have written before
+    /// the nine were refused (W22 rule 3, the mixed-version case). A value
+    /// that passes is `Some`; a value that is a valid [`Label`] but holds
+    /// one of the nine reads as absent (`None`); a value that was never a
+    /// valid [`Label`] is still refused, because no build could write it.
+    pub fn from_stored(value: &str) -> Result<Option<Self>, BoundError> {
+        match Self::new(value) {
+            Ok(label) => Ok(Some(label)),
+            Err(BoundError::Alphabet {
+                alphabet: ALPHABET_PERSON_LABEL,
+                ..
+            }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl From<PersonLabel> for Label {
+    fn from(label: PersonLabel) -> Label {
+        Text(label.0)
     }
 }
 
@@ -965,9 +1133,211 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// Deserialize an optional STORED [`PersonLabel`] member (W22 rule 3): a
+/// missing member or `null` reads `None`, a label that passes reads `Some`,
+/// and a label an earlier build wrote with one of the nine direction
+/// controls reads `None` (absent), so the record still decodes. A value that
+/// was never a valid [`Label`] is refused. Use it on a stored record's
+/// reader with `#[serde(default)]`, never on a write road: a write road
+/// refuses the label with [`PersonLabel::new`]. A record re-encoded after
+/// this read no longer carries the failing label.
+pub fn stored_person_label<'de, D>(deserializer: D) -> Result<Option<PersonLabel>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match Option::<Label>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(label) => PersonLabel::from_stored(label.as_str()).map_err(de::Error::custom),
+    }
+}
+
+/// Deserialize an additive flag whose one spelling of `false` is absence:
+/// with `#[serde(default, skip_serializing_if = "std::ops::Not::not")]` a
+/// missing member reads `false`, a present member must be `true`, and a
+/// present `false` or `null` is refused, so the flag has exactly one
+/// encoding (record word 4's absent-only rule: a present empty value is
+/// refused where empty means none). A document written before the member
+/// decodes unchanged and re-encodes byte for byte.
+pub fn only_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "a flag written only when set is never written `false`",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SQL_IDENT_MAX_BYTES, SqlIdent, SqlIdentError, is_sql_identifier};
+    /// The shown forms of a path (moved with shown_path from hv-node-runtime, 27 Nov 2026): a drawable path is
+    /// unchanged; a character that cannot be shown is its code, a byte that is no text is its code, a backslash
+    /// is doubled once coded; a received U+FFFD is coded, while one on disk is drawn.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_shown_unchanged_or_as_codes_that_read_back_to_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let plain = super::shown_path(std::path::Path::new("/h/a b/ö"));
+        assert_eq!((plain.text.as_str(), plain.coded), ("/h/a b/ö", false));
+        let bidi = super::shown_path(std::path::Path::new("/h/a\u{202E}b"));
+        assert_eq!((bidi.text.as_str(), bidi.coded), ("/h/a\\u{202E}b", true));
+        let byte = super::shown_path(std::path::Path::new(std::ffi::OsStr::from_bytes(
+            b"/h/\xffx\\",
+        )));
+        assert_eq!((byte.text.as_str(), byte.coded), ("/h/\\x{FF}x\\\\", true));
+        let received = super::shown_received_path("/h/a\u{fffd}b");
+        assert_eq!(
+            (received.text.as_str(), received.coded),
+            ("/h/a\\u{FFFD}b", true)
+        );
+        assert!(!super::shown_path(std::path::Path::new("/h/a\u{fffd}b")).coded);
+    }
+
+    use super::{
+        ALPHABET_PERSON_LABEL, ALPHABET_TEXT, BoundError, LABEL_MAX_BYTES, Label, PersonLabel,
+        SQL_IDENT_MAX_BYTES, SqlIdent, SqlIdentError, is_sql_identifier, stored_person_label,
+    };
+
+    /// The nine direction controls W22 refuses, in code point order.
+    const NINE: [char; 9] = [
+        '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}',
+        '\u{2068}', '\u{2069}',
+    ];
+
+    /// Lanes W22 rules 1 and 2 (MA-0016 section 8.6): a person label refuses
+    /// each of the nine with the person-label alphabet and names the code
+    /// point; the three marks pass byte for byte; the code points beside the
+    /// nine are kept; C0, DEL and C1 stay refused by the text alphabet.
+    #[test]
+    fn a_person_label_refuses_the_nine_direction_controls_and_keeps_the_marks() {
+        for ch in NINE {
+            let label = format!("ab{ch}cd");
+            let expected = BoundError::Alphabet {
+                alphabet: ALPHABET_PERSON_LABEL,
+                byte_or_char: format!("U+{:04X}", u32::from(ch)),
+            };
+            assert_eq!(
+                PersonLabel::new(&label),
+                Err(expected.clone()),
+                "OBSERVED U+{:04X} accepted in a person label; EXPECTED the person-label refusal",
+                u32::from(ch)
+            );
+            assert_eq!(
+                BoundError::from_message(&expected.to_string()),
+                Some(expected)
+            );
+            // The general label keeps it: it is content there, drawn safely.
+            assert!(Label::new(&label).is_ok(), "U+{:04X}", u32::from(ch));
+        }
+        let marks = "a\u{61c}b\u{200e}c\u{200f}d";
+        let kept = PersonLabel::new(marks).map(|label| label.into_string());
+        assert_eq!(kept.as_deref().map(str::as_bytes), Ok(marks.as_bytes()));
+        let beside = "a\u{2029}b\u{202f}c\u{2065}d\u{206a}e\u{2029}";
+        assert_eq!(
+            PersonLabel::new(beside).map(|label| label.into_string()),
+            Ok(beside.to_owned())
+        );
+        for refused in ["a\u{0}b", "a\u{1b}[31m", "a\u{7f}", "a\u{80}", "a\u{9f}"] {
+            assert!(
+                matches!(
+                    PersonLabel::new(refused),
+                    Err(BoundError::Alphabet {
+                        alphabet: ALPHABET_TEXT,
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
+        }
+        let longest = "a".repeat(LABEL_MAX_BYTES);
+        assert!(PersonLabel::new(&longest).is_ok());
+        assert_eq!(
+            PersonLabel::new(&format!("{longest}a")),
+            Err(BoundError::TooLong {
+                max: LABEL_MAX_BYTES,
+                len: LABEL_MAX_BYTES + 1,
+            })
+        );
+        assert_eq!(PersonLabel::new(""), Err(BoundError::Empty));
+    }
+
+    /// The decoder is the write side's judge: a document carrying one of the
+    /// nine is refused; the encoding is a label's, byte for byte (W22 rule 6:
+    /// an earlier decoder meets nothing new).
+    #[test]
+    fn a_person_label_decodes_strictly_and_encodes_as_a_label() {
+        for ch in NINE {
+            let document = serde_json::to_string(&format!("x{ch}y")).expect("a string");
+            assert!(
+                serde_json::from_str::<PersonLabel>(&document).is_err(),
+                "OBSERVED U+{:04X} decoded into a person label; EXPECTED a refusal",
+                u32::from(ch)
+            );
+        }
+        let label = PersonLabel::new("Q4 board \u{200f}review").expect("a label");
+        let encoded = serde_json::to_string(&label).expect("encodes");
+        let as_label = serde_json::to_string(&Label::from(label.clone())).expect("encodes");
+        assert_eq!(encoded, as_label);
+        let earlier: Label = serde_json::from_str(&encoded).expect("an earlier decoder reads it");
+        assert_eq!(earlier.as_str(), label.as_str());
+        let decoded: PersonLabel = serde_json::from_str(&encoded).expect("decodes");
+        assert_eq!(decoded, label);
+    }
+
+    /// W22 rules 3 and 6, the mixed-version case: a tightened reader meets a
+    /// label an earlier build stored with one of the nine. The optional
+    /// member reads as absent and the record still decodes; a value no build
+    /// could write is still refused; a passing value is kept.
+    #[test]
+    fn a_stored_person_label_with_a_direction_control_reads_as_absent() {
+        #[derive(serde::Deserialize, Debug)]
+        #[serde(deny_unknown_fields)]
+        struct Stored {
+            id: u32,
+            #[serde(default, deserialize_with = "stored_person_label")]
+            custom_name: Option<PersonLabel>,
+        }
+        // The documents are decoded from text, as a store's reader does (no
+        // dynamic value in this module: schema_subset's scan).
+        let record = |id: u32, name: Option<&str>| match name {
+            Some(name) => format!(
+                "{{\"id\":{id},\"custom_name\":{}}}",
+                serde_json::to_string(name).expect("a JSON string")
+            ),
+            None => format!("{{\"id\":{id}}}"),
+        };
+        for ch in NINE {
+            let written = format!("pay{ch}lexe.fdp");
+            let stored: Stored =
+                serde_json::from_str(&record(7, Some(&written))).expect("the record decodes");
+            assert_eq!(stored.id, 7);
+            assert!(
+                stored.custom_name.is_none(),
+                "OBSERVED U+{:04X} read from the store as a label; EXPECTED absent",
+                u32::from(ch)
+            );
+            assert_eq!(PersonLabel::from_stored(&written), Ok(None));
+        }
+        let kept: Stored = serde_json::from_str(&record(1, Some("Inbox"))).expect("decodes");
+        assert_eq!(
+            kept.custom_name.as_ref().map(PersonLabel::as_str),
+            Some("Inbox")
+        );
+        let missing: Stored = serde_json::from_str(&record(2, None)).expect("absent");
+        assert!(missing.custom_name.is_none());
+        let null: Stored = serde_json::from_str("{\"id\":3,\"custom_name\":null}").expect("null");
+        assert!(null.custom_name.is_none());
+        for never in ["", "a\u{1b}b"] {
+            assert!(
+                serde_json::from_str::<Stored>(&record(4, Some(never))).is_err(),
+                "{never:?}"
+            );
+            assert!(PersonLabel::from_stored(never).is_err(), "{never:?}");
+        }
+    }
 
     #[test]
     fn sql_ident_accepts_the_rule() {

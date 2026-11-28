@@ -390,12 +390,24 @@ impl ResponseFailureCode {
         }
     }
 
-    /// An account-capacity signal that benches the physical account.
+    /// A provider overload or rate refusal: the codes the pinned client
+    /// reports as "at capacity". Whether one benches the physical account is
+    /// [`Self::benches_account`], not this.
     pub const fn is_overload(self) -> bool {
         matches!(
             self,
             Self::ServerIsOverloaded | Self::SlowDown | Self::RateLimitExceeded
         )
+    }
+
+    /// An account-scoped rate refusal: the only in-stream failures that bench
+    /// the physical account (FLE-438). `server_is_overloaded` is the
+    /// provider's model-level condition, like `server_error`: every account
+    /// of the pool meets it at once, so benching the account that happened to
+    /// carry the request drains the pool into "all cooling" and avoids
+    /// nothing.
+    pub const fn benches_account(self) -> bool {
+        matches!(self, Self::SlowDown | Self::RateLimitExceeded)
     }
 
     /// True for a provider capacity refusal (overload, slow-down, rate limit,
@@ -2393,6 +2405,31 @@ mod tests {
         assert_eq!(evidence.usage.consumer_cancelled, Some(true));
         assert!(!evidence.usage.clean_eof);
         assert!(evidence.usage.semantic_terminal_at.is_some());
+    }
+
+    /// FLE-438: a model-level failure never benches the physical account.
+    #[test]
+    fn only_account_scoped_rate_refusals_bench_the_physical_account() {
+        use ResponseFailureCode::{
+            CreditBalanceExhausted, FlexUnavailable, ModelNotFound, Other,
+            PolicyCapacityUnavailable, RateLimitExceeded, ServerError, ServerIsOverloaded,
+            SlowDown,
+        };
+        for code in [SlowDown, RateLimitExceeded] {
+            assert!(code.benches_account(), "{code:?}");
+            assert!(code.is_capacity(), "{code:?} still feeds the refusal rate");
+        }
+        for code in [
+            ServerIsOverloaded,
+            ServerError,
+            PolicyCapacityUnavailable,
+            ModelNotFound,
+            CreditBalanceExhausted,
+            FlexUnavailable,
+            Other,
+        ] {
+            assert!(!code.benches_account(), "{code:?}");
+        }
     }
 
     #[test]

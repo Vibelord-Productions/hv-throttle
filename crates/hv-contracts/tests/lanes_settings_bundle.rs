@@ -41,7 +41,7 @@ fn saved_layouts_descriptor_refuses_item_and_byte_overflow() {
     assert_eq!(
         d.value_type,
         ValueType::RecordSet {
-            schema: "lanes.layout/1".into(),
+            schema: "lanes.layout/2".into(),
             max_items: 24,
             max_bytes: 1048576
         }

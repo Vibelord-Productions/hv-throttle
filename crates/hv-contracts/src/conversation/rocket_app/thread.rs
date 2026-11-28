@@ -95,10 +95,14 @@ wire_enum! {
         Paused = "paused",
         /// Finished normally.
         Completed = "completed",
-        /// Interrupted by a person or by an engine restart.
+        /// Interrupted by a person or by an engine restart, and nothing else.
         Interrupted = "interrupted",
         /// Finished with an error.
         Failed = "failed",
+        /// Ended on request: the outcome execution was cancelled (a Work
+        /// decline or a cancel). Record word 4, R9: a journal that may hold
+        /// it carries the session record's word 4.
+        Cancelled = "cancelled",
     }
 }
 

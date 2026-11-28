@@ -624,14 +624,24 @@ mod tests {
             count: 1,
             status: SiteStatus::Typed,
         },
-        // Two upstream-evidence comparisons with this text: the Reserved
-        // handoff's, and the native route's (BEY-7522 wave 1 PR 3), which
-        // carries the serve loop's own typed refusal (or the provider's 429)
-        // to the native client as the port's `Capacity` start error.
+        // One upstream-evidence comparison with this text: the Reserved
+        // handoff's. The native route's moved with its rule (the next row).
         RegisteredSite {
             file: "src/proxy.rs",
             line: "if status == StatusCode::TOO_MANY_REQUESTS {",
-            count: 2,
+            count: 1,
+            status: SiteStatus::Typed,
+        },
+        // The native route's upstream-evidence comparison (BEY-7522 wave 1
+        // PR 3), in `unserved_answer` since VIBE-3834: it carries the serve
+        // loop's own typed refusal (or the provider's 429) to the native
+        // client as the port's `Capacity` start error, or as a failed call
+        // after a metered attempt that was sent and never answered. It mints
+        // no 429: every other status is the failed call it already was.
+        RegisteredSite {
+            file: "src/native_inference.rs",
+            line: "if status != StatusCode::TOO_MANY_REQUESTS {",
+            count: 1,
             status: SiteStatus::Typed,
         },
         RegisteredSite {
@@ -828,6 +838,19 @@ mod tests {
         RegisteredSite {
             file: "crates/hv-contracts/src/refusal.rs",
             line: "Self::CapacityWait | Self::BudgetExhausted => 429,",
+            count: 1,
+            status: SiteStatus::Typed,
+        },
+        // The device road's contract (DS-1, hypervibe.service-device's):
+        // `DeviceSocketRefusal::http_status`, a total function from the
+        // closed, typed `DeviceSocketRefusal` enum ("a new word is a revision
+        // of this contract") to an HTTP status, the same shape as the
+        // refusal.rs row above. Its 429 answers a relay client's own pairing
+        // and DPoP rate; it is never a provider-attributed 429 and never
+        // reaches a supply client.
+        RegisteredSite {
+            file: "crates/hv-contracts/src/device_socket.rs",
+            line: "Self::RateLimited => 429,",
             count: 1,
             status: SiteStatus::Typed,
         },

@@ -150,7 +150,8 @@ fn the_one_text_shape_before_parts_is_byte_identical() {
     assert_eq!(
         tool.role,
         PromptRole::Tool {
-            call_id: Token::new("toolu_01").expect("id")
+            call_id: Token::new("toolu_01").expect("id"),
+            is_error: false,
         }
     );
     assert_eq!(
@@ -214,15 +215,16 @@ fn unknown_and_repeated_members_are_refused() {
         error.to_string().contains("missing field `role`"),
         "{error}"
     );
-    // A part refuses unknown members too.
+    // A part refuses unknown members too. (`is_error` is a member of a tool
+    // result since VIBE-3628, so the unknown member here is another.)
     let json = mutate(
         &fixture("message.user_results.json"),
         r#""content":"14 passed\nexit code 0""#,
-        r#""content":"14 passed\nexit code 0","is_error":false"#,
+        r#""content":"14 passed\nexit code 0","status":"ok""#,
     );
     let error = serde_json::from_str::<PromptMessage>(&json).expect_err("unknown member");
     assert!(
-        error.to_string().contains("unknown field `is_error`"),
+        error.to_string().contains("unknown field `status`"),
         "{error}"
     );
 }
@@ -284,6 +286,80 @@ fn multi_part_messages_round_trip() {
     let one: PromptMessage = round_trip("message.one_tool_result.json");
     assert_eq!(one.parts().len(), 1);
     assert_eq!(one.text(), None);
+}
+
+// VIBE-3628: a tool result carries the engine's error flag, so a denied or
+// refused call reaches the provider as an error, never as a success.
+#[test]
+fn a_tool_result_carries_the_engines_error_flag() {
+    let denied: PromptMessage = round_trip("message.denied_tool_result.json");
+    assert_eq!(denied.parts().len(), 1);
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
+    let earlier = fixture("message.one_tool_result.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    let spelled = mutate(
+        &earlier,
+        r#""content":"14 passed""#,
+        r#""content":"14 passed","is_error":false"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
+    // `null` is not a flag.
+    let null = mutate(
+        &earlier,
+        r#""content":"14 passed""#,
+        r#""content":"14 passed","is_error":null"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&null).is_err());
+}
+
+// VIBE-3628: the flag is a typed member of the part, and a result built
+// with it set writes it.
+#[test]
+fn the_error_flag_is_typed_and_written_when_set() {
+    let denied: PromptMessage = round_trip("message.denied_tool_result.json");
+    assert!(matches!(
+        &denied.parts()[0],
+        Part::ToolResult { is_error: true, content, .. } if content.as_str() == "not run"
+    ));
+    let built = Part::ToolResult {
+        call_id: Id::new("toolu_01").expect("id"),
+        content: content("not run"),
+        is_error: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&built).expect("encode"),
+        r#"{"tool_result":{"call_id":"toolu_01","content":"not run","is_error":true}}"#
+    );
+}
+
+// VIBE-3628, the coordinator's last word (a): the engine's results are
+// Tool-role messages, so the Tool role carries the same additive error flag
+// as the ToolResult part; a result has exactly one carrier.
+#[test]
+fn a_tool_role_carries_the_engines_error_flag() {
+    let denied: PromptMessage = round_trip("message.denied_tool_text.json");
+    assert_eq!(denied.provenance, Provenance::Tool);
+    // The flag has one encoding (record word 4's absent-only rule): absent
+    // is `false`, so the earlier golden decodes and re-encodes byte for
+    // byte, and an explicit `false` is refused.
+    let earlier = fixture("message.tool_text.json");
+    let decoded: PromptMessage = serde_json::from_str(&earlier).expect("the earlier golden");
+    assert_eq!(serde_json::to_string(&decoded).expect("encode"), earlier);
+    let spelled = mutate(
+        &earlier,
+        r#""call_id":"toolu_01""#,
+        r#""call_id":"toolu_01","is_error":false"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&spelled).is_err());
+    let null = mutate(
+        &earlier,
+        r#""call_id":"toolu_01""#,
+        r#""call_id":"toolu_01","is_error":null"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&null).is_err());
 }
 
 // req: THR-FR-02
@@ -434,6 +510,168 @@ fn outcomes_carry_the_controls_receipt() {
     ));
     // An outcome that reports no replay decision omits the member.
     assert!(outcome.replay.is_empty());
+}
+
+/// The provider's stop reason, normalized (VIBE-3682 item 2): the five
+/// words of `StopReason`, in the order they are declared.
+const STOP_WORDS: [&str; 5] = [
+    "end_turn",
+    "output_limit",
+    "tool_use",
+    "stop_sequence",
+    "refused",
+];
+
+/// VIBE-3682 item 2: an outcome names why the reply stopped, one golden for
+/// each word of the closed set, decoded and re-encoded byte for byte. A
+/// reply cut at its output limit says `output_limit`; no other word means
+/// "cut".
+#[test]
+fn an_outcome_names_why_the_reply_stopped() {
+    for word in STOP_WORDS {
+        let name = format!("outcome.stop.{word}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the stop reason `{word}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], word, "{name}");
+    }
+}
+
+/// VIBE-3682 item 2: the test's word list is the closed set itself, and
+/// the turn reason a person reads is the stop word of the same name, so
+/// the engine and the view key on one constant.
+#[test]
+fn the_stop_words_are_the_closed_set_and_output_limit_is_one_word() {
+    let words: Vec<&str> = StopReason::ALL.iter().map(|w| w.wire()).collect();
+    assert_eq!(words, STOP_WORDS);
+    // The turn reason lives in the engine's body protocol, behind its feature.
+    #[cfg(feature = "conv-rocket-app")]
+    assert_eq!(
+        hv_contracts::conversation::rocket_app::outcome::OUTPUT_LIMIT,
+        StopReason::OutputLimit.wire()
+    );
+}
+
+/// VIBE-3682 item 2, the mixed-version case a new decoder meets: an outcome
+/// written before the member (every golden above it) decodes with no stop
+/// reason, reads as "not reported", and re-encodes byte for byte. The other
+/// direction (an older decoder meeting `stop`) refuses, because the outcome
+/// is `deny_unknown_fields`: the engine's reader lands with or before the
+/// writer (decisions.md, the amendment row).
+#[test]
+fn an_outcome_without_a_stop_reason_reads_as_not_reported() {
+    let outcome: InferenceOutcome = round_trip("outcome.receipt.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("stop").is_none(), "{value}");
+}
+
+/// VIBE-3682 item 2: the set is closed and the member has one spelling of
+/// "not reported", its absence. A provider word outside the set and a
+/// present `null` are refused.
+#[test]
+fn a_stop_reason_outside_the_set_or_null_is_refused() {
+    let unknown = refused::<InferenceOutcome>("outcome.stop_unknown.json");
+    assert!(
+        unknown.contains("unknown variant `max_tokens`"),
+        "OBSERVED {unknown}; EXPECTED the closed set to name the refused word"
+    );
+    let null = refused::<InferenceOutcome>("outcome.stop_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
+}
+
+/// The provider's refusal categories, normalized (VIBE-3682 repair item 2):
+/// the provider's five words, `other` for a word outside them and
+/// `unstated` when the provider names none.
+const REFUSAL_CATEGORIES: [&str; 7] = [
+    "cyber",
+    "bio",
+    "frontier_llm",
+    "reasoning_extraction",
+    "general_harms",
+    "other",
+    "unstated",
+];
+
+/// VIBE-3682 repair item 2: a call the provider declined names why, one
+/// golden per category, decoded and re-encoded byte for byte. The
+/// explanation is the provider's text, carried as bounded text; a refusal
+/// without one carries `null`.
+#[test]
+fn a_declined_call_names_its_category() {
+    for category in REFUSAL_CATEGORIES {
+        let name = format!("outcome.refusal.{category}.json");
+        let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(&name));
+        assert!(
+            decoded.is_ok(),
+            "OBSERVED {name} refused ({:?}); EXPECTED the refusal `{category}` decoded",
+            decoded.err()
+        );
+        let outcome: InferenceOutcome = round_trip(&name);
+        let value = serde_json::to_value(&outcome).expect("encode");
+        assert_eq!(value["stop"], "refused", "{name}");
+        assert_eq!(value["refusal"]["category"], category, "{name}");
+    }
+    let name = "outcome.refusal.no_explanation.json";
+    let decoded = serde_json::from_str::<InferenceOutcome>(&fixture(name));
+    assert!(
+        decoded.is_ok(),
+        "OBSERVED {name} refused ({:?})",
+        decoded.err()
+    );
+    let outcome: InferenceOutcome = round_trip(name);
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value["refusal"]["explanation"].is_null(), "{value}");
+}
+
+/// VIBE-3682 repair item 2, the mixed-version case: a declined call whose
+/// writer reported no category (chain 22's outcome with `stop: refused`
+/// and no `refusal`) still decodes, and carries no refusal member.
+#[test]
+fn a_refused_stop_without_a_refusal_member_decodes() {
+    let outcome: InferenceOutcome = round_trip("outcome.stop.refused.json");
+    let value = serde_json::to_value(&outcome).expect("encode");
+    assert!(value.get("refusal").is_none(), "{value}");
+}
+
+/// VIBE-3682 repair item 2: the refusal is present only when the reply
+/// stopped as refused. It is refused beside another stop reason, without a
+/// stop reason, as a present `null`, with a category outside the set, and
+/// with a member the type does not have.
+#[test]
+fn a_refusal_outside_a_refused_stop_is_refused() {
+    for name in [
+        "outcome.refusal_beside_end_turn.json",
+        "outcome.refusal_without_stop.json",
+    ] {
+        let error = refused::<InferenceOutcome>(name);
+        assert!(
+            error.contains("a refusal is present only when the reply stopped as refused"),
+            "OBSERVED {error}; EXPECTED {name} refused by the refusal's own rule"
+        );
+    }
+    let null = refused::<InferenceOutcome>("outcome.refusal_null.json");
+    assert!(
+        !null.contains("unknown field"),
+        "OBSERVED {null}; EXPECTED a present null refused as a value, not the member as unknown"
+    );
+    let unknown = refused::<InferenceOutcome>("outcome.refusal_unknown_category.json");
+    assert!(
+        unknown.contains("unknown variant `violence`"),
+        "OBSERVED {unknown}; EXPECTED the closed category set to name the refused word"
+    );
+    let member = refused::<InferenceOutcome>("outcome.refusal_member_unknown.json");
+    assert!(
+        member.contains("unknown field `type`"),
+        "OBSERVED {member}; EXPECTED the refusal's own members only"
+    );
 }
 
 #[test]
@@ -1508,6 +1746,7 @@ fn largest_catalog_model() -> CatalogModel {
 fn tool_role() -> PromptRole {
     PromptRole::Tool {
         call_id: token::<ID_MAX_BYTES>(0),
+        is_error: false,
     }
 }
 
@@ -1539,6 +1778,7 @@ fn largest_parts() -> Vec<Part> {
         Part::ToolResult {
             call_id: token(0),
             content: text::<CONTENT_MAX_BYTES>(),
+            is_error: false,
         },
         largest_attachment(),
     ]
@@ -1726,6 +1966,8 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         turn_key: None,
         controls: largest_receipt(),
         replay: Vec::new(),
+        stop: None,
+        refusal: None,
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);
@@ -2687,6 +2929,32 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
 }
 
+#[test]
+fn account_connect_recording_operation_id_is_optional_and_never_null() {
+    use hv_contracts::ident::OperationId;
+    let operation = OperationId::from_fields(1_800_000_000_000, 7, 11);
+    let absent = serde_json::json!({
+        "start_recording": {"recording": "/tmp/fixture.sse"}
+    });
+    let with_operation = serde_json::json!({
+        "start_recording": {
+            "recording": "/tmp/fixture.sse",
+            "operation_id": operation
+        }
+    });
+    let decoded: AccountConnectMessage = serde_json::from_value(with_operation.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), with_operation);
+    let decoded: AccountConnectMessage = serde_json::from_value(absent.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), absent);
+    assert!(
+        serde_json::from_value::<AccountConnectMessage>(serde_json::json!({
+            "start_recording": {"recording": "/tmp/fixture.sse", "operation_id": null}
+        }))
+        .is_err(),
+        "OBSERVED null operation_id accepted; EXPECTED a decode refusal"
+    );
+}
+
 /// The custody statement is a closed pair: exactly `mode` and `text`, in one
 /// of the two combinations the daemon writes. Anything else is refused, so a
 /// reader never takes a third member, a crossed pair or a different text for
@@ -2933,6 +3201,7 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
         "event_too_large",
         "inference_refused",
         "messages_too_many",
+        "metered_attempt_unanswered",
         "stream_interrupted",
         "stream_retention_exceeded",
         "tool_call_invalid",
@@ -3016,5 +3285,92 @@ fn account_connect_started_auth_url_is_absent_never_null() {
         )
         .is_err(),
         "OBSERVED a null auth_url accepted; EXPECTED a decode refusal"
+    );
+}
+
+// VIBE-3628 (a): the Tool role's flag is typed; a role built with it set
+// writes it, and an ordinary result writes nothing new.
+#[test]
+fn the_tool_role_flag_is_typed_and_written_when_set() {
+    let denied: PromptMessage = round_trip("message.denied_tool_text.json");
+    assert!(matches!(
+        &denied.role,
+        PromptRole::Tool { call_id, is_error: true } if call_id.as_str() == "toolu_01"
+    ));
+    let role = PromptRole::Tool {
+        call_id: Id::new("toolu_01").expect("id"),
+        is_error: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&role).expect("encode"),
+        r#"{"tool":{"call_id":"toolu_01","is_error":true}}"#
+    );
+    let ordinary = PromptRole::Tool {
+        call_id: Id::new("toolu_01").expect("id"),
+        is_error: false,
+    };
+    assert_eq!(
+        serde_json::to_string(&ordinary).expect("encode"),
+        r#"{"tool":{"call_id":"toolu_01"}}"#
+    );
+}
+
+/// CAD-3765's FINAL line for the end of a wait for the model service, and
+/// its opening words, are the letters a program copied from the ticket's
+/// comment 50845426 (updatedAt 2026-11-27T00:31:22.941Z) into the fixture:
+/// one source for the engine's error item and the row's key.
+#[test]
+fn the_model_service_away_ending_is_cad_3765s_final_line() {
+    use hv_contracts::ports::inference::{MODEL_SERVICE_AWAY_ENDING, MODEL_SERVICE_AWAY_OPENING};
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cad-3765-final-50845426.json"))
+            .expect("the FINAL fixture");
+    assert_eq!(fixture["comment"], "50845426-3355-493a-85a8-777887322ed0");
+    assert_eq!(
+        MODEL_SERVICE_AWAY_ENDING,
+        fixture["line"].as_str().expect("line")
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING,
+        fixture["opening"].as_str().expect("opening")
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_ENDING.starts_with(&format!("{MODEL_SERVICE_AWAY_OPENING} \u{b7} "))
+    );
+    assert!(
+        !MODEL_SERVICE_AWAY_ENDING.contains('\u{2019}'),
+        "OBSERVED the typographic apostrophe U+2019; EXPECTED the plain apostrophe, byte 0x27"
+    );
+    assert!(
+        MODEL_SERVICE_AWAY_OPENING.is_ascii(),
+        "the opening is ASCII"
+    );
+    assert_eq!(
+        MODEL_SERVICE_AWAY_OPENING
+            .bytes()
+            .filter(|byte| *byte == 0x27)
+            .count(),
+        1,
+        "one plain apostrophe, byte 0x27"
+    );
+}
+
+/// CAD-3768's FINAL line for a model call that ended at once is the letters
+/// a program copied from the ticket's comment f1862ba1 (updatedAt
+/// 2026-11-27T00:55:33.500Z) into the fixture.
+#[test]
+fn the_model_call_failed_sentence_is_cad_3768s_final_line() {
+    use hv_contracts::ports::inference::MODEL_CALL_FAILED_SENTENCE;
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cad-3768-final-f1862ba1.json"))
+            .expect("the FINAL fixture");
+    assert_eq!(fixture["comment"], "f1862ba1-c361-44e8-ad6f-c2ae9180cb3c");
+    assert_eq!(
+        MODEL_CALL_FAILED_SENTENCE,
+        fixture["line"].as_str().expect("line")
+    );
+    assert!(
+        !MODEL_CALL_FAILED_SENTENCE.contains('\u{2019}'),
+        "OBSERVED the typographic apostrophe U+2019; EXPECTED none"
     );
 }

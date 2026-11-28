@@ -5,6 +5,7 @@
 use crate::config::RoutingStrategy;
 use crate::plan_health::{AccountFacts, AccountFailureTrack, PlanHealth, WindowFacts};
 use anyhow::Result;
+#[cfg(feature = "sqlite")]
 use hv_sys::crypto_init::ensure;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -6521,6 +6522,52 @@ impl StateStore {
     // -----------------------------------------------------------------------
     // Request log
     // -----------------------------------------------------------------------
+
+    /// The request ids of `commission_id`'s served calls whose outcome is
+    /// not recorded, in counting `scope` (VIBE-3660a): this home's claim
+    /// rows, read under the disk lock as every committed-row read is.
+    pub fn unsettled_served(&self, scope: &str, commission_id: &str) -> Result<Vec<String>> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            let organization = (scope != "local").then_some(scope);
+            Ok(self
+                .native_records()?
+                .unsettled_served_request_ids(organization, commission_id)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (scope, commission_id);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
+    /// The served calls with no recorded outcome whose commission begins
+    /// with `commission_prefix`, in counting `scope`: each call's commission
+    /// and request id, at most `limit` (VIBE-3831): this home's claim rows,
+    /// read under the disk lock as every committed-row read is.
+    pub fn unsettled_served_under(
+        &self,
+        scope: &str,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            let organization = (scope != "local").then_some(scope);
+            Ok(self.native_records()?.unsettled_served_under_prefix(
+                organization,
+                commission_prefix,
+                limit,
+            )?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (scope, commission_prefix, limit);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
 
     /// Open the native request authority in the durable SQLite file.
     /// A null or non-SQLite store cannot acknowledge native custody.
@@ -15025,6 +15072,133 @@ mod tests {
         );
     }
 
+    /// The no-grant way-back fixture carries ordinary rows through both
+    /// durable representations. The two grant rows are intentionally written
+    /// as empty values, which an older binary ignores without changing the
+    /// rows it knows.
+    fn no_grant_way_back_state_data() -> StateData {
+        // WAY_BACK_NO_GRANT_FIXTURE_ANCHOR
+        let mut data = StateData {
+            persisted_at_ms: 1,
+            schema_version: STATE_SCHEMA_VERSION,
+            ..StateData::default()
+        };
+        data.accounts.insert(
+            "legacy-account".to_owned(),
+            AccountState {
+                cooldown_until_ms: 123_456,
+                ..AccountState::default()
+            },
+        );
+        data.quota.insert(
+            "legacy-account".to_owned(),
+            QuotaWindow {
+                window_start_ms: 1_700_000_000_000,
+                input_tokens: 17,
+                output_tokens: 23,
+            },
+        );
+        data.last_used_account = Some("legacy-account".to_owned());
+        data.last_used_by_pool
+            .insert("claude".to_owned(), "legacy-account".to_owned());
+        data.recent_requests.push_back(RequestLog {
+            ts_ms: 1_700_000_000_100,
+            account: "legacy-account".to_owned(),
+            model: "gpt-5.4".to_owned(),
+            status: 200,
+            input_tokens: 17,
+            output_tokens: 23,
+            duration_ms: 42,
+            ..RequestLog::default()
+        });
+        data.learned_admission.insert(
+            "claude".to_owned(),
+            HashMap::from([("legacy-account".to_owned(), (3.0, 12.0))]),
+        );
+        data
+    }
+
+    fn assert_empty_credit_rows(value: &serde_json::Value, label: &str) {
+        for key in ["credit_grant_spend", "credit_grant_metadata"] {
+            assert_eq!(
+                value[key],
+                serde_json::json!({}),
+                "OBSERVED {label} row {key} is {}; EXPECTED an empty row when no grant is declared",
+                value[key]
+            );
+        }
+        assert_eq!(
+            value["schema_version"],
+            serde_json::json!(STATE_SCHEMA_VERSION),
+            "OBSERVED {label} schema_version; EXPECTED the member's current state schema"
+        );
+    }
+
+    #[test]
+    fn state_without_declared_grant_writes_empty_credit_rows_and_current_schema() {
+        let data = no_grant_way_back_state_data();
+        let value = serde_json::to_value(&data).expect("state serializes");
+        assert_empty_credit_rows(&value, "JSON");
+
+        #[cfg(any(feature = "redb", feature = "sqlite"))]
+        {
+            let encoded = encode_durable(&data).expect("durable rows encode");
+            for key in ["credit_grant_spend", "credit_grant_metadata"] {
+                let bytes = encoded
+                    .iter()
+                    .find_map(|(candidate, bytes)| (*candidate == key).then_some(bytes))
+                    .expect("the grant row is part of the durable key set");
+                let row: serde_json::Value =
+                    serde_json::from_slice(bytes).expect("the grant row is JSON");
+                assert_eq!(
+                    row,
+                    serde_json::json!({}),
+                    "OBSERVED keyed row {key} is {row}; EXPECTED an empty row when no grant is declared"
+                );
+            }
+            let schema = encoded
+                .iter()
+                .find_map(|(candidate, bytes)| {
+                    (*candidate == "schema_version")
+                        .then(|| serde_json::from_slice::<serde_json::Value>(bytes).unwrap())
+                })
+                .expect("the schema row is part of the durable key set");
+            assert_eq!(
+                schema,
+                serde_json::json!(STATE_SCHEMA_VERSION),
+                "OBSERVED keyed schema_version; EXPECTED the member's current state schema"
+            );
+        }
+
+        if let Some(root) = std::env::var_os("THROTTLE_WAY_BACK_ARTIFACT_DIR") {
+            let root = PathBuf::from(root);
+            std::fs::create_dir_all(&root).expect("way-back artifact directory creates");
+            let json_path = root.join("json-state.json");
+            write_to_disk(&data, &json_path).expect("JSON way-back fixture writes");
+            assert_empty_credit_rows(
+                &serde_json::from_slice(
+                    &std::fs::read(&json_path).expect("JSON way-back fixture reads"),
+                )
+                .expect("JSON way-back fixture decodes"),
+                "written JSON",
+            );
+
+            #[cfg(feature = "sqlite")]
+            {
+                let keyed_path = root.join("keyed-state.json");
+                let backend = SqliteBackend::open(&keyed_path).expect("keyed backend opens");
+                backend
+                    .persist(&data)
+                    .expect("keyed way-back fixture writes");
+                drop(backend);
+                assert!(
+                    keyed_path.with_extension("sqlite").is_file(),
+                    "keyed way-back fixture writes its SQLite store"
+                );
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // SQLite structured/durable capacity tier (Phase 3/4, feature `sqlite`)
     // -----------------------------------------------------------------------
@@ -16728,5 +16902,38 @@ mod tests {
             drop(store);
             assert_eq!(kv_row(&path, "paid_spend"), Some(row));
         }
+    }
+}
+
+/// This home's claim rows as the run budget gate reads them (VIBE-3660a).
+#[derive(Clone)]
+pub struct StateClaimRows(pub StateStore);
+
+impl std::fmt::Debug for StateClaimRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StateClaimRows")
+    }
+}
+
+impl crate::native_inference::run_budget::ClaimRows for StateClaimRows {
+    fn unsettled_served(
+        &self,
+        scope: &str,
+        commission_id: &str,
+    ) -> std::result::Result<Vec<String>, String> {
+        self.0
+            .unsettled_served(scope, commission_id)
+            .map_err(|error| error.to_string())
+    }
+
+    fn unsettled_served_under(
+        &self,
+        scope: &str,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> std::result::Result<Vec<(String, String)>, String> {
+        self.0
+            .unsettled_served_under(scope, commission_prefix, limit)
+            .map_err(|error| error.to_string())
     }
 }

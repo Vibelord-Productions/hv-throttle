@@ -325,6 +325,38 @@ pub fn session_members(session: u32) -> io::Result<Vec<ProcessHandle>> {
     Ok(members)
 }
 
+/// Whether the process that a record names by its pid and its start (Unix
+/// ms, written by the process after it started) still runs. Ended answers
+/// `false`: no process has the pid (`ESRCH`), the kernel saw it exit (an
+/// unreaped zombie included), or the pid now names a process that started
+/// more than a second after the record, which is a reused pid. The pidfd
+/// pins the process compared, so a pid reused after the comparison cannot
+/// be read as this one. Nothing is signalled.
+///
+/// # Errors
+///
+/// A pid that can't be opened for another reason, or a process whose exit
+/// or start can't be read: the answer is not known, never `false`.
+pub fn recorded_process_runs(pid: u32, started_at_ms: u64) -> io::Result<bool> {
+    let handle = match ProcessHandle::open(pid) {
+        Ok(handle) => handle,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if handle.has_exited()? {
+        return Ok(false);
+    }
+    let started = match handle.start_unix_ms() {
+        Ok(started) => started,
+        // Reaped between the open and the read.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // `btime` is whole seconds: a start within a second after the record's
+    // is the record's own process.
+    Ok(started <= started_at_ms.saturating_add(1_000))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +371,47 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    /// A recorded process reads running while it lives with its own start;
+    /// a record older than the process behind its pid (a reused pid), an
+    /// exited child (unreaped, then reaped) and a pid no process has read
+    /// not running. Nothing is signalled by the reading.
+    #[test]
+    fn a_recorded_process_runs_only_while_its_own_incarnation_lives() {
+        let mut owned = ChildGuard(
+            crate::command::child_command("sleep")
+                .arg("300")
+                .spawn()
+                .expect("owned"),
+        );
+        let pid = owned.0.id();
+        let start = ProcessHandle::open(pid)
+            .expect("pin owned")
+            .start_unix_ms()
+            .expect("its start");
+        assert!(
+            recorded_process_runs(pid, start).expect("an answer"),
+            "OBSERVED a live process with its own start read as ended"
+        );
+        assert!(
+            !recorded_process_runs(pid, start.saturating_sub(60_000)).expect("an answer"),
+            "OBSERVED a record older than the process behind its pid read as running"
+        );
+        owned.0.kill().expect("kill");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while recorded_process_runs(pid, start).expect("an answer") {
+            assert!(
+                Instant::now() < deadline,
+                "OBSERVED an exited, unreaped child read as running"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        owned.0.wait().expect("reap");
+        assert!(
+            !recorded_process_runs(pid, start).expect("an answer"),
+            "OBSERVED a reaped child read as running"
+        );
     }
 
     /// A process a stop signal stopped is read as stopped through its

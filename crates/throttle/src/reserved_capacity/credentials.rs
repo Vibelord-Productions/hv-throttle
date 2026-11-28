@@ -57,6 +57,7 @@ struct ReservedCredentialsDocumentV1 {
 }
 
 #[derive(Clone)]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 pub(crate) struct ReservedCredential {
     provider: ReservedProvider,
     credential: Arc<Credential>,
@@ -78,6 +79,7 @@ impl ReservedCredential {
 
     /// A keyed, truncated identity used only for durable equality comparison.
     /// It must never enter capabilities, booking/snapshot wire, or the monitor.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
@@ -165,6 +167,7 @@ impl ReservedCredentials {
         Ok(Self { anthropic, openai })
     }
 
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn for_provider(&self, provider: ReservedProvider) -> Option<&ReservedCredential> {
         match provider {
             ReservedProvider::Anthropic => self.anthropic.as_ref(),
@@ -172,6 +175,7 @@ impl ReservedCredentials {
         }
     }
 
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn has_provider(&self, provider: ReservedProvider) -> bool {
         self.for_provider(provider).is_some()
     }
@@ -180,6 +184,7 @@ impl ReservedCredentials {
     /// already present in any generic credential path. Variable-name checks
     /// alone cannot prove this boundary: a pre-existing local-store entry or a
     /// differently named environment variable can carry the same value.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn reject_generic_collisions<'a>(
         &self,
         policy: &ReservedCapacityPolicy,
@@ -583,6 +588,7 @@ fn credential_collision_tag(provider: ReservedProvider, raw_credential: &[u8]) -
     hmac_sha256(raw_credential, &message)
 }
 
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
     left.iter()
         .zip(right)

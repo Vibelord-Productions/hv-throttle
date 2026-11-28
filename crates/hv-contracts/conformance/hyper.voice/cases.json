@@ -1,0 +1,1570 @@
+{
+ "schema": "hypervibe.voice-conformance/1",
+ "contract": "apps/hyper-web/src/voice.mjs, rules V1 to V7 in its head",
+ "note": "Each case opens one voice session with `start`, then feeds `steps` in order. After the start and after each step a host's contract must ask exactly `effects` (in order, compared whole) and its view must carry exactly the fields of `view` that are named there (a field absent from `view` is absent from the host's view, among the fields listed in `fields`). The web runs it in apps/hyper-web/test/voice-conformance.test.mjs; the phone's voice host runs the same file.",
+ "fields": [
+  "open",
+  "state",
+  "qualified",
+  "missing",
+  "mic",
+  "route",
+  "playback",
+  "target",
+  "referringTo",
+  "heard",
+  "late",
+  "muted"
+ ],
+ "cases": [
+  {
+   "name": "V7: the microphone allowed opens capture with the dock",
+   "rule": "V7",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted",
+    "route": "device",
+    "playback": "device"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "route": "Route on this device",
+    "playback": "Playback on this device",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": []
+  },
+  {
+   "name": "V7: not allowed yet opens the dock ready; only the person's begin opens capture",
+   "rule": "V7",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "prompt"
+   },
+   "startEffects": [],
+   "startView": {
+    "open": true,
+    "state": "ready",
+    "qualified": true,
+    "mic": "Microphone not allowed yet",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u0",
+      "at": 800
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "ready",
+      "qualified": true,
+      "mic": "Microphone not allowed yet",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "begin",
+      "at": 900
+     },
+     "effects": [
+      {
+       "type": "media_start",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone not allowed yet",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "begin",
+      "at": 950
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone not allowed yet",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "audio_started",
+      "at": 960
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V7: a blocked microphone opens nothing, reads the blocked line, and keeps End voice",
+   "rule": "V7",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "denied"
+   },
+   "startEffects": [],
+   "startView": {
+    "open": true,
+    "state": "unqualified",
+    "qualified": false,
+    "missing": "The browser blocks the microphone for this page, so Hyper cannot hear you. Allow it in the browser's site settings.",
+    "mic": "Microphone blocked",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "begin",
+      "at": 900
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "unqualified",
+      "qualified": false,
+      "missing": "The browser blocks the microphone for this page, so Hyper cannot hear you. Allow it in the browser's site settings.",
+      "mic": "Microphone blocked",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "end_voice",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": false,
+      "state": "ended",
+      "qualified": true,
+      "mic": "Microphone blocked",
+      "target": "Plans",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V4: unqualified captures, fills and sends nothing",
+   "rule": "V4",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4
+   },
+   "startEffects": [],
+   "startView": {
+    "open": true,
+    "state": "unqualified",
+    "qualified": false,
+    "missing": "Input path not qualified yet",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "begin",
+      "at": 900
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "unqualified",
+      "qualified": false,
+      "missing": "Input path not qualified yet",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "unqualified",
+      "qualified": false,
+      "missing": "Input path not qualified yet",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "send it",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "unqualified",
+      "qualified": false,
+      "missing": "Input path not qualified yet",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "end_voice",
+      "at": 1200
+     },
+     "effects": [],
+     "view": {
+      "open": false,
+      "state": "ended",
+      "qualified": false,
+      "missing": "Input path not qualified yet",
+      "target": "Plans",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V2: a final result on time fills the composer and sends nothing; a spoken yes is only text",
+   "rule": "V2",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "yes",
+      "final": false,
+      "at": 1050
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "yes",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "fill",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "revision": 4,
+       "text": "yes",
+       "capturedAt": 1000
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "yes",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "yes",
+      "final": true,
+      "at": 1150
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "yes",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V2: a result captured before the revision moved asks; the person's Send dispatches it, confirmed",
+   "rule": "V2",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "revision",
+      "conversation": "rk_A",
+      "revision": 5
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "book the larger room",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "confirm",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "text": "book the larger room",
+       "captured": 4,
+       "current": 5
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "book the larger room",
+      "late": {
+       "state": "asking"
+      },
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "confirm",
+      "utterance": "u1",
+      "revision": 5
+     },
+     "effects": [
+      {
+       "type": "dispatch",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "revision": 5,
+       "text": "book the larger room",
+       "capturedAt": 1000,
+       "confirmed": true
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "book the larger room",
+      "late": {
+       "state": "confirmed"
+      },
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V2: the person's Discard of a late question refuses it, declined",
+   "rule": "V2",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "revision",
+      "conversation": "rk_A",
+      "revision": 5
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "book the larger room",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "confirm",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "text": "book the larger room",
+       "captured": 4,
+       "current": 5
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "book the larger room",
+      "late": {
+       "state": "asking"
+      },
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "decline",
+      "utterance": "u1"
+     },
+     "effects": [
+      {
+       "type": "refused",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "text": "book the larger room",
+       "reason": "declined"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "book the larger room",
+      "late": {
+       "state": "refused",
+       "reason": "declined"
+      },
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V2: a result after End voice is refused, voice ended",
+   "rule": "V2",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "end_voice",
+      "at": 1050
+     },
+     "effects": [
+      {
+       "type": "media_stop",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": false,
+      "state": "ended",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "and the notes",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "refused",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "text": "and the notes",
+       "reason": "voice_ended"
+      }
+     ],
+     "view": {
+      "open": false,
+      "state": "ended",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "and the notes",
+      "late": {
+       "state": "refused",
+       "reason": "voice_ended"
+      },
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V1: focus changes nothing; a selection is the reference the next capture carries",
+   "rule": "V1",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "focus",
+      "conversation": "rk_B"
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "selection",
+      "reference": {
+       "provider": "files",
+       "kind": "file",
+       "id": "file-11",
+       "revision": 3,
+       "label": "brief.md"
+      }
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "referringTo": "brief.md",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "referringTo": "brief.md",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "summarise this",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "fill",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": {
+        "provider": "files",
+        "kind": "file",
+        "id": "file-11",
+        "revision": 3,
+        "label": "brief.md"
+       },
+       "revision": 4,
+       "text": "summarise this",
+       "capturedAt": 1000
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "referringTo": "brief.md",
+      "heard": "summarise this",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V1: Change voice target asks the page; the new target binds the next capture",
+   "rule": "V1",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "change_target"
+     },
+     "effects": [
+      {
+       "type": "pick_target",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "target",
+      "target": {
+       "conversation": "rk_B",
+       "scope": {
+        "thread": "thr_B"
+       },
+       "label": "Budget"
+      },
+      "revision": 9
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Budget",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Budget",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "and the budget",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "fill",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_B",
+        "scope": {
+         "thread": "thr_B"
+        },
+        "label": "Budget"
+       },
+       "reference": null,
+       "revision": 9,
+       "text": "and the budget",
+       "capturedAt": 1000
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Budget",
+      "heard": "and the budget",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V3: Mute keeps what was said and captures nothing new; Unmute resumes",
+   "rule": "V3",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "mute"
+     },
+     "effects": [
+      {
+       "type": "mute_capture",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": true
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "kept",
+      "final": true,
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "fill",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "revision": 4,
+       "text": "kept",
+       "capturedAt": 1000
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "kept",
+      "muted": true
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u2",
+      "at": 1200
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "kept",
+      "muted": true
+     }
+    },
+    {
+     "event": {
+      "type": "unmute"
+     },
+     "effects": [
+      {
+       "type": "unmute_capture",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "heard": "kept",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V5: Speaking comes from the playback start and Listening from its stop; Stop speaking only asks",
+   "rule": "V5",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted",
+    "playback": "device"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "playback": "Playback on this device",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "playback_started",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "speaking",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "stop_speaking"
+     },
+     "effects": [
+      {
+       "type": "stop_output",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "speaking",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "playback_stopped",
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "discard_queued",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V6: listening while speaking: a result heard while Hyper speaks fills the composer",
+   "rule": "V6",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted",
+    "playback": "device"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "playback": "Playback on this device",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "playback_started",
+      "at": 1000
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "speaking",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_started",
+      "utterance": "u1",
+      "at": 1050
+     },
+     "effects": [],
+     "view": {
+      "open": true,
+      "state": "speaking",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "utterance_result",
+      "utterance": "u1",
+      "text": "and the slides",
+      "final": true,
+      "at": 1080
+     },
+     "effects": [
+      {
+       "type": "fill",
+       "sessionId": "voice-1",
+       "utterance": "u1",
+       "target": {
+        "conversation": "rk_A",
+        "scope": {
+         "thread": "thr_A"
+        },
+        "label": "Plans"
+       },
+       "reference": null,
+       "revision": 4,
+       "text": "and the slides",
+       "capturedAt": 1050
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "speaking",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "heard": "and the slides",
+      "muted": false
+     }
+    },
+    {
+     "event": {
+      "type": "playback_stopped",
+      "at": 1100
+     },
+     "effects": [
+      {
+       "type": "discard_queued",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "playback": "Playback on this device",
+      "target": "Plans",
+      "heard": "and the slides",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V3: Work cancellation is its own effect by Work's identity; voice is unchanged",
+   "rule": "V3",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "cancel_work",
+      "work": "work-7"
+     },
+     "effects": [
+      {
+       "type": "cancel_work",
+       "work": "work-7"
+      }
+     ],
+     "view": {
+      "open": true,
+      "state": "listening",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "V3: an adapter error ends voice and closes media; the turn is untouched",
+   "rule": "V3",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": [
+    {
+     "event": {
+      "type": "adapter_error",
+      "reason": "not-allowed",
+      "at": 1000
+     },
+     "effects": [
+      {
+       "type": "media_stop",
+       "sessionId": "voice-1"
+      }
+     ],
+     "view": {
+      "open": false,
+      "state": "ended",
+      "qualified": true,
+      "mic": "Microphone allowed",
+      "target": "Plans",
+      "muted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "Playback: with no local voice the dock says so",
+   "rule": "V7",
+   "start": {
+    "sessionId": "voice-1",
+    "target": {
+     "conversation": "rk_A",
+     "scope": {
+      "thread": "thr_A"
+     },
+     "label": "Plans"
+    },
+    "revision": 4,
+    "qualified": true,
+    "mic": "granted",
+    "playback": "none"
+   },
+   "startEffects": [
+    {
+     "type": "media_start",
+     "sessionId": "voice-1"
+    }
+   ],
+   "startView": {
+    "open": true,
+    "state": "listening",
+    "qualified": true,
+    "mic": "Microphone allowed",
+    "playback": "Playback no local voice",
+    "target": "Plans",
+    "muted": false
+   },
+   "steps": []
+  }
+ ]
+}

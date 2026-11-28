@@ -29,6 +29,10 @@
 //!    block there refuses the whole request (`reasoning_block_unavailable`
 //!    with its `part_index`), because the provider would reject the turn;
 //!    in a closed turn the part is forwarded without, disposition `refused`.
+//! 5. **Tool results.** Every tool call has exactly one result in the user
+//!    turn right after it, and every result answers a call of the turn right
+//!    before it; otherwise `request_invalid` with the closed detail
+//!    [`TOOL_RESULT_UNPAIRED`] (VIBE-3628).
 
 use std::collections::BTreeMap;
 
@@ -54,6 +58,15 @@ pub const NATIVE_POOL: &str = "claude";
 /// leaves unset: such a request is refused here, never sent to be rejected
 /// by the provider. A closed word; nothing follows it.
 pub const OUTPUT_LIMIT_REQUIRED: &str = "output_limit_required";
+
+/// The detail word of a request whose tool results do not pair with its
+/// tool calls (VIBE-3628): an assistant turn's tool call without exactly one
+/// result in the user turn right after it, or a result for a call that turn
+/// did not make. The provider refuses such a request ("tool_use ids were
+/// found without tool_result blocks immediately after"), after a paid
+/// dispatch; Throttle refuses it here, before any upstream byte. A closed
+/// word; nothing follows it.
+pub const TOOL_RESULT_UNPAIRED: &str = "tool_result_unpaired";
 
 /// What the validator needs from the daemon.
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +122,9 @@ pub struct Plan {
     /// `None` when the request sets no control and the catalogue does not
     /// serve the model (the request's own model is sent).
     pub upstream_model: Option<String>,
+    /// The most cache marks the render writes into the body
+    /// ([`super::cache_marks::decide`]); `None` when it writes none.
+    pub cache_marks: Option<u32>,
 }
 
 /// The controls `controls` sets, in `Control` order.
@@ -169,7 +185,7 @@ pub fn open_turn(messages: &[PromptMessage]) -> Option<usize> {
     let answered = messages[last + 1..].iter().any(|message| {
         let by_role = matches!(
             &message.role,
-            PromptRole::Tool { call_id } if calls.contains(&call_id.as_str())
+            PromptRole::Tool { call_id, .. } if calls.contains(&call_id.as_str())
         );
         let by_part = message.parts().iter().any(|part| {
             matches!(part, Part::ToolResult { call_id, .. } if calls.contains(&call_id.as_str()))
@@ -223,6 +239,7 @@ pub fn plan(
     }
     let mut plan = Plan {
         upstream_model: entry.map(|entry| entry.upstream_model.clone()),
+        cache_marks: super::cache_marks::decide(request, entry),
         ..Plan::default()
     };
     if let Some(first) = set.first() {
@@ -302,8 +319,75 @@ pub fn plan(
             OUTPUT_LIMIT_REQUIRED,
         ));
     }
+    if !tool_results_pair(&request.messages) {
+        return Err(Refusal {
+            refusal: InferenceRefusal::RequestInvalid,
+            control: None,
+            part_index: None,
+            detail: TOOL_RESULT_UNPAIRED.to_owned(),
+        });
+    }
     resolve_reasoning(request, env, lookup, &mut plan)?;
     Ok(plan)
+}
+
+/// Whether every tool call of `messages` has exactly one result in the user
+/// turn right after it, and every result answers a call of the assistant
+/// turn right before it (VIBE-3628; the provider's rule on its page "Handle
+/// tool calls", read 21 Nov 2026: one `tool_result` for each `tool_use`, and
+/// the results "must immediately follow" the message that makes the calls).
+///
+/// Turns are grouped as the render groups them: adjacent messages of one
+/// wire role join, a Tool-role message is a user turn, and a system message
+/// is set apart without ending a turn. A result is either shape: a Tool-role
+/// message names its call, and a `Part::ToolResult` names its call inside any
+/// user-turn message.
+pub fn tool_results_pair(messages: &[PromptMessage]) -> bool {
+    // (is assistant, the calls an assistant turn makes or the results a
+    // user turn holds, in order).
+    let mut turns: Vec<(bool, Vec<&str>)> = Vec::new();
+    for message in messages {
+        let assistant = match &message.role {
+            PromptRole::System => continue,
+            PromptRole::Assistant => true,
+            _ => false,
+        };
+        let mut ids: Vec<&str> = Vec::new();
+        if let PromptRole::Tool { call_id, .. } = &message.role {
+            ids.push(call_id.as_str());
+        }
+        for part in message.parts() {
+            match part {
+                Part::ToolUse { call_id, .. } if assistant => ids.push(call_id.as_str()),
+                Part::ToolResult { call_id, .. } if !assistant => ids.push(call_id.as_str()),
+                _ => {}
+            }
+        }
+        match turns.last_mut() {
+            Some((role, held)) if *role == assistant => held.extend(ids),
+            _ => turns.push((assistant, ids)),
+        }
+    }
+    let mut made: &[&str] = &[];
+    for (assistant, ids) in &turns {
+        if *assistant {
+            if !made.is_empty() {
+                // The calls before this turn had no user turn after them.
+                return false;
+            }
+            made = ids;
+            continue;
+        }
+        let mut answered = ids.clone();
+        answered.sort_unstable();
+        let mut calls = made.to_vec();
+        calls.sort_unstable();
+        if answered != calls {
+            return false;
+        }
+        made = &[];
+    }
+    made.is_empty()
 }
 
 /// The concrete level for a set effort: `hyperthink` is the entry's family
@@ -561,6 +645,7 @@ mod tests {
         Part::ToolResult {
             call_id: Id::new(call).unwrap(),
             content: Content::new("ok").unwrap(),
+            is_error: false,
         }
     }
 
@@ -1001,5 +1086,112 @@ mod tests {
         assert_eq!(asked[0].served_model, "claude-sonnet-4-6");
         assert_eq!(asked[0].engine, Engine::Native);
         assert_eq!(asked[0].scope, "");
+    }
+
+    fn tool_message(call: &str) -> PromptMessage {
+        message(
+            PromptRole::Tool {
+                call_id: Id::new(call).unwrap(),
+                is_error: false,
+            },
+            vec![Part::Text {
+                text: Content::new("ok").unwrap(),
+            }],
+        )
+    }
+
+    fn unpaired(messages: Vec<PromptMessage>) -> bool {
+        let request = request(messages);
+        match run(&request, &[]).0 {
+            Err(refused) => {
+                refused.refusal == InferenceRefusal::RequestInvalid
+                    && refused.detail == TOOL_RESULT_UNPAIRED
+            }
+            Ok(_) => false,
+        }
+    }
+
+    /// VIBE-3628's paid shape (AT1: allow, allow, deny): the denied call's
+    /// result was stored before the message that makes the call. Joined,
+    /// the request answers `c3` before it is made and leaves `c3` without a
+    /// result after it. Refused before any byte.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_tool_result_stored_before_its_call() {
+        assert!(unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+            message(PromptRole::Assistant, vec![tool_use("c2")]),
+            tool_message("c2"),
+            tool_message("c3"),
+            message(PromptRole::Assistant, vec![tool_use("c3")]),
+        ]));
+    }
+
+    /// A call whose result is missing from the user turn right after it.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_tool_call_without_its_result() {
+        assert!(unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1"), tool_use("c2")]),
+            tool_message("c1"),
+            text(PromptRole::User, "and then?"),
+        ]));
+    }
+
+    /// One call answered twice, once in each shape.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_second_result_for_one_call() {
+        assert!(unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+            message(PromptRole::User, vec![tool_result("c1")]),
+        ]));
+    }
+
+    /// A result in the first user turn, before any call was made.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_refuses_a_result_for_a_call_never_made() {
+        assert!(unpaired(vec![
+            message(PromptRole::User, vec![tool_result("c9")]),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+        ]));
+    }
+
+    /// Parallel calls answered in BOTH shapes (a Tool-role message and a
+    /// ToolResult part in a User message, the shape a denial takes), with a
+    /// person's text after them: paired, admitted.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_admits_parallel_calls_answered_in_both_shapes() {
+        assert!(!unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1"), tool_use("c2")]),
+            tool_message("c1"),
+            message(PromptRole::User, vec![tool_result("c2")]),
+            text(PromptRole::User, "thanks"),
+        ]));
+    }
+
+    /// The engine's all-allow stored shape: one assistant message a call,
+    /// each followed by its result. Paired turn by turn, admitted.
+    // req: THR-FR-108
+    #[test]
+    fn native_inference_admits_calls_answered_one_by_one() {
+        assert!(!unpaired(vec![
+            text(PromptRole::User, "go"),
+            message(PromptRole::Assistant, vec![tool_use("c1")]),
+            tool_message("c1"),
+            message(PromptRole::Assistant, vec![tool_use("c2")]),
+            tool_message("c2"),
+            message(PromptRole::Assistant, vec![tool_use("c3")]),
+            tool_message("c3"),
+        ]));
     }
 }

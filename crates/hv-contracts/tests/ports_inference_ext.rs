@@ -18,6 +18,16 @@ use hv_contracts::ports::inference::{
     ReuseHorizon, RunBudget, RunBudgetState, RunUnpriced, ServedRoute, Settlement,
     SettlementStatus, StabilityClass, Substitution, ToolInputSchema, ToolSpec, Usage,
 };
+use hv_contracts::ports::inference::{
+    COMMISSION_BUDGET_REFUSED_DETAIL, COMMISSION_BUDGET_REFUSED_SENTENCE,
+    COMMISSION_BUDGET_UNPRICED_DETAIL, COMMISSION_BUDGET_UNREAD_DETAIL,
+    COMMISSION_CALL_NO_AMOUNT_DETAIL, COMMISSION_CALL_UNSETTLED_DETAIL,
+    COMMISSION_CHECK_GENERAL_LINE, COST_NOT_READ_SENTENCE, COST_NOT_READ_WAY_OUT,
+    COST_UNKNOWN_NO_AMOUNT_ROAD, COST_UNKNOWN_SENTENCE, COST_UNKNOWN_UNSETTLED_ROAD,
+    COST_UNKNOWN_WAY_OUT, CommissionRefusal, CostUnknownRoad, MODEL_NOT_PRICED_UNNAMED,
+    MODEL_NOT_PRICED_WAY_OUT, commission_refusal, commission_refusal_message,
+    model_not_priced_sentence,
+};
 use hv_contracts::ports::work::CommissionId;
 use serde_json::{Value, json};
 
@@ -511,6 +521,8 @@ fn no_realization_field_in_the_request() {
         turn_key: Some("turn-1".to_owned()),
         controls: ControlsReceipt::default(),
         replay: Vec::new(),
+        stop: None,
+        refusal: None,
     };
     let outcome = serde_json::to_value(&outcome).unwrap();
     assert_eq!(
@@ -614,4 +626,250 @@ fn new_inference_errors_have_their_item_code_spellings() {
     assert!(refusals.contains(&"model_not_in_catalog".to_owned()));
     assert!(refusals.contains(&"effort_unreachable".to_owned()));
     assert!(refusals.contains(&"client_not_admitted".to_owned()));
+}
+
+// VIBE-3629: a line of exactly one LF on the hv.inference/1 event stream is
+// liveness framing, one definition for the reader and the writer; nothing
+// else is (rocket-review's L1).
+#[test]
+fn a_liveness_line_is_exactly_one_lf() {
+    use hv_contracts::ports::inference::{INFERENCE_LIVENESS_LINE, is_liveness_line};
+    assert_eq!(INFERENCE_LIVENESS_LINE, b"\n");
+    assert!(is_liveness_line(INFERENCE_LIVENESS_LINE));
+}
+
+#[test]
+fn nothing_else_is_a_liveness_line() {
+    use hv_contracts::ports::inference::is_liveness_line;
+    for line in [&b"\r\n"[..], b" \n", b"", b"\n\n", b"\t\n", b"{}\n", b"\n "] {
+        assert!(!is_liveness_line(line), "{line:?} is not a liveness line");
+    }
+}
+
+// VIBE-3629 (the coordinator's decision): the reader's mark is a parameter on
+// the accept media type, which the earlier build's accepts check ignores (it
+// compares only the text before ';') and the member's relay forwards
+// unchanged; never a member of the request.
+#[test]
+fn the_liveness_mark_is_one_accept_parameter() {
+    use hv_contracts::ports::inference::{
+        INFERENCE_ACCEPT_WITH_LIVENESS, INFERENCE_LIVENESS_PARAMETER, INFERENCE_MEDIA_TYPE,
+        accept_takes_liveness,
+    };
+    assert_eq!(
+        INFERENCE_MEDIA_TYPE,
+        "application/vnd.hypervibe.inference.v1+json"
+    );
+    assert_eq!(INFERENCE_LIVENESS_PARAMETER, "liveness=lf");
+    assert_eq!(
+        INFERENCE_ACCEPT_WITH_LIVENESS,
+        "application/vnd.hypervibe.inference.v1+json; liveness=lf"
+    );
+    assert!(accept_takes_liveness(INFERENCE_ACCEPT_WITH_LIVENESS));
+    assert!(accept_takes_liveness(
+        "application/json, application/vnd.hypervibe.inference.v1+json;liveness=lf"
+    ));
+    // The earlier build's accepts check: the text before ';' still selects v1.
+    let media = INFERENCE_ACCEPT_WITH_LIVENESS
+        .split(';')
+        .next()
+        .expect("media");
+    assert!(media.trim().eq_ignore_ascii_case(INFERENCE_MEDIA_TYPE));
+}
+
+#[test]
+fn no_other_accept_value_asks_for_liveness() {
+    use hv_contracts::ports::inference::accept_takes_liveness;
+    for accept in [
+        "application/vnd.hypervibe.inference.v1+json",
+        "application/vnd.hypervibe.inference.v1+json; liveness=LF",
+        "application/vnd.hypervibe.inference.v1+json; liveness=",
+        "application/vnd.hypervibe.inference.v1+json; liveness=lf2",
+        "application/json; liveness=lf",
+        "*/*; liveness=lf",
+        "",
+    ] {
+        assert!(
+            !accept_takes_liveness(accept),
+            "{accept:?} does not ask for liveness"
+        );
+    }
+}
+
+// The mark is not a request member: an InferenceRequest carrying one is
+// refused, as the earlier build's decoder refuses it.
+#[test]
+fn the_request_carries_no_liveness_member() {
+    let mut value = serde_json::to_value(full_request()).expect("encode");
+    value
+        .as_object_mut()
+        .expect("object")
+        .insert("liveness".to_owned(), serde_json::json!(true));
+    assert!(serde_json::from_value::<InferenceRequest>(value).is_err());
+}
+
+// VIBE-3629: a cut by one of the transport's time limits names its cause off
+// the wire, in two closed words; any other cut answers none and keeps
+// today's words (Rocket!'s E3).
+#[test]
+fn a_cut_cause_is_one_of_two_closed_words() {
+    use hv_contracts::ports::inference::StreamCutCause;
+    assert_eq!(
+        StreamCutCause::FirstContentTimeLimit.word(),
+        "first_content_time_limit"
+    );
+    assert_eq!(StreamCutCause::CallTimeLimit.word(), "call_time_limit");
+    assert_eq!(
+        StreamCutCause::FirstContentTimeLimit.setting(),
+        "throttle.client.first_content_timeout_ms"
+    );
+    assert_eq!(
+        StreamCutCause::CallTimeLimit.setting(),
+        "throttle.client.call_timeout_ms"
+    );
+}
+
+#[test]
+fn a_stream_without_a_time_limit_answers_no_cut_cause() {
+    use hv_contracts::ports::inference::{InferenceStream, StreamStep};
+    struct Plain;
+    impl InferenceStream for Plain {
+        fn next_event(&mut self) -> StreamStep {
+            StreamStep::Ended
+        }
+        fn cancel(&mut self) {}
+    }
+    assert_eq!(Plain.cut_cause(), None);
+}
+
+/// CAD-3612 (the refusal family, final 25 Nov 2026): each detail of the
+/// cause `commission_budget` has its own lines, the sentence first, and a
+/// detail the engine does not know has the general line alone. The two
+/// unknown-cost roads share one sentence and differ by their road line.
+/// Mutations that make it red: a road line swapped, a way out dropped, the
+/// raw detail word printed for an unknown detail.
+#[test]
+fn each_commission_refusal_detail_has_its_own_message_lines() {
+    let model = Some("claude/fable");
+    let cases = [
+        (
+            COMMISSION_CALL_UNSETTLED_DETAIL,
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_UNSETTLED_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            ),
+        ),
+        (
+            COMMISSION_CALL_NO_AMOUNT_DETAIL,
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_NO_AMOUNT_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            ),
+        ),
+        (
+            COMMISSION_BUDGET_UNREAD_DETAIL,
+            format!("{COST_NOT_READ_SENTENCE}\n{COST_NOT_READ_WAY_OUT}"),
+        ),
+        (
+            COMMISSION_BUDGET_UNPRICED_DETAIL,
+            format!(
+                "{}\n{MODEL_NOT_PRICED_WAY_OUT}",
+                model_not_priced_sentence(model)
+            ),
+        ),
+        (
+            COMMISSION_BUDGET_REFUSED_DETAIL,
+            COMMISSION_BUDGET_REFUSED_SENTENCE.to_owned(),
+        ),
+        (
+            "commission_budget_word_from_a_later_service",
+            COMMISSION_CHECK_GENERAL_LINE.to_owned(),
+        ),
+    ];
+    for (detail, expected) in cases {
+        let message = commission_refusal_message(detail, model);
+        assert_eq!(
+            message, expected,
+            "OBSERVED the message for detail {detail} (left); EXPECTED its own lines (right)"
+        );
+        assert!(
+            !message.contains("commission_budget_word_from_a_later_service"),
+            "OBSERVED the raw detail word in a person's message: {message}"
+        );
+    }
+    assert_eq!(
+        model_not_priced_sentence(Some("claude/fable")),
+        "claude/fable is not priced, so this run's budget cannot count the call · the call was not sent"
+    );
+    assert_eq!(model_not_priced_sentence(None), MODEL_NOT_PRICED_UNNAMED);
+}
+
+/// The view tells the family apart only through [`commission_refusal`],
+/// never by the bytes of a message: each message the engine writes reads
+/// back as its own case, the road included; a daily budget, the
+/// over-budget sentence, another code, and a first line that only
+/// resembles the general line read as none. Mutations that make it red:
+/// the general line matched by prefix; the code not checked; the road
+/// line not read.
+#[test]
+fn the_commission_refusal_reads_back_each_message_and_nothing_looser() {
+    let model = Some("claude/fable");
+    let read = |detail: &str| {
+        commission_refusal("budget_refused", &commission_refusal_message(detail, model))
+    };
+    assert_eq!(
+        read(COMMISSION_CALL_UNSETTLED_DETAIL),
+        Some(CommissionRefusal::CostUnknown {
+            road: CostUnknownRoad::ModelServiceStopped
+        })
+    );
+    assert_eq!(
+        read(COMMISSION_CALL_NO_AMOUNT_DETAIL),
+        Some(CommissionRefusal::CostUnknown {
+            road: CostUnknownRoad::NoRecordedAmount
+        })
+    );
+    assert_eq!(
+        read(COMMISSION_BUDGET_UNREAD_DETAIL),
+        Some(CommissionRefusal::CostNotRead)
+    );
+    assert_eq!(
+        read(COMMISSION_BUDGET_UNPRICED_DETAIL),
+        Some(CommissionRefusal::ModelNotPriced)
+    );
+    assert_eq!(
+        commission_refusal(
+            "budget_refused",
+            &commission_refusal_message(COMMISSION_BUDGET_UNPRICED_DETAIL, None)
+        ),
+        Some(CommissionRefusal::ModelNotPriced)
+    );
+    assert_eq!(
+        read("commission_budget_word_from_a_later_service"),
+        Some(CommissionRefusal::General)
+    );
+    assert_eq!(read(COMMISSION_BUDGET_REFUSED_DETAIL), None);
+    assert_eq!(
+        commission_refusal(
+            "budget_refused",
+            "Your daily budget is used · the call was not sent · resets 00:00 UTC"
+        ),
+        None
+    );
+    assert_eq!(
+        commission_refusal("pool_refused", COMMISSION_CHECK_GENERAL_LINE),
+        None,
+        "OBSERVED a case for another code; EXPECTED the family only under budget_refused"
+    );
+    assert_eq!(
+        commission_refusal(
+            "budget_refused",
+            &format!("{COMMISSION_CHECK_GENERAL_LINE} later")
+        ),
+        None,
+        "OBSERVED General for a first line that only begins like the general line"
+    );
+    assert_eq!(
+        commission_refusal("budget_refused", COST_UNKNOWN_SENTENCE),
+        None,
+        "OBSERVED a cost-unknown case with no road line; EXPECTED none"
+    );
 }

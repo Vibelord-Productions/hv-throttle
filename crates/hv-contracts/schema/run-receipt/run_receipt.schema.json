@@ -107,7 +107,11 @@
                                 "no_job_receipt",
                                 "not_rated",
                                 "pending",
-                                "pending_settlement"
+                                "pending_settlement",
+                                "call_not_completed",
+                                "usage_not_reported",
+                                "rate_not_listed",
+                                "amount_out_of_range"
                               ],
                               "type": "string"
                             },
@@ -118,6 +122,26 @@
                           "required": [
                             "state",
                             "reason"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "cause": {
+                              "enum": [
+                                "commission_budget",
+                                "budget"
+                              ],
+                              "type": "string"
+                            },
+                            "state": {
+                              "const": "not_sent"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "cause"
                           ],
                           "type": "object"
                         }
@@ -428,7 +452,11 @@
                                 "no_job_receipt",
                                 "not_rated",
                                 "pending",
-                                "pending_settlement"
+                                "pending_settlement",
+                                "call_not_completed",
+                                "usage_not_reported",
+                                "rate_not_listed",
+                                "amount_out_of_range"
                               ],
                               "type": "string"
                             },
@@ -439,6 +467,26 @@
                           "required": [
                             "state",
                             "reason"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "cause": {
+                              "enum": [
+                                "commission_budget",
+                                "budget"
+                              ],
+                              "type": "string"
+                            },
+                            "state": {
+                              "const": "not_sent"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "cause"
                           ],
                           "type": "object"
                         }
@@ -1149,7 +1197,11 @@
                           "no_job_receipt",
                           "not_rated",
                           "pending",
-                          "pending_settlement"
+                          "pending_settlement",
+                          "call_not_completed",
+                          "usage_not_reported",
+                          "rate_not_listed",
+                          "amount_out_of_range"
                         ],
                         "type": "string"
                       },
@@ -1160,6 +1212,26 @@
                     "required": [
                       "state",
                       "reason"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cause": {
+                        "enum": [
+                          "commission_budget",
+                          "budget"
+                        ],
+                        "type": "string"
+                      },
+                      "state": {
+                        "const": "not_sent"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "cause"
                     ],
                     "type": "object"
                   }
@@ -1470,7 +1542,11 @@
                           "no_job_receipt",
                           "not_rated",
                           "pending",
-                          "pending_settlement"
+                          "pending_settlement",
+                          "call_not_completed",
+                          "usage_not_reported",
+                          "rate_not_listed",
+                          "amount_out_of_range"
                         ],
                         "type": "string"
                       },
@@ -1481,6 +1557,26 @@
                     "required": [
                       "state",
                       "reason"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cause": {
+                        "enum": [
+                          "commission_budget",
+                          "budget"
+                        ],
+                        "type": "string"
+                      },
+                      "state": {
+                        "const": "not_sent"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "cause"
                     ],
                     "type": "object"
                   }

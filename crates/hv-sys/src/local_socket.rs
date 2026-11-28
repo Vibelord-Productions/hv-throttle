@@ -89,6 +89,43 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// The login name the account database gives `uid`, or `None` when it has no
+/// entry for it or the name is not UTF-8. It is read from the system's
+/// account database (`getpwuid_r`), never from `$USER`, `$LOGNAME` or any
+/// value the process was given, and it names the account for display only:
+/// identity is the uid.
+pub fn account_login(uid: u32) -> Option<String> {
+    let mut size = 1024_usize;
+    loop {
+        let mut buffer = vec![0_u8; size];
+        // SAFETY: `passwd` is plain data the call fills; `result` is set to
+        // null or to `&mut entry`. `buffer` outlives the call and its length
+        // is passed, so every string the entry points to lies inside it.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let code = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut entry,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if code == libc::ERANGE && size < 1 << 20 {
+            size *= 4;
+            continue;
+        }
+        if code != 0 || result.is_null() || entry.pw_name.is_null() {
+            return None;
+        }
+        // SAFETY: on success `pw_name` points to a NUL-terminated string in
+        // `buffer`, which is still alive here.
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
+        return name.to_str().ok().map(str::to_owned);
+    }
+}
+
 /// The local principal id of the OS user `uid`: `local:<uid>`, the one
 /// spelling every local-socket owner admits a same-user process under. An
 /// owner seals the peer's credential through this function ([`PeerCred::uid`]

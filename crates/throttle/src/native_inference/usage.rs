@@ -108,6 +108,25 @@ pub fn stamped_reader(
     organization_id: Option<&str>,
     role: Option<&str>,
 ) -> Option<(PrincipalRef, MembershipRole)> {
+    stamped_reader_by_method(principal_id, organization_id, role, None)
+}
+
+/// [`stamped_reader`], with the stamp's session method. A campaign trial's
+/// principal is its campaign's machine (VIBE-3730), and the method says so,
+/// never a claim of the request: the reader is then that machine principal,
+/// and a member's scope gives it its own rows only. Every other method
+/// reads as a person.
+pub fn stamped_reader_by_method(
+    principal_id: Option<&str>,
+    organization_id: Option<&str>,
+    role: Option<&str>,
+    session_method: Option<&str>,
+) -> Option<(PrincipalRef, MembershipRole)> {
+    let kind = if session_method == Some(super::remote::CAMPAIGN_TRIAL_METHOD) {
+        PrincipalKind::Machine
+    } else {
+        PrincipalKind::Person
+    };
     let role = match role? {
         "member" => MembershipRole::Member,
         "admin" => MembershipRole::Admin,
@@ -115,7 +134,7 @@ pub fn stamped_reader(
         _ => return None,
     };
     let principal = PrincipalRef {
-        kind: PrincipalKind::Person,
+        kind,
         id: Id::new(principal_id?).ok()?,
         org: Id::new(organization_id?).ok()?,
     };
@@ -415,10 +434,11 @@ async fn serve_remote_inner(
     // No permit was asked for; drop anything the admission held anyway.
     drop(admitted.hold);
     let stamp = &admitted.stamp;
-    let stamped = stamped_reader(
+    let stamped = stamped_reader_by_method(
         stamp.principal_id.as_deref(),
         stamp.organization_id.as_deref(),
         stamp.role.as_deref(),
+        stamp.session_method.as_deref(),
     );
     let now_us = i64::try_from(received_ms)
         .unwrap_or(i64::MAX)
@@ -458,6 +478,52 @@ mod tests {
                 "{refusal:?} answers {row:?}, which is not registered"
             );
             assert_ne!(refusal.status(), 429);
+        }
+    }
+
+    /// VIBE-3730 (m4): a campaign trial reads usage as its campaign's
+    /// machine principal, by its session method; every other method reads
+    /// as a person, as before. The role's scope then gives a member its
+    /// own rows only.
+    #[test]
+    fn a_campaign_trial_reads_usage_as_its_machine_principal_by_its_method() {
+        let org = "00000000-0000-4000-8000-0000000000a1";
+        let (principal, role) = stamped_reader_by_method(
+            Some("campaign-7c1d2e9f"),
+            Some(org),
+            Some("member"),
+            Some("campaign_trial"),
+        )
+        .unwrap();
+        assert_eq!(principal.kind, PrincipalKind::Machine);
+        assert_eq!(principal.id.as_str(), "campaign-7c1d2e9f");
+        assert_eq!(role, MembershipRole::Member);
+        // The member's scope is its own rows: the campaign's machine, and
+        // neither a person who carries the same id, nor another campaign's
+        // machine, nor a person of the team.
+        let scope = hv_inference::usage::scope_for(&principal, role, org).expect("the team's");
+        assert_eq!(
+            scope,
+            hv_inference::usage::ReaderScope::Alone(principal.clone()),
+            "a trial reads alone: no total, quota movement or budget of the team"
+        );
+        let other = |kind, id: &str| PrincipalRef::new(kind, id, org).unwrap();
+        assert!(scope.sees(&principal));
+        for second in [
+            other(PrincipalKind::Person, "campaign-7c1d2e9f"),
+            other(PrincipalKind::Machine, "campaign-00000000"),
+            other(PrincipalKind::Person, "oidc-ana"),
+        ] {
+            assert!(
+                !scope.sees(&second),
+                "OBSERVED a trial reading the rows of {second:?}; EXPECTED its own alone"
+            );
+        }
+        for method in [Some("browser_pkce"), Some("device_code"), None] {
+            let (principal, _) =
+                stamped_reader_by_method(Some("oidc-ana"), Some(org), Some("member"), method)
+                    .unwrap();
+            assert_eq!(principal.kind, PrincipalKind::Person, "{method:?}");
         }
     }
 
