@@ -162,6 +162,7 @@ pub mod ident;
 pub mod identity;
 pub mod installation;
 pub mod installation_record;
+pub mod key_seen_open;
 pub mod local_file;
 pub mod mention;
 pub mod model;
