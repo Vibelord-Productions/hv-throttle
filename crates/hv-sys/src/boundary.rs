@@ -873,16 +873,49 @@ mod tests {
 
     #[test]
     fn a_made_folder_is_refused_where_its_folder_is_not_the_persons_own() {
-        let refused = program::make_folders(&[PathBuf::from("/hv-boundary-no-such-folder/x")])
-            .expect_err("a missing folder above");
-        assert_eq!(refused.step, "folder");
-        let tmp = program::make_folders(&[PathBuf::from("/tmp/hv-boundary-never-made-20261128")])
-            .expect_err("/tmp is sticky and others can write it");
-        assert_eq!(tmp.step, "folder");
-        assert!(
-            !Path::new("/tmp/hv-boundary-never-made-20261128").exists(),
-            "nothing was made under a refused folder"
-        );
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = std::env::temp_dir().join(format!(
+            "hv-boundary-folders-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir(&base).expect("a scratch folder");
+        let folder = |name: &str, mode: u32| {
+            let path = base.join(name);
+            std::fs::create_dir(&path).expect("a folder");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("its mode");
+            path
+        };
+        let shared = folder("shared", 0o777);
+        let sticky = folder("sticky", 0o1700);
+        let own = folder("own", 0o700);
+        std::os::unix::fs::symlink(&own, base.join("link")).expect("a link");
+        let refused = |path: PathBuf, why: &str| {
+            let refusal = program::make_folders(&[path.clone()]).expect_err(why);
+            assert_eq!(refusal.step, "folder");
+            assert!(
+                refusal.why.contains(why),
+                "{}: {}",
+                path.display(),
+                refusal.why
+            );
+            assert!(!path.exists(), "nothing was made under a refused folder");
+        };
+        refused(base.join("missing/x"), "No such file");
+        refused(shared.join("x"), "can be written by others");
+        refused(sticky.join("x"), "is sticky");
+        refused(base.join("link/x"), "is a symbolic link");
+        let made = program::make_folders(&[own.join("x")]).expect("the person's own folder");
+        assert_eq!(made, vec![own.join("x")]);
+        let mode = std::fs::metadata(own.join("x"))
+            .expect("made")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "made private");
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
     }
 
     #[test]
