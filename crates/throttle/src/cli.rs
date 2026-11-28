@@ -3549,13 +3549,16 @@ async fn cmd_sessions_start(
                     && account.credential.is_some()
             }),
             port: config.pools.deepseek.port,
-            token: crate::config::local_client_token("deepseek").unwrap_or_else(|error| {
-                eprintln!(
-                    "warning: no managed DeepSeek client token ({error}); dsh will refuse with \
-                     MISSING_CREDENTIAL unless the environment carries its own credential"
-                );
-                String::new()
-            }),
+            // VIBE-3916: the DeepSeek pool port takes only its managed client
+            // token, so a launch without one is refused here with its reason
+            // instead of starting dsh with no key.
+            token: crate::config::local_client_token("deepseek").map_err(|error| {
+                anyhow::anyhow!(
+                    "no managed DeepSeek client token ({error}); the DeepSeek pool port serves \
+                     only this install's client token (throttle client-token deepseek), so dsh \
+                     is not started"
+                )
+            })?,
         };
         let base_url = format!("http://127.0.0.1:{}", attachment.port);
         #[allow(unused_unsafe)]
@@ -12287,8 +12290,24 @@ async fn wait_for_health(host: &str, port: u16, timeout_secs: u64) -> bool {
     false
 }
 
+/// VIBE-3916: a pool port serves only this install's managed client token, so
+/// a tool pointed at it by `ANTHROPIC_BASE_URL` also needs the key. The hint
+/// names the command that prints it; the token itself is never written to a
+/// shell profile or printed here.
+const CLIENT_TOKEN_EXPORT_HINT: &str =
+    "export ANTHROPIC_API_KEY=\"$(throttle client-token claude)\"";
+
+fn print_client_token_hint() {
+    println!(
+        "  {} the pool port also needs this install's client token; for curl or an SDK, set:",
+        dim("·")
+    );
+    println!("    {}", cyan(CLIENT_TOKEN_EXPORT_HINT));
+}
+
 fn auto_write_shell_export(port: u16) {
     use std::io::Write;
+    print_client_token_hint();
     let line = format!("export ANTHROPIC_BASE_URL=http://127.0.0.1:{port}");
     let Some(profile) = detect_shell_profile() else {
         return;
@@ -21112,6 +21131,7 @@ fn offer_shell_export(port: u16) -> Result<()> {
     println!();
     println!("  For other tools (curl, Python SDK, …), set:");
     println!("    {}", cyan(line));
+    println!("    {}", cyan(CLIENT_TOKEN_EXPORT_HINT));
 
     // Never treat EOF on a non-interactive stdin (curl | sh, CI, exhausted
     // script pipe) as consent — modifying a shell profile requires a real

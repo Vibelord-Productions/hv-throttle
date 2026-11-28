@@ -1111,8 +1111,8 @@ impl ClassifierRuntime {
 /// Lanes grant's `credential_ref` match and the ingress principal share are
 /// all keyed on this reference, never on a separate parse of the headers, so
 /// a decoy header beside the accepted credential cannot choose the mode or
-/// the principal. A `local_open` listener verifies no credential, so it
-/// carries none.
+/// the principal. Since VIBE-3916 no pool listener is `local_open`: without a
+/// remote key it takes this pool's managed client token.
 struct RequestAuthorization {
     credential_ref: Option<String>,
 }
@@ -1126,14 +1126,9 @@ impl RequestAuthorization {
         }
     }
 
-    fn local_open() -> Self {
-        Self {
-            credential_ref: None,
-        }
-    }
-
-    /// The accepted credential's reference; `None` on a `local_open`
-    /// listener, where presentation is self-asserted.
+    /// The accepted credential's reference. Every pool listener verifies a
+    /// credential (VIBE-3916), so a request that reaches the pipeline has one;
+    /// the `Option` stays for the in-process callers' own reference.
     fn credential_ref(&self) -> Option<&str> {
         self.credential_ref.as_deref()
     }
@@ -2017,46 +2012,6 @@ async fn control_auth_middleware(
     }
 }
 
-/// A loopback bind is reachable only from the local host, so the token-less
-/// single-port app may leave its control surface open there (mirrors
-/// `cli::is_loopback_host`, but parses the host so LAN IPs / `0.0.0.0` / real
-/// hostnames are all treated as shared and fail closed). Anything that is not a
-/// loopback IP or `localhost` is a shared bind.
-fn host_is_loopback(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.parse::<IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
-
-/// Control-surface gate for the combined single-port app (`create_app_with_state`).
-/// It fails closed exactly like `control_auth_middleware`, EXCEPT it allows an
-/// unauthenticated call through ONLY when no token is configured AND the bind is
-/// loopback — the legacy token-less local path the characterization tests rely
-/// on. A shared (non-loopback) bind, or any bind with a configured token, always
-/// requires `ControlAuth`.
-#[derive(Clone)]
-struct SinglePortControlGate {
-    auth: ControlAuth,
-    loopback: bool,
-}
-
-async fn single_port_control_auth_middleware(
-    State(gate): State<SinglePortControlGate>,
-    req: Request,
-    next: Next,
-) -> Response {
-    // Allow-through ONLY when NO token is configured AND the bind is loopback.
-    if gate.loopback && gate.auth.remote_key.is_none() {
-        return next.run(req).await;
-    }
-    // Otherwise (shared bind, or a token is configured) require control auth by
-    // delegating to the shared control middleware — reused verbatim.
-    control_auth_middleware(State(gate.auth), req, next).await
-}
-
 /// Standalone compatibility constructor for a control-only app. It establishes
 /// one snapshot for this app; the daemon calls [`create_control_app_with_tokens`]
 /// with its already-established process snapshot.
@@ -2247,8 +2202,8 @@ pub fn start_context_ingest_if_enabled(config: &Config) -> bool {
 /// The `ControlAuth` route layer is ALWAYS wired here (N1 / Phase 6 Task 17):
 /// the split control app has NO loopback token-less exemption — an
 /// unauthenticated request on a guarded route is 401 even in share mode. The
-/// only token-less path in the codebase is the combined single-port gate
-/// (`SinglePortControlGate`), and only when loopback AND token-less.
+/// one token-less path there was, the combined single-port app's loopback
+/// exemption, VIBE-3916 removed: no control route is token-less now.
 fn control_router(app_state: AppState, control_auth: ControlAuth) -> Router {
     // Lane bus (W15 H4): its own auth layer (any managed pool token or
     // remote_key; no loopback exemption) from the same captured snapshot.
@@ -2496,9 +2451,9 @@ async fn retired_v2_handler() -> Response {
 }
 
 /// Local-v1 paid-API booking authority. Both split and combined router shapes
-/// wrap this set in the unconditional [`ControlAuth`] middleware. Never merge
-/// it below `SinglePortControlGate`: that gate intentionally preserves a
-/// token-less loopback exception for older management routes.
+/// wrap this set in the unconditional [`ControlAuth`] middleware (since
+/// VIBE-3916 every management route takes it; no token-less loopback
+/// exception remains).
 fn reserved_control_routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -2712,17 +2667,12 @@ fn finish_combined_app(
 ) -> anyhow::Result<(Router, LiveCredentials, Option<TelemetryClient>)> {
     app_state.reserved_capacity = reserved_capacity;
     let telemetry = app_state.telemetry.clone();
-    // The combined app previously left EVERY management route unauthenticated;
-    // on a shared (non-loopback) bind that exposed mutating writes + PII reads to
-    // the LAN. Build the gate from the same startup-captured token authority as
-    // request state, keeping the token-less loopback characterization intact.
-    let gate = SinglePortControlGate {
-        auth: ControlAuth::from_config_and_tokens(
-            &app_state.config,
-            &app_state.managed_local_tokens,
-        ),
-        loopback: host_is_loopback(&app_state.config.server.host),
-    };
+    // The combined app's management routes take control auth on every bind,
+    // from the same startup-captured token authority as request state, as the
+    // split control app always has. VIBE-3916 removed the token-less loopback
+    // exemption it kept for a characterization.
+    let gate =
+        ControlAuth::from_config_and_tokens(&app_state.config, &app_state.managed_local_tokens);
     // Reserved bookings and model catalog ownership never inherit the legacy
     // token-less loopback exemption.
     let reserved_control_auth =
@@ -2761,7 +2711,7 @@ fn finish_combined_app(
     // Guarded routes: every mutating write + every PII read, gated by the
     // single-port control middleware (fails closed off loopback / with a token).
     let guarded = combined_legacy_control_guarded_routes().route_layer(
-        middleware::from_fn_with_state(gate, single_port_control_auth_middleware),
+        middleware::from_fn_with_state(gate, control_auth_middleware),
     );
     let reserved_guarded = reserved_control_routes()
         .merge(model_catalog_routes())
@@ -11006,11 +10956,12 @@ fn compat_caller_credential(
     headers: &HeaderMap,
 ) -> Result<Option<String>, ProxyError> {
     let presented = compat_authenticated_credential(s, headers);
-    if presented.is_none()
-        && s.config.server.remote_key.is_some()
-        && s.config.server.lanes_binding.is_active()
-    {
-        warn!("compatibility request without an accepted credential refused while Lanes binding admission is active");
+    // VIBE-3916: every pool listener takes a credential, so the compatibility
+    // ingress refuses a caller that presented no accepted one, with or
+    // without a remote key (before, only with a remote key while Lanes
+    // binding admission was active).
+    if presented.is_none() {
+        warn!("compatibility request without an accepted credential refused");
         return Err(ProxyError::Unauthorized);
     }
     Ok(presented)
@@ -11768,7 +11719,16 @@ fn authorize_openai_credential(
         }
         return Err(ProxyError::Unauthorized);
     }
-    Ok(RequestAuthorization::local_open())
+    // VIBE-3916: with no remote key, only this pool's managed client token on
+    // `Authorization: Bearer` (the carrier its managed clients use) is served.
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    match s.managed_local_tokens.for_pool(pool) {
+        Some(local) if bearer == Some(local) => Ok(RequestAuthorization::credential(local)),
+        _ => Err(ProxyError::Unauthorized),
+    }
 }
 
 impl Dialect for CodexDialect {
@@ -14051,7 +14011,28 @@ impl Dialect for AnthropicDialect {
             }
             return Err(ProxyError::Unauthorized);
         }
-        Ok(RequestAuthorization::local_open())
+        // VIBE-3916: with no remote key, the pool's loopback port takes only
+        // this pool's install-derived managed client token, on the carriers
+        // its managed clients use (`x-api-key`; `Authorization: Bearer` on
+        // the Claude, Muse Code and Z.ai listeners). Before, it served any
+        // local process with no credential at all.
+        let Some(local) = s.managed_local_tokens.for_pool(self.pool) else {
+            return Err(ProxyError::Unauthorized);
+        };
+        let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+        let bearer = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .filter(|_| self.accepts_bearer() || self.pool == "claude");
+        if [api_key, bearer]
+            .into_iter()
+            .flatten()
+            .any(|provided| provided == local)
+        {
+            return Ok(RequestAuthorization::credential(local));
+        }
+        Err(ProxyError::Unauthorized)
     }
 
     fn check_rate_limit(&self, s: &AppState, req: &Request) -> Result<(), ProxyError> {
@@ -21938,12 +21919,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     if !rendered.betas.is_empty() {
         builder = builder.header("anthropic-beta", rendered.betas.join(","));
     }
-    if s.config.server.remote_key.is_some() {
-        if let Some(token) = s.managed_local_tokens.for_pool("claude") {
-            builder = builder.header("x-api-key", token);
-        } else if let Some(key) = s.config.server.remote_key.as_deref() {
-            builder = builder.header("x-api-key", key);
-        }
+    // VIBE-3916: the native socket's caller is already admitted by peer
+    // credentials, and every pool listener takes a credential, so this
+    // in-process request always presents the Claude pool's managed token
+    // (the remote key only where no managed token exists).
+    if let Some(token) = s.managed_local_tokens.for_pool("claude") {
+        builder = builder.header("x-api-key", token);
+    } else if let Some(key) = s.config.server.remote_key.as_deref() {
+        builder = builder.header("x-api-key", key);
     }
     if let Some(timing) = timing {
         builder = builder.extension(timing);
@@ -22380,8 +22363,13 @@ async fn openai_compat_handler(
             .header("anthropic-version", "2023-06-01")
             .header("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
             .header("x-throttle-compat", "openai");
+        // The outer caller was authenticated above (compat_caller_credential);
+        // the in-process request presents the remote key, or without one this
+        // pool's managed token (VIBE-3916).
         if let Some(ref key) = s.config.server.remote_key {
             builder = builder.header("x-api-key", key.as_str());
+        } else if let Some(token) = s.managed_local_tokens.for_pool(&s.pool_name) {
+            builder = builder.header("x-api-key", token);
         }
         if let Some(timing) = inherited_timing {
             builder = builder.extension(timing);
