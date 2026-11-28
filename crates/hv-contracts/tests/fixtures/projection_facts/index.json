@@ -4,7 +4,7 @@
   "owner": "@hypervibe.integration",
   "line": "0c360f20b4442fbe75ab8186d31d4622619b38b0",
   "surface": "hypervibe.projection-facts/1, the common projection facts every added projection carries",
-  "note": "hypervibe.projection-facts/1 (VIBE-3861 section 4): the common projection facts. Goldens decode and re-encode byte for byte; every document under refused/ is refused whole by decode. Read by crates/hv-contracts/tests/projection_facts.rs.",
+  "note": "hypervibe.projection-facts/1 (VIBE-3861 section 4): the common projection facts. Goldens decode and re-encode byte for byte; every document under refused/ is refused whole by decode and listed as expect \"refused\"; readers are named <module>#<export> (hypervibe-plugins form, 28 Nov). Read by crates/hv-contracts/tests/projection_facts.rs.",
   "rows": [
     {
       "id": "projection-facts",
@@ -12,14 +12,19 @@
         "positive": [
           {
             "file": "record-complete.json",
-            "reader": "hv_contracts::projection_facts::decode",
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "ok"
+          },
+          {
+            "file": "withheld-actions.json",
+            "reader": "hv_contracts::projection_facts#decode",
             "expect": "ok"
           }
         ],
         "partial": [
           {
             "file": "reported-partial.json",
-            "reader": "hv_contracts::projection_facts::decode",
+            "reader": "hv_contracts::projection_facts#decode",
             "expect": "ok"
           }
         ],
@@ -28,79 +33,74 @@
         },
         "refused": [
           {
-            "file": "withheld-actions.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "ok"
-          },
-          {
             "file": "refused/action-word-on-coverage.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/duplicate-action.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/null-reason.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/other-version.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/partial-without-reason.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/performer-without-not-authorized.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/reason-on-available.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/reason-on-complete-coverage.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/unavailable-without-reason.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/unknown-attestation.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/unknown-member.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/unknown-reason.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/zero-observation.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           },
           {
             "file": "refused/zero-staleness-bound.json",
-            "reader": "hv_contracts::projection_facts::decode",
-            "expect": "malformed"
+            "reader": "hv_contracts::projection_facts#decode",
+            "expect": "refused"
           }
         ],
         "recovery": {
