@@ -7,7 +7,9 @@
 //! 1. judges and makes the plan's made folders (each must sit in a folder
 //!    that is the person's own and that no one else can write), makes each
 //!    absent hidden folder (P3, [`program`]'s `make_hidden`), refuses a home
-//!    whose folder the person can write, and resolves every path once;
+//!    whose folder the person can write, makes each absent start file and
+//!    folder the plan names and completes bash's login chain (member 2a,
+//!    part 2), and resolves every path once;
 //! 2. calls `unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID)`, maps the
 //!    person's uid and gid to themselves (`setgroups` denied, so the
 //!    person's supplementary groups stay), then opens every resolved path
@@ -43,7 +45,13 @@
 //!
 //! An absent hidden folder is made and covered, never skipped, except where
 //! only root can make it (`$XDG_RUNTIME_DIR` before login: the named limit).
-//! Absent hidden files, read-only paths, pins and allow-list entries are
+//! An absent start file or folder the plan names to make (`--make-file`,
+//! `--make-folder`, `--login-chain`; member 2a, part 2) is made before any
+//! namespace, as the person, in a folder judged the person's own, and then
+//! bound read-only like every other read-only path: a file empty (0600), a
+//! folder empty (0700), and bash's login chain completed in one order
+//! ([`program`]'s `complete_login_chain`). Other absent hidden files,
+//! read-only paths, pins and allow-list entries are
 //! skipped. A path that is a symbolic link when the plan names it is
 //! resolved once, so the mount covers what the link names; a link that
 //! appears after that is refused.
@@ -83,6 +91,21 @@ const HIDE_FILE: &str = "--hide-file";
 const HIDE_EXCEPT: &str = "--hide-except";
 const READ_ONLY: &str = "--read-only";
 const PIN: &str = "--pin";
+const MAKE_FOLDER: &str = "--make-folder";
+const MAKE_FILE: &str = "--make-file";
+const LOGIN_CHAIN_FLAG: &str = "--login-chain";
+
+/// bash's login chain in a home, in the order a login bash looks: it reads
+/// only the first of them that exists.
+pub const LOGIN_CHAIN: [&str; 3] = [".bash_profile", ".bash_login", ".profile"];
+
+/// The one line of a `~/.bash_profile` the boundary makes where none exists
+/// and `~/.bash_login` does: what bash read before, made static.
+pub const BASH_LOGIN_SHIM: &str = ". \"$HOME/.bash_login\"\n";
+
+/// The one line of a `~/.bash_profile` the boundary makes where neither it
+/// nor `~/.bash_login` exists (`~/.profile` then always does).
+pub const PROFILE_SHIM: &str = ". \"$HOME/.profile\"\n";
 
 /// What the boundary hides and what it keeps read-only. Every path is
 /// absolute.
@@ -110,6 +133,21 @@ pub struct Plan {
     /// Folders bound onto themselves read-write, so nothing inside the
     /// boundary can rename or remove them. Absent ones are skipped.
     pub pin: Vec<PathBuf>,
+    /// Folders made empty (mode 0700) where absent, before any namespace, so
+    /// the read-only bind has something to land on. Each must also be named
+    /// in `read_only`. The nearest existing folder above must be judged the
+    /// person's own; each missing folder down to it is made 0700.
+    pub make_folders: Vec<PathBuf>,
+    /// Files made empty (mode 0600) where absent, the same way. Each must
+    /// also be named in `read_only`.
+    pub make_files: Vec<PathBuf>,
+    /// A home whose bash login chain ([`LOGIN_CHAIN`]) is completed before
+    /// any namespace: `~/.profile` made empty where absent, then
+    /// `~/.bash_profile` made where absent as the one static line that loads
+    /// what bash read before ([`BASH_LOGIN_SHIM`] or [`PROFILE_SHIM`]).
+    /// `~/.bash_login` is never made. Each of the chain must also be named in
+    /// `read_only`.
+    pub login_chain: Option<PathBuf>,
 }
 
 /// Whether `name` may be kept by `--hide-except`: one plain entry name.
@@ -140,6 +178,10 @@ impl Plan {
             args.push(OsString::from(HOME));
             args.push(home.as_os_str().to_owned());
         }
+        if let Some(home) = &self.login_chain {
+            args.push(OsString::from(LOGIN_CHAIN_FLAG));
+            args.push(home.as_os_str().to_owned());
+        }
         for (flag, paths) in [
             (HIDE, &self.hide),
             (HIDE_MADE, &self.hide_made),
@@ -155,7 +197,12 @@ impl Plan {
             args.push(folder.as_os_str().to_owned());
             args.push(OsString::from(names.join(",")));
         }
-        for (flag, paths) in [(READ_ONLY, &self.read_only), (PIN, &self.pin)] {
+        for (flag, paths) in [
+            (READ_ONLY, &self.read_only),
+            (PIN, &self.pin),
+            (MAKE_FOLDER, &self.make_folders),
+            (MAKE_FILE, &self.make_files),
+        ] {
             for path in paths {
                 args.push(OsString::from(flag));
                 args.push(path.as_os_str().to_owned());
@@ -164,15 +211,32 @@ impl Plan {
         args
     }
 
+    /// The first path the plan makes that it does not also bind read-only:
+    /// a made start file left writable would be one a command could fill in.
+    fn made_but_not_read_only(&self) -> Option<PathBuf> {
+        let chain = self
+            .login_chain
+            .iter()
+            .flat_map(|home| LOGIN_CHAIN.into_iter().map(move |name| home.join(name)));
+        self.make_folders
+            .iter()
+            .chain(&self.make_files)
+            .cloned()
+            .chain(chain)
+            .find(|path| !self.read_only.contains(path))
+    }
+
     /// Read the program's arguments: the plan, `--`, then the program to run
     /// and its arguments.
     ///
     /// # Errors
     ///
     /// Why the arguments are refused: an unknown flag, a flag without its
-    /// path, a path that is not absolute, a second `--home`, a
-    /// `--hide-except` without its names or with a name that is not one
-    /// plain entry, no `--`, or nothing after it.
+    /// path, a path that is not absolute, a second `--home` or
+    /// `--login-chain`, a `--hide-except` without its names or with a name
+    /// that is not one plain entry, a path made but not named `--read-only`
+    /// (a `--make-folder`, a `--make-file`, or one of a `--login-chain`'s
+    /// files), no `--`, or nothing after it.
     pub fn parse(args: Vec<OsString>) -> Result<(Plan, Vec<OsString>), String> {
         let mut plan = Plan::default();
         let mut args = args.into_iter();
@@ -188,6 +252,13 @@ impl Plan {
                     let home = absolute(&flag, args.next())?;
                     if plan.home.replace(home).is_some() {
                         return Err("--home is named twice".to_owned());
+                    }
+                    continue;
+                }
+                Some(LOGIN_CHAIN_FLAG) => {
+                    let home = absolute(&flag, args.next())?;
+                    if plan.login_chain.replace(home).is_some() {
+                        return Err("--login-chain is named twice".to_owned());
                     }
                     continue;
                 }
@@ -217,11 +288,19 @@ impl Plan {
                 Some(HIDE_FILE) => &mut plan.hide_files,
                 Some(READ_ONLY) => &mut plan.read_only,
                 Some(PIN) => &mut plan.pin,
+                Some(MAKE_FOLDER) => &mut plan.make_folders,
+                Some(MAKE_FILE) => &mut plan.make_files,
                 _ => {
                     return Err(format!("unknown argument {}", flag.to_string_lossy()));
                 }
             };
             list.push(absolute(&flag, args.next())?);
+        }
+        if let Some(path) = plan.made_but_not_read_only() {
+            return Err(format!(
+                "{} is made but not named --read-only",
+                path.display()
+            ));
         }
         let program: Vec<OsString> = args.collect();
         match program.first() {
@@ -337,7 +416,10 @@ pub fn pass_status_pipe(
 /// The program itself: Linux only.
 #[cfg(target_os = "linux")]
 mod program {
-    use super::{Plan, Refusal, CONTAINED, NAMESPACE_FLAGS, REFUSED_EXIT, STATUS_FD};
+    use super::{
+        Plan, Refusal, BASH_LOGIN_SHIM, CONTAINED, LOGIN_CHAIN, NAMESPACE_FLAGS, PROFILE_SHIM,
+        REFUSED_EXIT, STATUS_FD,
+    };
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs::File;
     use std::io::{self, Read as _, Write as _};
@@ -399,7 +481,8 @@ mod program {
     ///
     /// The order is the boundary's: judge and make the made folders and the
     /// absent hidden ones (as the person, before any namespace), check the
-    /// home's folder, resolve every path once (`canonicalize`, so a person's
+    /// home's folder, make the absent start files and folders and complete
+    /// the login chain (the same), resolve every path once (`canonicalize`, so a person's
     /// own link such as `~/.config -> dotfiles` is followed), unshare, map
     /// the identity, and only then open every resolved path again, component
     /// by component, without following any link ([`hold`]). Descriptors are
@@ -436,6 +519,9 @@ mod program {
         if let Some(home) = &plan.home {
             judge_home(home, uid)?;
         }
+        // Member 2a, part 2: the start files exist before they are resolved,
+        // so each read-only bind has something to land on.
+        make_start_entries(plan, uid)?;
         let resolve_all = |paths: &[PathBuf]| -> Vec<PathBuf> {
             paths
                 .iter()
@@ -885,6 +971,220 @@ mod program {
             return Err(refused("is sticky"));
         }
         Ok(())
+    }
+
+    /// The step a start file or folder refuses under.
+    const START: &str = "start_file";
+
+    /// Member 2a, part 2: make each absent start folder and file the plan
+    /// names, then complete bash's login chain, as the person, before any
+    /// namespace. What exists is never touched. The read-only binds come
+    /// from the plan's `read_only`, which names every path made here
+    /// ([`Plan::parse`] refuses a plan that does not).
+    fn make_start_entries(plan: &Plan, uid: u32) -> Result<(), Refusal> {
+        for folder in &plan.make_folders {
+            make_start_folder(folder, uid)?;
+        }
+        for file in &plan.make_files {
+            make_start_file(file, uid, || Ok(Vec::new()))?;
+        }
+        if let Some(home) = &plan.login_chain {
+            complete_login_chain(home, uid)?;
+        }
+        Ok(())
+    }
+
+    /// bash's login chain, completed in the ruling's order, so a login bash
+    /// reads exactly what it read before:
+    ///
+    /// 1. `~/.bash_login` is never made, and `~/.bash_profile` never empty
+    ///    (an empty one would hide `~/.bash_login` and `~/.profile`);
+    /// 2. `~/.profile`, where absent, is made empty first;
+    /// 3. then `~/.bash_profile`, where absent, is made as one static line
+    ///    computed from the layout at that moment: [`BASH_LOGIN_SHIM`] where
+    ///    `~/.bash_login` exists, else [`PROFILE_SHIM`]. Static, so a
+    ///    `~/.bash_login` made later (from inside a contained command, say)
+    ///    is never read. An existing `~/.bash_profile` is never touched.
+    ///
+    /// The binds (each of the three that exists, read-only) come from the
+    /// plan. Answers whether each of `~/.profile` and `~/.bash_profile` was
+    /// made.
+    pub(super) fn complete_login_chain(home: &Path, uid: u32) -> Result<(bool, bool), Refusal> {
+        let [bash_profile, bash_login, profile] = LOGIN_CHAIN.map(|name| home.join(name));
+        let profile_made = make_start_file(&profile, uid, || Ok(Vec::new()))?;
+        let bash_profile_made = make_start_file(&bash_profile, uid, || {
+            bash_profile_shim(&bash_login, &profile)
+        })?;
+        Ok((profile_made, bash_profile_made))
+    }
+
+    /// The one line of a made `~/.bash_profile`: bash's own choice between
+    /// `~/.bash_login` and `~/.profile`, read now and written down. Where
+    /// neither exists (`~/.profile` is a dangling link, or was not made
+    /// first) it refuses: an empty `~/.bash_profile` is never made.
+    fn bash_profile_shim(bash_login: &Path, profile: &Path) -> Result<Vec<u8>, Refusal> {
+        if bash_reads(bash_login) {
+            return Ok(BASH_LOGIN_SHIM.as_bytes().to_vec());
+        }
+        if bash_reads(profile) {
+            return Ok(PROFILE_SHIM.as_bytes().to_vec());
+        }
+        Err(Refusal::new(
+            START,
+            format!(
+                "~/.bash_profile cannot be made: neither {} nor {} exists, and an empty one would hide what a login bash reads",
+                bash_login.display(),
+                profile.display()
+            ),
+        ))
+    }
+
+    /// Whether a login bash takes `path` as there: its open of the file would
+    /// fail with nothing, or with anything but "no such file" (bash's
+    /// `_evalfile` goes on to the next file only on `ENOENT`, so a dangling
+    /// link is absent to it).
+    fn bash_reads(path: &Path) -> bool {
+        !matches!(std::fs::metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    }
+
+    /// Whether nothing at all is at `path` (a dangling link is something).
+    fn absent(path: &Path) -> Result<bool, Refusal> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(Refusal::io(START, path, &error)),
+        }
+    }
+
+    /// Make the absent folder `path` (mode 0700) in its held folder and read
+    /// it back by descriptor. Answers whether it was made.
+    pub(super) fn make_start_folder(path: &Path, uid: u32) -> Result<bool, Refusal> {
+        if !absent(path)? {
+            return Ok(false);
+        }
+        let (folder, name) = held_parent(path, uid)?;
+        make_one(&folder, &name, uid)
+            .map_err(|why| Refusal::new(START, format!("{}: {why}", path.display())))?;
+        Ok(true)
+    }
+
+    /// Make the absent file `path` with what `content` answers, mode 0600
+    /// exactly, in its held folder, never through a link (`O_CREAT |
+    /// O_EXCL`), and read it back by descriptor: a plain file, the person's
+    /// own, mode 0600, every byte written. `content` is asked only once the
+    /// file is found absent. A file another process made first is taken as
+    /// it is. Answers whether it was made.
+    pub(super) fn make_start_file(
+        path: &Path,
+        uid: u32,
+        content: impl FnOnce() -> Result<Vec<u8>, Refusal>,
+    ) -> Result<bool, Refusal> {
+        if !absent(path)? {
+            return Ok(false);
+        }
+        let (folder, name) = held_parent(path, uid)?;
+        let content = content()?;
+        let refused = |error: &io::Error| Refusal::io(START, path, error);
+        let mode: libc::mode_t = 0o600;
+        // SAFETY: openat reads the NUL-terminated name relative to a live
+        // descriptor and returns a new descriptor or -1; with O_CREAT it reads
+        // the one variadic mode argument, a mode_t.
+        let fd = unsafe {
+            libc::openat(
+                folder.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                mode,
+            )
+        };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EEXIST) {
+                return Ok(false);
+            }
+            return Err(refused(&error));
+        }
+        // SAFETY: openat succeeded and returned a fresh descriptor with no owner.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        // SAFETY: fchmod changes only the mode of the live descriptor's file
+        // (the creation mode was narrowed by the umask).
+        if unsafe { libc::fchmod(fd.as_raw_fd(), mode) } != 0 {
+            return Err(refused(&io::Error::last_os_error()));
+        }
+        let mut file = File::from(fd);
+        file.write_all(&content).map_err(|e| refused(&e))?;
+        let meta = file.metadata().map_err(|e| refused(&e))?;
+        if !meta.is_file()
+            || meta.uid() != uid
+            || meta.mode() & 0o7777 != 0o600
+            || meta.len() != content.len() as u64
+        {
+            return Err(Refusal::new(
+                START,
+                format!(
+                    "{} was made but reads back as uid {} mode {:o} with {} bytes, not the person's own with mode 600 and {} bytes",
+                    path.display(),
+                    meta.uid(),
+                    meta.mode() & 0o7777,
+                    meta.len(),
+                    content.len()
+                ),
+            ));
+        }
+        Ok(true)
+    }
+
+    /// The folder that holds `path`, held, and `path`'s name in it. The
+    /// nearest existing folder above must be judged the person's own
+    /// ([`judge_folder`]: not a link, theirs, writable by no one else, not
+    /// sticky); each missing folder down to `path`'s is made 0700 and read
+    /// back ([`make_one`]).
+    fn held_parent(path: &Path, uid: u32) -> Result<(OwnedFd, CString), Refusal> {
+        let no_place = || {
+            Refusal::new(
+                START,
+                format!("{} has no name or no folder above it", path.display()),
+            )
+        };
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(no_place());
+        };
+        let name = cstring(name).map_err(|e| Refusal::io(START, path, &e))?;
+        let mut missing = Vec::new();
+        let mut nearest = parent;
+        loop {
+            match std::fs::symlink_metadata(nearest) {
+                Ok(_) => break,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing.push(nearest);
+                    nearest = nearest.parent().ok_or_else(no_place)?;
+                }
+                Err(error) => return Err(Refusal::io(START, nearest, &error)),
+            }
+        }
+        let mut current = judge_and_hold(nearest, uid)?;
+        for folder in missing.into_iter().rev() {
+            let part = folder.file_name().ok_or_else(no_place)?;
+            let part = cstring(part).map_err(|e| Refusal::io(START, folder, &e))?;
+            current = make_one(&current, &part, uid)
+                .map_err(|why| Refusal::new(START, format!("{}: {why}", folder.display())))?;
+        }
+        Ok((current, name))
+    }
+
+    /// [`judge_folder`], then the folder held without following a link and
+    /// judged again by its descriptor, so what is held is what was judged.
+    fn judge_and_hold(folder: &Path, uid: u32) -> Result<OwnedFd, Refusal> {
+        judge_folder(folder, uid)?;
+        let held = open_folder(folder).map_err(|e| Refusal::io("folder", folder, &e))?;
+        let stat = fstat(&held).map_err(|e| Refusal::io("folder", folder, &e))?;
+        if stat.st_uid != uid || stat.st_mode & 0o1022 != 0 {
+            return Err(Refusal::new(
+                "folder",
+                format!("{} changed while it was judged", folder.display()),
+            ));
+        }
+        Ok(held)
     }
 
     fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -2006,5 +2306,428 @@ mod tests {
         assert!(program::has_submounts(mountinfo, 22));
         assert!(!program::has_submounts(mountinfo, 40));
         assert!(!program::has_submounts(mountinfo, 2));
+    }
+
+    // Member 2a, part 2: the start files.
+
+    /// The new flags, written by hand so the reading needs no new field:
+    /// red today at the first assertion (the program refuses them as
+    /// unknown arguments).
+    #[test]
+    fn a_plan_that_makes_start_files_reads_back_from_its_own_arguments() {
+        let written = os(&[
+            "--home",
+            "/h",
+            "--login-chain",
+            "/h",
+            "--read-only",
+            "/h/.bash_profile",
+            "--read-only",
+            "/h/.bash_login",
+            "--read-only",
+            "/h/.profile",
+            "--read-only",
+            "/h/.config/environment.d",
+            "--read-only",
+            "/h/.config/user-dirs.dirs",
+            "--make-folder",
+            "/h/.config/environment.d",
+            "--make-file",
+            "/h/.config/user-dirs.dirs",
+        ]);
+        let mut args = written.clone();
+        args.extend(os(&["--", "/bin/sh"]));
+        let parsed = Plan::parse(args);
+        assert!(
+            parsed.is_ok(),
+            "OBSERVED the start-file flags refused: {parsed:?}"
+        );
+        let (plan, program) = parsed.expect("checked above");
+        assert_eq!(
+            plan.to_args(),
+            written,
+            "OBSERVED the plan wrote back other arguments than it read"
+        );
+        assert_eq!(program, os(&["/bin/sh"]));
+    }
+
+    /// Red today: each is refused as an unknown argument, not for its reason.
+    #[test]
+    fn every_malformed_start_file_flag_is_refused() {
+        let chain_read_only = [
+            "--read-only",
+            "/h/.bash_profile",
+            "--read-only",
+            "/h/.bash_login",
+            "--read-only",
+            "/h/.profile",
+        ];
+        let with_chain = |rest: &[&str]| {
+            let mut args = os(&chain_read_only);
+            args.extend(os(rest));
+            args
+        };
+        for (args, why) in [
+            (
+                os(&["--make-file", "/h/.pam_environment", "--", "/bin/sh"]),
+                "/h/.pam_environment is made but not named --read-only",
+            ),
+            (
+                os(&["--make-folder", "/h/.config/fish", "--", "/bin/sh"]),
+                "/h/.config/fish is made but not named --read-only",
+            ),
+            (
+                os(&[
+                    "--login-chain",
+                    "/h",
+                    "--read-only",
+                    "/h/.bash_profile",
+                    "--read-only",
+                    "/h/.profile",
+                    "--",
+                    "/bin/sh",
+                ]),
+                "/h/.bash_login is made but not named --read-only",
+            ),
+            (
+                with_chain(&[
+                    "--login-chain",
+                    "/h",
+                    "--login-chain",
+                    "/h",
+                    "--",
+                    "/bin/sh",
+                ]),
+                "--login-chain is named twice",
+            ),
+            (
+                os(&["--make-file", "relative", "--", "/bin/sh"]),
+                "not an absolute path",
+            ),
+            (os(&["--login-chain"]), "names no path"),
+        ] {
+            let refused = Plan::parse(args.clone()).expect_err("refused");
+            assert!(
+                refused.contains(why),
+                "OBSERVED {args:?} refused as {refused:?}; EXPECTED a refusal naming {why:?}"
+            );
+        }
+    }
+
+    fn mode_of(path: &Path) -> Option<u32> {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|meta| meta.permissions().mode() & 0o7777)
+    }
+
+    /// A scratch home: the person's own, writable by no one else.
+    fn scratch_home(name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = scratch(name);
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
+            .expect("a private home");
+        home
+    }
+
+    fn uid() -> u32 {
+        // SAFETY: getuid cannot fail and touches no memory.
+        unsafe { libc::getuid() }
+    }
+
+    /// Red only after a stub: `make_start_file` does not exist today.
+    #[test]
+    fn a_start_file_is_made_empty_only_in_a_folder_that_is_the_persons_own() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = scratch_home("start-files");
+        let shared = base.join("shared");
+        std::fs::create_dir(&shared).expect("a folder");
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770))
+            .expect("its mode");
+        let own = base.join("own");
+        std::fs::create_dir(&own).expect("a folder");
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).expect("its mode");
+        std::os::unix::fs::symlink(&own, base.join("link")).expect("a link");
+
+        // Made empty, 0600, in the person's own folder; the missing folders
+        // above it made 0700.
+        let deep = own.join("config/user-dirs.dirs");
+        let made = program::make_start_file(&deep, uid(), || Ok(Vec::new()));
+        assert!(
+            matches!(made, Ok(true)),
+            "OBSERVED {} answered {made:?}; EXPECTED it made",
+            deep.display()
+        );
+        assert_eq!(
+            std::fs::read(&deep).ok(),
+            Some(Vec::new()),
+            "OBSERVED {} not made empty",
+            deep.display()
+        );
+        assert_eq!(mode_of(&deep), Some(0o600), "OBSERVED the made file's mode");
+        assert_eq!(
+            mode_of(&own.join("config")),
+            Some(0o700),
+            "OBSERVED the made folder's mode"
+        );
+        let folder = own.join("config/environment.d");
+        let made = program::make_start_folder(&folder, uid());
+        assert!(matches!(made, Ok(true)), "OBSERVED {made:?}");
+        assert_eq!(
+            mode_of(&folder),
+            Some(0o700),
+            "OBSERVED the made folder's mode"
+        );
+
+        // What exists is never touched.
+        let existing = own.join(".zshrc");
+        std::fs::write(&existing, "export KEPT=1\n").expect("a start file");
+        let made = program::make_start_file(&existing, uid(), || Ok(b"x".to_vec()));
+        assert!(matches!(made, Ok(false)), "OBSERVED {made:?}");
+        assert_eq!(
+            std::fs::read_to_string(&existing).ok().as_deref(),
+            Some("export KEPT=1\n"),
+            "OBSERVED an existing start file changed"
+        );
+
+        // Refused, and nothing made, under a folder that is not the person's own.
+        for (path, why) in [
+            (shared.join("x"), "can be written by others"),
+            (shared.join("a/x"), "can be written by others"),
+            (base.join("link/x"), "is a symbolic link"),
+        ] {
+            match program::make_start_file(&path, uid(), || Ok(Vec::new())) {
+                Err(refusal) => assert!(
+                    refusal.why.contains(why),
+                    "OBSERVED {} refused as {refusal:?}; EXPECTED {why:?}",
+                    path.display()
+                ),
+                Ok(made) => panic!(
+                    "OBSERVED {} answered {made}; EXPECTED a refusal",
+                    path.display()
+                ),
+            }
+            assert!(
+                std::fs::symlink_metadata(&path).is_err(),
+                "OBSERVED {} made under a refused folder",
+                path.display()
+            );
+        }
+        assert!(
+            !shared.join("a").exists(),
+            "OBSERVED a folder made under a refused one"
+        );
+        assert!(
+            !own.join("x").exists(),
+            "OBSERVED a file made through the link"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    const PROFILE: &str = "export MARK_PROFILE=profile\n";
+    const BASH_LOGIN: &str = "export MARK_BASH_LOGIN=bash_login\n";
+    const BASH_PROFILE: &str = "export MARK_BASH_PROFILE=bash_profile\n";
+
+    /// The layouts of the ruling: which of the chain's files a home holds
+    /// before, and the mark a login bash shows then.
+    /// A layout's name, the chain's files it holds (name, text), and the
+    /// mark a login bash shows on it.
+    type Layout = (
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+        Option<&'static str>,
+    );
+
+    fn login_layouts() -> [Layout; 4] {
+        [
+            (
+                "only ~/.profile",
+                vec![(".profile", PROFILE)],
+                Some("MARK_PROFILE=profile"),
+            ),
+            (
+                "only ~/.bash_login",
+                vec![(".bash_login", BASH_LOGIN)],
+                Some("MARK_BASH_LOGIN=bash_login"),
+            ),
+            ("none", vec![], None),
+            (
+                "an existing ~/.bash_profile",
+                vec![(".bash_profile", BASH_PROFILE)],
+                Some("MARK_BASH_PROFILE=bash_profile"),
+            ),
+        ]
+    }
+
+    fn lay_out(home: &Path, files: &[(&str, &str)]) {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (name, text) in files {
+            let path = home.join(name);
+            std::fs::write(&path, text).expect("a start file");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+                .expect("its mode");
+        }
+    }
+
+    /// Red only after a stub: `complete_login_chain` does not exist today.
+    #[test]
+    fn the_login_chain_is_completed_in_the_rulings_order() {
+        use std::os::unix::fs::MetadataExt as _;
+        for (layout, files, _) in login_layouts() {
+            let home = scratch_home("chain");
+            lay_out(&home, &files);
+            let before = std::fs::symlink_metadata(home.join(".bash_profile")).ok();
+            let answer = program::complete_login_chain(&home, uid());
+            assert!(
+                answer.is_ok(),
+                "OBSERVED the chain refused on the layout {layout}: {answer:?}"
+            );
+            let read = |name: &str| std::fs::read(home.join(name)).ok();
+            // Rule 1: ~/.bash_login is never made.
+            let had_login = files.iter().any(|(name, _)| *name == ".bash_login");
+            assert_eq!(
+                read(".bash_login").is_some(),
+                had_login,
+                "OBSERVED ~/.bash_login made on the layout {layout}"
+            );
+            // Rule 2: ~/.profile exists afterwards, made empty where absent.
+            let had_profile = files.iter().any(|(name, _)| *name == ".profile");
+            let profile: &[u8] = if had_profile { PROFILE.as_bytes() } else { b"" };
+            assert_eq!(
+                read(".profile").as_deref(),
+                Some(profile),
+                "OBSERVED ~/.profile on the layout {layout}"
+            );
+            if !had_profile {
+                assert_eq!(
+                    mode_of(&home.join(".profile")),
+                    Some(0o600),
+                    "OBSERVED a made ~/.profile's mode on the layout {layout}"
+                );
+            }
+            // Rule 3: ~/.bash_profile, where absent, the one static line.
+            let bash_profile: &[u8] = if before.is_some() {
+                BASH_PROFILE.as_bytes()
+            } else if had_login {
+                b". \"$HOME/.bash_login\"\n"
+            } else {
+                b". \"$HOME/.profile\"\n"
+            };
+            assert_eq!(
+                read(".bash_profile").as_deref(),
+                Some(bash_profile),
+                "OBSERVED ~/.bash_profile on the layout {layout}"
+            );
+            let after = std::fs::symlink_metadata(home.join(".bash_profile")).expect("there");
+            match &before {
+                Some(before) => assert_eq!(
+                    (
+                        before.ino(),
+                        before.mode(),
+                        before.mtime(),
+                        before.mtime_nsec()
+                    ),
+                    (after.ino(), after.mode(), after.mtime(), after.mtime_nsec()),
+                    "OBSERVED an existing ~/.bash_profile touched on the layout {layout}"
+                ),
+                None => assert_eq!(
+                    after.mode() & 0o7777,
+                    0o600,
+                    "OBSERVED a made ~/.bash_profile's mode on the layout {layout}"
+                ),
+            }
+            // A second run finds nothing absent and changes nothing.
+            let again = program::complete_login_chain(&home, uid());
+            assert!(
+                matches!(again, Ok((false, false))),
+                "OBSERVED a second run answered {again:?} on the layout {layout}"
+            );
+            std::fs::remove_dir_all(&home).expect("the scratch folder is removed");
+        }
+    }
+
+    /// What `env -i HOME=<home> PATH=/usr/bin:/bin bash -l -c 'env | sort'`
+    /// prints, on both streams.
+    fn login_env(home: &Path) -> (String, String) {
+        let output = crate::command::child_command("/bin/bash")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["-l", "-c", "env | sort"])
+            .current_dir(home)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("a login bash runs");
+        assert!(
+            output.status.success(),
+            "OBSERVED a login bash ended {:?}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    /// E, namespace-free: on each layout a login bash reads the same before
+    /// and after the chain is completed, and on "none" a line the person adds
+    /// to `~/.profile` afterwards is read. Green with a stub that makes
+    /// nothing only up to its check that the chain was made.
+    #[test]
+    fn a_login_shell_reads_the_same_start_files_after_the_chain_is_completed() {
+        if !Path::new("/bin/bash").exists() {
+            eprintln!("SKIPPED: /bin/bash is absent on this host, so no login bash can be read");
+            return;
+        }
+        let mut layouts: Vec<_> = login_layouts()
+            .into_iter()
+            .map(|(layout, files, mark)| (layout, files, mark, false))
+            .collect();
+        layouts.push(("none, then the person edits ~/.profile", vec![], None, true));
+        for (layout, files, mark, edits) in layouts {
+            let home = scratch_home("login");
+            lay_out(&home, &files);
+            let before = login_env(&home);
+            if let Some(mark) = mark {
+                assert!(
+                    before.0.lines().any(|line| line == mark),
+                    "the detector must see {mark} before, on the layout {layout}: {before:?}"
+                );
+            }
+            let answer = program::complete_login_chain(&home, uid());
+            assert!(
+                answer.is_ok(),
+                "OBSERVED the chain refused on the layout {layout}: {answer:?}"
+            );
+            for name in [".profile", ".bash_profile"] {
+                assert!(
+                    home.join(name).is_file(),
+                    "OBSERVED no ~/{name} after the chain was completed, on the layout {layout}"
+                );
+            }
+            let after = login_env(&home);
+            assert_eq!(
+                after, before,
+                "OBSERVED a login bash reads otherwise after the chain was completed, on the \
+                 layout {layout}"
+            );
+            if edits {
+                let mut profile = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(home.join(".profile"))
+                    .expect("the person's ~/.profile");
+                std::io::Write::write_all(&mut profile, b"export MARK_LATE=late\n")
+                    .expect("the person's line");
+                drop(profile);
+                let edited = login_env(&home);
+                assert!(
+                    edited.0.lines().any(|line| line == "MARK_LATE=late"),
+                    "OBSERVED a login bash does not read a line added to ~/.profile after the \
+                     chain was completed: {edited:?}"
+                );
+            }
+            std::fs::remove_dir_all(&home).expect("the scratch folder is removed");
+        }
     }
 }
