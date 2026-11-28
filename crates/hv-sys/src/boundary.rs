@@ -313,26 +313,23 @@ impl Plan {
                 }
                 continue;
             }
-            match flag.to_str() {
-                Some(HIDE_EXCEPT) => {
-                    let folder = absolute(&flag, args.next())?;
-                    let Some(names) = args.next() else {
-                        return Err(format!("--hide-except {} names no entry", folder.display()));
-                    };
-                    let names: Vec<String> = match names.to_str() {
-                        Some(names) => names.split(',').map(str::to_owned).collect(),
-                        None => return Err("--hide-except names an entry that is not UTF-8".into()),
-                    };
-                    if let Some(bad) = names.iter().find(|name| !kept_name(name)) {
-                        return Err(format!(
-                            "--hide-except {} names {bad:?}, which is not one entry",
-                            folder.display()
-                        ));
-                    }
-                    plan.hide_except.push((folder, names));
-                    continue;
+            if flag.to_str() == Some(HIDE_EXCEPT) {
+                let folder = absolute(&flag, args.next())?;
+                let Some(names) = args.next() else {
+                    return Err(format!("--hide-except {} names no entry", folder.display()));
+                };
+                let names: Vec<String> = match names.to_str() {
+                    Some(names) => names.split(',').map(str::to_owned).collect(),
+                    None => return Err("--hide-except names an entry that is not UTF-8".into()),
+                };
+                if let Some(bad) = names.iter().find(|name| !kept_name(name)) {
+                    return Err(format!(
+                        "--hide-except {} names {bad:?}, which is not one entry",
+                        folder.display()
+                    ));
                 }
-                _ => {}
+                plan.hide_except.push((folder, names));
+                continue;
             }
             let list = match flag.to_str() {
                 Some(HIDE) => &mut plan.hide,
@@ -1136,7 +1133,7 @@ mod program {
             ops.push(Op::LinkPin(held));
         }
         // Stable: at one depth the plan's order stays.
-        ops.sort_by(|a, b| b.held().depth.cmp(&a.held().depth));
+        ops.sort_by_key(|op| std::cmp::Reverse(op.held().depth));
         // Part 4: the private system folders, the runtime cover, then the
         // sockets bound back in, after every other mount. A cover made
         // earlier under `/tmp` (`/tmp/tmux-<uid>`) then lies beneath the
