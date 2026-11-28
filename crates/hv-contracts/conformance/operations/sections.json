@@ -1,0 +1,25 @@
+{
+  "schema": "hypervibe.operations-sections/1",
+  "sections": [
+    {
+      "id": "health",
+      "items": [
+        "reactor/installation.readiness",
+        "reactor/supervisor.reading",
+        "reactor/supervisor.roles",
+        "reactor/operation.progress",
+        "reactor/installation.release",
+        "reactor/installation.last_change",
+        "reactor/installation.update",
+        "reactor/installation.operation",
+        "reactor/supervisor.release"
+      ]
+    },
+    {
+      "id": "builds",
+      "items": [
+        "reactor/builds.jobs"
+      ]
+    }
+  ]
+}
