@@ -449,12 +449,7 @@ async fn usage_read(request: Request) -> Response {
             let detail = format!(
                 "more than {bound} usage facts match the named operations; one usage read returns at most {bound} and never truncates"
             );
-            refusal_response(
-                NativeRefusal::UsageFactsTooMany,
-                None,
-                None,
-                &detail,
-            )
+            refusal_response(NativeRefusal::UsageFactsTooMany, None, None, &detail)
         }
         _ => refusal_response(
             NativeRefusal::CatalogUnavailable,
@@ -1732,9 +1727,7 @@ mod tests {
             matches!(&error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4096")),
             "OBSERVED {error:?}; EXPECTED usage_facts_too_many with bound 4096"
         );
-        println!(
-            "a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable_cases=2"
-        );
+        println!("a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable_cases=2");
     }
 }
 

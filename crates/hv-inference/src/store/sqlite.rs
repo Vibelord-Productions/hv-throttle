@@ -2984,9 +2984,7 @@ mod tests {
             fact
         };
         let mut facts: Vec<FactRow> = (1..=RUN_RECEIPT_LINES_MAX)
-            .map(|n| {
-                fact(n, &exact_operation)
-            })
+            .map(|n| fact(n, &exact_operation))
             .collect();
         facts.extend(
             (RUN_RECEIPT_LINES_MAX + 1..=2 * RUN_RECEIPT_LINES_MAX + 1)
@@ -2995,7 +2993,7 @@ mod tests {
         store.insert_facts(&facts).expect("local facts");
 
         assert!(matches!(
-            store.facts_within_bound("local", &[over_operation]),
+            store.facts_within_bound("local", std::slice::from_ref(&over_operation)),
             Ok(BoundedFacts::OverBound { bound }) if bound == RUN_RECEIPT_LINES_MAX
         ));
         assert!(matches!(
@@ -3014,12 +3012,10 @@ mod tests {
             Err(StoreError::InvalidInput(_))
         ));
         assert!(matches!(
-            store.facts_for_operations("local", &[over_operation]),
+            store.facts_for_operations("local", std::slice::from_ref(&over_operation)),
             Err(StoreError::InvalidInput(_))
         ));
-        println!(
-            "facts_over_the_bound_are_a_typed_outcome_carrying_the_bound_and_no_rows_cases=4"
-        );
+        println!("facts_over_the_bound_are_a_typed_outcome_carrying_the_bound_and_no_rows_cases=4");
     }
 
     #[test]
