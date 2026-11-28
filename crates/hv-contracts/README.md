@@ -59,7 +59,10 @@ The export is [projection_facts.schema.json](schema/projection-facts/projection_
 `tests/projection_facts.rs` round-trips the goldens under `tests/fixtures/projection_facts/`,
 refuses every document under its `refused/`, keeps the reasons apart from every other
 reason set, and checks the mappings from GraphLake's derived reads and Operations'
-readings; `tests/projection_facts_export.rs` checks export drift.
+readings; `tests/projection_facts_export.rs` checks export drift and that the schema's members are
+the encoder's. The document carries keys only: the one shared frontend wording per key is
+rocket-ux-mockup's ruling of 28 November 2026 (`lanes/rocket-ux-mockup/vibe-3861-projection-facts-frontend-words-20261128.md`,
+sha256 4470f3151ad0e6e8), the words of record until the design system's registry carries them.
 
 ## Device grant documents
 
