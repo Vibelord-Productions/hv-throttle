@@ -11,6 +11,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::record::RUN_RECORD_SCHEMA;
 use super::{
     AttemptState, CapacityBasis, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
     NotSentCause, RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome,
@@ -390,6 +391,55 @@ pub fn evidence_document() -> Value {
         "title".to_owned(),
         Value::from("Usage evidence hv.inference/1"),
     );
+    Value::Object(schema)
+}
+
+/// The file the run record document's schema is exported to.
+pub const RECORD_FILE_NAME: &str = "run_record.schema.json";
+/// The run record document's title.
+pub const RECORD_TITLE: &str = "Run record hypervibe.run-record/1 (the run receipt's Work half)";
+
+fn job_ref() -> Value {
+    object(vec![("job", id()), ("purpose", wire::<JobPurpose>())])
+}
+
+fn attempt_record() -> Value {
+    object(vec![
+        (
+            "number",
+            json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX }),
+        ),
+        ("operation_id", operation_id()),
+        ("state", wire::<AttemptState>()),
+        ("operations", array(operation_id(), RUN_RECEIPT_LINES_MAX)),
+        ("jobs", array(job_ref(), RUN_RECEIPT_LINES_MAX)),
+    ])
+}
+
+/// The schema of `hypervibe.run-record/1`, the run record on a wire
+/// ([`record`](super::record)), with the dialect, id and title.
+pub fn record_document() -> Value {
+    let mut schema = match object(vec![
+        ("schema", constant(RUN_RECORD_SCHEMA)),
+        ("task", id()),
+        ("run", id()),
+        ("operation_id", operation_id()),
+        ("base_revision", nullable(name())),
+        ("candidate_revision", nullable(name())),
+        ("verdict", nullable(outcome())),
+        ("disposition", nullable(disposition())),
+        ("work_cut", work_cut()),
+        (
+            "attempts",
+            array(attempt_record(), RUN_RECEIPT_ATTEMPTS_MAX),
+        ),
+    ]) {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    schema.insert("$schema".to_owned(), Value::from(DIALECT));
+    schema.insert("$id".to_owned(), Value::from(RECORD_FILE_NAME));
+    schema.insert("title".to_owned(), Value::from(RECORD_TITLE));
     Value::Object(schema)
 }
 

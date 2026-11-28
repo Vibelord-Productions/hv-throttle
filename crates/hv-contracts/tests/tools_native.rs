@@ -11,11 +11,13 @@ mod native_fixture;
 
 use hv_contracts::model::WireEnum;
 use hv_contracts::tools::native::{
-    ArgumentError, NativeTool, ReadArgs, TodoState, ToolArguments, WriteArgs, text_digest,
+    ArgumentError, DefaultAsking, NativeTool, ReadArgs, TodoState, ToolArguments, WriteArgs,
+    text_digest,
 };
 use hv_contracts::tools::schema::native_schema;
 use native_fixture::{bounds, example, examples, filler, string_bounds};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 fn decode(tool: NativeTool, text: &str) -> Result<ToolArguments, ArgumentError> {
     ToolArguments::decode(tool, text, &bounds())
@@ -402,5 +404,68 @@ fn the_digest_ignores_member_order_and_spacing_and_covers_every_value() {
     assert_eq!(
         one.canonical_json(),
         r#"{"command":"cargo test","cwd":"crates/hv-engine","timeout_ms":null,"background":null,"description":null}"#
+    );
+}
+
+/// The native tools in one of the no-asking default's three places, by name.
+fn placed(place: DefaultAsking) -> BTreeSet<&'static str> {
+    NativeTool::ALL
+        .iter()
+        .filter(|tool| tool.default_asking() == place)
+        .map(|tool| tool.wire())
+        .collect()
+}
+
+/// The no-asking default's list (rocket-review's class C, record c7, and
+/// its pre-read of 26 November 2026): every native tool has exactly one
+/// place, and each of the three places holds the tools written here by
+/// name and no other. A tool added to the native list has no place until
+/// `NativeTool::default_asking` gives it one, and is then held against
+/// this table.
+#[test]
+fn every_native_tool_has_its_written_place_under_the_no_asking_default() {
+    let unasked = BTreeSet::from([
+        "read",
+        "ls",
+        "glob",
+        "grep",
+        "edit",
+        "write",
+        "apply_patch",
+        "list_agents",
+    ]);
+    let asked = BTreeSet::from([
+        "shell",
+        "shell_input",
+        "shell_poll",
+        "shell_stop",
+        "web_fetch",
+        "spawn_agent",
+        "send_message",
+        "wait_agent",
+        "interrupt_agent",
+    ]);
+    let engine_served = BTreeSet::from(["ask_user", "todo", "context_edit", "memory_write"]);
+    let observed = placed(DefaultAsking::Unasked);
+    assert_eq!(
+        observed, unasked,
+        "OBSERVED the tools the no-asking default leaves unasked (left); EXPECTED the written list (right)"
+    );
+    let observed = placed(DefaultAsking::Asked);
+    assert_eq!(
+        observed, asked,
+        "OBSERVED the tools that stay asked (left); EXPECTED the written list (right)"
+    );
+    let observed = placed(DefaultAsking::EngineServed);
+    assert_eq!(
+        observed, engine_served,
+        "OBSERVED the engine-served tools never put to a question (left); EXPECTED the written list (right)"
+    );
+    let written = unasked.len() + asked.len() + engine_served.len();
+    assert_eq!(
+        NativeTool::ALL.len(),
+        written,
+        "OBSERVED {} native tools; EXPECTED the {written} the three places name",
+        NativeTool::ALL.len()
     );
 }

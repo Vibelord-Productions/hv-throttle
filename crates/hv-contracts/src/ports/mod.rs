@@ -46,6 +46,10 @@
 //!   architecture lock), which never carries a device-local layer;
 //! * [`instructions`] reads instruction documents and forwards a
 //!   compare-and-set save to the one base-revision-checked writer;
+//! * [`check_job`] asks how a check's job stands at the build service,
+//!   within a bound, for a holder about to give the check once more (M35):
+//!   one call, one of four words, and only "waiting or running" spares a
+//!   try;
 //! * [`checkout`] reads and changes one repository file through the
 //!   node-side checkout owner, with a compare-and-set on the head and the
 //!   file's blob (contract section 5.1; the document writer in
@@ -84,6 +88,7 @@
 //! [`inference::InferenceOutcome`].
 
 pub mod capability;
+pub mod check_job;
 pub mod checkout;
 pub mod context;
 pub mod device_grant;

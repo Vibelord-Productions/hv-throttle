@@ -3,7 +3,10 @@
 //! machine and lane agent, with id and organization scope).
 
 use hv_contracts::ident::{BoundError, ID_MAX_BYTES};
-use hv_contracts::identity::{PrincipalKind, PrincipalRef};
+use hv_contracts::identity::{
+    GrantSubject, PrincipalKind, PrincipalRef, SubjectKind, is_lane_agent_id,
+};
+use hv_contracts::ports::messaging::LaneAddress;
 use serde_json::{Value, json};
 
 fn person() -> PrincipalRef {
@@ -338,6 +341,69 @@ mod membership_role {
         assert_eq!(
             UnknownRole("superuser".to_owned()).to_string(),
             "\"superuser\" is not an organization role: member, admin or owner"
+        );
+    }
+}
+
+/// BW8825-Q1: a lane agent's id has one form, `@` and a W15 lane address
+/// (`<board>.<slug>`), so a grant that compares ids by bytes meets one
+/// spelling. The checked constructors build it from a parsed address.
+#[test]
+fn a_lane_agent_is_named_by_at_and_its_lane_address() {
+    let address = LaneAddress::parse("hypervibe.rocket").expect("a W15 address");
+    let principal = PrincipalRef::lane_agent(&address, "personal").expect("a lane agent");
+    assert_eq!(principal.kind, PrincipalKind::LaneAgent);
+    assert_eq!(
+        principal.id.as_str(),
+        "@hypervibe.rocket",
+        "EXPECTED the id to be @ and the address"
+    );
+    let subject = GrantSubject::lane_agent(&address, "personal").expect("a lane agent subject");
+    assert_eq!(subject.kind, SubjectKind::LaneAgent);
+    assert_eq!(
+        subject.id.as_str(),
+        "@hypervibe.rocket",
+        "EXPECTED the subject id to be @ and the address"
+    );
+    assert_eq!(subject.principal(), Some(principal));
+}
+
+#[test]
+fn only_the_at_address_form_is_a_lane_agent_id() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("conformance/lane-agent-id/cases.json");
+    let text = std::fs::read_to_string(&path).expect("the shared case file");
+    let cases: Value = serde_json::from_str(&text).expect("the case file is JSON");
+    let list = |key: &str| -> Vec<String> {
+        cases[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("the case file has no {key} list"))
+            .iter()
+            .map(|value| value.as_str().expect("a case is a string").to_owned())
+            .collect()
+    };
+    let (accept, refuse) = (list("accept"), list("refuse"));
+    assert!(
+        accept.len() >= 5 && refuse.len() >= 10,
+        "the case file lists too few cases"
+    );
+    for id in &accept {
+        assert!(
+            is_lane_agent_id(id),
+            "EXPECTED {id:?} accepted as a lane agent id"
+        );
+        let address = LaneAddress::parse(id).expect("an accepted id holds a lane address");
+        let built = PrincipalRef::lane_agent(&address, "personal").expect("a lane agent");
+        assert_eq!(
+            built.id.as_str(),
+            id,
+            "EXPECTED the checked constructor to spell {id:?} the same way"
+        );
+    }
+    for id in &refuse {
+        assert!(
+            !is_lane_agent_id(id),
+            "EXPECTED {id:?} refused as a lane agent id"
         );
     }
 }

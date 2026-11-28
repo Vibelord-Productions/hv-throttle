@@ -2105,7 +2105,7 @@ wire_enum! {
 
 /// How a call finished.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "InferenceOutcomeWire")]
 pub struct InferenceOutcome {
     /// The model Throttle served.
     pub served_model: ModelRef,
@@ -2156,6 +2156,108 @@ pub struct InferenceOutcome {
         deserialize_with = "crate::ident::present"
     )]
     pub stop: Option<StopReason>,
+    /// Why the provider declined the call, when it did (VIBE-3682 repair
+    /// item 2): present only with [`StopReason::Refused`], and the decoder
+    /// refuses it beside any other stop or without one. A refused stop
+    /// without it reads as category [`RefusalCategory::Unstated`]. Additive
+    /// and absent-only: a present `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub refusal: Option<ProviderRefusal>,
+}
+
+/// The decoded members of an [`InferenceOutcome`] before the refusal's rule
+/// is checked: the same members with the same decoding.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InferenceOutcomeWire {
+    /// The model Throttle served.
+    served_model: ModelRef,
+    /// The tokens the call used, as far as they are known.
+    usage: Usage,
+    /// Throttle's request id, the join key for its accounting (PRD section
+    /// 5B.6).
+    request_id: Option<Id>,
+    /// What actually served the call (T3).
+    #[serde(default)]
+    route: Option<ServedRoute>,
+    /// Throttle's cache decision. `None` means the receipt is unknown and is
+    /// recorded as such (PRD RKT-CE-4).
+    #[serde(default)]
+    cache: Option<CacheDecisionReceipt>,
+    /// Every attempt Throttle made for the call (T1, T3).
+    #[serde(default)]
+    attempts: Vec<AttemptFact>,
+    /// The call's settlement, when Throttle reports one (T3).
+    #[serde(default)]
+    settlement: Option<Settlement>,
+    /// The echoed `turn_key` attribution: the second join key.
+    #[serde(default)]
+    turn_key: Option<String>,
+    /// What Throttle did with each control and reasoning part. An outcome
+    /// without this member decodes to an empty receipt, which reads as all
+    /// unknown.
+    #[serde(default)]
+    controls: ControlsReceipt,
+    /// What Throttle decided for each provider artefact the request
+    /// presented, one disposition per artefact (L11 wave 1, ruling Q1). The
+    /// engine journals the list, every drop included. Additive: absent when
+    /// empty, and an outcome without the member decodes to an empty list,
+    /// which names no artefact, so every presented artefact reads as
+    /// unknown, never as sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replay: Vec<ReplayDisposition>,
+    /// Why the provider stopped the reply, normalized from the provider's
+    /// own word (VIBE-3682 item 2). Additive: absent means "not reported"
+    /// (an older writer, or a word outside the set, never guessed), and a
+    /// present `null` is refused. A reply cut at its output limit is
+    /// [`StopReason::OutputLimit`]; no other value means "cut". An older
+    /// decoder refuses an outcome that carries it (`deny_unknown_fields`),
+    /// so the reader lands with or before the writer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    stop: Option<StopReason>,
+    /// As [`InferenceOutcome::refusal`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    refusal: Option<ProviderRefusal>,
+}
+
+/// The sentence of an outcome whose refusal is not beside a refused stop.
+pub const REFUSAL_OUTSIDE_REFUSED_STOP: &str =
+    "a refusal is present only when the reply stopped as refused";
+
+impl TryFrom<InferenceOutcomeWire> for InferenceOutcome {
+    type Error = &'static str;
+
+    fn try_from(wire: InferenceOutcomeWire) -> Result<Self, Self::Error> {
+        if wire.refusal.is_some() && wire.stop != Some(StopReason::Refused) {
+            return Err(REFUSAL_OUTSIDE_REFUSED_STOP);
+        }
+        Ok(Self {
+            served_model: wire.served_model,
+            usage: wire.usage,
+            request_id: wire.request_id,
+            route: wire.route,
+            cache: wire.cache,
+            attempts: wire.attempts,
+            settlement: wire.settlement,
+            turn_key: wire.turn_key,
+            controls: wire.controls,
+            replay: wire.replay,
+            stop: wire.stop,
+            refusal: wire.refusal,
+        })
+    }
 }
 
 wire_enum! {
@@ -2176,6 +2278,47 @@ wire_enum! {
         StopSequence = "stop_sequence",
         /// The provider declined to continue the reply.
         Refused = "refused",
+    }
+}
+
+/// Why the provider declined a call (VIBE-3682 repair item 2): the
+/// provider's refusal detail, normalized. Present only beside
+/// [`StopReason::Refused`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRefusal {
+    /// The provider's category, as a closed word. Only this member reaches
+    /// the instrument line, logs and the service.
+    pub category: RefusalCategory,
+    /// The provider's explanation, `null` when it gave none. It is outside
+    /// text: a reader draws it as text only, after the engine's text
+    /// cleaner, never as markup or a command, and it never goes back into a
+    /// model request.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub explanation: Option<ShortText>,
+}
+
+wire_enum! {
+    /// The provider's refusal category: one closed set over the provider's
+    /// own words (VIBE-3682 repair item 2). The writer maps a word it knows,
+    /// writes [`RefusalCategory::Other`] for any other and
+    /// [`RefusalCategory::Unstated`] when the provider names none.
+    pub enum RefusalCategory {
+        /// The provider's `cyber`.
+        Cyber = "cyber",
+        /// The provider's `bio`.
+        Bio = "bio",
+        /// The provider's `frontier_llm`.
+        FrontierLlm = "frontier_llm",
+        /// The provider's `reasoning_extraction`.
+        ReasoningExtraction = "reasoning_extraction",
+        /// The provider's `general_harms`.
+        GeneralHarms = "general_harms",
+        /// A provider word outside this set; the word itself is never
+        /// forwarded.
+        Other = "other",
+        /// The provider named no category.
+        Unstated = "unstated",
     }
 }
 
@@ -2888,7 +3031,8 @@ pub struct Usage {
 
 /// Why a call could not start (PRD section 5B.17). Unreachable, Capacity,
 /// Refused and NotAdmitted map to a reason of the contract value
-/// `exec.exit_reasons`: `throttle_unreachable`;
+/// `exec.exit_reasons`: `throttle_unreachable` when the turn waited for the
+/// model service to its bound, `throttle_call_failed` for every end at once;
 /// `pool_refused` or `budget_refused`, by the capacity refusal's
 /// [`CapacityCause`]; `inference_refused`; and `client_not_admitted`. The last
 /// three each map to an error item code of their own snake_case name;
@@ -3003,6 +3147,27 @@ wire_enum! {
     }
 }
 
+/// The text of a model call that ended at once, under the code
+/// `throttle_call_failed` (VIBE-3832): refused, or not made, at its start.
+/// CAD-3768's FINAL line (comment f1862ba1, updatedAt 2026-11-27T00:55:33.500Z),
+/// copied by a program from the ticket.
+pub const MODEL_CALL_FAILED_SENTENCE: &str =
+    "The model call was refused or could not be made · the prompt stays in the conversation";
+
+/// The end of a turn that waited for the model service and reached its
+/// bound, a deadline that cut a try in flight included (VIBE-3832): the
+/// one meaning of the code `throttle_unreachable`. CAD-3765's FINAL line
+/// (comment 50845426, updatedAt 2026-11-27T00:31:22.941Z), copied by a program
+/// from the ticket: the engine writes its error item from it, with the time
+/// waited in the place of ‹waited›.
+pub const MODEL_SERVICE_AWAY_ENDING: &str = "Can't reach the model service · stopped waiting after ‹waited› · the prompt stays in the conversation";
+
+/// The opening words of [`MODEL_SERVICE_AWAY_ENDING`], the row's key: a
+/// view keys this ending's form on the code `throttle_unreachable`
+/// together with these words (CAD-3765), so the row cannot drift from the
+/// sentence. Copied by the same program.
+pub const MODEL_SERVICE_AWAY_OPENING: &str = "Can't reach the model service";
+
 /// The message a person reads on the error item of a model call that the
 /// commission's own budget refused before it was sent
 /// ([`CapacityCause::CommissionBudget`]; VIBE-3644, rocket-ux-mockup's
@@ -3016,11 +3181,184 @@ pub const COMMISSION_BUDGET_REFUSED_SENTENCE: &str =
 /// The refusal detail of a [`CapacityCause::CommissionBudget`] refusal whose
 /// call would take the run past its sealed ceiling: the model service's
 /// own word on the wire (throttle `run_budget::REFUSED_DETAIL`). The same
-/// cause also carries `commission_budget_unpriced` (a route with no price)
-/// and `commission_budget_unread` (the run's spending could not be read);
-/// only this detail means the budget did not cover the call, so only it
-/// takes [`COMMISSION_BUDGET_REFUSED_SENTENCE`].
+/// cause carries four more details, each with one meaning (throttle-runtime's
+/// split, 25 Nov 2026): [`COMMISSION_CALL_UNSETTLED_DETAIL`] (an earlier call
+/// was cut off when the model service stopped),
+/// [`COMMISSION_CALL_NO_AMOUNT_DETAIL`] (an earlier API-key call ended with no
+/// recorded amount), [`COMMISSION_BUDGET_UNREAD_DETAIL`] (the run's spending
+/// could not be read) and [`COMMISSION_BUDGET_UNPRICED_DETAIL`] (the call's own
+/// model has no price). Only this detail means the budget did not cover the
+/// call, so only it takes [`COMMISSION_BUDGET_REFUSED_SENTENCE`]; the others
+/// take their own lines ([`commission_refusal_message`]).
 pub const COMMISSION_BUDGET_REFUSED_DETAIL: &str = "commission_budget_refused";
+
+/// The detail of a commission's refusal when an earlier call of the run was
+/// cut off when the model service stopped, so its cost is not known (throttle
+/// `run_budget::CALL_UNSETTLED_DETAIL`).
+pub const COMMISSION_CALL_UNSETTLED_DETAIL: &str = "commission_call_unsettled";
+
+/// The detail of a commission's refusal when an earlier API-key call of the
+/// run ended with no recorded amount, so its cost is not known (throttle
+/// `run_budget::CALL_NO_AMOUNT_DETAIL`).
+pub const COMMISSION_CALL_NO_AMOUNT_DETAIL: &str = "commission_call_no_amount";
+
+/// The detail of a commission's refusal when the run's spending could not be
+/// read (throttle `run_budget::UNREAD_DETAIL`).
+pub const COMMISSION_BUDGET_UNREAD_DETAIL: &str = "commission_budget_unread";
+
+/// The detail of a commission's refusal when the call's own model has no
+/// price (throttle `run_budget::UNPRICED_DETAIL`).
+pub const COMMISSION_BUDGET_UNPRICED_DETAIL: &str = "commission_budget_unpriced";
+
+// The refusal family's words (CAD-3612, the design master's ruling, final
+// on the wording lane's confirmation of 25 Nov 2026). A message is its lines
+// joined by a newline, the sentence first: a row draws the first line, an
+// expanded view the rest. A view tells the family apart only through
+// [`commission_refusal`], never by a copy of these words.
+
+/// The sentence for a call refused because an earlier call's cost is not
+/// known, on either road.
+pub const COST_UNKNOWN_SENTENCE: &str =
+    "The cost of an earlier model call of this run is not known · the call was not sent";
+
+/// The road line for [`COMMISSION_CALL_UNSETTLED_DETAIL`], printed only for it.
+pub const COST_UNKNOWN_UNSETTLED_ROAD: &str =
+    "The model service stopped while that call was under way.";
+
+/// The road line for [`COMMISSION_CALL_NO_AMOUNT_DETAIL`], printed only for it.
+pub const COST_UNKNOWN_NO_AMOUNT_ROAD: &str = "That call ended with no recorded amount.";
+
+/// The way out after [`COST_UNKNOWN_SENTENCE`] and its road line.
+pub const COST_UNKNOWN_WAY_OUT: &str = "This run sends no further model call. Commission the work again with hyper run code --commission ‹file›. A larger budget does not change this.";
+
+/// The sentence for [`COMMISSION_BUDGET_UNREAD_DETAIL`].
+pub const COST_NOT_READ_SENTENCE: &str =
+    "This run's cost so far could not be read · the call was not sent";
+
+/// The way out after [`COST_NOT_READ_SENTENCE`].
+pub const COST_NOT_READ_WAY_OUT: &str =
+    "The run can go on once its cost can be read. A larger budget does not change this.";
+
+/// What follows the model's name in the sentence for
+/// [`COMMISSION_BUDGET_UNPRICED_DETAIL`] ([`model_not_priced_sentence`]).
+pub const MODEL_NOT_PRICED_AFTER_NAME: &str =
+    " is not priced, so this run's budget cannot count the call · the call was not sent";
+
+/// The sentence for [`COMMISSION_BUDGET_UNPRICED_DETAIL`] where the engine has
+/// no model name.
+pub const MODEL_NOT_PRICED_UNNAMED: &str =
+    "This model is not priced, so this run's budget cannot count the call · the call was not sent";
+
+/// The way out after the unpriced sentence.
+pub const MODEL_NOT_PRICED_WAY_OUT: &str =
+    "Change the model setting to a model that is priced. A larger budget does not change this.";
+
+/// The one line for a detail of the cause that the engine does not know: never
+/// one of the family's sentences and never the refusal's raw machine line.
+pub const COMMISSION_CHECK_GENERAL_LINE: &str =
+    "The next model call was not sent · the check against this run's budget did not pass";
+
+/// The unpriced sentence with the call's own model named (`pool/model`), or
+/// [`MODEL_NOT_PRICED_UNNAMED`] without a name. No refusal carries a model's
+/// name: the engine gives the call's own.
+pub fn model_not_priced_sentence(model: Option<&str>) -> String {
+    match model {
+        Some(name) => format!("{name}{MODEL_NOT_PRICED_AFTER_NAME}"),
+        None => MODEL_NOT_PRICED_UNNAMED.to_owned(),
+    }
+}
+
+/// The message the engine writes on the error item of a call refused for
+/// [`CapacityCause::CommissionBudget`] with `detail`: its own lines for each of
+/// the five details, and [`COMMISSION_CHECK_GENERAL_LINE`] alone for any other.
+/// `model` is the call's own model (`pool/model`), named in the unpriced
+/// sentence.
+pub fn commission_refusal_message(detail: &str, model: Option<&str>) -> String {
+    match detail {
+        COMMISSION_BUDGET_REFUSED_DETAIL => COMMISSION_BUDGET_REFUSED_SENTENCE.to_owned(),
+        COMMISSION_CALL_UNSETTLED_DETAIL => {
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_UNSETTLED_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            )
+        }
+        COMMISSION_CALL_NO_AMOUNT_DETAIL => {
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_NO_AMOUNT_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            )
+        }
+        COMMISSION_BUDGET_UNREAD_DETAIL => {
+            format!("{COST_NOT_READ_SENTENCE}\n{COST_NOT_READ_WAY_OUT}")
+        }
+        COMMISSION_BUDGET_UNPRICED_DETAIL => format!(
+            "{}\n{MODEL_NOT_PRICED_WAY_OUT}",
+            model_not_priced_sentence(model)
+        ),
+        _ => COMMISSION_CHECK_GENERAL_LINE.to_owned(),
+    }
+}
+
+/// Which road made a call's earlier cost unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CostUnknownRoad {
+    /// [`COMMISSION_CALL_UNSETTLED_DETAIL`]: the model service stopped.
+    ModelServiceStopped,
+    /// [`COMMISSION_CALL_NO_AMOUNT_DETAIL`]: no recorded amount.
+    NoRecordedAmount,
+}
+
+/// The case of the refusal family an error item shows
+/// ([`commission_refusal`]). The over-budget sentence is not one of them: it
+/// keeps its own reading ([`COMMISSION_BUDGET_REFUSED_SENTENCE`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommissionRefusal {
+    /// An earlier call's cost is not known, by `road`.
+    CostUnknown {
+        /// The road the message's second line names.
+        road: CostUnknownRoad,
+    },
+    /// The run's cost so far could not be read.
+    CostNotRead,
+    /// The call's own model is not priced.
+    ModelNotPriced,
+    /// A detail the engine does not know: the general line.
+    General,
+}
+
+/// The family case of an error item with `code` and `message`, or `None` for
+/// anything else (another code, a daily budget, the over-budget sentence). It
+/// reads the message's first line exactly, and for the unknown cost its road
+/// line; the named unpriced sentence by its fixed words after a non-empty
+/// single-line name.
+pub fn commission_refusal(code: &str, message: &str) -> Option<CommissionRefusal> {
+    if code != "budget_refused" {
+        return None;
+    }
+    let mut lines = message.split('\n');
+    let first = lines.next()?;
+    if first == COST_UNKNOWN_SENTENCE {
+        let road = match lines.next()? {
+            COST_UNKNOWN_UNSETTLED_ROAD => CostUnknownRoad::ModelServiceStopped,
+            COST_UNKNOWN_NO_AMOUNT_ROAD => CostUnknownRoad::NoRecordedAmount,
+            _ => return None,
+        };
+        return Some(CommissionRefusal::CostUnknown { road });
+    }
+    if first == COST_NOT_READ_SENTENCE {
+        return Some(CommissionRefusal::CostNotRead);
+    }
+    if first == MODEL_NOT_PRICED_UNNAMED {
+        return Some(CommissionRefusal::ModelNotPriced);
+    }
+    if let Some(name) = first.strip_suffix(MODEL_NOT_PRICED_AFTER_NAME)
+        && !name.is_empty()
+    {
+        return Some(CommissionRefusal::ModelNotPriced);
+    }
+    if first == COMMISSION_CHECK_GENERAL_LINE {
+        return Some(CommissionRefusal::General);
+    }
+    None
+}
 
 wire_enum! {
     /// Whose limit refused a call ([`InferenceError::Capacity`]). A Just me
@@ -3105,6 +3443,28 @@ pub trait InferenceStream {
     fn cut_cause(&self) -> Option<StreamCut> {
         None
     }
+
+    /// Where the call ended that this stream refused before any event: read
+    /// by the engine at the [`StreamStep::Refused`] it returned, before the
+    /// stream is dropped, to tell a call of which nothing was sent from one
+    /// the service answered. Off the wire: nothing stored or sent names it.
+    /// `None`, the default, says nothing: a reader takes it as an outcome it
+    /// does not know and never sends the request again on it. A stream that
+    /// wraps another answers what the inner one does.
+    fn refused_at(&self) -> Option<RefusedAt> {
+        None
+    }
+}
+
+/// Where a refused call ended, as [`InferenceStream::refused_at`] answers
+/// it. In-process only: never sent and never stored. Closed: an end no
+/// build knows cannot be answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusedAt {
+    /// No byte of the request was written: nothing reached the service.
+    BeforeSend,
+    /// The request was written and the service's answer is the refusal.
+    Answered,
 }
 
 /// A cut by one of the transport's time limits (VIBE-3629): the cause, the
@@ -3162,6 +3522,15 @@ pub trait InferencePort {
     /// returned stream's first step that is not `Pending`
     /// ([`StreamStep::Refused`]). A failure after the start arrives as an
     /// event.
+    ///
+    /// An error returned HERE says nothing of where the refusal fell: the
+    /// engine never sends the request again on it. A transport that knows
+    /// the model service was not reached, and nothing of the request was
+    /// written, says so through the returned stream instead: its first step
+    /// is the refusal, and its [`InferenceStream::refused_at`] answers
+    /// [`RefusedAt::BeforeSend`]. Only then does the engine, on
+    /// [`InferenceError::Unreachable`], send the same request again within
+    /// the run's bound (VIBE-3832; rocket-review's F2).
     fn start(
         &mut self,
         request: InferenceRequest,

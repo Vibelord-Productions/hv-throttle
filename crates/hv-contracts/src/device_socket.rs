@@ -27,6 +27,11 @@
 //! bearer is the opened connection's one-time reference, presented once at the hello, bound by the proof's
 //! `ath`, and then spent (rocket-review's read of 21 November 2026). The team server's device-pairing exchange
 //! is another road and does not reach this contract.
+//!
+//! DS-1 amend 3 (22 November 2026, row sd-self-revoke-route): a paired phone ends its OWN pairing,
+//! `POST` [`UNPAIR_PATH`] with an empty [`UnpairRequest`], answered [`UnpairAnswer`]; the closed refusal list
+//! gains `store_unavailable` (503, nothing claimed removed). The device road's names (the four route paths, the
+//! body bound and the socket's place) are read from this module by the service and the relay alike.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -71,6 +76,9 @@ pub enum DeviceSocketFormError {
     /// Not three groups of four base64url characters joined by a space.
     #[error("device.check: not a pairing check value")]
     Check,
+    /// An unpair's answer says its stream runs past [`UNPAIR_CLOSES_WITHIN_MAX_MS`].
+    #[error("device.unpair: closes_within_ms past its bound")]
+    ClosesWithin,
 }
 
 macro_rules! secret_text {
@@ -619,6 +627,17 @@ pub enum AdmissionAnswer {
         acts_for: PrincipalRef,
         /// When the admission must be renewed by a readmit, in Unix milliseconds.
         expires_at_ms: u64,
+        /// The link's level when it is more than read_only (the coordinator's converse ruling of 21 November
+        /// 2026; integration's spelling). ABSENT-ONLY: present only as `converse`, absent meaning read_only, so an
+        /// older engine that refuses unknown members keeps reading a read_only answer's bytes; a present
+        /// `read_only`, `null` or another word is refused. Read it with [`AdmissionAnswer::link_level`]. Nothing of
+        /// it is stored on the binding (MA-0013 §8.6): it travels in the answer only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "converse_only"
+        )]
+        level: Option<DeviceLinkLevel>,
     },
     /// Refused by a closed word of the device road.
     Refused {
@@ -632,6 +651,41 @@ pub enum AdmissionAnswer {
         /// The schema word.
         schema: AdmissionSchema,
     },
+}
+
+wire_enum! {
+    /// The level a paired device's relay link is admitted at, spelled as the bridge grant's values. It travels in
+    /// the device admission's answer only ([`AdmissionAnswer::Admitted`]'s `level`).
+    pub enum DeviceLinkLevel {
+        /// Read requests and session output only.
+        ReadOnly = "read_only",
+        /// read_only's reads, and turn/start, turn/queue, turn/steer and input/request (the engine's gate).
+        Converse = "converse",
+    }
+}
+
+impl AdmissionAnswer {
+    /// The level an admitted answer grants the link: `converse` when the answer says so, read_only when it is
+    /// absent; `None` for a refusal or an unavailable answer.
+    pub fn link_level(&self) -> Option<DeviceLinkLevel> {
+        match self {
+            Self::Admitted { level, .. } => Some(level.unwrap_or(DeviceLinkLevel::ReadOnly)),
+            Self::Refused { .. } | Self::Unavailable { .. } => None,
+        }
+    }
+}
+
+/// The admitted answer's `level`: present only as `converse` (absent-only).
+fn converse_only<'de, D>(deserializer: D) -> Result<Option<DeviceLinkLevel>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match DeviceLinkLevel::deserialize(deserializer)? {
+        DeviceLinkLevel::ReadOnly => Err(serde::de::Error::custom(
+            "device.admission: read_only is spelled by absence",
+        )),
+        level => Ok(Some(level)),
+    }
 }
 
 wire_enum! {
@@ -676,6 +730,11 @@ wire_enum! {
         /// one whose person is not the binding's `acts_for`, so the answer never tells which (rocket-review's
         /// D1). The open handler answers it, and so does the engine at the hello.
         SessionUnknown = "session_unknown",
+        /// The store refused, so nothing was recorded (DS-1 amend 3: an unpair that could not be recorded claims
+        /// nothing removed). The board's existing word for it (hv-service's refusal.rs).
+        StoreUnavailable = "store_unavailable",
+        /// The complete paired-read answer exceeds the relay document byte limit.
+        AnswerTooLarge = "answer_too_large",
     }
 }
 
@@ -691,6 +750,8 @@ impl DeviceSocketRefusal {
             | Self::PairingRejected => 403,
             Self::RateLimited => 429,
             Self::SessionUnknown => 404,
+            Self::StoreUnavailable => 503,
+            Self::AnswerTooLarge => 500,
             Self::CodeUnknown
             | Self::CodeExpired
             | Self::CodeUsed
@@ -700,6 +761,133 @@ impl DeviceSocketRefusal {
             | Self::TokenInvalid
             | Self::TokenExpired
             | Self::DeviceUnknown => 401,
+        }
+    }
+}
+
+/// DS-1 amend 3 (22 November 2026, row sd-self-revoke-route): a paired phone ends its OWN pairing. `POST` this path
+/// on `hv-device.sock`, through the relay, with an EMPTY [`UnpairRequest`] and a DPoP proof by the phone's bound key
+/// (verified before any lookup, as for open): the key alone finds the binding, so no request names a device. The
+/// answer is [`UnpairAnswer`]; a second unpair, or a retry after a lost answer, reads `device_unknown`, which the
+/// phone draws as already removed. An older service answers `route_unknown`.
+pub const UNPAIR_PATH: &str = "/api/device/v1/unpair";
+
+/// AV-G9 (hypervibe-service's handler half; the coordinator's ruling of 22 November 2026, the route shape taken
+/// on 23 November 2026): the paired phone's sessions read, `command.session.history` in its relay form. `POST`
+/// this path on `hv-device.sock`, through the relay, with a DPoP proof by the phone's bound key; the relay forwards
+/// it only while a pairing is live. The answer is [`SESSIONS_RELAY_MEDIA_TYPE`] or a refusal.
+pub const SESSIONS_PATH: &str = "/api/device/v1/sessions";
+
+/// AV-G9: the paired phone's settings read, `command.config.show` in its relay form (no argument; the paired
+/// person's profile chain). As [`SESSIONS_PATH`]; the answer is [`SETTINGS_RELAY_MEDIA_TYPE`] or a refusal.
+pub const SETTINGS_PATH: &str = "/api/device/v1/settings";
+
+/// The sessions read's answer on a road that leaves this computer: `hypervibe.sessions-relay/1`, the sessions page
+/// without `workspace_root` (registry 0.17.16, `command.session.history`'s row). Spelled as the registry row does.
+pub use crate::relay_documents::SESSIONS_RELAY_MEDIA_TYPE;
+
+/// The settings read's answer on a road that leaves this computer: `hypervibe.settings-relay/1`, which never carries
+/// a setting whose guard is credential or account (registry 0.17.20, `command.config.show`'s row).
+pub use crate::relay_documents::SETTINGS_RELAY_MEDIA_TYPE;
+
+/// The service's refusal document on `hv-device.sock`, the one other answer the relay carries on a read route
+/// (with a 4xx or 5xx status), so the phone says the service's reason.
+pub const DEVICE_REFUSAL_MEDIA_TYPE: &str = "application/vnd.throttle.refusal.v1+json";
+
+/// The most an unpair's answer says the phone's live stream may run on, in milliseconds.
+pub const UNPAIR_CLOSES_WITHIN_MAX_MS: u32 = 60_000;
+
+/// An unpair's request: an empty JSON object, no member at all, so no device can be named. Only an object is read:
+/// `[]` and `null` are refused too (integration's nit).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct UnpairRequest {}
+
+impl<'de> Deserialize<'de> for UnpairRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Empty;
+        impl<'de> serde::de::Visitor<'de> for Empty {
+            type Value = UnpairRequest;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an empty object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<UnpairRequest, A::Error> {
+                match map.next_key::<String>()? {
+                    Some(member) => Err(serde::de::Error::unknown_field(&member, &[])),
+                    None => Ok(UnpairRequest {}),
+                }
+            }
+        }
+        deserializer.deserialize_map(Empty)
+    }
+}
+
+wire_enum! {
+    /// What an unpair did.
+    pub enum UnpairOutcome {
+        /// The binding of the proof's key is removed.
+        Removed = "removed",
+    }
+}
+
+/// An unpair's answer: removed, and within how long the phone's live stream closes. Read through its wire form, so a
+/// `closes_within_ms` past [`UNPAIR_CLOSES_WITHIN_MAX_MS`] is refused at decode; the service never writes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "UnpairAnswerWire", into = "UnpairAnswerWire")]
+pub struct UnpairAnswer {
+    outcome: UnpairOutcome,
+    closes_within_ms: u32,
+}
+
+impl UnpairAnswer {
+    /// The answer of a removal whose live stream closes within `closes_within_ms`: the only road to a value, so
+    /// no answer past [`UNPAIR_CLOSES_WITHIN_MAX_MS`] can be written (integration's point).
+    pub fn removed(closes_within_ms: u32) -> Result<Self, DeviceSocketFormError> {
+        UnpairAnswerWire {
+            outcome: UnpairOutcome::Removed,
+            closes_within_ms,
+        }
+        .try_into()
+    }
+
+    /// What the unpair did: always `removed`.
+    pub fn outcome(&self) -> UnpairOutcome {
+        self.outcome
+    }
+
+    /// Within how long the phone's live stream closes, in milliseconds.
+    pub fn closes_within_ms(&self) -> u32 {
+        self.closes_within_ms
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnpairAnswerWire {
+    outcome: UnpairOutcome,
+    closes_within_ms: u32,
+}
+
+impl TryFrom<UnpairAnswerWire> for UnpairAnswer {
+    type Error = DeviceSocketFormError;
+    fn try_from(wire: UnpairAnswerWire) -> Result<Self, Self::Error> {
+        if wire.closes_within_ms > UNPAIR_CLOSES_WITHIN_MAX_MS {
+            return Err(DeviceSocketFormError::ClosesWithin);
+        }
+        Ok(Self {
+            outcome: wire.outcome,
+            closes_within_ms: wire.closes_within_ms,
+        })
+    }
+}
+
+impl From<UnpairAnswer> for UnpairAnswerWire {
+    fn from(answer: UnpairAnswer) -> Self {
+        Self {
+            outcome: answer.outcome,
+            closes_within_ms: answer.closes_within_ms,
         }
     }
 }

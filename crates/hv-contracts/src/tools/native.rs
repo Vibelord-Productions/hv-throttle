@@ -85,6 +85,70 @@ impl NativeTool {
                 | NativeTool::ListAgents
         )
     }
+
+    /// Where the tool stands under the no-asking default ([`DefaultAsking`]).
+    /// Exhaustive, with no catch-all arm: a new native tool is placed here
+    /// before it builds.
+    pub const fn default_asking(self) -> DefaultAsking {
+        match self {
+            NativeTool::Read
+            | NativeTool::Ls
+            | NativeTool::Glob
+            | NativeTool::Grep
+            | NativeTool::Edit
+            | NativeTool::Write
+            | NativeTool::ApplyPatch
+            | NativeTool::ListAgents => DefaultAsking::Unasked,
+            NativeTool::Shell
+            | NativeTool::ShellPoll
+            | NativeTool::ShellInput
+            | NativeTool::ShellStop
+            | NativeTool::WebFetch
+            | NativeTool::SpawnAgent
+            | NativeTool::SendMessage
+            | NativeTool::WaitAgent
+            | NativeTool::InterruptAgent => DefaultAsking::Asked,
+            NativeTool::AskUser
+            | NativeTool::Todo
+            | NativeTool::ContextEdit
+            | NativeTool::MemoryWrite => DefaultAsking::EngineServed,
+        }
+    }
+}
+
+/// Where a native tool stands under the no-asking default (rocket-review's
+/// class C, record c7, and its pre-read of 26 November 2026; the
+/// coordinator's notes 5.1 / 8.6 of 24 November). Every native tool has
+/// exactly one place, by its own name ([`NativeTool::default_asking`]); a
+/// tool that is not native (an MCP or plugin tool, the code-mode host) has
+/// none, and is asked.
+///
+/// This is the list only. Nothing reads it to run a call yet: the rule that
+/// does comes with the build that turns the default on, and it decides on
+/// the resolved call, the tool on this list and its reach contained (a
+/// footprint that names a program starts a process, whatever the tool).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DefaultAsking {
+    /// Runs with no question when the person has the default on: reading,
+    /// listing and searching files, writing and editing them (a patch may
+    /// delete or move files), and listing the thread's own child agents.
+    /// Every path a call names stays under the credential floor and the
+    /// workspace bound.
+    Unasked,
+    /// Asked as ever: a tool that starts a process, drives one, reaches the
+    /// network, starts a run or acts on another agent, and `wait_agent`,
+    /// which is kept asked on the safe side.
+    Asked,
+    /// Served by the engine itself ([`NativeTool::is_engine_internal`]),
+    /// and never put to a question. None of the four is offered to a model
+    /// in this build: the session's pack is hv-node-runtime's
+    /// `SERVED_TOOLS`. What stands in place of the question, tool by tool:
+    /// `ask_user` is itself a question to the person; `todo` replaces the
+    /// thread's own list and reaches nothing outside the thread;
+    /// `context_edit` is a proposal (SPEC-CONTEXT section 3.6); a
+    /// `memory_write` note outlives the session, and who confirms it is not
+    /// settled: that is a class of its own before the tool is served.
+    EngineServed,
 }
 
 /// The bounds the decoder enforces and the schema states. Parameters, never

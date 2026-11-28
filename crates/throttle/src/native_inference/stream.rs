@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use hv_contracts::ident::{BoundError, Content, Id, Label, Name, CONTENT_MAX_BYTES};
 use hv_contracts::model::{ModelRef, ReasoningForm};
 use hv_contracts::ports::inference::{
-    InferenceEvent, ToolCallArguments, Usage, INFERENCE_EVENT_LINE_MAX_BYTES,
+    CacheWriteBucket, InferenceEvent, ToolCallArguments, Usage, INFERENCE_EVENT_LINE_MAX_BYTES,
     TOOL_CALL_ARGUMENTS_MAX_BYTES,
 };
 use serde_json::{json, Value};
@@ -149,6 +149,47 @@ pub struct SeenBlocks {
     pub skipped: u64,
 }
 
+/// What the provider said of a stop beyond its stop reason, read from
+/// `message_delta.delta.stop_details` (VIBE-3682 part 1a; the provider's
+/// refusal page and its SDK's RawMessageDeltaEvent Delta). Only the
+/// category is kept, bounded; the explanation is outside text and is not
+/// read here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum StopDetails {
+    /// No `stop_details` key was read.
+    #[default]
+    Absent,
+    /// `stop_details` was null.
+    Null,
+    /// `stop_details` was an object: its category, or none when the
+    /// category is null or not a string.
+    Category(Option<String>),
+}
+
+/// The most characters of a stop category kept.
+const STOP_CATEGORY_MAX_CHARS: usize = 64;
+
+/// A refusal's explanation as the outcome may carry it (VIBE-3682 part 1b):
+/// each control character but newline and tab replaced by U+FFFD, cut at a
+/// character boundary to the contract's ShortText bound, and absent when
+/// nothing is left. It is outside text: it reaches the outcome only, never
+/// a log line, and the engine cleans it again where it is drawn.
+fn bounded_explanation(raw: &str) -> Option<String> {
+    let mut shown = String::new();
+    for c in raw.chars() {
+        let c = if c.is_control() && c != '\n' && c != '\t' {
+            '\u{fffd}'
+        } else {
+            c
+        };
+        if shown.len() + c.len_utf8() > hv_contracts::ident::TEXT_MAX_BYTES {
+            break;
+        }
+        shown.push(c);
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
 /// The decoder of one stream.
 #[derive(Debug)]
 pub struct SseDecoder {
@@ -159,7 +200,10 @@ pub struct SseDecoder {
     served_model: Option<String>,
     message_id: Option<String>,
     usage: Usage,
+    cache_write_split: crate::pricing::CacheWriteSplit,
     stop_reason: Option<String>,
+    stop_details: StopDetails,
+    refusal_explanation: Option<String>,
     stopped: bool,
     failed: bool,
     retained_bytes: usize,
@@ -181,7 +225,10 @@ impl SseDecoder {
             served_model: None,
             message_id: None,
             usage: Usage::default(),
+            cache_write_split: crate::pricing::CacheWriteSplit::Unreported,
             stop_reason: None,
+            stop_details: StopDetails::Absent,
+            refusal_explanation: None,
             stopped: false,
             failed: false,
             retained_bytes: 0,
@@ -343,6 +390,17 @@ impl SseDecoder {
         self.stop_reason.as_deref()
     }
 
+    /// What the provider said of the stop beyond its reason (VIBE-3682).
+    pub fn stop_details(&self) -> &StopDetails {
+        &self.stop_details
+    }
+
+    /// A refusal's explanation, cleaned and bounded (VIBE-3682 part 1b): for
+    /// the outcome only, never for a log line.
+    pub fn refusal_explanation(&self) -> Option<&str> {
+        self.refusal_explanation.as_deref()
+    }
+
     /// What the stream held, by kind (VIBE-3682).
     pub fn seen(&self) -> SeenBlocks {
         self.seen
@@ -351,6 +409,37 @@ impl SseDecoder {
     /// The tokens the provider reported, unknown where it reported none.
     pub fn usage(&self) -> Usage {
         self.usage.clone()
+    }
+
+    /// The call's cache write by the lifetime the provider billed it at, as
+    /// the stream reported it (THR-FR-17): one bucket for the five-minute
+    /// part and one for the one-hour part, each only when it holds tokens.
+    /// When the stream stated a write and no split that reads (none, or one
+    /// that is not two counts), the whole write is one bucket with no
+    /// lifetime: unknown, never guessed. No write is no bucket.
+    pub fn cache_write_buckets(&self) -> Vec<CacheWriteBucket> {
+        use crate::pricing::CacheWriteSplit;
+        let total = self.usage.cache_write_tokens.unwrap_or(0);
+        match self.cache_write_split {
+            CacheWriteSplit::Reported {
+                five_minute,
+                one_hour,
+            } => [(300, five_minute), (3600, one_hour)]
+                .into_iter()
+                .filter(|(_, tokens)| *tokens > 0)
+                .map(|(lifetime, tokens)| CacheWriteBucket {
+                    lifetime_s: Some(lifetime),
+                    tokens,
+                })
+                .collect(),
+            CacheWriteSplit::Unreported | CacheWriteSplit::Invalid if total > 0 => {
+                vec![CacheWriteBucket {
+                    lifetime_s: None,
+                    tokens: total,
+                }]
+            }
+            CacheWriteSplit::Unreported | CacheWriteSplit::Invalid => Vec::new(),
+        }
     }
 
     /// The served model as a port value: the reported model, else the one
@@ -381,6 +470,14 @@ impl SseDecoder {
         }
         if let Some(cache_write) = read("cache_creation_input_tokens") {
             self.usage.cache_write_tokens = Some(cache_write);
+        }
+        // The provider's own split of the write by billed lifetime
+        // (`cache_creation`), when this usage object states one.
+        if usage
+            .get("cache_creation")
+            .is_some_and(|split| !split.is_null())
+        {
+            self.cache_write_split = crate::quota::cache_write_split_from_usage(usage);
         }
     }
 
@@ -536,6 +633,27 @@ impl SseDecoder {
                 }
                 if let Some(reason) = value["delta"].get("stop_reason").and_then(Value::as_str) {
                     self.stop_reason = Some(reason.to_owned());
+                }
+                match value["delta"].get("stop_details") {
+                    None => {}
+                    Some(Value::Null) => {
+                        self.stop_details = StopDetails::Null;
+                        self.refusal_explanation = None;
+                    }
+                    Some(details) => {
+                        self.refusal_explanation = details
+                            .get("explanation")
+                            .and_then(Value::as_str)
+                            .and_then(bounded_explanation);
+                        self.stop_details = StopDetails::Category(
+                            details
+                                .get("category")
+                                .and_then(Value::as_str)
+                                .map(|category| {
+                                    category.chars().take(STOP_CATEGORY_MAX_CHARS).collect()
+                                }),
+                        );
+                    }
                 }
             }
             "message_stop" => {
@@ -917,6 +1035,87 @@ mod tests {
         // Not reported: unknown, never zero.
         assert_eq!(usage.cache_write_tokens, None);
         assert_eq!(usage.reasoning_tokens, None);
+    }
+
+    /// THR-FR-17, m2: the provider's three prompt counts stay apart in the
+    /// call's usage: the tokens written to the cache, the tokens read from
+    /// it, and the plain input after the last mark. None is folded into
+    /// another, and the per-lifetime object beside them changes none.
+    // req: THR-FR-17
+    #[test]
+    fn the_providers_cache_write_cache_read_and_plain_input_counts_stay_apart() {
+        let stream = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_02\",\"model\":\"claude-sonnet-4-6\",",
+            "\"usage\":{\"input_tokens\":120,\"cache_creation_input_tokens\":2000,\"cache_read_input_tokens\":30000,",
+            "\"cache_creation\":{\"ephemeral_5m_input_tokens\":2000,\"ephemeral_1h_input_tokens\":0},\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":7}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (_, decoder) = decode_in(&[stream.as_bytes()]);
+        let usage = decoder.usage();
+        let observed = (
+            usage.input_tokens,
+            usage.cache_write_tokens,
+            usage.cache_read_tokens,
+            usage.output_tokens,
+        );
+        assert_eq!(
+            observed,
+            (Some(120), Some(2000), Some(30000), Some(7)),
+            "OBSERVED (plain input, cache write, cache read, output) {observed:?}; EXPECTED the \
+             provider's own four counts, each apart"
+        );
+    }
+
+    /// THR-FR-17: the write's billed lifetime is the provider's own report.
+    /// A five-minute write, a one-hour write and both together each give
+    /// the buckets the stream stated; a write with no split, or with a split
+    /// that is not two counts, is one bucket with no lifetime; no write is
+    /// no bucket.
+    // req: THR-FR-17
+    #[test]
+    fn the_cache_writes_lifetime_is_the_providers_own_split_or_unknown() {
+        let buckets = |usage: &str| {
+            let stream = format!(
+                "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_03\",\"model\":\"claude-sonnet-4-6\",\"usage\":{usage}}}}}\n\n\
+                 data: {{\"type\":\"message_stop\"}}\n\n"
+            );
+            let (_, decoder) = decode_in(&[stream.as_bytes()]);
+            decoder
+                .cache_write_buckets()
+                .into_iter()
+                .map(|bucket| (bucket.lifetime_s, bucket.tokens))
+                .collect::<Vec<_>>()
+        };
+        let split = |five: u64, hour: u64| {
+            format!(
+                "{{\"input_tokens\":120,\"cache_creation_input_tokens\":{},\"cache_read_input_tokens\":0,\
+                 \"cache_creation\":{{\"ephemeral_5m_input_tokens\":{five},\"ephemeral_1h_input_tokens\":{hour}}},\"output_tokens\":1}}",
+                five + hour
+            )
+        };
+        assert_eq!(buckets(&split(2000, 0)), [(Some(300), 2000)]);
+        assert_eq!(buckets(&split(0, 700)), [(Some(3600), 700)]);
+        assert_eq!(
+            buckets(&split(2000, 700)),
+            [(Some(300), 2000), (Some(3600), 700)]
+        );
+        assert_eq!(
+            buckets(r#"{"input_tokens":120,"cache_creation_input_tokens":2000,"output_tokens":1}"#),
+            [(None, 2000)],
+            "a write whose lifetime the stream did not state"
+        );
+        assert_eq!(
+            buckets(
+                r#"{"input_tokens":120,"cache_creation_input_tokens":2000,"cache_creation":{"ephemeral_5m_input_tokens":"many"},"output_tokens":1}"#
+            ),
+            [(None, 2000)],
+            "a split that is not two counts"
+        );
+        assert!(
+            buckets(r#"{"input_tokens":120,"output_tokens":1}"#).is_empty(),
+            "no write"
+        );
     }
 
     #[test]

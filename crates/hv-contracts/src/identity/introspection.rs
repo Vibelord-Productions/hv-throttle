@@ -67,6 +67,20 @@
 //! a machine actor's or whose principal is not a person, so even a server
 //! that answered one would be refused by its caller.
 //!
+//! One machine session is answered live, the campaign trial's (VIBE-3730;
+//! the coordinator's ruling and rocket-review's K2, K3 and K7 of 23 November
+//! 2026): a `campaign_trial` session of a DEDICATED campaign principal, a
+//! machine principal and never a person, minted for one trial. Its live
+//! answer carries one more member, `trial` ([`TrialGrant`]): the trial's
+//! execution id, the one model row it may call and its ceiling in
+//! micro-dollars. Its role is `member`, and it carries at most one team, the
+//! campaign's own. Its `expires_at` is the trial's
+//! expiry, its deadline plus a margin; the grant has no second expiry. Only
+//! a `campaign_trial` answer carries `trial`, and it always does. What the
+//! session may reach (inference calls and a read of its own usage) and the
+//! ceiling, held as the worst case before any upstream byte, are the team
+//! gate's to enforce; this document only carries them.
+//!
 //! A `device_code` session is a person's, the approver's, and its role is
 //! exactly `member` in v1 (platform lane and coordinator rulings, 9 November
 //! 2026; `docs/implementation/inference/team-prs-5-8.md`, section 1 step 3).
@@ -81,9 +95,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{BoundedVec, LIST_MAX, Name};
+use crate::ident::{BoundedVec, Id, LIST_MAX, Name};
 use crate::identity::{GrantSubject, MembershipRole, PrincipalKind, PrincipalRef, SubjectKind};
-use crate::model::wire_enum;
+use crate::model::{ModelRef, wire_enum};
+use crate::money::MicroDollars;
 
 /// The schema of every request and answer.
 pub const SCHEMA: &str = "hypervibe.session-introspection/1";
@@ -104,6 +119,10 @@ pub const KEY_THUMBPRINT_CHARS: usize = 43;
 /// The longest expiry: `YYYY-MM-DDTHH:MM:SS`, a fraction of at most nine
 /// digits and `Z`.
 pub const EXPIRY_MAX_BYTES: usize = 30;
+
+/// The largest campaign-trial ceiling: every durable money column is a
+/// signed 64-bit integer ([`crate::money::usd_to_micros`]).
+pub const TRIAL_CEILING_MAX_MICROS: u64 = i64::MAX as u64;
 
 /// A document that breaks a rule of this schema. Its `Display` text names the
 /// rule, never a value.
@@ -152,6 +171,24 @@ pub enum IntrospectionInvariant {
     /// The expiry is not an RFC 3339 UTC timestamp.
     #[error("the expiry is not an RFC 3339 UTC timestamp")]
     Expiry,
+    /// A `campaign_trial` answer without its `trial`, or a `trial` on any
+    /// other session.
+    #[error("only a campaign_trial session carries a trial grant, and it always does")]
+    TrialShape,
+    /// A campaign trial whose principal is not a machine principal.
+    #[error("a campaign trial's principal is a dedicated machine principal, never a person")]
+    TrialPrincipal,
+    /// A campaign trial with a role other than `member`.
+    #[error("a campaign_trial session carries the role member, not {0}")]
+    TrialRole(MembershipRole),
+    /// A campaign trial with more than one team: it carries at most the campaign's own.
+    #[error("a campaign trial carries at most one team, the campaign's own")]
+    TrialTeams,
+    /// A campaign trial's ceiling of zero, or past a signed 64-bit column.
+    #[error(
+        "a campaign trial's ceiling is at least one micro-dollar and fits a signed 64-bit column"
+    )]
+    TrialCeiling,
 }
 
 wire_enum! {
@@ -170,20 +207,27 @@ wire_enum! {
         /// A machine acting with a device token: a worker or host bootstrap
         /// identity with no person claim.
         DeviceToken = "device_token",
+        /// A dedicated campaign principal's session, minted for one trial of
+        /// the benchmark campaign (VIBE-3730): never a person's. Answered
+        /// live only with its [`TrialGrant`].
+        CampaignTrial = "campaign_trial",
     }
 }
 
 impl SessionMethod {
     /// Who acts in a session of this method: a person for `browser_pkce`,
     /// `device_code` and `web_pkce`, a machine for `machine_standing` and
-    /// `device_token` (platform lane ruling, 9 November 2026). v1 answers
-    /// only the first.
+    /// `device_token` (platform lane ruling, 9 November 2026), and a
+    /// machine for `campaign_trial`. v1 answers the first, and
+    /// `campaign_trial` only with its [`TrialGrant`].
     pub fn actor_kind(self) -> PrincipalKind {
         match self {
             SessionMethod::BrowserPkce | SessionMethod::DeviceCode | SessionMethod::WebPkce => {
                 PrincipalKind::Person
             }
-            SessionMethod::MachineStanding | SessionMethod::DeviceToken => PrincipalKind::Machine,
+            SessionMethod::MachineStanding
+            | SessionMethod::DeviceToken
+            | SessionMethod::CampaignTrial => PrincipalKind::Machine,
         }
     }
 }
@@ -482,13 +526,32 @@ impl TryFrom<RequestWire> for IntrospectionRequest {
     }
 }
 
+/// What a campaign trial's session may spend and call: the trial's
+/// execution, the one model row and the ceiling (rocket-review's K2 and K3,
+/// 23 November 2026). The team gate enforces it; the container that holds
+/// the session is assumed hostile, so nothing here is advice to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrialGrant {
+    /// The trial's execution: one physical run, as the evidence envelope
+    /// names it ([`crate::eval`]).
+    pub execution: Id,
+    /// The one model row the session may call.
+    pub model: ModelRef,
+    /// The most the session may spend, in micro-dollars: at least one, at
+    /// most [`TRIAL_CEILING_MAX_MICROS`].
+    pub ceiling_micros: MicroDollars,
+}
+
 /// A live person session, consistent by construction: [`LiveSession::new`]
 /// and the decoder refuse a machine actor's session, a principal that is not
 /// a person, a machine reference that is not a machine, a team that is not
 /// a team, a reference in another organization, more than [`LIST_MAX`]
 /// teams, a `device_code` session with a role other than `member`, and an
 /// expiry that is not an RFC 3339 UTC timestamp. The grant subject is the
-/// principal's, so it is derived rather than held.
+/// principal's, so it is derived rather than held. The one machine session
+/// it holds is a campaign trial's, built by [`LiveSession::campaign_trial`]
+/// alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveSession {
     principal: PrincipalRef,
@@ -497,6 +560,9 @@ pub struct LiveSession {
     expires_at: String,
     role: MembershipRole,
     session_method: SessionMethod,
+    // Boxed: a person's session, the common answer, stays as small as it was
+    // (clippy's large_enum_variant on IntrospectionAnswer).
+    trial: Option<Box<TrialGrant>>,
 }
 
 impl LiveSession {
@@ -545,10 +611,65 @@ impl LiveSession {
             expires_at: expires_at.to_owned(),
             role,
             session_method,
+            trial: None,
         })
     }
 
-    /// The person acting.
+    /// A campaign trial's live session, if it keeps the rules of
+    /// [`LiveSession::new`] that do not concern a person and these: the
+    /// principal is a machine principal (the dedicated campaign principal,
+    /// never a person), the role is `member`, the method is
+    /// `campaign_trial`, the ceiling is at least one micro-dollar and at
+    /// most [`TRIAL_CEILING_MAX_MICROS`], and it carries at most one team, the
+    /// campaign's own (team routes and team budgets read a session's teams).
+    pub fn campaign_trial(
+        principal: PrincipalRef,
+        machine: PrincipalRef,
+        teams: Vec<GrantSubject>,
+        expires_at: &str,
+        trial: TrialGrant,
+    ) -> Result<Self, IntrospectionInvariant> {
+        trial_rules(&principal, &trial)?;
+        // At most the campaign's own team: team routes and team budgets read a session's teams (rocket-review a1).
+        if teams.len() > 1 {
+            return Err(IntrospectionInvariant::TrialTeams);
+        }
+        if machine.kind != PrincipalKind::Machine {
+            return Err(IntrospectionInvariant::MachineKind);
+        }
+        if machine.org != principal.org {
+            return Err(IntrospectionInvariant::Organization);
+        }
+        for team in &teams {
+            if team.kind != SubjectKind::Team {
+                return Err(IntrospectionInvariant::TeamKind);
+            }
+            if team.org != principal.org {
+                return Err(IntrospectionInvariant::Organization);
+            }
+        }
+        let teams = BoundedVec::new(teams).map_err(|_| IntrospectionInvariant::TooManyTeams)?;
+        if !is_utc_timestamp(expires_at) {
+            return Err(IntrospectionInvariant::Expiry);
+        }
+        Ok(Self {
+            principal,
+            machine,
+            teams,
+            expires_at: expires_at.to_owned(),
+            role: MembershipRole::Member,
+            session_method: SessionMethod::CampaignTrial,
+            trial: Some(Box::new(trial)),
+        })
+    }
+
+    /// The campaign trial's grant: present exactly on a `campaign_trial`
+    /// session.
+    pub fn trial(&self) -> Option<&TrialGrant> {
+        self.trial.as_deref()
+    }
+
+    /// The person acting, or a campaign trial's machine principal.
     pub fn principal(&self) -> &PrincipalRef {
         &self.principal
     }
@@ -586,7 +707,7 @@ impl LiveSession {
         self.role
     }
 
-    /// How the session was made: always a person's method.
+    /// How the session was made: a person's method, or `campaign_trial`.
     pub fn session_method(&self) -> SessionMethod {
         self.session_method
     }
@@ -647,6 +768,7 @@ impl Serialize for IntrospectionAnswer {
                 expires_at: None,
                 role: None,
                 session_method: None,
+                trial: None,
             },
             IntrospectionAnswer::Live(session) => AnswerOut {
                 schema: SCHEMA,
@@ -659,6 +781,7 @@ impl Serialize for IntrospectionAnswer {
                 expires_at: Some(session.expires_at.as_str()),
                 role: Some(session.role),
                 session_method: Some(session.session_method),
+                trial: session.trial.as_deref(),
             },
         };
         out.serialize(serializer)
@@ -688,6 +811,8 @@ struct AnswerWire {
     role: Option<MembershipRole>,
     #[serde(default)]
     session_method: Option<SessionMethod>,
+    #[serde(default)]
+    trial: Option<TrialGrant>,
 }
 
 /// The encoded wire form of an [`IntrospectionAnswer`]: the members in the
@@ -713,6 +838,8 @@ struct AnswerOut<'a> {
     role: Option<MembershipRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_method: Option<SessionMethod>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trial: Option<&'a TrialGrant>,
 }
 
 impl TryFrom<AnswerWire> for IntrospectionAnswer {
@@ -730,7 +857,8 @@ impl TryFrom<AnswerWire> for IntrospectionAnswer {
                     || wire.teams.is_some()
                     || wire.expires_at.is_some()
                     || wire.role.is_some()
-                    || wire.session_method.is_some();
+                    || wire.session_method.is_some()
+                    || wire.trial.is_some();
                 match wire.reason {
                     Some(reason) if !identity_member => Ok(IntrospectionAnswer::Refused(reason)),
                     _ => Err(IntrospectionInvariant::RefusedShape),
@@ -759,14 +887,31 @@ impl TryFrom<AnswerWire> for IntrospectionAnswer {
                 else {
                     return Err(IntrospectionInvariant::LiveShape);
                 };
-                let session = LiveSession::new(
-                    principal,
-                    machine,
-                    teams.into_inner(),
-                    expires_at.as_str(),
-                    role,
-                    session_method,
-                )?;
+                let session = match (session_method, wire.trial) {
+                    (SessionMethod::CampaignTrial, Some(trial)) => {
+                        if role != MembershipRole::Member {
+                            return Err(IntrospectionInvariant::TrialRole(role));
+                        }
+                        LiveSession::campaign_trial(
+                            principal,
+                            machine,
+                            teams.into_inner(),
+                            expires_at.as_str(),
+                            trial,
+                        )?
+                    }
+                    (SessionMethod::CampaignTrial, None) | (_, Some(_)) => {
+                        return Err(IntrospectionInvariant::TrialShape);
+                    }
+                    (_, None) => LiveSession::new(
+                        principal,
+                        machine,
+                        teams.into_inner(),
+                        expires_at.as_str(),
+                        role,
+                        session_method,
+                    )?,
+                };
                 if grant_subject != session.grant_subject() {
                     return Err(IntrospectionInvariant::GrantSubject);
                 }
@@ -774,6 +919,18 @@ impl TryFrom<AnswerWire> for IntrospectionAnswer {
             }
         }
     }
+}
+
+/// A campaign trial's own rules: a machine principal, never a person, and a
+/// ceiling of at least one micro-dollar that fits a signed 64-bit column.
+fn trial_rules(principal: &PrincipalRef, trial: &TrialGrant) -> Result<(), IntrospectionInvariant> {
+    if principal.kind != PrincipalKind::Machine {
+        return Err(IntrospectionInvariant::TrialPrincipal);
+    }
+    if trial.ceiling_micros.0 == 0 || trial.ceiling_micros.0 > TRIAL_CEILING_MAX_MICROS {
+        return Err(IntrospectionInvariant::TrialCeiling);
+    }
+    Ok(())
 }
 
 /// `value` as one JSON line, newline included. Encoding these types cannot

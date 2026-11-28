@@ -31,7 +31,10 @@ use super::{NativeRouteContext, PersonalUsageSink, UsageFact};
 
 /// The refusal detail for a commission ceiling that would be exceeded.
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
-/// The refusal detail for an unpriced route under a strict policy.
+/// The refusal detail for a call whose own model has no price, under a
+/// strict policy or where an API-key account could serve it. It means that
+/// and nothing else: an earlier call of the run with no recorded amount has
+/// a word of its own ([`CALL_NO_AMOUNT_DETAIL`]).
 pub const UNPRICED_DETAIL: &str = "commission_budget_unpriced";
 /// The refusal detail for a run whose spending could not be read
 /// (VIBE-3368), or could not be read as of one moment with its
@@ -46,6 +49,15 @@ pub const UNREAD_DETAIL: &str = "commission_budget_unread";
 /// commission starts no further call; a new commission does. It names no
 /// price and offers no raise (rocket-review's condition).
 pub const CALL_UNSETTLED_DETAIL: &str = "commission_call_unsettled";
+/// The refusal detail for a commission with an earlier API-key call that
+/// ended with no recorded amount and that no hold of this daemon counts
+/// (VIBE-3651; after a restart every such call). Its cost is unknown, never
+/// zero, so the commission starts no further call; a new commission does.
+/// For a person it is the same state as [`CALL_UNSETTLED_DETAIL`], a cost of
+/// this run is unknown, reached by another road, and a reader tells the two
+/// roads apart by the word (the contract's owner admitted it, 25 November
+/// 2026). It was [`UNPRICED_DETAIL`], which blamed a missing price.
+pub const CALL_NO_AMOUNT_DETAIL: &str = "commission_call_no_amount";
 
 /// The served calls of a commission whose outcome is not recorded
 /// (VIBE-3660a): their claim rows, written before dispatch, with route
@@ -55,6 +67,18 @@ pub trait ClaimRows: std::fmt::Debug + Send + Sync + 'static {
     /// The request ids of `commission_id`'s served calls with no outcome,
     /// in counting `scope` (`local`, or an organization's id).
     fn unsettled_served(&self, scope: &str, commission_id: &str) -> Result<Vec<String>, String>;
+
+    /// The served calls with no outcome whose commission begins with
+    /// `commission_prefix`, in counting `scope`: each call's commission and
+    /// request id, in that order, at most `limit` (VIBE-3831). The trial
+    /// gate reads a campaign's cut calls through it; a reader that cannot
+    /// answer errs, and the gate then refuses.
+    fn unsettled_served_under(
+        &self,
+        scope: &str,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>, String>;
 }
 
 /// How many times one admission reads the ledger at most: once, and again
@@ -189,7 +213,13 @@ pub enum BudgetKey {
     /// A commission id.
     Commission(String),
     /// A native session id's 128 bits in canonical UUID text, the form the
-    /// fact writer stores and the session's ledger is asked with.
+    /// fact writer stores and the session's ledger is asked with. TEST-ONLY
+    /// (VIBE-3690 member 3, rocket-review's S2): the fact's session is the
+    /// caller's unsigned word, so no production budget is keyed by it until
+    /// a later member binds the session to something the service knows; a
+    /// session budget on an unsigned word could be stepped around by naming
+    /// another session.
+    #[cfg(test)]
     Session(String),
 }
 
@@ -490,10 +520,21 @@ impl RunBudgetGate {
         // An API-key call that ended with no amount is never read as zero
         // (VIBE-3651). While this daemon holds its reservation it counts at
         // that reservation; once no hold counts it (the daemon restarted),
-        // its amount is unknown and the commission's next call is refused by
-        // the same word as a model with no price.
+        // its amount is unknown and the commission's next call is refused
+        // by that road's own word. It is asked first: an unknown cost of an
+        // earlier call holds the run whatever the next call is.
         let unheld = held.unheld_api_key_calls(key, &ledger) > 0;
-        if no_price_refused || unheld {
+        if unheld {
+            return Err(InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                scope: CapacityScope::Person,
+                retry_after_ms: None,
+                detail: short(CALL_NO_AMOUNT_DETAIL),
+                run_budget: Some(Self::state(budget, &ledger, &held, key)),
+            });
+        }
+        // The call's own model has no price.
+        if no_price_refused {
             return Err(InferenceError::Capacity {
                 cause: CapacityCause::CommissionBudget,
                 scope: CapacityScope::Person,
@@ -574,6 +615,7 @@ impl RunBudgetGate {
             BudgetKey::Commission(commission_id) => {
                 self.usage.commission_ledger(scope, commission_id)
             }
+            #[cfg(test)]
             BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
         })
     }
@@ -933,6 +975,16 @@ pub fn settle_when_body_ends(
 }
 
 impl PoolBilling {
+    /// The word the request record keeps for this billing (migration 0018,
+    /// `dispatch_billing`): the store's own three, in its CHECK.
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::SubscriptionOnly => "subscription_only",
+            Self::ApiKeyCanServe => "api_key_can_serve",
+            Self::TeamSettled => "team_settled",
+        }
+    }
+
     /// The billing of the pool that serves the call of `context`.
     pub fn of(context: &NativeRouteContext) -> Self {
         if context.identity().organization.is_some() {
@@ -984,6 +1036,7 @@ mod tests {
             after: (None, None),
             parked,
             header_stage: header_stage.map(str::to_owned),
+            usage: None,
         }
     }
 
@@ -1498,6 +1551,82 @@ mod tests {
         );
     }
 
+    /// THR-FR-17, m1 (the cache marks' money condition): a run's call is held,
+    /// before it is sent, with its whole prompt at the model's cache-WRITE
+    /// rate, the most a marked prompt can cost. So a run whose remaining
+    /// ceiling covers the call at the plain input price, and not the write
+    /// premium, is refused before the call; the same call under a ceiling
+    /// that covers the premium is admitted (the control: the refusal is the
+    /// premium's, not the gate's habit).
+    ///
+    /// A pin, not red first: the reservation priced the prompt at the write
+    /// rate before the route wrote any mark. The plant C1 of
+    /// `crates/throttle/tests/cache-marks-sabotage.sh` prices the prompt at
+    /// the plain input rate and this test goes red on it.
+    // req: THR-FR-17
+    #[test]
+    fn a_run_whose_ceiling_covers_plain_input_but_not_the_write_premium_is_refused_before_the_call()
+    {
+        const MODEL: &str = "claude-sonnet-4-6";
+        const BODY_BYTES: u64 = 4_000_000;
+        let rates = crate::pricing::strict_api_price_rates_at(MODEL, false)
+            .expect("the model has a price row");
+        let prompt_tokens = crate::pricing::reservation_prompt_tokens(BODY_BYTES);
+        // A rate is micro-dollars for a million tokens.
+        let at_input = prompt_tokens * rates.input / 1_000_000;
+        let at_write = prompt_tokens * rates.cache_creation / 1_000_000;
+        assert!(
+            at_write > at_input,
+            "the fixture needs a write rate above the input rate: {at_write} against {at_input}"
+        );
+        // No output limit: the reservation is the prompt's alone.
+        let reserve = reservation_micros(
+            MODEL,
+            false,
+            crate::pricing::RequestedCacheTtl::FiveMinute,
+            BODY_BYTES,
+            0,
+        );
+        assert_eq!(
+            reserve, at_write,
+            "OBSERVED a reservation of {reserve} micro-dollars for a prompt of {prompt_tokens} \
+             tokens; EXPECTED the prompt at the cache-write rate, {at_write} (at the plain input \
+             rate it is {at_input})"
+        );
+        let gate = || {
+            Arc::new(RunBudgetGate::new(Arc::new(TwoLedgers::new(
+                RunLedger::default(),
+                RunLedger::default(),
+            ))))
+        };
+        let between = (at_input + at_write) / 2;
+        let refused = gate().admit_keyed(
+            "local",
+            &session_key(),
+            &budget(between),
+            reserve,
+            PoolBilling::ApiKeyCanServe,
+        );
+        assert!(
+            refused.is_err(),
+            "OBSERVED the call admitted under a ceiling of {between} micro-dollars, which covers \
+             its prompt at the input rate ({at_input}) and not at the write rate ({at_write}); \
+             EXPECTED it refused before the call"
+        );
+        let admitted = gate().admit_keyed(
+            "local",
+            &session_key(),
+            &budget(at_write),
+            reserve,
+            PoolBilling::ApiKeyCanServe,
+        );
+        assert!(
+            admitted.is_ok(),
+            "OBSERVED the call refused under a ceiling of {at_write} micro-dollars, which covers \
+             its prompt at the write rate; EXPECTED it admitted"
+        );
+    }
+
     /// The claim rows of a home, for VIBE-3660a's tests: the served calls of
     /// any commission whose outcome is not recorded, or an unreadable store.
     #[derive(Debug, Default)]
@@ -1522,6 +1651,15 @@ mod tests {
                 return Err("the claim store could not be read".to_owned());
             }
             Ok(self.ids.lock().unwrap().clone())
+        }
+
+        fn unsettled_served_under(
+            &self,
+            _scope: &str,
+            _commission_prefix: &str,
+            _limit: u32,
+        ) -> Result<Vec<(String, String)>, String> {
+            Err("the run budget reads no prefix".to_owned())
         }
     }
 
@@ -1632,6 +1770,19 @@ mod tests {
             .expect_err("a call cut by a stop must refuse the next call");
         assert_eq!(detail_of(&refusal), CALL_UNSETTLED_DETAIL);
         assert_ne!(detail_of(&refusal), UNPRICED_DETAIL);
+        // The stop road keeps its own word beside the no-amount road's, and
+        // its refusal still carries the run's figures.
+        assert_ne!(detail_of(&refusal), CALL_NO_AMOUNT_DETAIL);
+        assert!(
+            matches!(
+                refusal,
+                InferenceError::Capacity {
+                    run_budget: Some(_),
+                    ..
+                }
+            ),
+            "OBSERVED the stop road's refusal with no figures; EXPECTED the run's state"
+        );
     }
 
     /// VIBE-3660a: a call this daemon holds in flight has its claim row and
@@ -2221,9 +2372,14 @@ mod tests {
 
     /// VIBE-3651: an API-key call that ended with no amount, whose
     /// reservation no hold of this daemon counts (the daemon restarted), is
-    /// never read as zero: the commission's next call is refused by the
-    /// unpriced word, on any pool, and the figures say the call is not held.
-    /// Before, the ledger summed it as nothing and the call was admitted.
+    /// never read as zero: the commission's next call is refused, on any
+    /// pool, and the figures say the call is not held. Before, the ledger
+    /// summed it as nothing and the call was admitted.
+    ///
+    /// The word is `commission_call_no_amount`, this road's own: a cost of
+    /// this run is unknown, as for a call cut by a stop, and a reader tells
+    /// the two roads apart by the word. It was the unpriced word, which now
+    /// means one thing only, a call whose own model has no price.
     #[test]
     fn an_api_key_call_with_no_amount_that_no_hold_counts_refuses_the_next_call() {
         let row = RunLedger {
@@ -2239,7 +2395,13 @@ mod tests {
                 .expect_err(
                     "a call with no amount that no hold counts is never read as zero: refused",
                 );
-            assert_eq!(refused_detail(&refusal), UNPRICED_DETAIL, "{pool:?}");
+            assert_eq!(
+                refused_detail(&refusal),
+                CALL_NO_AMOUNT_DETAIL,
+                "OBSERVED the refusal's word on {pool:?} for an earlier call with no amount \
+                 that nothing counts; EXPECTED that road's own word, not the word of a model \
+                 with no price and not the stop road's"
+            );
             let InferenceError::Capacity { run_budget, .. } = refusal else {
                 unreachable!()
             };
@@ -2249,6 +2411,66 @@ mod tests {
                 "OBSERVED the figures on {pool:?}; EXPECTED the one call said to be not held"
             );
         }
+    }
+
+    /// Each word has one meaning. A call whose own model has no price, in a
+    /// run that also has an earlier call with no amount that nothing counts,
+    /// is refused for the earlier call: the run starts no further call
+    /// whatever the next one is. The same call in a run with no such earlier
+    /// call keeps the unpriced word.
+    #[test]
+    fn the_five_refusal_words_are_five_and_as_the_contract_admitted_them() {
+        let words = [
+            REFUSED_DETAIL,
+            UNREAD_DETAIL,
+            UNPRICED_DETAIL,
+            CALL_UNSETTLED_DETAIL,
+            CALL_NO_AMOUNT_DETAIL,
+        ];
+        assert_eq!(
+            words,
+            [
+                "commission_budget_refused",
+                "commission_budget_unread",
+                "commission_budget_unpriced",
+                "commission_call_unsettled",
+                "commission_call_no_amount",
+            ],
+            "the words on the wire, each with one meaning"
+        );
+        let distinct: std::collections::BTreeSet<&str> = words.into_iter().collect();
+        assert_eq!(distinct.len(), 5);
+    }
+
+    #[test]
+    fn a_call_with_no_price_beside_an_earlier_unknown_cost_answers_the_runs_word() {
+        let unknown = RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        };
+        let words: Vec<String> = [unknown, RunLedger::default()]
+            .into_iter()
+            .map(|row| {
+                let refusal = open_gate(row)
+                    .admit_for(
+                        "local",
+                        "commission",
+                        &budget(100),
+                        0,
+                        PoolBilling::ApiKeyCanServe,
+                    )
+                    .expect_err("a call with no price is refused where an API key can serve");
+                refused_detail(&refusal).to_owned()
+            })
+            .collect();
+        assert_eq!(
+            words,
+            [CALL_NO_AMOUNT_DETAIL, UNPRICED_DETAIL],
+            "OBSERVED the words of a call with no price, beside an earlier call of unknown \
+             cost and alone; EXPECTED the earlier call's word first and the model's word alone"
+        );
     }
 
     /// VIBE-3651's guard does not refuse a call whose own hold still counts:
@@ -2294,6 +2516,73 @@ mod tests {
             )
             .expect("the first call's reservation is kept: held, not unheld");
         drop((second, third));
+    }
+
+    /// THR-FR-17 (the coordinator's r4, rocket-review's m2c), both
+    /// directions on the gate. A run with a ceiling of 100 makes two marked
+    /// calls on an API-key pool, each held for 60. When the first call's fact
+    /// carries its amount (20), the ledger counts it and the hold is
+    /// released: the second call is served, not refused for a missing
+    /// amount. When the first call's fact carries no amount, its hold of 60
+    /// stays against the ceiling: the second call does not fit and is
+    /// refused by the ceiling; the first is never read as zero spend and its
+    /// reservation is never given back as unspent.
+    // req: THR-FR-17
+    #[test]
+    fn a_runs_second_marked_call_is_served_after_a_fact_with_its_amount_and_held_out_after_one_without(
+    ) {
+        let admit = |gate: &Arc<RunBudgetGate>| {
+            gate.admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                60,
+                PoolBilling::ApiKeyCanServe,
+            )
+        };
+        // With its amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            settled_micros: 20,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithAmount), true));
+        let second = admit(&gate).expect(
+            "OBSERVED the second marked call refused; EXPECTED it served: 20 spent and 60 held \
+             fit a ceiling of 100",
+        );
+        drop(second);
+
+        // With no amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithoutAmount), true));
+        let refusal = admit(&gate).expect_err(
+            "OBSERVED the second call admitted; EXPECTED it held out: the first call's 60 stays \
+             against the ceiling of 100",
+        );
+        assert!(
+            matches!(
+                refusal,
+                InferenceError::Capacity {
+                    cause: CapacityCause::CommissionBudget,
+                    ..
+                }
+            ),
+            "OBSERVED {refusal:?}; EXPECTED the ceiling's own refusal"
+        );
     }
 
     #[test]
@@ -3040,5 +3329,25 @@ mod tests {
             "80 settled and 30 asked fit a ceiling of 150 once the reservation is released",
         );
         assert_eq!(hold.reserved_micros(), 30);
+    }
+}
+
+#[cfg(test)]
+mod billing_words {
+    use super::PoolBilling;
+
+    /// The three words are the request record's CHECK (migration 0018): a
+    /// changed word here is refused by the store at the first claim.
+    #[test]
+    fn the_pool_billings_words_are_the_request_records_three() {
+        assert_eq!(
+            [
+                PoolBilling::SubscriptionOnly,
+                PoolBilling::ApiKeyCanServe,
+                PoolBilling::TeamSettled,
+            ]
+            .map(PoolBilling::wire),
+            ["subscription_only", "api_key_can_serve", "team_settled"]
+        );
     }
 }

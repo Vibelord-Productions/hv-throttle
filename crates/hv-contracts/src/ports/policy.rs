@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{RiskFlag, WireEnum, wire_enum};
+use crate::model::{GrantScope, RiskFlag, ToolReach, WireEnum, wire_enum};
 use crate::ports::capability::{DescriptorRef, EffectClass};
 use crate::ports::hooks::HookClass;
 use crate::ports::inference::Provenance;
@@ -312,7 +312,7 @@ pub struct ProtectedPath {
 /// unbounded replay of a one-time approval. It never widens past the
 /// protected floor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SessionGrantWire")]
 pub struct SessionGrant {
     /// The tool.
     pub tool: String,
@@ -329,6 +329,53 @@ pub struct SessionGrant {
     /// The surface that answered, as the host asserted it.
     #[serde(default)]
     pub answered_via: Option<String>,
+    /// The grant's scope (VIBE-3724): written only by the engine's admission.
+    /// Absent derives today's meaning from the specifier (present: the exact
+    /// request; absent: the whole tool), so every stored grant keeps its
+    /// meaning; decode refuses `request` with no specifier, and `tool` or
+    /// `all_tools_but_shell` with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<GrantScope>,
+}
+
+/// The wire form of a [`SessionGrant`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionGrantWire {
+    tool: String,
+    specifier: Option<String>,
+    granted_at_unix_ms: u64,
+    expires_at_unix_ms: u64,
+    request: String,
+    #[serde(default)]
+    answered_via: Option<String>,
+    #[serde(default)]
+    scope: Option<GrantScope>,
+}
+
+impl TryFrom<SessionGrantWire> for SessionGrant {
+    type Error = &'static str;
+
+    fn try_from(wire: SessionGrantWire) -> Result<SessionGrant, &'static str> {
+        match (wire.scope, wire.specifier.is_some()) {
+            (Some(GrantScope::Request), false) => {
+                return Err("a request-scoped grant names its specifier");
+            }
+            (Some(GrantScope::Tool | GrantScope::AllToolsButShell), true) => {
+                return Err("a tool-wide or all-tools grant names no specifier");
+            }
+            _ => {}
+        }
+        Ok(SessionGrant {
+            tool: wire.tool,
+            specifier: wire.specifier,
+            granted_at_unix_ms: wire.granted_at_unix_ms,
+            expires_at_unix_ms: wire.expires_at_unix_ms,
+            request: wire.request,
+            answered_via: wire.answered_via,
+            scope: wire.scope,
+        })
+    }
 }
 
 impl SessionGrant {
@@ -411,6 +458,17 @@ pub struct ToolRequest {
     /// Reactor's hv-policy draft (#189)", item 3).
     #[serde(default)]
     pub human_only: bool,
+    /// What the call can reach beyond the session (VIBE-3724; integration's
+    /// form, Amendments 3 and 4). Written ONLY by the engine's admission from
+    /// the resolved call; a value from anywhere else is recomputed there.
+    /// Absent, or a word this build does not know, is opaque: no standing
+    /// grant matches an opaque call.
+    #[serde(
+        default,
+        deserialize_with = "crate::model::reach_or_opaque",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reach: Option<ToolReach>,
     /// When the request is admitted, milliseconds since the Unix epoch.
     /// The engine fills it from the time it is given on every call (its
     /// clock port), at the first admission and again at the recheck before
@@ -496,8 +554,10 @@ wire_enum! {
 /// `policy.refusal_reasons`, in variant order.
 pub const REFUSAL_REASONS: &[&str] = &["human_only_requires_person"];
 
-/// A decision and where it came from (SPEC-TOOLS decision D-T3). The
-/// engine journals the source and shows it beside every refusal.
+/// A decision and where it came from (SPEC-TOOLS decision D-T3, narrowed to
+/// refusals). The engine shows the source beside every refusal: the refused
+/// tool item carries it (`ToolBody.refused_by`, record word 6). An allow's
+/// source is not journaled.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admission {

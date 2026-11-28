@@ -24,6 +24,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::session_list::ThreadRef;
 use crate::ident::{BoundedVec, Generation, Opaque, PAGE_MAX_ITEMS};
 use crate::identity::introspection::{IntrospectionAnswer, IntrospectionRequest};
 use crate::ports::GrammarError;
@@ -351,13 +352,17 @@ pub struct SessionRow {
     pub registered_at_unix_ms: u64,
 }
 
-/// One principal's sessions in ascending registration mint time, then ULID.
+/// One principal's sessions in the order of the read that answered it:
+/// ascending registration mint time, then ULID, from
+/// [`SessionRegistryPort::list_own`]; descending from
+/// [`SessionRegistryPort::list_own_newest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionPage {
     /// At most the shared page bound of rows, with no foreign rows counted.
     pub rows: BoundedVec<SessionRow, PAGE_MAX_ITEMS>,
-    /// Continuation after the last returned row, absent at the end.
+    /// Continuation after the last returned row in the order of the read
+    /// that answered the page, absent at the end. It is for that read only.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -368,8 +373,16 @@ pub struct SessionPage {
 
 /// A metadata-only observation of a session (DM-SESSION-OBSERVATION, T10).
 /// It has no field for content.
+///
+/// `turn` is the ordinal `n` of the engine's turn key `turn-<n>`, carried
+/// only by a `turn_started` observation (the turn ordinal of the project
+/// binding log's `after_turn`; the coordinator's form of record, 23 November
+/// 2026). It is absent when the engine does not send it, never `null`, and a
+/// decode refuses it on any other kind. The engine mints the ordinal from one
+/// counter per session that only rises, recovery included, so it orders a
+/// session's turns as a number, never as text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SessionObservationWire", into = "SessionObservationWire")]
 pub struct SessionObservation {
     /// The session.
     pub native_session_id: NativeSessionId,
@@ -379,6 +392,73 @@ pub struct SessionObservation {
     pub kind: ObservationKind,
     /// When, as the caller's time.
     pub at_unix_ms: u64,
+    /// The started turn's ordinal, on `turn_started` only.
+    pub turn: Option<u64>,
+}
+
+/// The wire form of [`SessionObservation`]: the same members, `turn`
+/// omitted when absent.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionObservationWire {
+    native_session_id: NativeSessionId,
+    generation: Generation,
+    kind: ObservationKind,
+    at_unix_ms: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    turn: Option<u64>,
+}
+
+impl TryFrom<SessionObservationWire> for SessionObservation {
+    type Error = String;
+
+    fn try_from(wire: SessionObservationWire) -> Result<Self, Self::Error> {
+        if wire.turn.is_some() && wire.kind != ObservationKind::TurnStarted {
+            return Err("a turn ordinal is carried by a turn_started observation only".to_owned());
+        }
+        Ok(Self {
+            native_session_id: wire.native_session_id,
+            generation: wire.generation,
+            kind: wire.kind,
+            at_unix_ms: wire.at_unix_ms,
+            turn: wire.turn,
+        })
+    }
+}
+
+impl From<SessionObservation> for SessionObservationWire {
+    fn from(observation: SessionObservation) -> Self {
+        Self {
+            native_session_id: observation.native_session_id,
+            generation: observation.generation,
+            kind: observation.kind,
+            at_unix_ms: observation.at_unix_ms,
+            turn: observation.turn,
+        }
+    }
+}
+
+/// One thread an engine minted in a session, as the engine reports it to the
+/// session registry (the engine's thread report: S2's reader, form B as the
+/// coordinator ruled on 23 November 2026). Every member is required.
+///
+/// The creation time identifies the thread for the life of its record: the
+/// same report replays, and the same thread with another creation time is
+/// refused. It is never shown to a person as a time and never orders
+/// threads across sessions (rocket-review's boundary 9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadReport {
+    /// The session the thread belongs to; the caller must have registered it.
+    pub native_session_id: NativeSessionId,
+    /// The thread's id as the engine minted it.
+    pub thread: ThreadRef,
+    /// When the engine started the thread: the time of its start event.
+    pub created_at_unix_ms: u64,
 }
 
 /// What an observation reports.
@@ -423,13 +503,45 @@ pub enum IdentityError {
         reason: String,
     },
     /// The request is malformed: a page limit outside `1..=PAGE_MAX_ITEMS`,
-    /// or a cursor this registry did not issue for this scope. The same
-    /// request always gets the same answer, so a caller never retries it.
+    /// or a cursor this registry did not issue for this scope or for this
+    /// read. The same request always gets the same answer, so a caller never
+    /// retries it.
     #[error("invalid registry request: {reason}")]
     Invalid {
         /// Why, for a person.
         reason: String,
     },
+    /// This registry does not serve the method; nothing was read and nothing
+    /// was written. It is what the provided body of a method added to the
+    /// port answers, so a registry or a double that does not implement the
+    /// method refuses by name and never answers another method's result
+    /// under it. It says the REGISTRY cannot, never that the caller asked
+    /// badly ([`IdentityError::Invalid`]) or that a retry may pass
+    /// ([`IdentityError::Unavailable`]).
+    #[error("this registry does not serve {method}; nothing was read")]
+    Unsupported {
+        /// The port method, by its name.
+        method: crate::ident::Name,
+    },
+}
+
+/// The name [`IdentityError::Unsupported`] carries for
+/// [`SessionRegistryPort::list_own_newest`].
+pub const LIST_OWN_NEWEST_METHOD: &str = "list_own_newest";
+
+impl IdentityError {
+    /// An [`IdentityError::Unsupported`] for the port method `method`. Every
+    /// name this crate passes is a valid token (a test pins each); a text
+    /// that is not one is refused [`IdentityError::Invalid`], so the call
+    /// still refuses and reads nothing.
+    pub fn unsupported(method: &'static str) -> IdentityError {
+        match crate::ident::Name::new(method) {
+            Ok(method) => IdentityError::Unsupported { method },
+            Err(_) => IdentityError::Invalid {
+                reason: format!("this registry does not serve {method}"),
+            },
+        }
+    }
 }
 
 /// The session registry port. The registry mints ULIDs and aliases; the
@@ -464,6 +576,46 @@ pub trait SessionRegistryPort {
         after: Option<&SessionCursor>,
         limit: u32,
     ) -> Result<SessionPage, IdentityError>;
+
+    /// [`SessionRegistryPort::list_own`] newest first: `caller`'s own
+    /// sessions in descending registration mint time, then ULID, with the
+    /// same scope, limit and live-listing rules. Its cursor continues this
+    /// read only: a cursor of [`SessionRegistryPort::list_own`] given here,
+    /// or one of this read given there, is refused
+    /// [`IdentityError::Invalid`], never read the other way.
+    ///
+    /// The provided body reads nothing and refuses
+    /// [`IdentityError::Unsupported`] with [`LIST_OWN_NEWEST_METHOD`]: the
+    /// registry implements the read. A registry or a double that does not
+    /// refuses by name and can never answer the ascending order under this
+    /// method (the conversation list read newest first, VIBE-3848, 27
+    /// November 2026).
+    fn list_own_newest(
+        &self,
+        caller: &str,
+        after: Option<&SessionCursor>,
+        limit: u32,
+    ) -> Result<SessionPage, IdentityError> {
+        let _ = (caller, after, limit);
+        Err(IdentityError::unsupported(LIST_OWN_NEWEST_METHOD))
+    }
+
+    /// Record the engine's report of one thread it minted in a registered
+    /// session ([`ThreadReport`], form B). The report is create-only and
+    /// keyed by the thread, as the registry's keeper rules: the same report
+    /// replays as `Ok`, and the same thread with another creation time is
+    /// refused [`IdentityError::Invalid`]. A session at the registry's
+    /// per-session thread bound is refused [`IdentityError::Invalid`] too,
+    /// since waiting does not clear it, and a session this registry did not
+    /// register is [`IdentityError::NotFound`]. No refusal's reason names
+    /// the thread or the session. `now_unix_ms` is the registry's record
+    /// time, never the thread's creation time. The engine counts a failure
+    /// and never stops a session over one.
+    fn record_thread(
+        &mut self,
+        report: ThreadReport,
+        now_unix_ms: u64,
+    ) -> Result<(), IdentityError>;
 }
 
 /// Why a caller got no session-introspection answer at all. An answer that

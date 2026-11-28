@@ -129,6 +129,59 @@ macro_rules! wire_enum {
 // `ports::work`, `tools::secret`).
 pub(crate) use wire_enum;
 
+wire_enum! {
+    /// The scope of a person's standing grant in one session (VIBE-3724;
+    /// integration's form, Amendment 3): what the engine's admission writes
+    /// when it turns an attended, armed-and-confirmed answer into a grant.
+    pub enum GrantScope {
+        /// This exact request: the tool and its specifier (`allow_always`, the
+        /// shell card's "always").
+        Request = "request",
+        /// This tool, any arguments (`allow_tool`).
+        Tool = "tool",
+        /// Every built-in tool whose call is `contained` (`allow_all_tools`):
+        /// never a call that starts a process or a run, outlives the session,
+        /// or is opaque.
+        AllToolsButShell = "all_tools_but_shell",
+    }
+}
+
+wire_enum! {
+    /// What a call can reach beyond the session (VIBE-3724; integration's
+    /// form, Amendments 3 and 4). Written ONLY by the engine's admission from
+    /// the resolved call, after resolution, never taken from a model's tool
+    /// arguments, a client message or a stored request. An absent reach is
+    /// opaque, and a standing grant never matches an opaque call.
+    pub enum ToolReach {
+        /// A built-in call with no process, a known footprint, and an effect
+        /// that ends with the session.
+        Contained = "contained",
+        /// It starts a process or runs code (the shell family).
+        StartsProcess = "starts_process",
+        /// It starts a run of an agent.
+        StartsRun = "starts_run",
+        /// Its effect outlives the session (a memory write).
+        OutlivesSession = "outlives_session",
+        /// It reaches the network: a web fetch, whose address and answer may
+        /// carry workspace text to another host (the coordinator's ruling on
+        /// rocket-review's finding, 23 Nov 2026). An all-tools grant never
+        /// covers it; a tool grant covers its own tool's network calls.
+        ReachesNetwork = "reaches_network",
+    }
+}
+
+/// A [`ToolReach`] read so that a word this build does not know is opaque
+/// (`None`), never a refusal: a newer engine's word must not make an older
+/// policy reader refuse the request (Reactor's condition, 23 Nov 2026). A
+/// present `null` is opaque too.
+pub fn reach_or_opaque<'de, D>(deserializer: D) -> Result<Option<ToolReach>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let word: Option<String> = Option::deserialize(deserializer)?;
+    Ok(word.and_then(|w| ToolReach::ALL.iter().copied().find(|r| r.wire() == w)))
+}
+
 /// A model reference: a pool, a model and an optional effort (PRD section
 /// 5B.19, "(model, service tier, effort)"). It names a pool, never an account
 /// or a capacity class (PRD RKT-RT-6, RKT-TH-0): only Throttle selects those.
@@ -142,6 +195,53 @@ pub struct ModelRef {
     /// The reasoning effort, when the model has one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub effort: Option<Name>,
+}
+
+/// Where the effort a model call asks for came from ([`effective_effort`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EffortSource {
+    /// The turn's own effort.
+    Turn,
+    /// The thread's effort, for every turn that names none.
+    Thread,
+    /// A setting's default: `roles.<role>.effort`, else `inference.effort`.
+    Setting,
+}
+
+/// The effort a model call asks for, and where it came from (VIBE-3661):
+/// the turn's own effort, else the thread's, else the setting's default.
+/// `None` when none of the three names one: the call asks for no effort.
+///
+/// It is the one precedence. The engine calls it before each model call and
+/// sends what it answers as the request's `controls.effort`, with the
+/// request's model reference naming the same effort or none. A client calls
+/// it to show the effort the next turn asks for.
+///
+/// ```
+/// use hv_contracts::ident::Name;
+/// use hv_contracts::model::{effective_effort, EffortSource};
+///
+/// let thread = Name::new("low").expect("a name");
+/// let setting = Name::new("high").expect("a name");
+/// assert_eq!(
+///     effective_effort(None, Some(&thread), Some(&setting)),
+///     Some((thread.clone(), EffortSource::Thread))
+/// );
+/// assert_eq!(effective_effort(None, None, None), None);
+/// ```
+pub fn effective_effort(
+    turn: Option<&Name>,
+    thread: Option<&Name>,
+    setting: Option<&Name>,
+) -> Option<(Name, EffortSource)> {
+    let asked = [
+        (turn, EffortSource::Turn),
+        (thread, EffortSource::Thread),
+        (setting, EffortSource::Setting),
+    ];
+    asked
+        .into_iter()
+        .find_map(|(effort, source)| effort.map(|effort| (effort.clone(), source)))
 }
 
 wire_enum! {
@@ -227,5 +327,69 @@ wire_enum! {
         ProtectedPath = "protected_path",
         /// Destroys data.
         Destructive = "destructive",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! VIBE-3661: the one precedence of a call's effort.
+
+    use super::*;
+
+    fn name(text: &str) -> Name {
+        Name::new(text).expect("a fixture name")
+    }
+
+    #[test]
+    fn the_turns_effort_comes_before_the_threads_and_the_settings() {
+        let (turn, thread, setting) = (name("max"), name("low"), name("high"));
+        let observed = effective_effort(Some(&turn), Some(&thread), Some(&setting));
+        assert_eq!(
+            observed,
+            Some((turn, EffortSource::Turn)),
+            "OBSERVED {observed:?}; EXPECTED the turn's own effort, from the turn"
+        );
+    }
+
+    #[test]
+    fn the_threads_effort_comes_before_the_settings() {
+        let (thread, setting) = (name("low"), name("high"));
+        let observed = effective_effort(None, Some(&thread), Some(&setting));
+        assert_eq!(
+            observed,
+            Some((thread, EffortSource::Thread)),
+            "OBSERVED {observed:?}; EXPECTED the thread's effort over the setting's default"
+        );
+    }
+
+    #[test]
+    fn the_settings_default_applies_when_the_turn_and_the_thread_name_none() {
+        let setting = name("high");
+        let observed = effective_effort(None, None, Some(&setting));
+        assert_eq!(
+            observed,
+            Some((setting, EffortSource::Setting)),
+            "OBSERVED {observed:?}; EXPECTED the setting's default, from the setting"
+        );
+    }
+
+    #[test]
+    fn a_turn_effort_stands_without_a_thread_or_a_setting() {
+        let turn = name("low");
+        let observed = effective_effort(Some(&turn), None, None);
+        assert_eq!(
+            observed,
+            Some((turn, EffortSource::Turn)),
+            "OBSERVED {observed:?}; EXPECTED the turn's own effort"
+        );
+    }
+
+    #[test]
+    fn nothing_named_asks_for_no_effort() {
+        let observed = effective_effort(None, None, None);
+        assert_eq!(
+            observed, None,
+            "OBSERVED {observed:?}; EXPECTED no effort when the turn, the thread and the setting name none"
+        );
     }
 }

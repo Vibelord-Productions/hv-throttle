@@ -500,6 +500,12 @@ wire_enum! {
         /// Allowed by a session grant with a scope ceiling: a tool, a
         /// specifier and an expiry ([`crate::ports::policy::SessionGrant`]).
         AllowAlways = "allow_always",
+        /// Allowed by a tool-wide session grant: this tool, any arguments, for
+        /// this session (VIBE-3724).
+        AllowTool = "allow_tool",
+        /// Allowed by an all-built-in-tools session grant: every contained
+        /// built-in call, for this session (VIBE-3724).
+        AllowAllTools = "allow_all_tools",
     }
 }
 
@@ -1043,6 +1049,144 @@ impl fmt::Display for CommissionId {
     }
 }
 
+/// The text every [`ProjectId`] starts with.
+pub const PROJECT_ID_PREFIX: &str = "project-";
+
+/// A Work Project, as Work names it (S1, the Project in Work): `project-`
+/// followed by the admitting operation's id, a UUIDv7 in canonical
+/// lowercase hyphenated form, 44 bytes. Only Work mints it, once, at the
+/// Project's create; a rename or an archive changes the record and never
+/// the id, and no id is reused. The grammar is narrower than [`Id`]'s
+/// token alphabet, so every Project id is also a valid token for a reader
+/// that keys by token (lanes-core's `ProjectId::parse` takes it unchanged).
+/// It is checked when it is built and when it is decoded; its wire form is
+/// the text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ProjectId(Id);
+
+impl ProjectId {
+    /// Validate and wrap `value`: exactly [`PROJECT_ID_PREFIX`] and a
+    /// canonical UUIDv7 operation id. Anything else is refused with
+    /// [`BoundError::NotAnOperationId`].
+    pub fn new(value: &str) -> Result<Self, BoundError> {
+        let operation = value
+            .strip_prefix(PROJECT_ID_PREFIX)
+            .ok_or(BoundError::NotAnOperationId)?;
+        OperationId::new(operation)?;
+        Id::new(value).map(Self)
+    }
+
+    /// The Project id Work mints for the operation that creates it.
+    pub fn of_operation(operation: &OperationId) -> Self {
+        Self(
+            Id::new(&format!("{PROJECT_ID_PREFIX}{}", operation.as_str()))
+                .expect("a prefixed operation id is a token"),
+        )
+    }
+
+    /// The validated text.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<&str> for ProjectId {
+    type Error = BoundError;
+
+    fn try_from(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
+impl fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = Id::deserialize(deserializer)?;
+        Self::new(id.as_str()).map_err(serde::de::Error::custom)
+    }
+}
+
+wire_enum! {
+    /// A Work Project's state (S1 member 2). Archive changes the state and
+    /// deletes nothing: the Project, its name and every task that names it
+    /// stay readable.
+    pub enum ProjectState {
+        /// Tasks may name it.
+        Active = "active",
+        /// Kept as history: no new task names it, and it is not renamed.
+        Archived = "archived",
+    }
+}
+
+/// A Work Project's name is the one project label type, re-exported here
+/// (integration's form for S1, 26 Nov 2026), never a second definition.
+pub use crate::relay_documents::ProjectLabel;
+
+/// One Work Project as Work answers it (S1 member 2; Master §4.1: personal
+/// 0.7 holds one Work Project in one workspace, the owner its sole
+/// principal). Work alone writes it: the owner creates, renames and
+/// archives it (VIBE-3729 D5). The id never changes; a rename moves no
+/// reference, because a task names its Project by id, never by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectView {
+    /// The stable id.
+    pub project: ProjectId,
+    /// The name a person gave it: one project label, the one rule for a
+    /// Project's name wherever it is drawn (ONE-PROJECT-LABEL-RULE).
+    pub name: ProjectLabel,
+    /// Active or archived.
+    pub state: ProjectState,
+    /// The record revision: 1 at create, one more for each rename or
+    /// archive. A rename or an archive names the revision it read.
+    pub revision: u64,
+}
+
+/// The most Projects in one [`ProjectsPage`].
+pub const PROJECTS_PAGE_MAX: usize = 100;
+
+/// One page of the caller's Projects, in id order (S1 member 2). A page
+/// never holds a Project of another record scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectsPage {
+    /// The page's Projects, in id order.
+    pub projects: crate::ident::BoundedVec<ProjectView, PROJECTS_PAGE_MAX>,
+    /// The Project id to ask after for the next page; absent on the last
+    /// page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<ProjectId>,
+    /// Whether the list is whole: true only on the last page.
+    pub complete: bool,
+}
+
+/// A Project mutation by a principal that is not a person: only the owner
+/// creates, renames or archives the Work Project; no agent does
+/// (VIBE-3729 D5).
+pub const PROJECT_OWNER_ONLY: &str = "project_owner_only";
+/// A create while the scope holds an active Project: personal 0.7 holds
+/// one Work Project (Master §4.1). The reason names the active one.
+pub const PROJECT_EXISTS: &str = "project_exists";
+/// A rename or archive of an archived Project, or a task that names an
+/// archived Project.
+pub const PROJECT_ARCHIVED: &str = "project_archived";
+/// A task names a Project its record scope does not hold. A read of such a
+/// Project answers Work's `not_found`.
+pub const PROJECT_NOT_FOUND: &str = "project_not_found";
+/// A task revision that names another Project than the task's: no move
+/// between Projects in 0.7 (VIBE-3729 D5).
+pub const PROJECT_MOVE_NOT_SERVED: &str = "project_move_not_served";
+/// A Project name that is not a project label
+/// ([`crate::relay_documents::ProjectLabel`]); the service names the label
+/// rule's own code as the detail.
+pub const PROJECT_NAME_INVALID: &str = "project_name_invalid";
+
 /// The verification of the candidate ended failed: the executor refused the
 /// hand-over or reported a failure, or Work settled it failed itself
 /// because no start was left that would be handed the check: its
@@ -1104,6 +1248,23 @@ pub const VERIFICATION_PENDING: &[&str] = &[VERIFICATION_RECORDED, VERIFICATION_
 /// ([`WorkPort::offer_verification`]). The same word the disposition
 /// refusals use for the same fact ([`DispositionRefusal::CandidateMismatch`]).
 pub const OFFER_CANDIDATE_MISMATCH: &str = "candidate_mismatch";
+
+/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
+/// verdict because it names a verifier other than the one the commission
+/// sealed: hv-control's `Refusal::NotVerifier`, whose `reason()` is this word.
+/// It is answered once, to the call that drives the check to its end
+/// ([`WorkPort::status`]), and the attempt then reads the
+/// `verification_verdict_refused` end (VERIFY-SAYS-REFUSED). Of the verdict's
+/// Final refusals only this one and [`NOT_INDEPENDENT`] reach the wire as a
+/// word; the others travel as typed variants ([`DispositionRefusal`],
+/// [`CommissionRefusal`]) or as [`WorkError::NotFound`].
+pub const NOT_VERIFIER: &str = "not_verifier";
+
+/// The reason of [`WorkError::Refused`] when Work refuses a completed check's
+/// verdict because its verifier is the candidate's producer: hv-control's
+/// `Refusal::NotIndependent`, whose `reason()` is this word. Answered as
+/// [`NOT_VERIFIER`] is.
+pub const NOT_INDEPENDENT: &str = "not_independent";
 
 /// The reason of [`WorkError::Refused`] when the asking session's executor
 /// did not take the verification attempt an offer handed it
@@ -1709,6 +1870,27 @@ pub trait WorkPort {
         Err(WorkError::Unavailable)
     }
 
+    /// Whether the last call on this port was sent and its answer was not
+    /// read.
+    ///
+    /// `true` says: the last call on this port went out whole to the Work
+    /// store's keeper, and no answer came that says what the keeper did.
+    /// The call may have been applied. Such an end is "not known", never
+    /// "not done": a caller reads this before it tells a person that
+    /// nothing was recorded, and before it calls again. The call itself
+    /// answered [`WorkError::Unavailable`].
+    ///
+    /// The answer is of the last call alone: it is reset at the start of
+    /// the next call on the same port, and a call that was never sent
+    /// answers `false`.
+    ///
+    /// The default answers `false`: a port that reaches its Work in its own
+    /// process has no call that is sent and not answered. A port that
+    /// carries its calls to another process answers from its own mark.
+    fn last_call_ended_unanswered(&self) -> bool {
+        false
+    }
+
     /// One page of the tasks the caller's record scope holds, in task id
     /// order, after `after` (a task id of that same scope, from the last
     /// page's [`TasksPage::next`]). The owner reads them through its
@@ -1764,6 +1946,14 @@ pub struct TaskSummary {
     /// Its open commission, when one is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_commission: Option<CommissionId>,
+    /// The Work Project its TaskSpec names as its one accounting Project
+    /// (Master section 4.1), when it names one. Absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub project: Option<ProjectId>,
 }
 
 /// One page of [`WorkPort::tasks`].
@@ -1779,4 +1969,17 @@ pub struct TasksPage {
     /// records that it covers every task, and this is the last page. A
     /// short page never reads as whole on its own.
     pub complete: bool,
+    /// The serving owner's clock, in Unix milliseconds, when this page's
+    /// one read was taken (C3.1, the workspace track's work-view read): the
+    /// read basis a person sees beside the page. It is the source's time and
+    /// is shown as such. A reader takes a page's age on its own clock, from
+    /// when it received the answer, never by subtracting this from its own
+    /// clock. Absent, never `null`, from a writer that does not stamp it: the
+    /// reader then shows the age as unknown, never as fresh.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub read_at_unix_ms: Option<u64>,
 }

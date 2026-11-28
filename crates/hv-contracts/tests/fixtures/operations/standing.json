@@ -1,0 +1,31 @@
+{
+  "schema": "hypervibe.operations-readings/1",
+  "read_at_unix_ms": 1795000000000,
+  "readings": [
+    {
+      "id": "throttle/paid",
+      "value": 1740000,
+      "title": "paid today",
+      "unit": "micro_usd",
+      "standing": "measurement"
+    },
+    {
+      "id": "perf/glance.first_tile",
+      "value": 50,
+      "unit": "ms",
+      "standing": "existing_target"
+    },
+    {
+      "id": "perf/glance.first_tile_next",
+      "value": 40,
+      "unit": "ms",
+      "standing": "proposed_target"
+    },
+    {
+      "id": "throttle/paid.limit",
+      "value": 20000000,
+      "unit": "micro_usd",
+      "standing": "adopted_limit"
+    }
+  ]
+}

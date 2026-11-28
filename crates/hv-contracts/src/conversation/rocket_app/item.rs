@@ -32,7 +32,9 @@ use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Name, OperationId, Revision,
     ShortText, TABLE_COLUMNS_MAX,
 };
-use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, RiskFlag, wire_enum};
+use crate::model::{
+    Engine, GrantScope, ModelRef, ReasoningForm, RequestClass, RiskFlag, wire_enum,
+};
 use crate::package::PackageId;
 use crate::upload::UploadRef;
 
@@ -227,6 +229,10 @@ wire_enum! {
         /// A commission to commit or revise: the item form of a
         /// `work/commission` request (S15).
         Commission = "commission",
+        /// An inline explainer the agent wrote (VIBE-3726, the coordinator's
+        /// ruling A5): static markup drawn in a sandboxed frame, with a text
+        /// fallback every view can draw.
+        Explainer = "explainer",
     }
 }
 
@@ -287,13 +293,23 @@ wire_enum! {
         /// Lanes directory, binds to this option by its id, never by its
         /// role; which key it is belongs to each client's keymap.
         AllowOnce = "allow_once",
-        /// Allow this and the same request from now on. It needs an
-        /// explicit selection: never a single key and never the fallback.
+        /// Allow this and the same request from now on: this exact call, for
+        /// this session (the shell card's "always"). It needs an explicit
+        /// selection: never a single key and never the fallback.
         AllowAlways = "allow_always",
         /// Refuse.
         Deny = "deny",
         /// Edit the request before it runs, where an editor exists.
         Edit = "edit",
+        /// Allow this tool, any arguments, for this session (VIBE-3724). A
+        /// standing answer: armed by its key and applied only by one more key
+        /// on the same card, never the fallback.
+        AllowTool = "allow_tool",
+        /// Allow every built-in tool for this session (VIBE-3724): every
+        /// `contained` call, never one that starts a process or a run,
+        /// outlives the session, or is opaque (a plugin tool). A standing
+        /// answer, as [`ApprovalDecision::AllowTool`].
+        AllowAllTools = "allow_all_tools",
     }
 }
 
@@ -302,7 +318,10 @@ impl ApprovalDecision {
     /// approve, `deny` rejects, `edit` is custom.
     pub fn role(self) -> OptionRole {
         match self {
-            ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways => OptionRole::Approve,
+            ApprovalDecision::AllowOnce
+            | ApprovalDecision::AllowAlways
+            | ApprovalDecision::AllowTool
+            | ApprovalDecision::AllowAllTools => OptionRole::Approve,
             ApprovalDecision::Deny => OptionRole::Reject,
             ApprovalDecision::Edit => OptionRole::Custom,
         }
@@ -313,6 +332,27 @@ impl ApprovalDecision {
     pub fn option_id(self) -> Name {
         super::request::option_id(crate::model::WireEnum::wire(self))
     }
+
+    /// Whether the answer stands past this call: `allow_always`,
+    /// `allow_tool` or `allow_all_tools`. Only a terminal's connection may
+    /// answer one ([`super::rpc::STANDING_ANSWER_FROM_VIEW`]).
+    pub fn is_standing(self) -> bool {
+        matches!(
+            self,
+            ApprovalDecision::AllowAlways
+                | ApprovalDecision::AllowTool
+                | ApprovalDecision::AllowAllTools
+        )
+    }
+
+    /// The options an approval offers when its request names no offered set:
+    /// the four answers of `rocket.app/1` before VIBE-3724.
+    pub const V1_OFFER: [ApprovalDecision; 4] = [
+        ApprovalDecision::AllowOnce,
+        ApprovalDecision::AllowAlways,
+        ApprovalDecision::Deny,
+        ApprovalDecision::Edit,
+    ];
 }
 
 wire_enum! {
@@ -391,9 +431,57 @@ pub struct Item {
     pub actions: BoundedVec<ActionId, LIST_MAX>,
     /// The kind and its body: `{"kind": ..., "body": {...}}`.
     pub body: ItemBody,
+    /// A small model's one-line summary of the work stretch this item ends
+    /// (VIBE-3726's record word; the coordinator's ruling A6): carried by the
+    /// stretch's LAST call, naming its FIRST call, a stretch and a call as
+    /// the shared client-rules table `crates/hv-contracts/conformance/
+    /// client-rules/stretch.json` defines them; this text states no rule of
+    /// its own. Absent when there is no summary (off, failed, slow, over the
+    /// cap); never written as `null`. Written once, after the stretch closed,
+    /// by a second `item_completed` that only adds it
+    /// ([`completed_amendment`]).
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stretch_summary: Option<StretchSummary>,
+}
+
+/// A work stretch's summary (VIBE-3726): one plain line, never markup, a
+/// link or an act, and never fed to any model or tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StretchSummary {
+    /// The model's line.
+    pub text: Label,
+    /// The stretch's first call.
+    pub first_item: ItemId,
+    /// The auxiliary call that wrote it; its call record's request class is
+    /// `summary`.
+    pub summary_call: OperationId,
+}
+
+/// Whether `next`, a second `item_completed` for the item `prev` completed,
+/// is an admitted amendment (VIBE-3726): it may differ from `prev` ONLY by
+/// adding a [`StretchSummary`] where `prev` had none, and every other member
+/// and the item's identity stay equal. The engine asks it before it emits.
+pub fn completed_amendment(prev: &Item, next: &Item) -> bool {
+    if prev.stretch_summary.is_some() || next.stretch_summary.is_none() {
+        return false;
+    }
+    let mut stripped = next.clone();
+    stripped.stretch_summary = None;
+    &stripped == prev
 }
 
 /// An item's kind and body, adjacently tagged (`kind`, `body`).
+///
+/// A tool item is the most common kind and the largest since record word 6
+/// (`ToolBody.refused_by` and `.mention`); boxing it would add an allocation
+/// to every tool item decoded, folded and stored, so the size is kept, as
+/// the crate's other wire enums keep theirs (`contribution`, `session_list`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -441,6 +529,9 @@ pub enum ItemBody {
     /// A commission card (S15): the `/hypercode` draft, committed or
     /// superseded.
     Commission(CommissionCard),
+    /// An inline explainer (VIBE-3726): static markup under its caps, with a
+    /// text fallback that the terminal and every other view draw.
+    Explainer(ExplainerBody),
 }
 
 impl ItemBody {
@@ -466,13 +557,14 @@ impl ItemBody {
             ItemBody::Artifact(_) => ItemKind::Artifact,
             ItemBody::Result(_) => ItemKind::Result,
             ItemBody::Commission(_) => ItemKind::Commission,
+            ItemBody::Explainer(_) => ItemKind::Explainer,
         }
     }
 }
 
 /// A message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "MessageBodyWire")]
 pub struct MessageBody {
     /// The observed controls of the call that produced this reply.
     #[serde(deserialize_with = "crate::ident::nullable")]
@@ -496,6 +588,75 @@ pub struct MessageBody {
         skip_serializing_if = "no_attachments"
     )]
     pub attachments: BoundedVec<UploadRef, MESSAGE_ATTACHMENTS_MAX>,
+    /// Which part of the reply an assistant message is: commentary while
+    /// the turn works, or the turn's answer, written from the engine's own
+    /// finish branch (VIBE-3726's record word; the coordinator's ruling A1).
+    /// Absent when there is no fact and on every other role; never written as
+    /// `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub part: Option<MessagePart>,
+}
+
+/// The wire form of a [`MessageBody`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageBodyWire {
+    /// The observed controls of the call that produced this reply.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    controls: Option<ReplyControls>,
+    /// Who wrote it.
+    role: MessageRole,
+    /// Its text, or its first chunk; `None` while the first delta is pending.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    text: Option<Content>,
+    /// Whether the text is longer than this chunk and must be paged.
+    truncated: bool,
+    /// The files a person attached, as references to stored copies in the
+    /// uploads place (row 5c-18; record word 4, R11): never their bytes,
+    /// their content or a local path, and only files whose upload finished.
+    /// Absent when there are none, and in a record written before word 4;
+    /// never written as `null` or as an empty list (one state, one form: a
+    /// present empty list is refused).
+    #[serde(
+        default,
+        deserialize_with = "some_attachments",
+        skip_serializing_if = "no_attachments"
+    )]
+    attachments: BoundedVec<UploadRef, MESSAGE_ATTACHMENTS_MAX>,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    part: Option<MessagePart>,
+}
+
+impl TryFrom<MessageBodyWire> for MessageBody {
+    type Error = &'static str;
+
+    fn try_from(wire: MessageBodyWire) -> Result<MessageBody, &'static str> {
+        if wire.part.is_some() && wire.role != MessageRole::Assistant {
+            return Err("only an assistant message names its part");
+        }
+        Ok(MessageBody {
+            controls: wire.controls,
+            role: wire.role,
+            text: wire.text,
+            truncated: wire.truncated,
+            attachments: wire.attachments,
+            part: wire.part,
+        })
+    }
+}
+
+wire_enum! {
+    /// Which part of a reply an assistant message is (VIBE-3726).
+    pub enum MessagePart {
+        /// Words while the turn works.
+        Commentary = "commentary",
+        /// The turn's answer.
+        Answer = "answer",
+    }
 }
 
 /// The most files one message attaches (record word 4, R11). The per-file
@@ -622,17 +783,139 @@ pub struct ToolBody {
         skip_serializing_if = "Option::is_none"
     )]
     pub origin: Option<ToolOrigin>,
-    /// The operation, when the tool's own definition declares it as a read
-    /// or a search (record word 4, R7): written by the engine from the
-    /// native tool, never guessed from a tool's name. Absent for every
-    /// other tool, an MCP tool included; a client then keeps the tool's own
-    /// name.
+    /// The operation the tool's own definition declares (record word 4, R7;
+    /// edit, command, fetch and agent added by VIBE-3724's record word):
+    /// written by the engine from the native tool, never guessed from a
+    /// tool's name. Absent for every other tool, an MCP tool included; a
+    /// client then keeps the tool's own name.
     #[serde(
         default,
         deserialize_with = "crate::ident::present",
         skip_serializing_if = "Option::is_none"
     )]
     pub operation: Option<ToolOperation>,
+    /// What the call touched, from admission's resolution, never from the
+    /// model's words (VIBE-3724's record word): absent when there is no
+    /// fact; never written as `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target: Option<ToolTarget>,
+    /// What admitted the call: a person's answer to it, a policy rule, or a
+    /// standing grant with its scope (VIBE-3724's record word): absent when
+    /// there is no fact; never written as `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub admitted_by: Option<AdmittedBy>,
+    /// Why the call was refused, when a protected floor refused it
+    /// (VIBE-3724's record word): absent when there is no fact; never
+    /// written as `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refusal: Option<ToolRefusal>,
+    /// What refused the call, when policy, a hook, the sandbox or a
+    /// person's answer refused it (record word 6). Absent for a call that was
+    /// not refused, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refused_by: Option<ToolDecisionSource>,
+    /// The provider resource this call resolved, from the provider's resolve
+    /// answer at this call (record word 6, G24). Never taken from the model's
+    /// arguments or words. Absent for a call that resolved no provider
+    /// resource, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mention: Option<crate::mention::MentionRef>,
+}
+
+/// What a call touched (VIBE-3724): a resolved path, a network host, or
+/// both; at least one is named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ToolTargetWire")]
+pub struct ToolTarget {
+    /// The resolved path, as admission resolved it.
+    pub path: Option<Label>,
+    /// The network host, its own fact.
+    pub host: Option<Label>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolTargetWire {
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    path: Option<Label>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    host: Option<Label>,
+}
+
+impl TryFrom<ToolTargetWire> for ToolTarget {
+    type Error = &'static str;
+
+    fn try_from(wire: ToolTargetWire) -> Result<ToolTarget, &'static str> {
+        if wire.path.is_none() && wire.host.is_none() {
+            return Err("a target names a path, a host or both");
+        }
+        Ok(ToolTarget {
+            path: wire.path,
+            host: wire.host,
+        })
+    }
+}
+
+/// What admitted a call (VIBE-3724), adjacently tagged (`kind`, `body`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum AdmittedBy {
+    /// A person's answer to this call.
+    Asked {},
+    /// A policy rule.
+    Rule {
+        /// The rule.
+        rule: Name,
+    },
+    /// A standing grant of this session, with its scope.
+    Grant {
+        /// The grant's scope.
+        scope: GrantScope,
+    },
+}
+
+wire_enum! {
+    /// Why a protected floor refused a call (VIBE-3724). A later kind is a
+    /// later word.
+    pub enum ToolRefusalKind {
+        /// A read under a read-protected floor entry.
+        ProtectedRead = "protected_read",
+    }
+}
+
+/// A floor's refusal of a call (VIBE-3724).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolRefusal {
+    /// The kind.
+    pub kind: ToolRefusalKind,
+    /// The floor entry's own pattern, such as `$HYPER_HOME/keys`.
+    pub pattern: Content,
 }
 
 /// Where a tool comes from (record word 4, R6), adjacently tagged (`kind`,
@@ -664,7 +947,250 @@ wire_enum! {
         Read = "read",
         /// It searches files.
         Search = "search",
+        /// It edits or writes files (edit, write, apply_patch).
+        Edit = "edit",
+        /// It runs or drives a process (the shell family).
+        Command = "command",
+        /// It fetches from the network (web_fetch).
+        Fetch = "fetch",
+        /// It starts, messages, waits for or interrupts an agent.
+        Agent = "agent",
     }
+}
+
+/// What decided a tool call's refusal (record word 6): the bounded twin of
+/// [`crate::ports::policy::DecisionSource`] on the conversation wire, with
+/// the same kind words. It carries no policy layer because that layer is not
+/// part of the rocket.app/1 document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ToolDecisionSource {
+    /// A protected-floor entry.
+    ProtectedFloor { pattern: Label },
+    /// A rule.
+    Rule {
+        id: Id,
+        effect: crate::ports::policy::RuleEffect,
+    },
+    /// A session grant from `allow_always`.
+    Grant { request: Id },
+    /// A session grant that matched but had expired.
+    GrantExpired {
+        request: Id,
+        expires_at_unix_ms: u64,
+    },
+    /// The permission mode.
+    Mode {
+        mode: crate::ports::policy::PermissionMode,
+    },
+    /// The workspace's trust.
+    Trust {
+        trust: crate::ports::policy::WorkspaceTrust,
+    },
+    /// A hook.
+    Hook {
+        id: Id,
+        class: crate::ports::hooks::HookClass,
+    },
+    /// The executor's sandbox refused.
+    Sandbox {},
+    /// The command parser could not account for the command.
+    Opaque {},
+    /// A person's answer to an approval.
+    Approval {
+        request: Id,
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        answered_via: Option<Name>,
+    },
+    /// An approval expired. The fallback is deny.
+    Expiry { request: Id },
+}
+
+impl TryFrom<&crate::ports::policy::DecisionSource> for ToolDecisionSource {
+    type Error = crate::ident::BoundError;
+
+    fn try_from(source: &crate::ports::policy::DecisionSource) -> Result<Self, Self::Error> {
+        use crate::ports::policy::DecisionSource as S;
+        Ok(match source {
+            S::ProtectedFloor { pattern, layer: _ } => Self::ProtectedFloor {
+                pattern: Label::new(pattern)?,
+            },
+            S::Rule {
+                id,
+                layer: _,
+                effect,
+            } => Self::Rule {
+                id: Id::new(id)?,
+                effect: *effect,
+            },
+            S::Grant { request } => Self::Grant {
+                request: Id::new(request)?,
+            },
+            S::GrantExpired {
+                request,
+                expires_at_unix_ms,
+            } => Self::GrantExpired {
+                request: Id::new(request)?,
+                expires_at_unix_ms: *expires_at_unix_ms,
+            },
+            S::Mode { mode } => Self::Mode { mode: *mode },
+            S::Trust { trust } => Self::Trust { trust: *trust },
+            S::Hook { id, class } => Self::Hook {
+                id: Id::new(id)?,
+                class: *class,
+            },
+            S::Sandbox => Self::Sandbox {},
+            S::Opaque => Self::Opaque {},
+            S::Approval {
+                request,
+                answered_via,
+            } => Self::Approval {
+                request: Id::new(request)?,
+                answered_via: answered_via.as_deref().map(Name::new).transpose()?,
+            },
+            S::Expiry { request } => Self::Expiry {
+                request: Id::new(request)?,
+            },
+        })
+    }
+}
+
+/// The most bytes an explainer's markup may hold (VIBE-3726).
+pub const EXPLAINER_MARKUP_MAX: usize = 16 * 1024;
+/// The tallest an explainer may be drawn, in CSS pixels (VIBE-3726).
+pub const EXPLAINER_HEIGHT_MAX: u32 = 1200;
+
+/// An inline explainer (VIBE-3726; the coordinator's ruling A5, class C under
+/// rocket-review's conditions). The model writes static markup and a text
+/// fallback; a page draws the markup in a sandboxed frame that grants no
+/// script, no same origin, no forms, no popups and no navigation, and every
+/// other view draws the fallback only. The markup is never put into any
+/// other view and is escaped wherever it is quoted. Decode refuses, as defence
+/// in depth (the frame is the boundary), a script, an event attribute, a
+/// form, an embedded frame or object, and any address that is not a fragment
+/// or a `data:image/` value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ExplainerBodyWire")]
+pub struct ExplainerBody {
+    /// Its title.
+    pub title: Label,
+    /// The static markup, at most [`EXPLAINER_MARKUP_MAX`] bytes.
+    pub markup: Content,
+    /// The words every view without a frame draws; always present.
+    pub text_fallback: Content,
+    /// The tallest it may be drawn, 1 to [`EXPLAINER_HEIGHT_MAX`].
+    pub height_max: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExplainerBodyWire {
+    title: Label,
+    markup: Content,
+    text_fallback: Content,
+    height_max: u32,
+}
+
+impl TryFrom<ExplainerBodyWire> for ExplainerBody {
+    type Error = String;
+
+    fn try_from(wire: ExplainerBodyWire) -> Result<ExplainerBody, String> {
+        if wire.markup.as_str().len() > EXPLAINER_MARKUP_MAX {
+            return Err(format!(
+                "an explainer's markup is at most {EXPLAINER_MARKUP_MAX} bytes"
+            ));
+        }
+        if wire.height_max == 0 || wire.height_max > EXPLAINER_HEIGHT_MAX {
+            return Err(format!(
+                "an explainer's height is 1 to {EXPLAINER_HEIGHT_MAX}"
+            ));
+        }
+        if let Some(why) = explainer_markup_problem(wire.markup.as_str()) {
+            return Err(format!("an explainer's markup is refused: {why}"));
+        }
+        Ok(ExplainerBody {
+            title: wire.title,
+            markup: wire.markup,
+            text_fallback: wire.text_fallback,
+            height_max: wire.height_max,
+        })
+    }
+}
+
+/// Why `markup` is not static markup an explainer may carry, or `None`
+/// (VIBE-3726). Defence in depth beside the page's sandboxed frame.
+pub fn explainer_markup_problem(markup: &str) -> Option<&'static str> {
+    let lower = markup.to_ascii_lowercase();
+    for (tag, why) in [
+        ("<script", "a script element"),
+        ("<iframe", "an embedded frame"),
+        ("<frame", "an embedded frame"),
+        ("<object", "an embedded object"),
+        ("<embed", "an embedded object"),
+        ("<form", "a form"),
+        ("<input", "a form control"),
+        ("<button", "a form control"),
+        ("<link", "a linked resource"),
+        ("<meta", "a meta element"),
+        ("<base", "a base address"),
+        ("<style", "a style element (inline style attributes only)"),
+    ] {
+        if lower.contains(tag) {
+            return Some(why);
+        }
+    }
+    if lower.contains("javascript:") || lower.contains("vbscript:") {
+        return Some("a script address");
+    }
+    // An event attribute: `on<letters>` then `=` after optional spaces, where
+    // `on` starts an attribute name (after a space, a quote or a slash).
+    let bytes = lower.as_bytes();
+    for i in 1..bytes.len().saturating_sub(2) {
+        let before = bytes[i - 1];
+        let starts_name = matches!(before, b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'"' | b'\'');
+        if starts_name && bytes[i] == b'o' && bytes[i + 1] == b'n' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j > i + 2 {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    return Some("an event attribute");
+                }
+            }
+        }
+    }
+    // Every address an attribute or a style names is a fragment or a data image.
+    for key in [
+        "src=",
+        "href=",
+        "action=",
+        "formaction=",
+        "poster=",
+        "background=",
+        "srcset=",
+        "url(",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let start = from + at + key.len();
+            let value = lower[start..]
+                .trim_start_matches(|c: char| c == '"' || c == '\'' || c.is_ascii_whitespace());
+            if !(value.starts_with('#') || value.starts_with("data:image/")) {
+                return Some("an address that is not a fragment or a data image");
+            }
+            from = start;
+        }
+    }
+    None
 }
 
 /// A file change.
@@ -734,6 +1260,87 @@ pub struct ApprovalBody {
     /// The committed answer, once there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub decision: Option<ApprovalDecision>,
+    /// The all-built-in-tools grant an `allow_all_tools` answer writes,
+    /// shown before the answer as [`ApprovalBody::always`] is (VIBE-3724's
+    /// record word): absent when the card does not offer it; never written as
+    /// `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub all_tools: Option<AllToolsCeiling>,
+    /// Whether `summary` was cut to its bound (record word 6). A word-6
+    /// writer writes it on every approval, true or false. Absent in a record
+    /// written before word 6, and never `null`.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub summary_cut: Option<bool>,
+    /// Where the committed answer was given (record word 6). Absent while
+    /// there is no answer, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answered_via: Option<crate::conversation::index::AnsweredVia>,
+}
+
+wire_enum! {
+    /// A reach an all-built-in-tools grant leaves out (VIBE-3724): the
+    /// card says what it does not cover.
+    pub enum LeftOutReach {
+        /// A call that starts a process or runs code.
+        StartsProcess = "starts_process",
+        /// A call that starts an agent's run.
+        StartsRun = "starts_run",
+        /// A call whose effect outlives the session.
+        OutlivesSession = "outlives_session",
+        /// A call that reaches the network (a web fetch).
+        ReachesNetwork = "reaches_network",
+        /// A call whose reach is not known (a plugin or MCP tool).
+        Opaque = "opaque",
+    }
+}
+
+/// The ceiling of an `allow_all_tools` grant (VIBE-3724): what it leaves out
+/// and when it ends. It leaves out every reach but `contained`, so decode
+/// refuses a list that omits one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "AllToolsCeilingWire")]
+pub struct AllToolsCeiling {
+    /// The reaches it leaves out: all five.
+    pub except: BoundedVec<LeftOutReach, 5>,
+    /// The absolute expiry in milliseconds since the Unix epoch.
+    pub expires_at_unix_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllToolsCeilingWire {
+    except: BoundedVec<LeftOutReach, 5>,
+    expires_at_unix_ms: u64,
+}
+
+impl TryFrom<AllToolsCeilingWire> for AllToolsCeiling {
+    type Error = &'static str;
+
+    fn try_from(wire: AllToolsCeilingWire) -> Result<AllToolsCeiling, &'static str> {
+        use crate::model::WireEnum;
+        if LeftOutReach::ALL
+            .iter()
+            .any(|reach| !wire.except.iter().any(|left| left == reach))
+        {
+            return Err("an all-tools ceiling leaves out every reach but contained");
+        }
+        Ok(AllToolsCeiling {
+            except: wire.except,
+            expires_at_unix_ms: wire.expires_at_unix_ms,
+        })
+    }
 }
 
 /// A policy rule reported with an approval.
@@ -785,9 +1392,24 @@ pub struct EffectChange {
     pub current: Digest,
 }
 
+/// One error code's closed detail words (record word 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorDetails {
+    /// The error item's code.
+    pub code: &'static str,
+    /// The detail words it admits.
+    pub details: &'static [&'static str],
+}
+
+/// Every code that takes a detail, with its words.
+pub const ERROR_DETAILS: &[ErrorDetails] = &[ErrorDetails {
+    code: "budget_refused",
+    details: &["daily_own", "daily_team", "commission"],
+}];
+
 /// An error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "ErrorBodyWire")]
 pub struct ErrorBody {
     /// A snake_case reason: a value of the contract value `exec.exit_reasons`
     /// (for example `stream_interrupted`, `throttle_unreachable`,
@@ -815,6 +1437,118 @@ pub struct ErrorBody {
     /// The effects compared after a bound answer, when they differ.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub effect_change: Option<EffectChange>,
+    /// The provider's refusal, on the error that ends a declined turn
+    /// (code [`MODEL_DECLINED`](super::outcome::MODEL_DECLINED); VIBE-3682
+    /// repair item 2, record word 5): the closed category and the
+    /// provider's explanation. The explanation is outside text: a reader
+    /// draws it only after the engine's text cleaner, as text, in the turn's
+    /// facts and in no row. Absent-only (a present `null` is refused), and
+    /// present only on that code.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub declined: Option<crate::ports::inference::ProviderRefusal>,
+    /// A closed word that refines `code`, from the code's row of
+    /// [`ERROR_DETAILS`]. Absent when the code has no row or the writer knows
+    /// no word, and in a record written before word 6.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub detail: Option<Name>,
+}
+
+impl ErrorBody {
+    /// Whether `detail` is one of the words [`ERROR_DETAILS`] lists for
+    /// `code`.
+    pub fn detail_admitted(code: &str, detail: &str) -> bool {
+        ERROR_DETAILS
+            .iter()
+            .find(|row| row.code == code)
+            .is_some_and(|row| row.details.contains(&detail))
+    }
+}
+
+/// The decoded members of an [`ErrorBody`] before the declined member's rule
+/// is checked: the same members with the same decoding.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ErrorBodyWire {
+    /// A snake_case reason: a value of the contract value `exec.exit_reasons`
+    /// (for example `stream_interrupted`, `throttle_unreachable`,
+    /// `pool_refused`), or `policy_refused`, `generation_stale`,
+    /// `effect_unknown`, `effect_settled`, `effect_digest_mismatch`,
+    /// `work_refused`, or `execution_holder_gone`
+    /// ([`EXECUTION_HOLDER_GONE`](super::outcome::EXECUTION_HOLDER_GONE)).
+    /// For `effect_settled` the item's status says what Work answered for a
+    /// call that was parked when an interrupt ended its turn (`refused`:
+    /// Work refused the operation, nothing ran; `completed`: the attempt ran
+    /// to its end; `cancelled`: stopped by a cancel, whether it had started
+    /// is not known; `failed`: Work's attempt failed, with Work's reason),
+    /// and `unresolved` is null.
+    code: Name,
+    /// What happened, for a person.
+    message: ShortText,
+    /// For an effect whose result is unknown (`effect_unknown`), who can
+    /// settle it, what stays retained until then, and the recovery the
+    /// engine supports (HV-RB-02/03); `None` for every other error.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    unresolved: Option<UnresolvedState>,
+    /// The refusal detail, without flattening its typed facts into prose.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    inference_refusal: Option<InferenceRefusalDetail>,
+    /// The effects compared after a bound answer, when they differ.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    effect_change: Option<EffectChange>,
+    /// The provider's refusal, on the error that ends a declined turn
+    /// (code [`MODEL_DECLINED`](super::outcome::MODEL_DECLINED); VIBE-3682
+    /// repair item 2, record word 5): the closed category and the
+    /// provider's explanation. The explanation is outside text: a reader
+    /// draws it only after the engine's text cleaner, as text, in the turn's
+    /// facts and in no row. Absent-only (a present `null` is refused), and
+    /// present only on that code.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    declined: Option<crate::ports::inference::ProviderRefusal>,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    detail: Option<Name>,
+}
+
+/// The sentence of an error that carries `declined` under another code.
+pub const DECLINED_OUTSIDE_ITS_END: &str = "declined is present only on the model_declined error";
+
+impl TryFrom<ErrorBodyWire> for ErrorBody {
+    type Error = String;
+
+    fn try_from(wire: ErrorBodyWire) -> Result<Self, Self::Error> {
+        if wire.declined.is_some() && wire.code.as_str() != super::outcome::MODEL_DECLINED {
+            return Err(DECLINED_OUTSIDE_ITS_END.to_owned());
+        }
+        if let Some(detail) = &wire.detail
+            && !ErrorBody::detail_admitted(wire.code.as_str(), detail.as_str())
+        {
+            return Err(format!(
+                "error item: detail {} is not a word of code {}",
+                detail.as_str(),
+                wire.code.as_str()
+            ));
+        }
+        Ok(Self {
+            code: wire.code,
+            message: wire.message,
+            unresolved: wire.unresolved,
+            inference_refusal: wire.inference_refusal,
+            effect_change: wire.effect_change,
+            declined: wire.declined,
+            detail: wire.detail,
+        })
+    }
 }
 
 wire_enum! {
@@ -1439,4 +2173,19 @@ pub struct ArtifactBody {
     /// `table` reference; `None` when it is missing.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub content: Option<ContentRef>,
+    /// Display text the turn produced for it (record word 6, G25).
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title: Option<Label>,
+    /// The provider resource it shows, from the provider's resolve answer
+    /// at the call (record word 6, G25).
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mention: Option<crate::mention::MentionRef>,
 }

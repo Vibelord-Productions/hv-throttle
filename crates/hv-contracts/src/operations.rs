@@ -138,8 +138,18 @@ pub struct Reading {
     pub observed_at_unix_ms: Option<u64>,
     /// The owner's title for the item, for a person.
     pub title: Option<Label>,
-    /// The unit a figure is written in; written only beside a figure.
+    /// The unit a figure is written in; written only beside a figure or a
+    /// partial, and always beside a partial.
     pub unit: Option<Unit>,
+    /// What a figure, or a partial, stands for (OPS-FR-05); written only
+    /// beside one of the two. `None` means not stated, never `measurement`.
+    pub standing: Option<Standing>,
+    /// Beside `absent` `not_measured` only: the part of a sum that could be
+    /// counted, and how many parts could not. It is never a figure: a reader
+    /// writes it as "at least" its counted part (OPS-FR-03).
+    /// Its standing, when stated, is `measurement`: an "at least" sum is never
+    /// a target or a limit (integration, 23 November 2026).
+    pub partial: Option<Partial>,
 }
 
 /// A value, or why there is none: exactly one of the two members.
@@ -171,6 +181,10 @@ struct ReadingWire {
     title: Option<Label>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unit: Option<Unit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    standing: Option<Standing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    partial: Option<Partial>,
 }
 
 impl TryFrom<ReadingWire> for Reading {
@@ -188,8 +202,36 @@ impl TryFrom<ReadingWire> for Reading {
             Some(true) => true,
             Some(false) => return Err("needs_person is written only when true"),
         };
-        if wire.unit.is_some() && !matches!(&outcome, Outcome::Value(value) if value.is_figure()) {
-            return Err("unit is written only beside a figure");
+        let figure = matches!(&outcome, Outcome::Value(value) if value.is_figure());
+        if let Some(partial) = &wire.partial {
+            match &outcome {
+                Outcome::Value(_) => {
+                    return Err("a partial is written beside absent, never a value");
+                }
+                Outcome::Absent(absent) if absent.code != AbsentCode::NotMeasured => {
+                    return Err("a partial is written only beside not_measured");
+                }
+                Outcome::Absent(_) => {}
+            }
+            if partial.uncounted == 0 {
+                return Err("a partial leaves something uncounted; a whole sum is a figure");
+            }
+            if wire.unit.is_none() {
+                return Err("a partial carries its unit");
+            }
+            if wire
+                .standing
+                .is_some_and(|standing| standing != Standing::Measurement)
+            {
+                return Err("a partial stands only as a measurement");
+            }
+        }
+        let partial = wire.partial.is_some();
+        if wire.unit.is_some() && !figure && !partial {
+            return Err("unit is written only beside a figure or a partial");
+        }
+        if wire.standing.is_some() && !figure && !partial {
+            return Err("standing is written only beside a figure or a partial");
         }
         Ok(Self {
             id: wire.id,
@@ -200,6 +242,8 @@ impl TryFrom<ReadingWire> for Reading {
             observed_at_unix_ms: wire.observed_at_unix_ms,
             title: wire.title,
             unit: wire.unit,
+            standing: wire.standing,
+            partial: wire.partial,
         })
     }
 }
@@ -220,6 +264,8 @@ impl From<Reading> for ReadingWire {
             observed_at_unix_ms: reading.observed_at_unix_ms,
             title: reading.title,
             unit: reading.unit,
+            standing: reading.standing,
+            partial: reading.partial,
         }
     }
 }
@@ -278,6 +324,39 @@ impl AbsentCode {
         Self::OverBound,
         Self::Refused,
     ];
+}
+
+crate::model::wire_enum! {
+    /// What a figure stands for (OPS-FR-05: "A figure that can be mistaken
+    /// for a limit must carry its standing"). A reading without it states
+    /// none; a reader never takes its absence for `measurement`.
+    pub enum Standing {
+        /// A value an instrument or an owner's record measured. A reader may
+        /// claim it happened; it is not a limit.
+        Measurement = "measurement",
+        /// A target that already stands. A reader may name it a target,
+        /// never a limit.
+        ExistingTarget = "existing_target",
+        /// A target proposed and not adopted: "A proposed target is never
+        /// drawn as a limit." A reader names it proposed.
+        ProposedTarget = "proposed_target",
+        /// A limit a release or a setting adopted. A reader may name it a
+        /// limit.
+        AdoptedLimit = "adopted_limit",
+    }
+}
+
+/// The counted part of a sum that cannot be stated whole, beside `absent`
+/// `not_measured` (integration, 23 November 2026). `counted` is in the
+/// reading's unit and is never negative; `uncounted` is at least 1, or the
+/// sum would be whole and written as a figure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Partial {
+    /// The sum of the parts that could be counted, in the reading's unit.
+    pub counted: u64,
+    /// How many parts could not be counted.
+    pub uncounted: u32,
 }
 
 /// A reading with no value.

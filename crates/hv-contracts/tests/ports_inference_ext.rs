@@ -18,6 +18,16 @@ use hv_contracts::ports::inference::{
     ReuseHorizon, RunBudget, RunBudgetState, RunUnpriced, ServedRoute, Settlement,
     SettlementStatus, StabilityClass, Substitution, ToolInputSchema, ToolSpec, Usage,
 };
+use hv_contracts::ports::inference::{
+    COMMISSION_BUDGET_REFUSED_DETAIL, COMMISSION_BUDGET_REFUSED_SENTENCE,
+    COMMISSION_BUDGET_UNPRICED_DETAIL, COMMISSION_BUDGET_UNREAD_DETAIL,
+    COMMISSION_CALL_NO_AMOUNT_DETAIL, COMMISSION_CALL_UNSETTLED_DETAIL,
+    COMMISSION_CHECK_GENERAL_LINE, COST_NOT_READ_SENTENCE, COST_NOT_READ_WAY_OUT,
+    COST_UNKNOWN_NO_AMOUNT_ROAD, COST_UNKNOWN_SENTENCE, COST_UNKNOWN_UNSETTLED_ROAD,
+    COST_UNKNOWN_WAY_OUT, CommissionRefusal, CostUnknownRoad, MODEL_NOT_PRICED_UNNAMED,
+    MODEL_NOT_PRICED_WAY_OUT, commission_refusal, commission_refusal_message,
+    model_not_priced_sentence,
+};
 use hv_contracts::ports::work::CommissionId;
 use serde_json::{Value, json};
 
@@ -512,6 +522,7 @@ fn no_realization_field_in_the_request() {
         controls: ControlsReceipt::default(),
         replay: Vec::new(),
         stop: None,
+        refusal: None,
     };
     let outcome = serde_json::to_value(&outcome).unwrap();
     assert_eq!(
@@ -729,4 +740,136 @@ fn a_stream_without_a_time_limit_answers_no_cut_cause() {
         fn cancel(&mut self) {}
     }
     assert_eq!(Plain.cut_cause(), None);
+}
+
+/// CAD-3612 (the refusal family, final 25 Nov 2026): each detail of the
+/// cause `commission_budget` has its own lines, the sentence first, and a
+/// detail the engine does not know has the general line alone. The two
+/// unknown-cost roads share one sentence and differ by their road line.
+/// Mutations that make it red: a road line swapped, a way out dropped, the
+/// raw detail word printed for an unknown detail.
+#[test]
+fn each_commission_refusal_detail_has_its_own_message_lines() {
+    let model = Some("claude/fable");
+    let cases = [
+        (
+            COMMISSION_CALL_UNSETTLED_DETAIL,
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_UNSETTLED_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            ),
+        ),
+        (
+            COMMISSION_CALL_NO_AMOUNT_DETAIL,
+            format!(
+                "{COST_UNKNOWN_SENTENCE}\n{COST_UNKNOWN_NO_AMOUNT_ROAD}\n{COST_UNKNOWN_WAY_OUT}"
+            ),
+        ),
+        (
+            COMMISSION_BUDGET_UNREAD_DETAIL,
+            format!("{COST_NOT_READ_SENTENCE}\n{COST_NOT_READ_WAY_OUT}"),
+        ),
+        (
+            COMMISSION_BUDGET_UNPRICED_DETAIL,
+            format!(
+                "{}\n{MODEL_NOT_PRICED_WAY_OUT}",
+                model_not_priced_sentence(model)
+            ),
+        ),
+        (
+            COMMISSION_BUDGET_REFUSED_DETAIL,
+            COMMISSION_BUDGET_REFUSED_SENTENCE.to_owned(),
+        ),
+        (
+            "commission_budget_word_from_a_later_service",
+            COMMISSION_CHECK_GENERAL_LINE.to_owned(),
+        ),
+    ];
+    for (detail, expected) in cases {
+        let message = commission_refusal_message(detail, model);
+        assert_eq!(
+            message, expected,
+            "OBSERVED the message for detail {detail} (left); EXPECTED its own lines (right)"
+        );
+        assert!(
+            !message.contains("commission_budget_word_from_a_later_service"),
+            "OBSERVED the raw detail word in a person's message: {message}"
+        );
+    }
+    assert_eq!(
+        model_not_priced_sentence(Some("claude/fable")),
+        "claude/fable is not priced, so this run's budget cannot count the call · the call was not sent"
+    );
+    assert_eq!(model_not_priced_sentence(None), MODEL_NOT_PRICED_UNNAMED);
+}
+
+/// The view tells the family apart only through [`commission_refusal`],
+/// never by the bytes of a message: each message the engine writes reads
+/// back as its own case, the road included; a daily budget, the
+/// over-budget sentence, another code, and a first line that only
+/// resembles the general line read as none. Mutations that make it red:
+/// the general line matched by prefix; the code not checked; the road
+/// line not read.
+#[test]
+fn the_commission_refusal_reads_back_each_message_and_nothing_looser() {
+    let model = Some("claude/fable");
+    let read = |detail: &str| {
+        commission_refusal("budget_refused", &commission_refusal_message(detail, model))
+    };
+    assert_eq!(
+        read(COMMISSION_CALL_UNSETTLED_DETAIL),
+        Some(CommissionRefusal::CostUnknown {
+            road: CostUnknownRoad::ModelServiceStopped
+        })
+    );
+    assert_eq!(
+        read(COMMISSION_CALL_NO_AMOUNT_DETAIL),
+        Some(CommissionRefusal::CostUnknown {
+            road: CostUnknownRoad::NoRecordedAmount
+        })
+    );
+    assert_eq!(
+        read(COMMISSION_BUDGET_UNREAD_DETAIL),
+        Some(CommissionRefusal::CostNotRead)
+    );
+    assert_eq!(
+        read(COMMISSION_BUDGET_UNPRICED_DETAIL),
+        Some(CommissionRefusal::ModelNotPriced)
+    );
+    assert_eq!(
+        commission_refusal(
+            "budget_refused",
+            &commission_refusal_message(COMMISSION_BUDGET_UNPRICED_DETAIL, None)
+        ),
+        Some(CommissionRefusal::ModelNotPriced)
+    );
+    assert_eq!(
+        read("commission_budget_word_from_a_later_service"),
+        Some(CommissionRefusal::General)
+    );
+    assert_eq!(read(COMMISSION_BUDGET_REFUSED_DETAIL), None);
+    assert_eq!(
+        commission_refusal(
+            "budget_refused",
+            "Your daily budget is used · the call was not sent · resets 00:00 UTC"
+        ),
+        None
+    );
+    assert_eq!(
+        commission_refusal("pool_refused", COMMISSION_CHECK_GENERAL_LINE),
+        None,
+        "OBSERVED a case for another code; EXPECTED the family only under budget_refused"
+    );
+    assert_eq!(
+        commission_refusal(
+            "budget_refused",
+            &format!("{COMMISSION_CHECK_GENERAL_LINE} later")
+        ),
+        None,
+        "OBSERVED General for a first line that only begins like the general line"
+    );
+    assert_eq!(
+        commission_refusal("budget_refused", COST_UNKNOWN_SENTENCE),
+        None,
+        "OBSERVED a cost-unknown case with no road line; EXPECTED none"
+    );
 }
