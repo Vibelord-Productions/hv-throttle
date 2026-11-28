@@ -26228,6 +26228,119 @@ mod tests {
         );
     }
 
+    /// VIBE-3916: with no remote key every pool dialect serves only its own
+    /// managed client token, on the carrier its managed clients use: no
+    /// credential and another pool's token are refused, never `local_open`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn without_a_remote_key_every_pool_serves_only_its_managed_token() {
+        let config = config_with_accounts(Vec::new());
+        assert!(config.server.remote_key.is_none());
+        let runtime = Arc::new(Runtime::new());
+        let (state, _) =
+            build_app_state(config, StateStore::new_empty(), None, None, &runtime).unwrap();
+        let token = |pool: &str| {
+            state
+                .managed_local_tokens
+                .for_pool(pool)
+                .unwrap_or_else(|| panic!("a managed token for {pool}"))
+                .to_owned()
+        };
+        let api_key = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-api-key", value.parse().unwrap());
+            headers
+        };
+        let bearer = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {value}").parse().unwrap(),
+            );
+            headers
+        };
+        let refused = |result: Result<RequestAuthorization, ProxyError>, case: &str| {
+            assert!(
+                matches!(result, Err(ProxyError::Unauthorized)),
+                "OBSERVED {case} admitted with no remote key; EXPECTED 401"
+            );
+        };
+        let served = |result: Result<RequestAuthorization, ProxyError>, case: &str| {
+            let authorization = result.unwrap_or_else(|_| panic!("{case}: refused"));
+            assert!(authorization.credential_ref().is_some(), "{case}");
+        };
+        let empty = HeaderMap::new();
+
+        // The Anthropic-wire pools take their token on x-api-key.
+        for (dialect, pool, foreign) in [
+            (AnthropicDialect::CLAUDE, "claude", "codex"),
+            (AnthropicDialect::KIMI, "kimi", "claude"),
+            (AnthropicDialect::MUSE_CODE, "muse-code", "claude"),
+            (AnthropicDialect::ZAI, "zai", "claude"),
+        ] {
+            refused(
+                dialect.authorize(&state, &empty),
+                &format!("{pool}: no credential"),
+            );
+            refused(
+                dialect.authorize(&state, &api_key("not-a-managed-token")),
+                &format!("{pool}: an unknown key"),
+            );
+            refused(
+                dialect.authorize(&state, &api_key(&token(foreign))),
+                &format!("{pool}: the {foreign} pool's token"),
+            );
+            served(
+                dialect.authorize(&state, &api_key(&token(pool))),
+                &format!("{pool}: its own token on x-api-key"),
+            );
+        }
+        // Kimi takes no bearer carrier; Claude, Muse Code and Z.ai do.
+        refused(
+            AnthropicDialect::KIMI.authorize(&state, &bearer(&token("kimi"))),
+            "kimi: its token on the bearer carrier",
+        );
+        for (dialect, pool) in [
+            (AnthropicDialect::CLAUDE, "claude"),
+            (AnthropicDialect::MUSE_CODE, "muse-code"),
+            (AnthropicDialect::ZAI, "zai"),
+        ] {
+            served(
+                dialect.authorize(&state, &bearer(&token(pool))),
+                &format!("{pool}: its own token on the bearer carrier"),
+            );
+        }
+
+        // The OpenAI-shaped pools take their token on Bearer only.
+        refused(
+            CodexDialect.authorize(&state, &empty),
+            "codex: no credential",
+        );
+        refused(
+            CodexDialect.authorize(&state, &bearer(&token("claude"))),
+            "codex: the claude pool's token",
+        );
+        refused(
+            CodexDialect.authorize(&state, &api_key(&token("codex"))),
+            "codex: its token on x-api-key",
+        );
+        served(
+            CodexDialect.authorize(&state, &bearer(&token("codex"))),
+            "codex: its own token on the bearer carrier",
+        );
+        refused(
+            DeepSeekDialect.authorize(&state, &empty),
+            "deepseek: no credential",
+        );
+        refused(
+            DeepSeekDialect.authorize(&state, &bearer(&token("codex"))),
+            "deepseek: the codex pool's token",
+        );
+        served(
+            DeepSeekDialect.authorize(&state, &bearer(&token("deepseek"))),
+            "deepseek: its own token on the bearer carrier",
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn deepseek_dialect_authorizes_the_managed_bearer_only() {
         let mut config = config_with_accounts(Vec::new());
