@@ -1219,6 +1219,31 @@ mod program {
         made_entry(path, &file).map(Some)
     }
 
+    /// The one folder judge (VIBE-3915 member 2a, shared with CAD-3779's
+    /// untrusted-home refusal so there is one judge, not two): `folder`, held
+    /// by an `O_PATH` descriptor, when it is a folder the calling person owns
+    /// that no one else can write and that is not sticky. A folder that is a
+    /// symbolic link is accepted only as part 3 rules: the link is the
+    /// person's own, its target is judged by `fstat` on the descriptor opened
+    /// once through it, and the link keeps its inode across the open. Every
+    /// refusal names the folder and why; a caller acts only through the
+    /// returned descriptor, never by the path again.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, step `folder`.
+    pub fn judge_own_folder(folder: &Path) -> Result<OwnedFd, Refusal> {
+        // SAFETY: getuid cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        let meta = std::fs::symlink_metadata(folder)
+            .map_err(|error| Refusal::io("folder", folder, &error))?;
+        if meta.file_type().is_symlink() {
+            hold_link_target(folder, uid)
+        } else {
+            judge_and_hold(folder, uid)
+        }
+    }
+
     /// The folder that holds `path`, held, and `path`'s name in it. The
     /// nearest existing folder above must be judged the person's own
     /// ([`judge_folder`]: not a link, theirs, writable by no one else, not
@@ -2123,11 +2148,40 @@ mod program {
 }
 
 #[cfg(target_os = "linux")]
-pub use program::{landlock_abi, main, SCOPE_ABI};
+pub use program::{judge_own_folder, landlock_abi, main, SCOPE_ABI};
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// The shared judge (CAD-3779 reuses it): the person's own private
+    /// folder is held; one that others can write is refused, step folder.
+    #[test]
+    fn the_shared_folder_judge_holds_an_own_folder_and_refuses_a_shared_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = std::env::temp_dir().join(format!(
+            "hv-boundary-judge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir(&base).expect("a scratch folder");
+        let own = base.join("own");
+        let shared = base.join("shared");
+        for (folder, mode) in [(&own, 0o700), (&shared, 0o777)] {
+            std::fs::create_dir(folder).expect("a folder");
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode))
+                .expect("its mode");
+        }
+        assert!(
+            judge_own_folder(&own).is_ok(),
+            "OBSERVED the person's own private folder refused"
+        );
+        let refused = judge_own_folder(&shared).expect_err("a folder others can write");
+        assert_eq!(refused.step, "folder", "{}", refused.why);
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
