@@ -50,8 +50,13 @@
 //! namespace, as the person, in a folder judged the person's own, and then
 //! bound read-only like every other read-only path: a file empty (0600), a
 //! folder empty (0700), and bash's login chain completed in one order
-//! ([`program`]'s `complete_login_chain`). Other absent hidden files,
-//! read-only paths, pins and allow-list entries are
+//! ([`program`]'s `complete_login_chain_at`). Where the nearest existing folder
+//! above a start entry is a symbolic link (a dotfile manager's
+//! `~/.config -> dotfiles/config`; part 3), its target is opened once and
+//! judged by that descriptor, and the entry is made through it
+//! ([`program`]'s `hold_link_target`); the read-only bind then lands on the
+//! made object itself, checked by its device and inode. Other absent hidden
+//! files, read-only paths, pins and allow-list entries are
 //! skipped. A path that is a symbolic link when the plan names it is
 //! resolved once, so the mount covers what the link names; a link that
 //! appears after that is refused.
@@ -503,7 +508,14 @@ mod program {
         hide_except: Vec<(PathBuf, Vec<String>)>,
         read_only: Vec<PathBuf>,
         pin: Vec<PathBuf>,
+        /// Each start entry this run made: where its descriptor said it was
+        /// (in `read_only` in place of the plan's path) and its (device,
+        /// inode), which the held object must still have ([`hold_all`]).
+        made: Vec<(PathBuf, Id)>,
     }
+
+    /// An object's (device, inode).
+    type Id = (libc::dev_t, libc::ino_t);
 
     fn prepare(plan: &Plan) -> Result<Resolved, Refusal> {
         // SAFETY: getuid cannot fail and touches no memory.
@@ -520,8 +532,10 @@ mod program {
             judge_home(home, uid)?;
         }
         // Member 2a, part 2: the start files exist before they are resolved,
-        // so each read-only bind has something to land on.
-        make_start_entries(plan, uid)?;
+        // so each read-only bind has something to land on. Part 3: a made
+        // entry is bound where its own descriptor said it was, never where
+        // its path (through a linked folder, say) leads by now.
+        let made = make_start_entries(plan, uid)?;
         let resolve_all = |paths: &[PathBuf]| -> Vec<PathBuf> {
             paths
                 .iter()
@@ -537,8 +551,16 @@ mod program {
                 .iter()
                 .filter_map(|(folder, names)| resolve(folder).map(|f| (f, names.clone())))
                 .collect(),
-            read_only: resolve_all(&plan.read_only),
+            read_only: plan
+                .read_only
+                .iter()
+                .filter_map(|path| match made.iter().find(|entry| entry.path == *path) {
+                    Some(entry) => Some(entry.at.clone()),
+                    None => resolve(path),
+                })
+                .collect(),
             pin: resolve_all(&plan.pin),
+            made: made.into_iter().map(|entry| (entry.at, entry.id)).collect(),
         })
     }
 
@@ -781,6 +803,20 @@ mod program {
         }
         for path in &resolved.read_only {
             let held = hold(path).map_err(|e| Refusal::io("read_only", path, &e))?;
+            // Part 3: a start entry made before the namespace is bound only
+            // while the held object is the very one made.
+            if let Some((_, id)) = resolved.made.iter().find(|(at, _)| at == path) {
+                let stat = fstat(&held.fd).map_err(|e| Refusal::io("read_only", path, &e))?;
+                if (stat.st_dev, stat.st_ino) != *id {
+                    return Err(Refusal::new(
+                        "read_only",
+                        format!(
+                            "{} was made before the namespace, but its path now leads to another object",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
             ops.push(Op::ReadOnly(held));
         }
         // Stable: at one depth the plan's order stays.
@@ -889,7 +925,7 @@ mod program {
         open_at(libc::AT_FDCWD, &path, libc::O_DIRECTORY)
     }
 
-    fn fstat(fd: &OwnedFd) -> io::Result<libc::stat> {
+    fn fstat(fd: &impl AsRawFd) -> io::Result<libc::stat> {
         // SAFETY: fstat writes into a zeroed, correctly sized buffer.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: the descriptor is live and the buffer is the kernel's stat.
@@ -980,18 +1016,43 @@ mod program {
     /// names, then complete bash's login chain, as the person, before any
     /// namespace. What exists is never touched. The read-only binds come
     /// from the plan's `read_only`, which names every path made here
-    /// ([`Plan::parse`] refuses a plan that does not).
-    fn make_start_entries(plan: &Plan, uid: u32) -> Result<(), Refusal> {
+    /// ([`Plan::parse`] refuses a plan that does not). Answers each entry
+    /// made, read by its own descriptor (part 3).
+    pub(super) fn make_start_entries(plan: &Plan, uid: u32) -> Result<Vec<Made>, Refusal> {
+        let mut made = Vec::new();
         for folder in &plan.make_folders {
-            make_start_folder(folder, uid)?;
+            made.extend(make_start_folder_at(folder, uid)?);
         }
         for file in &plan.make_files {
-            make_start_file(file, uid, || Ok(Vec::new()))?;
+            made.extend(make_start_file_at(file, uid, || Ok(Vec::new()))?);
         }
         if let Some(home) = &plan.login_chain {
-            complete_login_chain(home, uid)?;
+            made.extend(complete_login_chain_at(home, uid)?.into_iter().flatten());
         }
-        Ok(())
+        Ok(made)
+    }
+
+    /// A start file or folder this run made: the path the plan names, where
+    /// its own descriptor says it is (`/proc/self/fd/N`, read while the
+    /// descriptor is open: under a linked folder, inside the link's target),
+    /// and its (device, inode).
+    pub(super) struct Made {
+        pub(super) path: PathBuf,
+        pub(super) at: PathBuf,
+        id: Id,
+    }
+
+    /// Read the entry `path` names, just made and still open as `fd`.
+    fn made_entry(path: &Path, fd: &impl AsRawFd) -> Result<Made, Refusal> {
+        let refused = |error: &io::Error| Refusal::io(START, path, error);
+        let stat = fstat(fd).map_err(|e| refused(&e))?;
+        let at = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            .map_err(|e| refused(&e))?;
+        Ok(Made {
+            path: path.to_path_buf(),
+            at,
+            id: (stat.st_dev, stat.st_ino),
+        })
     }
 
     /// bash's login chain, completed in the ruling's order, so a login bash
@@ -1007,15 +1068,23 @@ mod program {
     ///    is never read. An existing `~/.bash_profile` is never touched.
     ///
     /// The binds (each of the three that exists, read-only) come from the
-    /// plan. Answers whether each of `~/.profile` and `~/.bash_profile` was
+    /// plan. Answers `~/.profile` and `~/.bash_profile`, each where it was
     /// made.
-    pub(super) fn complete_login_chain(home: &Path, uid: u32) -> Result<(bool, bool), Refusal> {
+    fn complete_login_chain_at(home: &Path, uid: u32) -> Result<[Option<Made>; 2], Refusal> {
         let [bash_profile, bash_login, profile] = LOGIN_CHAIN.map(|name| home.join(name));
-        let profile_made = make_start_file(&profile, uid, || Ok(Vec::new()))?;
-        let bash_profile_made = make_start_file(&bash_profile, uid, || {
+        let profile_made = make_start_file_at(&profile, uid, || Ok(Vec::new()))?;
+        let bash_profile_made = make_start_file_at(&bash_profile, uid, || {
             bash_profile_shim(&bash_login, &profile)
         })?;
-        Ok((profile_made, bash_profile_made))
+        Ok([profile_made, bash_profile_made])
+    }
+
+    /// [`complete_login_chain_at`], answering whether each of `~/.profile`
+    /// and `~/.bash_profile` was made.
+    #[cfg(test)]
+    pub(super) fn complete_login_chain(home: &Path, uid: u32) -> Result<(bool, bool), Refusal> {
+        let [profile, bash_profile] = complete_login_chain_at(home, uid)?;
+        Ok((profile.is_some(), bash_profile.is_some()))
     }
 
     /// The one line of a made `~/.bash_profile`: bash's own choice between
@@ -1057,15 +1126,31 @@ mod program {
     }
 
     /// Make the absent folder `path` (mode 0700) in its held folder and read
-    /// it back by descriptor. Answers whether it was made.
-    pub(super) fn make_start_folder(path: &Path, uid: u32) -> Result<bool, Refusal> {
+    /// it back by descriptor. Answers the folder where it was made.
+    fn make_start_folder_at(path: &Path, uid: u32) -> Result<Option<Made>, Refusal> {
         if !absent(path)? {
-            return Ok(false);
+            return Ok(None);
         }
         let (folder, name) = held_parent(path, uid)?;
-        make_one(&folder, &name, uid)
+        let fd = make_one(&folder, &name, uid)
             .map_err(|why| Refusal::new(START, format!("{}: {why}", path.display())))?;
-        Ok(true)
+        made_entry(path, &fd).map(Some)
+    }
+
+    /// [`make_start_folder_at`], answering whether the folder was made.
+    #[cfg(test)]
+    pub(super) fn make_start_folder(path: &Path, uid: u32) -> Result<bool, Refusal> {
+        make_start_folder_at(path, uid).map(|made| made.is_some())
+    }
+
+    /// [`make_start_file_at`], answering whether the file was made.
+    #[cfg(test)]
+    pub(super) fn make_start_file(
+        path: &Path,
+        uid: u32,
+        content: impl FnOnce() -> Result<Vec<u8>, Refusal>,
+    ) -> Result<bool, Refusal> {
+        make_start_file_at(path, uid, content).map(|made| made.is_some())
     }
 
     /// Make the absent file `path` with what `content` answers, mode 0600
@@ -1073,14 +1158,14 @@ mod program {
     /// O_EXCL`), and read it back by descriptor: a plain file, the person's
     /// own, mode 0600, every byte written. `content` is asked only once the
     /// file is found absent. A file another process made first is taken as
-    /// it is. Answers whether it was made.
-    pub(super) fn make_start_file(
+    /// it is. Answers the file where it was made.
+    fn make_start_file_at(
         path: &Path,
         uid: u32,
         content: impl FnOnce() -> Result<Vec<u8>, Refusal>,
-    ) -> Result<bool, Refusal> {
+    ) -> Result<Option<Made>, Refusal> {
         if !absent(path)? {
-            return Ok(false);
+            return Ok(None);
         }
         let (folder, name) = held_parent(path, uid)?;
         let content = content()?;
@@ -1100,7 +1185,7 @@ mod program {
         if fd < 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(libc::EEXIST) {
-                return Ok(false);
+                return Ok(None);
             }
             return Err(refused(&error));
         }
@@ -1131,14 +1216,15 @@ mod program {
                 ),
             ));
         }
-        Ok(true)
+        made_entry(path, &file).map(Some)
     }
 
     /// The folder that holds `path`, held, and `path`'s name in it. The
     /// nearest existing folder above must be judged the person's own
     /// ([`judge_folder`]: not a link, theirs, writable by no one else, not
-    /// sticky); each missing folder down to `path`'s is made 0700 and read
-    /// back ([`make_one`]).
+    /// sticky), or, where it is a symbolic link, pass part 3's judge
+    /// ([`hold_link_target`]); each missing folder down to `path`'s is made
+    /// 0700 and read back ([`make_one`]), through the held descriptor.
     fn held_parent(path: &Path, uid: u32) -> Result<(OwnedFd, CString), Refusal> {
         let no_place = || {
             Refusal::new(
@@ -1152,17 +1238,21 @@ mod program {
         let name = cstring(name).map_err(|e| Refusal::io(START, path, &e))?;
         let mut missing = Vec::new();
         let mut nearest = parent;
-        loop {
+        let found = loop {
             match std::fs::symlink_metadata(nearest) {
-                Ok(_) => break,
+                Ok(meta) => break meta,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     missing.push(nearest);
                     nearest = nearest.parent().ok_or_else(no_place)?;
                 }
                 Err(error) => return Err(Refusal::io(START, nearest, &error)),
             }
-        }
-        let mut current = judge_and_hold(nearest, uid)?;
+        };
+        let mut current = if found.file_type().is_symlink() {
+            hold_link_target(nearest, uid)?
+        } else {
+            judge_and_hold(nearest, uid)?
+        };
         for folder in missing.into_iter().rev() {
             let part = folder.file_name().ok_or_else(no_place)?;
             let part = cstring(part).map_err(|e| Refusal::io(START, folder, &e))?;
@@ -1185,6 +1275,162 @@ mod program {
             ));
         }
         Ok(held)
+    }
+
+    /// Part 3: the nearest existing folder above a start entry is a symbolic
+    /// link (a dotfile manager's `~/.config -> dotfiles/config`). Accepted,
+    /// and its target held, only when:
+    ///
+    /// 1. the link itself, read in the held folder that holds it without
+    ///    following it (`fstatat(…, AT_SYMLINK_NOFOLLOW)`), is a link and the
+    ///    person's own;
+    /// 2. its target, opened once through the held folder and the link's
+    ///    name with `O_PATH | O_DIRECTORY` and without `O_NOFOLLOW`
+    ///    ([`open_link_target`]), exists (a dangling link is refused, and
+    ///    the target is never made), and, judged by `fstat` on that very
+    ///    descriptor, is a folder, the person's own, not writable by group
+    ///    or others, and not sticky;
+    /// 3. the link, read again the same way after the open, is still a link,
+    ///    the person's own, with the same (device, inode) as at step 1: a
+    ///    link swapped between the judge and the open is refused.
+    ///
+    /// Every entry below is then made through the descriptor answered here
+    /// (`mkdirat` and `openat` with `O_NOFOLLOW` on each name), never by path
+    /// again.
+    ///
+    /// A link whose target is itself a link: the open follows the whole
+    /// chain (the kernel resolves it, as for any path), and the folder it
+    /// ends in is accepted as long as that descriptor passes step 2. The
+    /// links in between are not judged one by one: what is made lands in
+    /// the folder the descriptor holds, and that folder is what is judged.
+    ///
+    /// The folder that holds the link is the anchor of the reads and the
+    /// open, held by its path as [`open_folder`] holds any (`O_NOFOLLOW` on
+    /// its last name only); it is not judged itself, as the folder above a
+    /// plain nearest folder is not.
+    fn hold_link_target(link: &Path, uid: u32) -> Result<OwnedFd, Refusal> {
+        let refused = |why: &str| Refusal::new("folder", format!("{} {why}", link.display()));
+        let failed = |error: &io::Error| Refusal::io("folder", link, error);
+        let (Some(above), Some(name)) = (link.parent(), link.file_name()) else {
+            return Err(refused("has no folder above it"));
+        };
+        let name = cstring(name).map_err(|e| failed(&e))?;
+        let above = open_folder(above).map_err(|e| Refusal::io("folder", above, &e))?;
+        let before = lstat_at(&above, &name).map_err(|e| failed(&e))?;
+        if before.st_mode & libc::S_IFMT != libc::S_IFLNK {
+            return Err(refused("changed while it was judged"));
+        }
+        if before.st_uid != uid {
+            return Err(refused("is a symbolic link that is not the person's own"));
+        }
+        #[cfg(test)]
+        between_judge_and_open();
+        let target = match open_link_target(&above, &name) {
+            Ok(target) => target,
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                return Err(refused("is a symbolic link whose target does not exist"));
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                return Err(refused(
+                    "is a symbolic link to something that is not a folder",
+                ));
+            }
+            Err(error) => return Err(failed(&error)),
+        };
+        let folder = fstat(&target).map_err(|e| failed(&e))?;
+        if folder.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(refused(
+                "is a symbolic link to something that is not a folder",
+            ));
+        }
+        if folder.st_uid != uid {
+            return Err(refused(
+                "is a symbolic link to a folder that is not the person's own",
+            ));
+        }
+        if folder.st_mode & 0o022 != 0 {
+            return Err(refused(
+                "is a symbolic link to a folder that can be written by others",
+            ));
+        }
+        if folder.st_mode & 0o1000 != 0 {
+            return Err(refused("is a symbolic link to a folder that is sticky"));
+        }
+        let after = lstat_at(&above, &name).map_err(|e| failed(&e))?;
+        if after.st_mode & libc::S_IFMT != libc::S_IFLNK || after.st_uid != uid {
+            return Err(refused("changed while it was judged"));
+        }
+        if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino) {
+            return Err(refused("changed while it was judged"));
+        }
+        Ok(target)
+    }
+
+    /// `fstatat(folder, name, AT_SYMLINK_NOFOLLOW)`: the entry itself, a link
+    /// read as the link.
+    fn lstat_at(folder: &OwnedFd, name: &CStr) -> io::Result<libc::stat> {
+        // SAFETY: fstatat writes into a zeroed, correctly sized buffer.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is live, the name is NUL-terminated and
+        // outlives the call, and the buffer is the kernel's stat.
+        let answer = unsafe {
+            libc::fstatat(
+                folder.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if answer != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stat)
+    }
+
+    /// The folder the link `name` in `folder` names, opened once:
+    /// `openat(folder, name, O_PATH | O_DIRECTORY | O_CLOEXEC)`, without
+    /// `O_NOFOLLOW`, so the link is followed. A dangling link answers
+    /// `ENOENT`, a link to anything but a folder `ENOTDIR`.
+    fn open_link_target(folder: &OwnedFd, name: &CStr) -> io::Result<OwnedFd> {
+        // SAFETY: openat reads the NUL-terminated name relative to a live
+        // descriptor and returns a new descriptor or -1; O_PATH opens take no
+        // mode argument.
+        let fd = unsafe {
+            libc::openat(
+                folder.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat succeeded and returned a fresh descriptor with no owner.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Part 3's test seam: a hook run once, on the calling thread,
+        /// between [`hold_link_target`]'s first read of the link and its open
+        /// of the target, so a test can swap the link at the very point a
+        /// race would.
+        static BETWEEN_JUDGE_AND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Run `hook` at the next point between the judge and the open on this
+    /// thread (tests only).
+    #[cfg(test)]
+    pub(super) fn set_between_judge_and_open(hook: impl FnOnce() + 'static) {
+        BETWEEN_JUDGE_AND_OPEN.with(|cell| cell.set(Some(Box::new(hook))));
+    }
+
+    #[cfg(test)]
+    fn between_judge_and_open() {
+        if let Some(hook) = BETWEEN_JUDGE_AND_OPEN.with(std::cell::Cell::take) {
+            hook();
+        }
     }
 
     fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -2447,7 +2693,9 @@ mod tests {
         let own = base.join("own");
         std::fs::create_dir(&own).expect("a folder");
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).expect("its mode");
-        std::os::unix::fs::symlink(&own, base.join("link")).expect("a link");
+        // Part 3: a link is judged by its target, so this one, to a folder
+        // others can write, is refused for that.
+        std::os::unix::fs::symlink(&shared, base.join("link")).expect("a link");
 
         // Made empty, 0600, in the person's own folder; the missing folders
         // above it made 0700.
@@ -2494,7 +2742,10 @@ mod tests {
         for (path, why) in [
             (shared.join("x"), "can be written by others"),
             (shared.join("a/x"), "can be written by others"),
-            (base.join("link/x"), "is a symbolic link"),
+            (
+                base.join("link/x"),
+                "is a symbolic link to a folder that can be written by others",
+            ),
         ] {
             match program::make_start_file(&path, uid(), || Ok(Vec::new())) {
                 Err(refusal) => assert!(
@@ -2516,10 +2767,6 @@ mod tests {
         assert!(
             !shared.join("a").exists(),
             "OBSERVED a folder made under a refused one"
-        );
-        assert!(
-            !own.join("x").exists(),
-            "OBSERVED a file made through the link"
         );
         std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
     }
@@ -2729,5 +2976,283 @@ mod tests {
             }
             std::fs::remove_dir_all(&home).expect("the scratch folder is removed");
         }
+    }
+
+    // Part 3: a linked config folder.
+
+    /// A folder at `path` with `mode` exactly.
+    fn folder_with_mode(path: &Path, mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir(path).expect("a folder");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("its mode");
+        path.to_path_buf()
+    }
+
+    /// A private home in `base` whose `.config` is a link to `target`, and
+    /// the start file made through it.
+    fn linked_home(base: &Path, target: &Path) -> (PathBuf, PathBuf) {
+        let home = folder_with_mode(&base.join("home"), 0o700);
+        std::os::unix::fs::symlink(target, home.join(".config")).expect("the link");
+        let file = home.join(".config/user-dirs.dirs");
+        (home, file)
+    }
+
+    /// The names in `folder`, sorted.
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .expect("a folder")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `answer` is a refusal under the step `folder` that names `why`.
+    fn assert_refused_as_folder(answer: &Result<bool, Refusal>, what: &str, why: &str) {
+        match answer {
+            Err(refusal) => assert!(
+                refusal.step == "folder" && refusal.why.contains(why),
+                "OBSERVED {what} refused as {refusal:?}; EXPECTED step folder naming {why:?}"
+            ),
+            Ok(made) => panic!(
+                "OBSERVED {what} answered Ok({made}); EXPECTED refused (step folder) naming {why:?}"
+            ),
+        }
+    }
+
+    /// (a) Red today at its first assertion: the link is refused
+    /// (`folder: <home>/.config is a symbolic link`).
+    #[test]
+    fn a_start_file_is_made_in_the_target_of_the_persons_own_linked_config() {
+        let base = scratch_home("linked-config");
+        let target = folder_with_mode(&base.join("dotfiles"), 0o700);
+        let (home, file) = linked_home(&base, &target);
+        let made = program::make_start_file(&file, uid(), || Ok(Vec::new()));
+        assert!(
+            matches!(made, Ok(true)),
+            "OBSERVED {} answered {made:?}; EXPECTED it made in the link's target",
+            file.display()
+        );
+        let in_target = target.join("user-dirs.dirs");
+        assert_eq!(
+            std::fs::read(&in_target).ok(),
+            Some(Vec::new()),
+            "OBSERVED {} not made empty",
+            in_target.display()
+        );
+        assert_eq!(
+            mode_of(&in_target),
+            Some(0o600),
+            "OBSERVED the made file's mode"
+        );
+        let folder = home.join(".config/environment.d");
+        let made = program::make_start_folder(&folder, uid());
+        assert!(matches!(made, Ok(true)), "OBSERVED {made:?}");
+        assert_eq!(
+            mode_of(&target.join("environment.d")),
+            Some(0o700),
+            "OBSERVED the made folder's mode"
+        );
+        assert_eq!(
+            names_in(&home),
+            vec![".config".to_owned()],
+            "OBSERVED something made beside the link"
+        );
+        assert_eq!(
+            std::fs::read_link(home.join(".config")).ok(),
+            Some(target.clone()),
+            "OBSERVED the link changed"
+        );
+        assert_eq!(
+            names_in(&target),
+            vec!["environment.d".to_owned(), "user-dirs.dirs".to_owned()],
+            "OBSERVED the link's target holds otherwise"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// (b) Refused today too, but as `… is a symbolic link`: red today for
+    /// its reason. Root gives a scratch folder to `nobody`; anyone else links
+    /// to `/usr`, which root owns and they cannot write.
+    #[test]
+    fn a_linked_config_whose_target_is_not_the_persons_own_is_refused() {
+        use std::os::unix::fs::MetadataExt as _;
+        let base = scratch_home("linked-foreign");
+        let target = if uid() == 0 {
+            let target = folder_with_mode(&base.join("foreign"), 0o700);
+            std::os::unix::fs::chown(&target, Some(65534), Some(65534)).expect("given to nobody");
+            target
+        } else {
+            let usr = PathBuf::from("/usr");
+            match std::fs::metadata(&usr) {
+                Ok(meta)
+                    if meta.uid() != uid()
+                        && meta.mode() & 0o022 == 0
+                        && std::fs::symlink_metadata(usr.join("user-dirs.dirs")).is_err() =>
+                {
+                    usr
+                }
+                _ => {
+                    eprintln!(
+                        "SKIPPED: /usr is absent, the person's own, writable by others or holds \
+                         user-dirs.dirs, so no folder of another can be linked"
+                    );
+                    std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+                    return;
+                }
+            }
+        };
+        let (home, file) = linked_home(&base, &target);
+        let answer = program::make_start_file(&file, uid(), || Ok(Vec::new()));
+        assert_refused_as_folder(
+            &answer,
+            "a link to a folder of another",
+            "is a symbolic link to a folder that is not the person's own",
+        );
+        assert!(
+            std::fs::symlink_metadata(target.join("user-dirs.dirs")).is_err(),
+            "OBSERVED a file made in {}, which is not the person's own",
+            target.display()
+        );
+        assert_eq!(
+            names_in(&home),
+            vec![".config".to_owned()],
+            "OBSERVED something made beside the link"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// (c) Refused today too, but as `… is a symbolic link`: red today for
+    /// its reason.
+    #[test]
+    fn a_linked_config_whose_target_others_can_write_is_refused() {
+        for (mode, who) in [(0o777, "others"), (0o775, "the group")] {
+            let base = scratch_home("linked-shared");
+            let target = folder_with_mode(&base.join("dotfiles"), mode);
+            let (home, file) = linked_home(&base, &target);
+            let answer = program::make_start_file(&file, uid(), || Ok(Vec::new()));
+            assert_refused_as_folder(
+                &answer,
+                &format!("a link to a folder {who} can write"),
+                "is a symbolic link to a folder that can be written by others",
+            );
+            assert!(
+                names_in(&target).is_empty(),
+                "OBSERVED {:?} made in a folder {who} can write",
+                names_in(&target)
+            );
+            assert_eq!(
+                names_in(&home),
+                vec![".config".to_owned()],
+                "OBSERVED something made beside the link"
+            );
+            std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+        }
+    }
+
+    /// (d) Red only after a stub: the seam does not exist today. The link is
+    /// swapped, at the seam, for one to another folder of the person's own
+    /// that passes every check on the target: only the re-read of the link's
+    /// (device, inode) refuses it.
+    #[test]
+    fn a_linked_config_swapped_between_the_judge_and_the_open_is_refused() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let base = scratch_home("linked-swap");
+        let first = folder_with_mode(&base.join("first"), 0o700);
+        let second = folder_with_mode(&base.join("second"), 0o700);
+        let (home, file) = linked_home(&base, &first);
+        let swapped = Rc::new(Cell::new(false));
+        {
+            let (home, second, swapped) = (home.clone(), second.clone(), Rc::clone(&swapped));
+            program::set_between_judge_and_open(move || {
+                // Made beside the old link, then renamed over it: a new
+                // inode, never the old one's number reused.
+                let beside = home.join(".config.swap");
+                std::os::unix::fs::symlink(&second, &beside).expect("the second link");
+                std::fs::rename(&beside, home.join(".config")).expect("swapped");
+                swapped.set(true);
+            });
+        }
+        let answer = program::make_start_file(&file, uid(), || Ok(Vec::new()));
+        assert!(
+            swapped.get(),
+            "the detector must swap the link, but the seam did not run: {answer:?}"
+        );
+        assert_refused_as_folder(
+            &answer,
+            "a link swapped between the judge and the open",
+            "changed while it was judged",
+        );
+        for folder in [&first, &second] {
+            assert!(
+                names_in(folder).is_empty(),
+                "OBSERVED {:?} made in {}",
+                names_in(folder),
+                folder.display()
+            );
+        }
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// (e) Refused today too, but as `… is a symbolic link`: red today for
+    /// its reason.
+    #[test]
+    fn a_dangling_linked_config_is_refused_and_its_target_never_made() {
+        let base = scratch_home("linked-dangling");
+        let target = base.join("missing");
+        let (home, file) = linked_home(&base, &target);
+        let answer = program::make_start_file(&file, uid(), || Ok(Vec::new()));
+        assert_refused_as_folder(
+            &answer,
+            "a dangling link",
+            "is a symbolic link whose target does not exist",
+        );
+        assert!(
+            std::fs::symlink_metadata(&target).is_err(),
+            "OBSERVED the dangling link's target made"
+        );
+        assert_eq!(
+            names_in(&home),
+            vec![".config".to_owned()],
+            "OBSERVED something made beside the link"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+    }
+
+    /// Red only after a stub: `make_start_entries` answers nothing today. A
+    /// file made through a linked `~/.config` is bound where its own
+    /// descriptor said it was, inside the link's target.
+    #[test]
+    fn a_start_file_made_through_a_linked_config_is_bound_where_it_was_made() {
+        let base = scratch_home("linked-bind");
+        let target = folder_with_mode(&base.join("dotfiles"), 0o700);
+        let (_home, file) = linked_home(&base, &target);
+        let plan = Plan {
+            make_files: vec![file.clone()],
+            read_only: vec![file.clone()],
+            ..Plan::default()
+        };
+        let made = program::make_start_entries(&plan, uid()).expect("made through the link");
+        let places: Vec<(PathBuf, PathBuf)> = made
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.at.clone()))
+            .collect();
+        let expected = std::fs::canonicalize(&target)
+            .expect("the target")
+            .join("user-dirs.dirs");
+        assert_eq!(
+            places,
+            vec![(file, expected)],
+            "OBSERVED the made entries' places {places:?}; EXPECTED the file's own place in the \
+             link's target"
+        );
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
     }
 }
