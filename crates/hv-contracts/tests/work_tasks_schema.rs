@@ -135,3 +135,58 @@ fn a_stage_outside_the_table_is_refused_by_the_decoder_and_absent_from_the_schem
         assert_eq!(decoded.stage, Some(*key));
     }
 }
+
+/// The checked-in export is exactly what the types render: a missing, a
+/// differing or a stale extra file fails. `HV_SCHEMA_BLESS=1` rewrites the
+/// folder; `HV_SCHEMA_OUT=<dir>` also writes a copy under
+/// `<dir>/work-tasks/` (a managed job's artifact).
+#[test]
+fn checked_in_export_matches_the_generated_documents() {
+    use hv_contracts::ports::work::tasks_schema;
+    use hv_contracts::schema::render;
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("schema")
+        .join(tasks_schema::EXPORT_DIR);
+    let files: BTreeMap<String, String> = tasks_schema::documents()
+        .into_iter()
+        .map(|(name, document)| (name, render(&document)))
+        .collect();
+    assert_eq!(files.len(), 1, "the page");
+    let write_all = |into: &Path| {
+        fs::create_dir_all(into).expect("create the export directory");
+        for (name, text) in &files {
+            fs::write(into.join(name), text).expect("write a schema file");
+        }
+    };
+    if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
+        write_all(&dir);
+    }
+    if let Some(out) = std::env::var_os("HV_SCHEMA_OUT") {
+        write_all(&Path::new(&out).join(tasks_schema::EXPORT_DIR));
+    }
+    let mut problems = Vec::new();
+    for (name, text) in &files {
+        match fs::read_to_string(dir.join(name)) {
+            Ok(found) if found == *text => {}
+            Ok(_) => problems.push(format!("{name}: differs from the generated document")),
+            Err(_) => problems.push(format!("{name}: missing")),
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries {
+            let name = entry.expect("entry").file_name();
+            let name = name.to_string_lossy().into_owned();
+            if !files.contains_key(&name) {
+                problems.push(format!("{name}: a stale extra file"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "OBSERVED {problems:?}; EXPECTED the export to equal the generated documents \
+         (bless in a managed job with HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=<dir>)"
+    );
+}
