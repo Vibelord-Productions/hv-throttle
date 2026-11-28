@@ -2564,6 +2564,78 @@ mod tests {
         );
     }
 
+    /// VIBE-3864 b: a read whose matching facts pass the run receipt's line
+    /// bound is refused before ANY row is decoded or sorted. A probe stops
+    /// at the bound plus one matching entries, so the ordered read never
+    /// runs for an oversized ask; an ask at the bound is answered whole.
+    #[test]
+    fn an_oversized_usage_read_is_refused_before_any_row_is_decoded() {
+        let mut store = migrated();
+        let operation =
+            |n: usize| OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}")).unwrap();
+        // Operation k (1..=4096) has two local facts, 2k-1 and 2k; operation
+        // 9000 has one more, so one read can match exactly 4,097.
+        let facts: Vec<FactRow> = (1..=8193)
+            .map(|n: usize| {
+                let mut fact = FactRow::new_local(
+                    &format!("00000000-0000-4000-8000-{n:012x}"),
+                    i64::try_from(n).unwrap(),
+                    "11111111-1111-4111-8111-111111111111",
+                    "request",
+                    "edge",
+                    &format!("local-{n}"),
+                );
+                fact.catalog_revision = Some("0123456789abc".to_owned());
+                let op = if n <= 8192 { n.div_ceil(2) } else { 9000 };
+                fact.operation_id = Some(operation(op).to_string());
+                fact
+            })
+            .collect();
+        store.insert_facts(&facts).expect("local facts");
+        let decoded = || USAGE_RECORDS_DECODED.with(std::cell::Cell::get);
+        let reset = || USAGE_RECORDS_DECODED.with(|count| count.set(0));
+        let refusal = format!(
+            "more than {RUN_RECEIPT_LINES_MAX} usage facts exceed the run receipt bound {RUN_RECEIPT_LINES_MAX}"
+        );
+
+        let exact: Vec<OperationId> = (1..=2048).map(operation).collect();
+        let mut over = exact.clone();
+        over.push(operation(9000));
+        let all: Vec<OperationId> = (1..=4096).map(operation).collect();
+        for (ask, matching) in [(&over, "4,097"), (&all, "8,192")] {
+            reset();
+            match store.facts_for_operations("local", ask) {
+                Err(StoreError::InvalidInput(text)) => assert_eq!(
+                    text, refusal,
+                    "OBSERVED the refusal {text:?} for {matching} matching facts; EXPECTED {refusal:?}"
+                ),
+                other => panic!(
+                    "OBSERVED {} for {matching} matching facts; EXPECTED the whole read refused",
+                    match other {
+                        Ok(rows) => format!("{} rows answered", rows.len()),
+                        Err(error) => format!("the error {error:?}"),
+                    }
+                ),
+            }
+            let read_rows = decoded();
+            assert_eq!(
+                read_rows, 0,
+                "OBSERVED {read_rows} rows decoded for a refused read of {matching} matching facts; EXPECTED none"
+            );
+        }
+
+        reset();
+        let read = store
+            .facts_for_operations("local", &exact)
+            .expect("exactly the bound is answered");
+        assert_eq!(read.len(), RUN_RECEIPT_LINES_MAX);
+        let read_rows = decoded();
+        assert_eq!(
+            read_rows, RUN_RECEIPT_LINES_MAX,
+            "OBSERVED {read_rows} rows decoded for a read of exactly the bound; EXPECTED {RUN_RECEIPT_LINES_MAX}"
+        );
+    }
+
     #[test]
     fn facts_for_operations_uses_the_operation_index() {
         let mut store = migrated();
