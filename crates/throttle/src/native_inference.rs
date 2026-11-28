@@ -350,6 +350,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(409, "operation_conflict", Final),
     site(409, "operation_in_custody", Final),
     site(400, "usage_operations_too_many", Final),
+    site(400, "usage_facts_too_many", Final),
     site(422, "stream_retention_exceeded", Final),
 ];
 
@@ -388,6 +389,9 @@ pub enum NativeRefusal {
     /// The usage read contains more operation ids than a run receipt can
     /// carry. The owner refuses the request instead of truncating it.
     UsageOperationsTooMany,
+    /// The usage read contains more facts than a run receipt can carry. The
+    /// owner refuses the request instead of truncating it.
+    UsageFactsTooMany,
 }
 
 impl NativeRefusal {
@@ -411,6 +415,7 @@ impl NativeRefusal {
             Self::OperationConflict => "operation_conflict",
             Self::OperationInCustody => "operation_in_custody",
             Self::UsageOperationsTooMany => "usage_operations_too_many",
+            Self::UsageFactsTooMany => "usage_facts_too_many",
         }
     }
 
@@ -471,6 +476,9 @@ pub fn refusal_error(
             reason: format!("{}: {detail}", refusal.code()),
         },
         NativeRefusal::UsageOperationsTooMany => InferenceError::NotAdmitted {
+            reason: format!("{}: {detail}", refusal.code()),
+        },
+        NativeRefusal::UsageFactsTooMany => InferenceError::NotAdmitted {
             reason: format!("{}: {detail}", refusal.code()),
         },
     }
@@ -748,6 +756,15 @@ pub enum UsageFact {
     NotThisWriter,
 }
 
+/// Why a personal usage read did not produce its document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageReadFailure {
+    /// The matching facts exceed the run receipt document bound.
+    FactsOverBound { bound: usize },
+    /// The reader could not answer for an operational reason.
+    Unavailable(String),
+}
+
 /// The one writer seam for personal native-route usage facts.
 pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     /// Persist one completed native call without changing its outcome, and
@@ -837,8 +854,10 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         &self,
         _scope: &str,
         _operations: &[hv_contracts::ident::OperationId],
-    ) -> Result<hv_contracts::run_receipt::UsageReadDocument, String> {
-        Err("usage reader is unavailable".to_owned())
+    ) -> Result<hv_contracts::run_receipt::UsageReadDocument, UsageReadFailure> {
+        Err(UsageReadFailure::Unavailable(
+            "usage reader is unavailable".to_owned(),
+        ))
     }
 
     /// Read client-journal rows for the admitted scope.

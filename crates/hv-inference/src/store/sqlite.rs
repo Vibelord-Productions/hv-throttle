@@ -2940,6 +2940,45 @@ mod tests {
     }
 
     #[test]
+    fn facts_over_the_bound_are_a_typed_refusal_carrying_the_bound() {
+        let mut store = migrated();
+        let operation =
+            OperationId::new("0192a4c2-7d3e-7a10-8b2c-000000000001").expect("operation id");
+        let facts: Vec<FactRow> = (1..=RUN_RECEIPT_LINES_MAX + 1)
+            .map(|n| {
+                let mut fact = FactRow::new_local(
+                    &format!("00000000-0000-4000-8000-{n:012x}"),
+                    i64::try_from(n).expect("fact timestamp"),
+                    "11111111-1111-4111-8111-111111111111",
+                    "request",
+                    "edge",
+                    &format!("local-{n}"),
+                );
+                fact.catalog_revision = Some("0123456789abc".to_owned());
+                fact.operation_id = Some(operation.to_string());
+                fact
+            })
+            .collect();
+        store.insert_facts(&facts).expect("local facts");
+
+        assert!(matches!(
+            store.facts_for_operations("local", &[operation]),
+            Err(StoreError::FactsOverBound { bound }) if bound == RUN_RECEIPT_LINES_MAX
+        ));
+
+        let too_many_operations: Vec<OperationId> = (0..=RUN_RECEIPT_LINES_MAX)
+            .map(|n| {
+                OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}"))
+                    .expect("operation id")
+            })
+            .collect();
+        assert!(matches!(
+            store.facts_for_operations("local", &too_many_operations),
+            Err(StoreError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
     fn facts_for_operations_uses_the_operation_index() {
         let mut store = migrated();
         let operation =
