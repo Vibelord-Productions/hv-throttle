@@ -50,6 +50,25 @@ registry's 17 effect words its class. `tests/effect.rs` checks every
 projection over every class and that every effect word in
 `docs/brand/command-registry.json` has a row.
 
+## Projection facts
+
+`projection_facts` defines `hypervibe.projection-facts/1` (VIBE-3861 section 4): the
+source, attestation, freshness, coverage and action availability every added projection
+carries, with one closed reason vocabulary (the contract value `projection.reasons`).
+The export is [projection_facts.schema.json](schema/projection-facts/projection_facts.schema.json).
+`tests/projection_facts.rs` round-trips the goldens under `tests/fixtures/projection_facts/`,
+refuses every document under its `refused/`, keeps the reasons apart from every other
+reason set, and checks the mappings from GraphLake's derived reads and Operations'
+readings; `tests/projection_facts_export.rs` checks export drift and that the schema's members are
+the encoder's. The document carries keys only: the one shared frontend wording per key is
+rocket-ux-mockup's ruling of 28 November 2026 (`lanes/rocket-ux-mockup/vibe-3861-projection-facts-frontend-words-20261128.md`,
+sha256 4470f3151ad0e6e8). For `over_bound` and `not_measured` the design master gives two forms, each
+in its own place: the reason line (`ds-board/hypervibe/hypervibe/words/projection-facts-two-reasons-20261128.md`,
+sha256 1dd0095c6998e87b) where a projection says why its coverage is not whole, and the compact value
+in a figure's own place, "Unknown · too large to show" and "Unknown · nothing measures it" (Operations
+rule 47, `03-operations.contract.md` lines 136 and 137). Neither replaces the other. These are the words of
+record until the design system's registry carries them.
+
 ## Device grant documents
 
 `identity::device_grant` defines `hypervibe.device-grants/1` and its read errors.

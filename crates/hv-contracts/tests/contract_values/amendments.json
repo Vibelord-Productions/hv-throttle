@@ -59,6 +59,15 @@
       "owner": "rocket",
       "authority": "PRD-RKT RKT-UX-26; decision A36",
       "tracking": "HV-38"
+    },
+    {
+      "value": "projection.reasons",
+      "members": {
+        "values": ["no_applicable_action", "unsupported_in_build", "unsupported_on_host", "not_authorized", "access_lost", "source_unreachable", "source_stale", "outcome_unknown", "binding_revoked", "over_bound", "not_measured"]
+      },
+      "owner": "integration",
+      "authority": "VIBE-3861 section 4, the common projection rule (the coordinator's placement of 28 November 2026): one closed reason vocabulary that keeps no applicable action apart from unsupported in this build, and reuses no other set's word",
+      "tracking": "VIBE-3861"
     }
   ],
   "amendments": [
