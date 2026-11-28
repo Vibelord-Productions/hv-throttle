@@ -8,6 +8,12 @@
 //! [`TaskStageKey`], so an exporter, a loader and a client check the same
 //! four stages before a page reaches a frontend. One rule stays with the
 //! decoder only: a Project id's operation id is a canonical UUIDv7.
+//!
+//! The schema is the stricter side in one place: it refuses `null` for
+//! `stage`, `open_commission` and `next`, which the decoder reads as absent
+//! (serde's default on an `Option`). The encoder never writes `null`, so no
+//! page Work serves fails the schema; a later wire revision may move those
+//! members to `present` (integration's read, 28 Nov 2026).
 
 use serde_json::{Value, json};
 

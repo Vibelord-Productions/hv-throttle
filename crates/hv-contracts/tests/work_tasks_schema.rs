@@ -190,3 +190,103 @@ fn checked_in_export_matches_the_generated_documents() {
          (bless in a managed job with HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=<dir>)"
     );
 }
+
+/// The names of `node`'s `properties`, and its `required` list.
+fn members(node: &Value) -> (Vec<String>, Vec<String>) {
+    let mut properties: Vec<String> = node["properties"]
+        .as_object()
+        .expect("an object schema states its properties")
+        .keys()
+        .cloned()
+        .collect();
+    let mut required: Vec<String> = node["required"]
+        .as_array()
+        .expect("an object schema states what it requires")
+        .iter()
+        .map(|name| name.as_str().expect("a member name").to_owned())
+        .collect();
+    properties.sort();
+    required.sort();
+    (properties, required)
+}
+
+/// The member names `value` encodes, sorted.
+fn keys(value: &Value) -> Vec<String> {
+    let mut names: Vec<String> = value
+        .as_object()
+        .expect("an encoded object")
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+/// integration's condition (28 Nov, crate-owner read): the schema's members
+/// are the encoder's. A page whose one summary sets every optional member
+/// encodes exactly the schema's `properties` names, page and summary; a page
+/// that sets none encodes exactly the `required` lists. A member added to
+/// [`TaskSummary`] or [`TasksPage`] without its schema line fails here.
+#[test]
+fn the_schema_members_are_the_encoders_members() {
+    use hv_contracts::ident::OperationId;
+    use hv_contracts::ports::work::ProjectId;
+
+    let schema = export();
+    let (page_properties, page_required) = members(&schema);
+    let (summary_properties, summary_required) = members(&schema["properties"]["tasks"]["items"]);
+
+    let project = ProjectId::of_operation(&OperationId::from_fields(1_762_610_460_000, 7, 1));
+    let full: TasksPage = serde_json::from_value(json!({
+        "tasks": [{
+            "task": "task-1",
+            "scope": "org-1",
+            "revision": 3,
+            "stage": "in_review",
+            "outcome": "an outcome",
+            "open_commission": "commission-1",
+            "project": project.as_str(),
+        }],
+        "next": "task-1",
+        "complete": false,
+        "read_at_unix_ms": 1_762_610_460_000_u64,
+    }))
+    .expect("a page with every member decodes");
+    let full = serde_json::to_value(&full).expect("the page encodes");
+    assert_eq!(
+        keys(&full),
+        page_properties,
+        "OBSERVED the page encoding {:?}; EXPECTED the schema's properties {page_properties:?}",
+        keys(&full)
+    );
+    assert_eq!(
+        keys(&full["tasks"][0]),
+        summary_properties,
+        "OBSERVED the summary encoding {:?}; EXPECTED the schema's properties {summary_properties:?}",
+        keys(&full["tasks"][0])
+    );
+
+    let bare: TasksPage = serde_json::from_value(json!({
+        "tasks": [{
+            "task": "task-1",
+            "scope": "org-1",
+            "revision": 3,
+            "outcome": "an outcome",
+        }],
+        "complete": true,
+    }))
+    .expect("a page with only its required members decodes");
+    let bare = serde_json::to_value(&bare).expect("the page encodes");
+    assert_eq!(
+        keys(&bare),
+        page_required,
+        "OBSERVED the bare page encoding {:?}; EXPECTED the schema's required {page_required:?}",
+        keys(&bare)
+    );
+    assert_eq!(
+        keys(&bare["tasks"][0]),
+        summary_required,
+        "OBSERVED the bare summary encoding {:?}; EXPECTED the schema's required {summary_required:?}",
+        keys(&bare["tasks"][0])
+    );
+}
