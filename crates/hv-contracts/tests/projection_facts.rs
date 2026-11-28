@@ -507,7 +507,9 @@ fn an_operations_reading_maps_onto_the_facts_and_keeps_its_wire() {
 /// The emulator collector's index (hypervibe-plugins' form, `hypervibe.emulator-fixtures/1`, VIBE-3861): one
 /// top-level `root` that is the index's own folder, and rows whose cases (positive, partial, unknown, refused,
 /// recovery) list `{file, reader, expect}` entries or name their gap. Every fixture under the root is listed exactly
-/// once, a golden as `ok` and a refused document as `malformed`, and each entry's expectation is what `decode` does.
+/// once, a golden as `ok` and a refused document as `refused`, and each entry's expectation is what `decode` does.
+/// The reader is named `<module>#<export>`, and a case holds one kind: the `refused` case lists only refused
+/// documents, every other case only documents that decode (hypervibe-plugins' preferred form, 28 Nov 15:34Z).
 #[test]
 fn the_emulator_index_lists_every_fixture_once_with_what_decode_does() {
     let root = fixtures();
@@ -536,10 +538,15 @@ fn the_emulator_index_lists_every_fixture_once_with_what_decode_does() {
             };
             for entry in entries {
                 let file = entry["file"].as_str().expect("a file").to_owned();
-                assert_eq!(entry["reader"], "hv_contracts::projection_facts::decode");
+                assert_eq!(entry["reader"], "hv_contracts::projection_facts#decode");
                 let decoded = decode(&fs::read(root.join(&file)).expect("a listed fixture"));
-                let expect = if decoded.is_ok() { "ok" } else { "malformed" };
+                let expect = if decoded.is_ok() { "ok" } else { "refused" };
                 assert_eq!(entry["expect"], expect, "{file}");
+                assert_eq!(
+                    expect == "refused",
+                    case == "refused",
+                    "{file} sits in the case of its kind"
+                );
                 listed.push(file);
             }
         }
