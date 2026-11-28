@@ -22364,11 +22364,12 @@ async fn openai_compat_handler(
             .header("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
             .header("x-throttle-compat", "openai");
         // The outer caller was authenticated above (compat_caller_credential);
-        // the in-process request presents the remote key, or without one this
-        // pool's managed token (VIBE-3916).
+        // the in-process request presents the remote key, or without one the
+        // Claude pool's managed token: the re-entry runs on the Claude
+        // dialect, whatever pool took the outer request (VIBE-3916).
         if let Some(ref key) = s.config.server.remote_key {
             builder = builder.header("x-api-key", key.as_str());
-        } else if let Some(token) = s.managed_local_tokens.for_pool(&s.pool_name) {
+        } else if let Some(token) = s.managed_local_tokens.for_pool("claude") {
             builder = builder.header("x-api-key", token);
         }
         if let Some(timing) = inherited_timing {
