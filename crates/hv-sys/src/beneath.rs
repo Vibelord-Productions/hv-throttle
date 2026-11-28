@@ -1056,6 +1056,9 @@ mod tests {
 
     // The write half (VIBE-3915 member 3).
 
+    /// One of the two folder walks the test below reads side by side.
+    type Walk<'a> = &'a dyn Fn(&Path) -> io::Result<OwnedFd>;
+
     /// Both roads, whatever the host: the first walk is `open_dir_beneath`
     /// (`openat2` where the host has it), the second calls the fallback walk
     /// directly, so the fallback's link refusal is read on every host. The
@@ -1065,7 +1068,7 @@ mod tests {
     fn the_directory_walk_refuses_every_link_and_parent_in_both_modes() {
         let tree = Tree::new();
         let root = tree.root();
-        let walks: [&dyn Fn(&Path) -> io::Result<OwnedFd>; 2] = [
+        let walks: [Walk<'_>; 2] = [
             &|path: &Path| open_dir_beneath(root.as_fd(), path),
             &|path: &Path| fallback_dir(root.as_fd(), path),
         ];
