@@ -169,6 +169,13 @@ fn the_reason_vocabulary_is_the_registered_one() {
     );
     assert!(reason_words().contains(&"no_applicable_action"));
     assert!(reason_words().contains(&"unsupported_in_build"));
+    // The design master's FINAL of 28 November 2026 (ds-board words/projection-facts-two-reasons-20261128.md,
+    // 1dd0095c6998e87b): a source that answered with a value over its bound, or with no measured value, has a
+    // reason of its own, never source_unreachable.
+    assert!(
+        reason_words().contains(&"over_bound") && reason_words().contains(&"not_measured"),
+        "over_bound and not_measured are reasons of their own"
+    );
 }
 
 /// Every other reason set this crate carries, by its words. A reason word
@@ -234,11 +241,21 @@ fn other_reason_sets() -> Vec<(&'static str, Vec<String>)> {
     sets
 }
 
+/// The words a reason shares with another set because they name the SAME cause, by the design master's ruling:
+/// Operations' absent codes over_bound and not_measured are the facts' reasons of those names, one word per cause.
+const SAME_CAUSE: &[(&str, &str)] = &[
+    ("operations AbsentCode", "over_bound"),
+    ("operations AbsentCode", "not_measured"),
+];
+
 #[test]
 fn no_reason_word_is_a_word_of_another_reason_set() {
     for (set, words) in other_reason_sets() {
         assert!(!words.is_empty(), "{set} is empty");
         for word in reason_words() {
+            if SAME_CAUSE.contains(&(set, word)) {
+                continue;
+            }
             assert!(
                 !words.iter().any(|other| other == word),
                 "{word} is also a word of {set}"
@@ -382,6 +399,42 @@ fn a_derived_read_maps_onto_the_facts_and_keeps_its_wire() {
     }
 }
 
+/// rocket-review's P1 on 5829b92c3a2d: a sealed derived read's revision is "<product revision>@<seal digest>" and its
+/// observation the seal's time; at the largest product revision the revision still fits its Id bound.
+#[test]
+fn a_sealed_derived_read_names_its_seal_and_fits_the_revision_bound() {
+    use hv_contracts::graph::read::ReadBasis;
+    use hv_contracts::graph::seal::{EngineDeployment, ReadToken};
+    use hv_contracts::ident::{Digest, Generation, ID_MAX_BYTES, Revision};
+
+    let digest = Digest::new(&format!("sha256:{}", "a".repeat(64))).expect("a seal digest");
+    let mut read = derived(ReadStatus::Complete, None, None);
+    read.product_revision = u32::MAX;
+    read.read_basis = Some(ReadBasis {
+        deployment: EngineDeployment {
+            service_id: Id::new("hv-install-1").expect("an id"),
+            engine_digest: Digest::new(&format!("sha256:{}", "9".repeat(64)))
+                .expect("an engine digest"),
+        },
+        read_token: ReadToken::new(&format!("glt1.{}", "0".repeat(1000)))
+            .expect("a long read token"),
+        purge_generation: Generation(0),
+        authorization_revision: Revision(5),
+        projection_seal_ref: digest.clone(),
+        sealed_at_unix_ms: Some(1_795_850_000_000),
+    });
+    let facts =
+        ProjectionFacts::from_derived_read(&read, name("graphlake"), 42).expect("sealed facts");
+    let expected = format!("{}@{}", u32::MAX, digest.as_str());
+    assert_eq!(facts.source().revision.as_str(), expected);
+    assert!(expected.len() <= ID_MAX_BYTES, "{} bytes", expected.len());
+    assert_eq!(
+        facts.observed_at_unix_ms(),
+        1_795_850_000_000,
+        "the seal's time, not the read time"
+    );
+}
+
 #[test]
 fn an_operations_reading_maps_onto_the_facts_and_keeps_its_wire() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/operations");
@@ -413,6 +466,11 @@ fn an_operations_reading_maps_onto_the_facts_and_keeps_its_wire() {
                 }
                 operations::Outcome::Absent(_) if reading.partial.is_some() => {
                     assert_eq!(facts.coverage().state, CoverageState::Partial);
+                    // A partial sum stands beside absent not_measured only: the source answered.
+                    assert_eq!(
+                        facts.coverage().reason.map(|reason| reason.wire()),
+                        Some("not_measured")
+                    );
                 }
                 operations::Outcome::Absent(absent) => {
                     absent_seen += 1;
@@ -424,7 +482,17 @@ fn an_operations_reading_maps_onto_the_facts_and_keeps_its_wire() {
                         | AbsentCode::AccessNotVerified => ProjectionReason::NotAuthorized,
                         _ => ProjectionReason::SourceUnreachable,
                     };
-                    assert_eq!(facts.coverage().reason, Some(expected), "{:?}", absent.code);
+                    let expected = match absent.code {
+                        AbsentCode::OverBound => "over_bound",
+                        AbsentCode::NotMeasured => "not_measured",
+                        _ => expected.wire(),
+                    };
+                    assert_eq!(
+                        facts.coverage().reason.map(|reason| reason.wire()),
+                        Some(expected),
+                        "{:?}",
+                        absent.code
+                    );
                 }
             }
         }
