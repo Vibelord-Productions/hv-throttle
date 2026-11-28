@@ -613,16 +613,40 @@ pub fn serves_native_route(provider: &Provider) -> bool {
 }
 
 /// The names of the configured accounts an API key serves on the native
-/// route (provider `anthropic-api`). The paid overflow lane's account is one
-/// of them; the serve loop's own `paid` mark tells its attempts apart, and an
-/// attempt is never both.
+/// route: every account that bills per call ([`account_bills_per_call`]).
+/// The paid overflow lane's account is one of them; the serve loop's own
+/// `paid` mark tells its attempts apart, and an attempt is never both.
 pub fn api_key_account_names(config: &crate::config::Config) -> HashSet<String> {
     config
         .accounts
         .iter()
-        .filter(|account| account.provider == Provider::AnthropicApi)
+        .filter(|account| account_bills_per_call(account))
         .map(|account| account.name.clone())
         .collect()
+}
+
+/// Whether a configured account serves the native route billed per call
+/// (VIBE-3851): provider `anthropic-api`, or provider `anthropic` holding an
+/// API key, whether the key was written inline, named by an environment
+/// variable or kept in the local store (each resolves to the same
+/// credential). A signed-in account and an account with no credential are
+/// not. The recorded test account is billed by no provider and is not
+/// counted: its key names a recording (the recorded source's marker, or the
+/// replay key the daemon mints), or its plan is the recorded plan, which only
+/// code sets (the loader refuses a file that names it).
+pub fn account_bills_per_call(account: &crate::config::AccountConfig) -> bool {
+    if !serves_native_route(&account.provider) {
+        return false;
+    }
+    if account.provider == Provider::AnthropicApi {
+        return true;
+    }
+    account.plan_type != crate::config::RECORDED_PLAN_TYPE
+        && matches!(
+            &account.credential,
+            Some(crate::credential::Credential::Apikey { key })
+                if !crate::credential::is_recorded_key(key)
+        )
 }
 
 /// Whether a configured account can serve the native route: an Anthropic

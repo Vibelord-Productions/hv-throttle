@@ -7177,6 +7177,12 @@ fn reworded_load_refusal(said: &str) -> Option<(String, RefusalPlace)> {
     None
 }
 
+/// The plan of the recorded test account (VIBE-3851). Only code sets it
+/// (hv-inferenced's recorded account); the loader refuses a configuration
+/// file that names it, and the native route never reads an account of this
+/// plan as billed per call.
+pub const RECORDED_PLAN_TYPE: &str = "recorded";
+
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
     load_config_with_broker(path, None)
 }
@@ -7344,6 +7350,16 @@ fn load_config_text_with_broker(
     // URN spellings that would split one broker identity across authority
     // keys and cache paths.
     for (_, account) in &account_specs {
+        // VIBE-3851: the recorded plan is set only by code, and the native
+        // route never reads it as billed per call, so a file may not name it.
+        if account.plan_type.declared && account.plan_type.value == RECORDED_PLAN_TYPE {
+            bail!(
+                "Account '{}' declares plan_type = \"{RECORDED_PLAN_TYPE}\"; that plan is reserved \
+                 for the recorded test account the daemon builds itself, and a configuration file \
+                 may not name it",
+                account.name
+            );
+        }
         if let Some(team_id) = account.team_id.as_deref() {
             crate::website::validate_canonical_uuid(team_id, "config team_id").with_context(
                 || {
