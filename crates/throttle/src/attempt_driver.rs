@@ -495,7 +495,14 @@ where
                     }
                     AttemptAction::Repair(repair) => {
                         self.settle_for_redispatch();
-                        self.apply_repair(repair)?;
+                        if let Err(error) = self.apply_repair(repair) {
+                            // The provider answered and the request was not
+                            // sent again: the hold is settled at reserved
+                            // above, and the lease's outcome is unknown, as
+                            // after a render error.
+                            self.release_after_error(LeaseOutcome::Unknown);
+                            return Err(error);
+                        }
                         next = Some(self.dispatch().await?);
                         break;
                     }
