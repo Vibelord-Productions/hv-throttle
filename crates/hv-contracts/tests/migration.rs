@@ -1770,3 +1770,98 @@ fn an_owners_backup_copy_has_one_form_and_never_leaves_its_folder() {
         );
     }
 }
+
+/// VIBE-4031, option (b): an owner's backup is ONE plaintext file at
+/// [`owner_backup_copy`], and one byte rule judges it, for the owner that
+/// writes it and the activation that proves it. The fixtures are one WAL
+/// store with a write left in its WAL, copied four ways by a managed job
+/// (integration-335e20d9ee78-b4031cap): a raw copy of the main file misses
+/// that write and is refused by its journal-mode bytes; VACUUM INTO stands
+/// alone and passes. A copy taken after a TRUNCATE checkpoint, or by the
+/// online backup API, keeps the WAL bytes of the store it came from, so its
+/// owner sets the copy's journal mode to DELETE before it digests it.
+#[test]
+fn an_owners_backup_copy_is_one_file_that_stands_alone() {
+    let raw = include_bytes!("fixtures/backup/raw-wal-copy.sqlite");
+    let vacuumed = include_bytes!("fixtures/backup/vacuum-into.sqlite");
+    assert_eq!(
+        sqlite_copy_form(raw),
+        Err(CopyFormRefusal::JournalMode),
+        "OBSERVED a raw copy of a WAL store judged as a copy; EXPECTED it refused by its journal-mode bytes"
+    );
+    for (name, copy) in [
+        (
+            "truncate-copy",
+            &include_bytes!("fixtures/backup/truncate-copy.sqlite")[..],
+        ),
+        (
+            "backup-api",
+            &include_bytes!("fixtures/backup/backup-api.sqlite")[..],
+        ),
+    ] {
+        assert_eq!(
+            sqlite_copy_form(copy),
+            Err(CopyFormRefusal::JournalMode),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        sqlite_copy_form(vacuumed),
+        Ok(SqliteCopy {
+            page_size: 512,
+            pages: 6
+        })
+    );
+
+    let edited = |at: usize, with: &[u8]| {
+        let mut copy = vacuumed.to_vec();
+        copy[at..at + with.len()].copy_from_slice(with);
+        copy
+    };
+    assert_eq!(
+        sqlite_copy_form(&vacuumed[..99]),
+        Err(CopyFormRefusal::NotSqlite)
+    );
+    assert_eq!(
+        sqlite_copy_form(&edited(0, b"SQLite format 4")),
+        Err(CopyFormRefusal::NotSqlite)
+    );
+    for size in [0_u16, 256, 1000, 513] {
+        assert_eq!(
+            sqlite_copy_form(&edited(16, &size.to_be_bytes())),
+            Err(CopyFormRefusal::PageSize),
+            "page size {size}"
+        );
+    }
+    assert_eq!(
+        sqlite_copy_form(&edited(18, &[2, 1])),
+        Err(CopyFormRefusal::JournalMode)
+    );
+    assert_eq!(
+        sqlite_copy_form(&edited(18, &[1, 2])),
+        Err(CopyFormRefusal::JournalMode)
+    );
+    assert_eq!(
+        sqlite_copy_form(&vacuumed[..vacuumed.len() - 1]),
+        Err(CopyFormRefusal::Length)
+    );
+    let mut longer = vacuumed.to_vec();
+    longer.extend_from_slice(&[0; 512]);
+    assert_eq!(sqlite_copy_form(&longer), Err(CopyFormRefusal::Length));
+    assert_eq!(
+        sqlite_copy_form(&edited(92, &99_u32.to_be_bytes())),
+        Err(CopyFormRefusal::PageCountStale)
+    );
+    // A page size of 1 in the header is 65536.
+    let mut big = vec![0_u8; 65536];
+    big[..100].copy_from_slice(&vacuumed[..100]);
+    big[16..18].copy_from_slice(&1_u16.to_be_bytes());
+    big[28..32].copy_from_slice(&1_u32.to_be_bytes());
+    assert_eq!(
+        sqlite_copy_form(&big),
+        Ok(SqliteCopy {
+            page_size: 65536,
+            pages: 1
+        })
+    );
+}

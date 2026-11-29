@@ -200,6 +200,40 @@ pub enum BackupPathError {
     Store,
 }
 
+/// What the one byte rule read from an owner's plaintext backup copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SqliteCopy {
+    /// Bytes per page, 512 to 65536.
+    pub page_size: u32,
+    /// The pages the header counts; with the page size, the file's length.
+    pub pages: u32,
+}
+
+/// Why [`sqlite_copy_form`] refused a copy, by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyFormRefusal {
+    /// Shorter than the 100-byte header, or without SQLite's magic.
+    NotSqlite,
+    /// The page size is not a power of two from 512 to 65536.
+    PageSize,
+    /// The header's journal-mode bytes name a WAL, so commits may stand
+    /// outside the file.
+    JournalMode,
+    /// The page count times the page size is not the file's length.
+    Length,
+    /// The page count is not valid for the header's change counter.
+    PageCountStale,
+}
+
+/// The ONE byte rule for an owner's plaintext backup copy (VIBE-4031).
+pub fn sqlite_copy_form(bytes: &[u8]) -> Result<SqliteCopy, CopyFormRefusal> {
+    let _ = bytes;
+    Ok(SqliteCopy {
+        page_size: 0,
+        pages: 0,
+    })
+}
+
 /// A migration file's digest, as an owner's journal records it and a release
 /// manifest names it: the SHA-256 of the file's text with every `\r\n` read
 /// as `\n`, in bare lowercase hex (64 characters, no `sha256:` prefix). A
