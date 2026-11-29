@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn a_second_long_context_rejection_settles() {
-        let mut machine = sending_machine(2);
+        let mut machine = sending_machine(3);
         assert_eq!(
             machine.step(headers(Verdict::LongContextRejected)).unwrap(),
             vec![AttemptAction::Repair(RequestRepair::LongContext)]
@@ -533,6 +533,7 @@ mod tests {
             ))]
         );
         assert_eq!(machine.state(), AttemptState::Done);
+        assert_eq!(machine.upstream_attempts(), 2);
     }
 
     #[test]
@@ -549,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_second_speed_rejection_settles() {
-        let mut machine = sending_machine(2);
+        let mut machine = sending_machine(3);
         assert_eq!(
             machine.step(headers(Verdict::SpeedRejected)).unwrap(),
             vec![AttemptAction::Repair(RequestRepair::FastMode)]
@@ -564,6 +565,7 @@ mod tests {
             ))]
         );
         assert_eq!(machine.state(), AttemptState::Done);
+        assert_eq!(machine.upstream_attempts(), 2);
     }
 
     #[test]

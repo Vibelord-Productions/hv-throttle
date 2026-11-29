@@ -553,7 +553,6 @@ where
             }
         }
 
-        let _model_without_long_context_suffix = self.request.model_without_long_context_suffix;
         let mut rendered = Vec::new();
         if let Err(error) = self
             .wire
