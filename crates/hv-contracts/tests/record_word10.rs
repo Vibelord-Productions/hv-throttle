@@ -5,7 +5,7 @@
 //! as word 9's test pins `throttle_call_failed`.
 #![cfg(feature = "conv-rocket-app")]
 
-use hv_contracts::conversation::rocket_app::{AdmittedBy, schema::WireSchema};
+use hv_contracts::conversation::rocket_app::{AdmittedBy, schema::WireSchema, word10};
 use serde_json::json;
 
 #[test]
@@ -36,4 +36,14 @@ fn w10_lfg_is_in_the_exported_schema() {
         schema.contains("\"lfg\""),
         "OBSERVED schema {schema}; EXPECTED the lfg kind in AdmittedBy's exported schema"
     );
+}
+
+#[test]
+fn w10_table_has_only_the_lfg_admission() {
+    assert!(word10::WORD10_MEMBERS.is_empty());
+    assert!(word10::WORD10_KINDS.is_empty());
+    assert_eq!(word10::WORD10_VALUES.len(), 1);
+    assert_eq!(word10::WORD10_VALUES[0].type_name, "AdmittedBy");
+    assert_eq!(word10::WORD10_VALUES[0].value, "lfg");
+    assert_eq!(word10::WORD10_VALUES[0].word, word10::WORD);
 }
