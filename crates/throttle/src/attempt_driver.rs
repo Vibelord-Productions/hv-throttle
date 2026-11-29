@@ -281,6 +281,8 @@ enum DriverError {
     EmptyBudget,
     /// A machine send action had no matching lease guard.
     MissingLease,
+    /// The request named a known-zero status outside the server range.
+    KnownZeroStatusOutsideServerRange(u16),
 }
 
 /// The completed facts and bytes produced by one driver run.
@@ -1277,6 +1279,7 @@ mod tests {
         KnownEnd,
         UnknownEnd,
         KnownUpstreamError,
+        KnownThenDeadline,
         ClientGone,
         PostCommitDeadline,
         DeadlineBeforeBytes,
@@ -1336,6 +1339,14 @@ mod tests {
                 } else {
                     vec![Ok(UpstreamEvent::End)]
                 },
+                vec![Verdict::Accepted],
+            ),
+            SettlementScenario::KnownThenDeadline => (
+                vec![reply(200)],
+                vec![
+                    Ok(UpstreamEvent::Frame(b"known".to_vec())),
+                    Ok(UpstreamEvent::Deadline),
+                ],
                 vec![Verdict::Accepted],
             ),
             SettlementScenario::KnownUpstreamError => (
@@ -1811,7 +1822,7 @@ mod tests {
     }
 
     #[test]
-    fn committed_upstream_error_prices_scanned_usage_exactly() {
+    fn committed_upstream_error_keeps_the_reserved_hold_and_reports_the_scanned_usage() {
         let request_facts = facts();
         let mut lease = LeaseDouble::new(true, [true]);
         let mut money = MoneyDouble::new(100);
@@ -1843,7 +1854,15 @@ mod tests {
             .settlements
             .clone();
         assert_eq!(settlements.len(), 1);
-        assert_eq!(settlements[0].amount, SettlementAmount::Exact);
+        // The money owner's ruling: a stream cut after commitment is not a
+        // definitive end. The usage scanned so far is a lower bound; it stays
+        // in the report and is never the price.
+        assert_eq!(
+            settlements[0].amount,
+            SettlementAmount::Reserved,
+            "OBSERVED {:?}; EXPECTED the reserved amount for a cut stream",
+            settlements[0]
+        );
         assert_eq!(settlements[0].site, SettlementSite::Explicit);
     }
 
@@ -1970,8 +1989,8 @@ mod tests {
         );
         assert_eq!(
             money_record.settlements[0].amount,
-            SettlementAmount::Exact,
-            "OBSERVED {:?}; EXPECTED the usage scanned before the deadline priced exactly",
+            SettlementAmount::Reserved,
+            "OBSERVED {:?}; EXPECTED the reserved amount: usage scanned before a deadline is a lower bound",
             money_record.settlements[0]
         );
         assert_eq!(money_record.settlements[0].site, SettlementSite::Explicit);
@@ -2345,7 +2364,7 @@ mod tests {
                 "UpstreamError known",
                 SettlementScenario::KnownUpstreamError,
                 1,
-                Some(SettlementAmount::Exact),
+                Some(SettlementAmount::Reserved),
                 Some(SettlementSite::Explicit),
             ),
             (
@@ -2358,6 +2377,13 @@ mod tests {
             (
                 "time after Commit",
                 SettlementScenario::PostCommitDeadline,
+                1,
+                Some(SettlementAmount::Reserved),
+                Some(SettlementSite::Explicit),
+            ),
+            (
+                "time after Commit, usage scanned before it",
+                SettlementScenario::KnownThenDeadline,
                 1,
                 Some(SettlementAmount::Reserved),
                 Some(SettlementSite::Explicit),
@@ -2881,6 +2907,146 @@ mod tests {
             &wire,
         );
         assert_send(&future);
+    }
+
+    // rocket-review's F1: a transport error after the request bytes left is
+    // an uncertain result. The legacy loop sends such a request again only
+    // under the same gate as a server error before content; every other
+    // request is answered with the transport fault and is never sent twice.
+    #[test]
+    fn a_transport_error_after_the_request_left_is_sent_again_only_through_the_redispatch_gate() {
+        let rows: [(&str, ProviderClass, bool, bool, u32); 4] = [
+            ("a metered request", ProviderClass::Metered, true, false, 2),
+            (
+                "a request that is not replay safe",
+                ProviderClass::Subscription,
+                false,
+                false,
+                2,
+            ),
+            (
+                "a request with a provider-executed tool",
+                ProviderClass::Subscription,
+                true,
+                true,
+                2,
+            ),
+            (
+                "a request whose replays are spent",
+                ProviderClass::Subscription,
+                true,
+                false,
+                0,
+            ),
+        ];
+        for (name, class, replay_safe, provider_executed_tool, max_replays) in rows {
+            let request_facts = facts();
+            let mut lease = LeaseDouble::new(true, [true, true]);
+            let mut money = MoneyDouble::new(100);
+            let mut upstream = UpstreamDouble::new(
+                [Err(UpstreamFailure::TransportError), reply(200)],
+                [Ok(UpstreamEvent::End)],
+            );
+            let mut timer = TimerDouble;
+            let wire = WireDouble::new([Verdict::Accepted]);
+            let mut attempt_request = request(&request_facts, class);
+            attempt_request.replay_safe = replay_safe;
+            attempt_request.provider_executed_tool = provider_executed_tool;
+            attempt_request.max_replays = max_replays;
+            let result = poll_to_ready(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            ));
+            assert_eq!(
+                result,
+                Err(DriverError::Upstream(UpstreamFailure::TransportError)),
+                "OBSERVED {result:?} for {name}; EXPECTED the transport fault returned, its effect unknown"
+            );
+            let sends = *upstream.sends.lock().expect("send count");
+            assert_eq!(
+                sends, 1,
+                "OBSERVED {sends} sends for {name}; EXPECTED the request never sent twice"
+            );
+            let money_record = money.record.lock().expect("money record").clone();
+            assert_eq!(
+                money_record.hold_calls, 1,
+                "OBSERVED {money_record:?} for {name}; EXPECTED one hold"
+            );
+            assert_eq!(
+                money_record.settlements.len(),
+                1,
+                "OBSERVED {money_record:?} for {name}; EXPECTED one settlement"
+            );
+            assert_eq!(
+                money_record.settlements[0].amount,
+                SettlementAmount::Reserved,
+                "OBSERVED {:?} for {name}; EXPECTED the reserved amount for an unknown effect",
+                money_record.settlements[0]
+            );
+            assert_eq!(money_record.settlements[0].site, SettlementSite::Explicit);
+            let lease_record = lease.record.lock().expect("lease record").clone();
+            assert_eq!(
+                lease_record.acquisitions, 1,
+                "OBSERVED {lease_record:?} for {name}; EXPECTED one account"
+            );
+            assert_eq!(
+                lease_record.releases,
+                vec![LeaseOutcome::Unknown],
+                "OBSERVED {lease_record:?} for {name}; EXPECTED the lease released once, outcome unknown"
+            );
+        }
+        println!(
+            "a_transport_error_after_the_request_left_is_sent_again_only_through_the_redispatch_gate_cases={}",
+            rows.len()
+        );
+    }
+
+    // The contract form of the list (the path owner's condition): the zero is
+    // for a provider that refused to serve, so a request that names a status
+    // outside the server range is refused before anything is acquired or sent.
+    #[test]
+    fn a_request_naming_a_known_zero_status_outside_the_server_range_is_refused_at_the_start() {
+        let rows: [(&[u16], u16); 3] = [(&[503, 429], 429), (&[400], 400), (&[500, 600], 600)];
+        for (listed, refused) in rows {
+            let request_facts = facts();
+            let mut lease = LeaseDouble::new(true, [true]);
+            let mut money = MoneyDouble::new(100);
+            let mut upstream = UpstreamDouble::new([reply(200)], [Ok(UpstreamEvent::End)]);
+            let mut timer = TimerDouble;
+            let wire = WireDouble::new([Verdict::Accepted]);
+            let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+            attempt_request.known_zero_statuses = listed;
+            let result = poll_to_ready(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            ));
+            assert_eq!(
+                result,
+                Err(DriverError::KnownZeroStatusOutsideServerRange(refused)),
+                "OBSERVED {result:?} for the list {listed:?}; EXPECTED the request refused for {refused}"
+            );
+            assert_eq!(*upstream.sends.lock().expect("send count"), 0);
+            assert_eq!(money.record.lock().expect("money record").hold_calls, 0);
+            assert_eq!(lease.record.lock().expect("lease record").acquisitions, 0);
+        }
+        // Every status of the range may be named, the overload status too.
+        let (settlements, _sends) =
+            settlements_for_a_first_answer(529, Verdict::Overloaded, &[500, 529, 599], true);
+        assert_eq!(settlements[0].amount, SettlementAmount::Exact);
+        println!(
+            "a_request_naming_a_known_zero_status_outside_the_server_range_is_refused_at_the_start_cases={}",
+            rows.len() + 1
+        );
     }
 
     fn poll_to_ready<F: Future>(future: F) -> F::Output {
