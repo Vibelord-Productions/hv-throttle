@@ -44,7 +44,9 @@ struct AttemptRequest<'a> {
     /// verdict other than accepted, settles at a known zero. With an empty
     /// list every such hold stays at its reserved amount, which books more
     /// than the provider bills: the safe direction, and a known difference
-    /// between bindings.
+    /// between bindings. Only statuses 500 to 599 may be named: the zero is
+    /// for a provider that refused to serve, and a request naming any other
+    /// status is refused before anything is acquired.
     known_zero_statuses: &'a [u16],
 }
 
@@ -113,9 +115,10 @@ enum SettlementSite {
 /// Whether a hold settled at its reserved amount or at observed usage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettlementAmount {
-    /// No definitive usage was observed, so the reservation remains debited.
+    /// The attempt had no definitive end, so the reservation remains debited.
     Reserved,
-    /// Definitive usage facts allow the authority to price the attempt.
+    /// A definitive end with known usage, or a refusal before content that
+    /// bills nothing: the authority prices the attempt from the facts.
     Exact,
 }
 
@@ -149,16 +152,33 @@ impl HoldGuard {
         }
     }
 
+    /// Settle with the facts of a finished attempt. Only a definitive end is
+    /// priced: known usage on a complete terminal. Every other end books the
+    /// reserved amount; usage scanned before a cut is a lower bound, so it
+    /// stays in the record's facts as an observation and is never the price.
     fn settle(mut self, facts: StreamFacts) {
-        self.finish(facts, SettlementSite::Explicit);
+        let definitive = matches!(facts.usage, UsageFacts::Known { .. })
+            && facts.terminal == Some(TerminalEvent::Complete);
+        let amount = if definitive {
+            SettlementAmount::Exact
+        } else {
+            SettlementAmount::Reserved
+        };
+        self.finish(facts, SettlementSite::Explicit, amount);
     }
 
-    fn finish(&mut self, facts: StreamFacts, site: SettlementSite) {
+    /// Settle an attempt the provider refused before content and bills
+    /// nothing for: its price is known, and it is zero.
+    fn settle_known_zero(mut self) {
+        self.finish(
+            known_zero_facts(),
+            SettlementSite::Explicit,
+            SettlementAmount::Exact,
+        );
+    }
+
+    fn finish(&mut self, facts: StreamFacts, site: SettlementSite, amount: SettlementAmount) {
         if let Some(settle) = self.settle.take() {
-            let amount = match facts.usage {
-                UsageFacts::Unknown => SettlementAmount::Reserved,
-                UsageFacts::Known { .. } => SettlementAmount::Exact,
-            };
             settle(SettlementRecord {
                 hold_id: self.hold_id,
                 facts,
@@ -175,6 +195,7 @@ impl Drop for HoldGuard {
         self.finish(
             unknown_facts(false, TerminalEvent::UnexpectedEnd),
             SettlementSite::GuardDrop,
+            SettlementAmount::Reserved,
         );
     }
 }
@@ -325,6 +346,9 @@ struct AttemptDriver<'a, L, M, U, T, W> {
     replays: u32,
     terminal_settlements: usize,
     used_accounts: Vec<AccountRef>,
+    /// The last send failed after its bytes left the process: whether the
+    /// provider acted on the request is unknown.
+    uncertain_send: bool,
 }
 
 /// Run one attempt machine through its three effect ports.
@@ -364,6 +388,7 @@ where
         replays: 0,
         terminal_settlements: 0,
         used_accounts: Vec::new(),
+        uncertain_send: false,
     }
     .run()
     .await
@@ -378,6 +403,15 @@ where
     W: WireAdapter,
 {
     async fn run(mut self) -> Result<DriverReport, DriverError> {
+        if let Some(status) = self
+            .request
+            .known_zero_statuses
+            .iter()
+            .copied()
+            .find(|status| !(500..=599).contains(status))
+        {
+            return Err(DriverError::KnownZeroStatusOutsideServerRange(status));
+        }
         if self.request.request_budget == 0 {
             return Err(DriverError::EmptyBudget);
         }
@@ -409,6 +443,16 @@ where
                         break;
                     }
                     AttemptAction::Replay => {
+                        // After a send whose bytes left the process the
+                        // provider may have acted. Such a request is sent
+                        // again only through the gate; otherwise the fault is
+                        // returned with its effect unknown, the hold stays at
+                        // its reserved amount and nothing is sent twice.
+                        let uncertain = std::mem::take(&mut self.uncertain_send);
+                        if uncertain && !self.redispatch_after_an_uncertain_result_allowed() {
+                            self.release_after_error(LeaseOutcome::Unknown);
+                            return Err(DriverError::Upstream(UpstreamFailure::TransportError));
+                        }
                         self.replays = self.replays.saturating_add(1);
                         self.settle_for_redispatch();
                         if self.dispatches >= self.request.request_budget {
@@ -575,13 +619,20 @@ where
             .map_err(DriverError::Attempt)
     }
 
-    fn retryable_rotation_allowed(&self, response: ResponseFacts) -> bool {
-        (500..=599).contains(&response.status)
-            && self.request.replay_safe
+    /// Whether the driver may itself send this request again after an attempt
+    /// whose effect is unknown: a server error before content, or a transport
+    /// error after the request bytes left.
+    fn redispatch_after_an_uncertain_result_allowed(&self) -> bool {
+        self.request.replay_safe
             && !self.request.provider_executed_tool
             && self.request.class.may_redispatch()
             && self.replays < self.request.max_replays
             && self.dispatches < self.request.request_budget
+    }
+
+    fn retryable_rotation_allowed(&self, response: ResponseFacts) -> bool {
+        (500..=599).contains(&response.status)
+            && self.redispatch_after_an_uncertain_result_allowed()
     }
 
     async fn rotate(&mut self, outcome: LeaseOutcome) -> Result<Vec<AttemptAction>, DriverError> {
@@ -674,6 +725,7 @@ where
     }
 
     fn transport_error_before_headers(&mut self) -> Result<Vec<AttemptAction>, DriverError> {
+        self.uncertain_send = true;
         self.machine
             .step(AttemptEvent::RequestSent)
             .map_err(DriverError::Attempt)?;
@@ -688,7 +740,7 @@ where
     /// next dispatch takes a new hold.
     fn settle_known_zero_before_content(&mut self) {
         if let Some(hold) = self.hold.take() {
-            hold.settle(known_zero_facts());
+            hold.settle_known_zero();
         }
     }
 
