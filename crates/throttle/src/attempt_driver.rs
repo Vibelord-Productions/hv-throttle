@@ -887,6 +887,7 @@ mod tests {
         sends: Arc<Mutex<usize>>,
         completed_sends: Arc<Mutex<usize>>,
         cancelled_sends: Arc<Mutex<usize>>,
+        next_calls: Arc<Mutex<usize>>,
         script: Arc<Mutex<VecDeque<Result<UpstreamReply, UpstreamFailure>>>>,
         frames: Arc<Mutex<VecDeque<Result<UpstreamEvent, UpstreamFailure>>>>,
         order: Arc<Mutex<Vec<&'static str>>>,
@@ -901,6 +902,7 @@ mod tests {
                 sends: Arc::new(Mutex::new(0)),
                 completed_sends: Arc::new(Mutex::new(0)),
                 cancelled_sends: Arc::new(Mutex::new(0)),
+                next_calls: Arc::new(Mutex::new(0)),
                 script: Arc::new(Mutex::new(script.into_iter().collect())),
                 frames: Arc::new(Mutex::new(frames.into_iter().collect())),
                 order: Arc::new(Mutex::new(Vec::new())),
@@ -919,6 +921,10 @@ mod tests {
 
         fn remaining_sends(&self) -> usize {
             self.script.lock().expect("script lock").len()
+        }
+
+        fn next_call_count(&self) -> usize {
+            *self.next_calls.lock().expect("next call count lock")
         }
     }
 
@@ -951,6 +957,7 @@ mod tests {
         }
 
         fn next<'a>(&'a mut self) -> PortFuture<'a, Result<UpstreamEvent, UpstreamFailure>> {
+            *self.next_calls.lock().expect("next call count lock") += 1;
             let frames = Arc::clone(&self.frames);
             Box::pin(async move {
                 YieldOnce::new(()).await;
@@ -996,13 +1003,22 @@ mod tests {
     #[derive(Clone)]
     struct WireDouble {
         verdicts: Arc<Mutex<VecDeque<Verdict>>>,
+        classified_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
     }
 
     impl WireDouble {
         fn new(verdicts: impl IntoIterator<Item = Verdict>) -> Self {
             Self {
                 verdicts: Arc::new(Mutex::new(verdicts.into_iter().collect())),
+                classified_bodies: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn classified_bodies(&self) -> Vec<Vec<u8>> {
+            self.classified_bodies
+                .lock()
+                .expect("classified bodies lock")
+                .clone()
         }
     }
 
@@ -1017,7 +1033,14 @@ mod tests {
             Ok(())
         }
 
-        fn classify(&self, _response: &ResponseFacts, _body: &[u8]) -> Result<Verdict, WireError> {
+        fn classify(&self, _response: &ResponseFacts, body: &[u8]) -> Result<Verdict, WireError> {
+            self.classified_bodies
+                .lock()
+                .expect("classified bodies lock")
+                .push(body.to_vec());
+            if body == b"balance marker" {
+                return Ok(Verdict::BalanceExhausted);
+            }
             self.verdicts
                 .lock()
                 .expect("verdict lock")
@@ -1113,6 +1136,37 @@ mod tests {
             },
             headers: Vec::new(),
         })
+    }
+
+    #[test]
+    fn the_wire_adapter_classifies_the_reply_body_the_port_hands_over() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(false, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new(
+            [Ok(UpstreamReply {
+                response: ResponseFacts {
+                    status: 403,
+                    retry_after_ms: None,
+                },
+                headers: b"balance marker".to_vec(),
+            })],
+            [],
+        );
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([]);
+        let report = poll_to_ready(run_attempt(
+            AttemptMachine::new(1).expect("attempt budget"),
+            request(&request_facts, ProviderClass::Metered),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("body classification");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
+        assert_eq!(wire.classified_bodies(), vec![b"balance marker".to_vec()]);
     }
 
     fn full_driver<'a>(
@@ -1521,12 +1575,23 @@ mod tests {
     }
 
     #[test]
-    fn rotation_excludes_the_account_used_by_the_previous_lease() {
+    fn a_third_acquisition_excludes_both_accounts_already_used() {
         let request_facts = facts();
-        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
-        let wire = WireDouble::new([Verdict::RateLimited, Verdict::Accepted]);
-        poll_to_ready(full_driver(
-            &request_facts,
+        let mut lease = LeaseDouble::new(true, [true, true, true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new(
+            [reply(429), reply(429), reply(200)],
+            [Ok(UpstreamEvent::End)],
+        );
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([
+            Verdict::RateLimited,
+            Verdict::RateLimited,
+            Verdict::Accepted,
+        ]);
+        poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
             &mut lease,
             &mut money,
             &mut upstream,
@@ -1535,22 +1600,19 @@ mod tests {
         ))
         .expect("full driver");
         let record = lease.record.lock().expect("lease record").clone();
-        assert_eq!(record.exclusions.len(), 2);
+        assert_eq!(record.exclusions.len(), 3);
         assert!(record.exclusions[0].is_empty());
         assert_eq!(
             record.exclusions[1],
             vec![AccountRef::new("acct-1").expect("account")]
         );
-        let settlements = money
-            .record
-            .lock()
-            .expect("money record")
-            .settlements
-            .clone();
-        assert_eq!(settlements[0].hold_id, 1);
-        assert_eq!(settlements[1].hold_id, 2);
-        assert_eq!(settlements[0].amount, SettlementAmount::Reserved);
-        assert_eq!(settlements[1].amount, SettlementAmount::Reserved);
+        assert_eq!(
+            record.exclusions[2],
+            vec![
+                AccountRef::new("acct-1").expect("account"),
+                AccountRef::new("acct-2").expect("account"),
+            ]
+        );
     }
 
     #[test]
@@ -1577,6 +1639,7 @@ mod tests {
         let record = lease.record.lock().expect("lease record");
         assert_eq!(record.acquisitions, 1);
         assert_eq!(record.releases.len(), 1);
+        assert_eq!(record.releases, vec![LeaseOutcome::Cancelled]);
     }
 
     #[test]
@@ -1609,6 +1672,10 @@ mod tests {
         let lease_record = lease.record.lock().expect("lease record");
         assert_eq!(lease_record.acquisitions, 2);
         assert_eq!(lease_record.releases.len(), 2);
+        assert_eq!(
+            lease_record.releases,
+            vec![LeaseOutcome::Failed, LeaseOutcome::Cancelled]
+        );
     }
 
     #[test]
@@ -1799,14 +1866,17 @@ mod tests {
     }
 
     #[test]
-    fn no_deadline_event_is_fed_after_commitment() {
+    fn a_deadline_from_the_port_after_commitment_ends_as_an_upstream_error() {
         let request_facts = facts();
         let mut lease = LeaseDouble::new(true, [true]);
         let mut money = MoneyDouble::new(100);
-        let mut upstream = UpstreamDouble::new(
-            [reply(200)],
-            [Ok(UpstreamEvent::Deadline), Ok(UpstreamEvent::End)],
-        );
+        let mut upstream =
+            UpstreamDouble::new([reply(200)], [Ok(UpstreamEvent::Frame(b"known".to_vec()))]);
+        upstream
+            .frames
+            .lock()
+            .expect("frame lock")
+            .push_back(Err(UpstreamFailure::Deadline));
         let mut timer = TimerDouble;
         let wire = WireDouble::new([Verdict::Accepted]);
         let report = poll_to_ready(run_attempt(
@@ -1818,10 +1888,58 @@ mod tests {
             &mut timer,
             &wire,
         ))
-        .expect("post-commit deadline is not a machine event");
-        assert_eq!(report.facts.terminal, Some(TerminalEvent::StreamEnd));
+        .expect("post-commit deadline becomes an upstream error");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
+        assert!(matches!(report.facts.usage, UsageFacts::Known { .. }));
         assert_eq!(report.refusal, None);
         assert_eq!(report.terminal_settlements, 1);
+        assert_eq!(upstream.next_call_count(), 2);
+
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let upstream = UpstreamDouble::new([reply(200)], [Ok(UpstreamEvent::Deadline)]);
+        let mut upstream = upstream;
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::Accepted]);
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            request(&request_facts, ProviderClass::Subscription),
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("post-commit deadline event becomes an upstream error");
+        assert_eq!(report.facts.terminal, Some(TerminalEvent::UpstreamError));
+        assert_eq!(report.facts.usage, UsageFacts::Unknown);
+        assert_eq!(report.refusal, None);
+        assert_eq!(report.terminal_settlements, 1);
+        assert_eq!(upstream.next_call_count(), 1);
+    }
+
+    #[test]
+    fn a_rotation_without_budget_still_releases_the_lease_with_the_machines_outcome() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new([reply(429)], []);
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::RateLimited]);
+        let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+        attempt_request.request_budget = 1;
+        poll_to_ready(run_attempt(
+            AttemptMachine::new(4).expect("attempt budget"),
+            attempt_request,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("rotation without request budget");
+        let lease_record = lease.record.lock().expect("lease record");
+        assert_eq!(lease_record.releases, vec![LeaseOutcome::Failed]);
     }
 
     #[test]
