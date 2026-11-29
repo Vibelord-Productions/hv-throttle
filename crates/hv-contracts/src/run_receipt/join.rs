@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AttemptCost, AttemptState, CostLine, CostTotals, ErrorCause, ErrorClass, EstimateBasis,
-    JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, RUN_RECEIPT_LINES_MAX,
+    JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, NotSentCause, RUN_RECEIPT_LINES_MAX,
     RUN_RECEIPT_SCHEMA, ReceiptError, RunIdentity, RunReceipt, SentOutcome, UnknownReason,
     UnverifiedReason, invalid,
 };
@@ -374,6 +374,40 @@ fn factless(
     }
 }
 
+/// The line of a listed model call the engine's own stored record says was
+/// refused before any byte of it reached the provider: it names its
+/// operation, no request and no outcome, and costs a known zero.
+fn not_sent(operation_id: OperationId, cause: NotSentCause) -> CostLine {
+    CostLine::Inference {
+        operation_id: Some(operation_id),
+        request_id: None,
+        fact_seq: None,
+        sent: None,
+        sent_at_us: None,
+        request_class: None,
+        model: None,
+        valuation: None,
+        settlement: None,
+        catalog_revision: None,
+        capacity_basis: None,
+        holder: None,
+        tokens: Usage::default(),
+        cost: LineCost::NotSent { cause },
+    }
+}
+
+/// [`assemble_with_not_sent`] with no stored before-send refusal: every
+/// listed operation with neither a fact nor a journal row is a
+/// `no_usage_fact` line.
+pub fn assemble(
+    run: RunRecord,
+    usage: UsageRead,
+    journal: Vec<JournalRecord>,
+    jobs: Vec<JobRecord>,
+) -> Result<RunReceipt, ReceiptError> {
+    assemble_with_not_sent(run, usage, journal, jobs, &BTreeMap::new())
+}
+
 /// Join the run, the usage read, the client journal and the job receipts
 /// into one receipt.
 ///
@@ -381,9 +415,10 @@ fn factless(
 /// attempt that lists its operation; one whose operation no attempt lists is
 /// an orphan. A journal row with no fact for its request (by `request_id`
 /// once echoed, else by `operation_id`) is a `pending_fact` line. A listed
-/// operation with neither a fact nor a journal row is a `no_usage_fact`
-/// line, and an attempt that lists no operation and that no fact names gets
-/// one stand-in `no_usage_fact` line. A job receipt joins the attempt that
+/// operation with neither a fact nor a journal row is a `not_sent` line when
+/// `not_sent` names it (VIBE-3656), else a `no_usage_fact` line, and an
+/// attempt that lists no operation and that no fact names gets one stand-in
+/// `no_usage_fact` line. A job receipt joins the attempt that
 /// admitted its job; one that no attempt names is an orphan, and a job with
 /// no receipt gets a `no_job_receipt` line. Lines are sorted, totals
 /// computed with checked sums, and the result passes [`RunReceipt::check`].
@@ -398,11 +433,18 @@ fn factless(
 /// range or a token total outside `u64`; a verdict without a candidate; a
 /// disposition on another candidate. With no verdict, the receipt's
 /// [`UnverifiedReason`] says whether there was a candidate to check.
-pub fn assemble(
+///
+/// `not_sent` holds the engine's own stored before-send refusals of model
+/// calls, by operation: the ONE source of a [`LineCost::NotSent`] line
+/// ([`LineCost::NotSent`]'s rule). It is read only for a listed operation
+/// with neither a fact nor a journal row, so a call the owner saw is never
+/// not sent, and a refusal of an operation no attempt lists adds no line.
+pub fn assemble_with_not_sent(
     run: RunRecord,
     usage: UsageRead,
     mut journal: Vec<JournalRecord>,
     mut jobs: Vec<JobRecord>,
+    not_sent: &BTreeMap<OperationId, NotSentCause>,
 ) -> Result<RunReceipt, ReceiptError> {
     let RunRecord {
         task,
@@ -644,13 +686,17 @@ pub fn assemble(
             .cloned()
             .collect();
         for operation in unseen {
-            slot.lines.push(factless(
-                Some(operation),
-                None,
-                None,
-                None,
-                UnknownReason::NoUsageFact,
-            ));
+            let line = match not_sent.get(&operation) {
+                Some(cause) => self::not_sent(operation, *cause),
+                None => factless(
+                    Some(operation),
+                    None,
+                    None,
+                    None,
+                    UnknownReason::NoUsageFact,
+                ),
+            };
+            slot.lines.push(line);
         }
         let has_inference = slot
             .lines

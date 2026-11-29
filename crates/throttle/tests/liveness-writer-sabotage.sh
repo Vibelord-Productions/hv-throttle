@@ -61,9 +61,19 @@ mkdir -p "$out"
 cp "$source_file" "$out/proxy.rs.original"
 
 restore_and_rebuild() {
-    cp "$out/proxy.rs.original" "$source_file"
-    timeout 3000 cargo test --locked -p throttle --features "sqlite test-support" --test native_inference_route --no-run \
-        > "$out/closing-build.log" 2>&1 || echo "CLOSING_BUILD FAILED"
+    # VIBE-3673: keep the status. The script's own status stands; a
+    # failed restore or closing build makes a passing run fail.
+    local primary=$?
+    if ! cp "$out/proxy.rs.original" "$source_file"; then
+        echo "RESTORE FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    if ! timeout 3000 cargo test --locked -p throttle --features "sqlite test-support" --test native_inference_route --no-run \
+            > "$out/closing-build.log" 2>&1; then
+        echo "CLOSING_BUILD FAILED"
+        [ "$primary" -ne 0 ] || primary=1
+    fi
+    exit "$primary"
 }
 trap restore_and_rebuild EXIT
 

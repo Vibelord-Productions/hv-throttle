@@ -32,6 +32,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "control wire contract: resolved setting values and retained operation answers carry their owner's JSON payload",
     ),
     (
+        "crates/hv-contracts/src/relay_documents.rs",
+        "decision R10: a relay setting's value is the resolved JSON value, a bool, number, string or null by the relay rule",
+    ),
+    (
         "crates/hv-contracts/src/control/schema.rs",
         "the control command schema export builds JSON Schema documents",
     ),
@@ -60,6 +64,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the unresolved work body: the hv.work-unresolved/1 schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/ports/work/tasks_schema.rs",
+        "the task list page (VIBE-3861 section 6): the work-tasks schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/conversation/schema.rs",
         "LNS-FR-15 and LNS-FR-16, Lanes': the decision documents' schema export builds JSON Schema documents",
     ),
@@ -78,6 +86,10 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         "crates/hv-contracts/src/workspace/schema.rs",
         "HV-01 S14, the service's: the `hypervibe.workspace-enrollment/1` schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-contracts/src/projection_facts/schema.rs",
+        "VIBE-3861 section 4, integration's: the `hypervibe.projection-facts/1` schema export builds JSON Schema documents",
     ),
     (
         "crates/hv-contracts/src/operations/schema.rs",

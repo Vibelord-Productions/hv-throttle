@@ -16,6 +16,7 @@
           "input_draining",
           "item_not_found",
           "item_not_pageable",
+          "model_service_unreachable",
           "model_unknown",
           "model_unqualified",
           "not_admitted",
@@ -32,9 +33,11 @@
           "revision_conflict",
           "run_not_found",
           "session_name_taken",
+          "standing_answer_from_view",
           "store_unavailable",
           "thread_archived",
           "thread_not_found",
+          "threads_full",
           "turn_active",
           "turn_not_active",
           "work_refused",
@@ -56,6 +59,15 @@
       "owner": "rocket",
       "authority": "PRD-RKT RKT-UX-26; decision A36",
       "tracking": "HV-38"
+    },
+    {
+      "value": "projection.reasons",
+      "members": {
+        "values": ["no_applicable_action", "unsupported_in_build", "unsupported_on_host", "not_authorized", "access_lost", "source_unreachable", "source_stale", "outcome_unknown", "binding_revoked", "over_bound", "not_measured"]
+      },
+      "owner": "integration",
+      "authority": "VIBE-3861 section 4, the common projection rule (the coordinator's placement of 28 November 2026): one closed reason vocabulary that keeps no applicable action apart from unsupported in this build, and reuses no other set's word",
+      "tracking": "VIBE-3861"
     }
   ],
   "amendments": [
@@ -129,6 +141,33 @@
       "member": "values",
       "owner": "rocket",
       "tracking": "BEY-7619",
+      "value": "exec.exit_reasons"
+    },
+    {
+      "add": "model_declined",
+      "after": "event_too_large",
+      "authority": "Coordinator d2 ruling, 24 November 2026: a journalled ExecOutcome reason is a new closed execution value, and record-format's word-8 readers land before the writer.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "VIBE-3682 repair item 2",
+      "value": "exec.exit_reasons"
+    },
+    {
+      "add": "service_unreachable",
+      "after": "session_name_taken",
+      "authority": "Row (d), integration's admission of 22 November 2026: a commissioned run whose Work service could not be reached on this computer's own socket was not started; rocket exec reports service_unreachable at exit 69 (EX_UNAVAILABLE) on the execution axis, never config_invalid.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "row (d)",
+      "value": "exec.exit_reasons"
+    },
+    {
+      "add": "throttle_call_failed",
+      "after": "throttle_unreachable",
+      "authority": "Hypervibe coordinator ruling, 27 November 2026 (VIBE-3832, CAD-3765): every end at once of a model call takes a code of its own; throttle_unreachable keeps one meaning, a wait for the model service that ran out. Word proposed by Rocket!.",
+      "member": "values",
+      "owner": "rocket",
+      "tracking": "VIBE-3832",
       "value": "exec.exit_reasons"
     }
   ],

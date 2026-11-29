@@ -73,7 +73,7 @@
       "kind": "tool",
       "must_hide": [],
       "must_show": [
-        "shell"
+        "cargo test"
       ],
       "risk_flags": [],
       "status": "completed",

@@ -109,11 +109,17 @@ run_red hv-sys --lib "$prefix::a_bound_below_a_microsecond_is_still_a_bound" \
   'OBSERVED no answer in ten seconds; EXPECTED the timed-out kind' "$out/no-limit.red.log"
 restored
 
-# Plant 5: a call's worker connects with the standard library again.
+# Plant 5: a call's worker connects with the standard library again. The
+# stream keeps no connect clock of its own (MODEL-CALL-CONNECT-BOUND-STARTS-
+# AFTER-THE-ENCODE): only the worker's bounded connect ends a call as
+# unreachable. So with the bound gone the call against the full queue is no
+# longer refused at the connect bound; the first-event bound cuts it, and the
+# test fails at its first call by that message (before this member the
+# stream's own clock still refused it and the counts were the first to fail).
 plant "$client" '    let Ok(stream) = connect(&call.socket, connect_timeout) else {' \
   '    let _ = connect_timeout;
     let Ok(stream) = UnixStream::connect(&call.socket) else {'
-run_red hv-agent '--test throttle_connect_bound' "$closing" 'EXPECTED the same counts' "$out/worker-unbounded.red.log"
+run_red hv-agent '--test throttle_connect_bound' "$closing" 'EXPECTED the unreachable refusal at the connect bound' "$out/worker-unbounded.red.log"
 restored
 
 run_green hv-sys --lib "$prefix::a_connect_to_a_full_queue_ends_timed_out_at_its_bound" "$out/restored-hv-sys.log"

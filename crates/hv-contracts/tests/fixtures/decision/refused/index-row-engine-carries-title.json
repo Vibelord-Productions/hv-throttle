@@ -1,0 +1,63 @@
+{
+  "key": {
+    "kind": "engine",
+    "session": "sess-01",
+    "request": "req-7"
+  },
+  "revision": 1,
+  "lane": {
+    "authority": "lanes",
+    "workspace_id": "hypervibe",
+    "lane_id": "rocket"
+  },
+  "lane_label": "rocket",
+  "host_id": "host-a",
+  "kind": "result",
+  "title": "Accept the Work result for the migration fix?",
+  "question_count": 1,
+  "options": [
+    {
+      "option_id": "accept",
+      "label": null,
+      "role": "approve"
+    },
+    {
+      "option_id": "reject",
+      "label": null,
+      "role": "reject"
+    }
+  ],
+  "recommended": null,
+  "blocks": null,
+  "undoable": true,
+  "effect": null,
+  "expires_at_unix_ms": null,
+  "routing": {
+    "audience": {
+      "subject": {
+        "kind": "person",
+        "id": "christian",
+        "org": "acme"
+      }
+    },
+    "deadline_unix_ms": null,
+    "escalation": [],
+    "escalation_cap_s": null,
+    "fallback": "keep_waiting",
+    "authority": {
+      "engine": "sess-01"
+    },
+    "link": {
+      "route": "/w/hypervibe/rocket"
+    },
+    "mirror": null
+  },
+  "phase": "open",
+  "close_cause": null,
+  "answered_via": null,
+  "option_id": null,
+  "superseded_by": null,
+  "opened_at_unix_ms": 1762699000000,
+  "revision_at_unix_ms": 1762699000000,
+  "observed_at_unix_ms": 1762700000000
+}

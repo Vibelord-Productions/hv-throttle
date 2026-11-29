@@ -86,6 +86,71 @@ fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
     );
 }
 
+/// `ThreadReadResult.turns` (rocket.app/1, the read-turn row's m1, TURN-END-READ-TURN): the `Turn` records of the
+/// turns whose items the page holds, present only (omitted when absent, a present `null` refused); the engine sends it
+/// only on a connection whose `initialize` answer granted the capability word `thread/read_turns`, so an older
+/// `deny_unknown_fields` reader never meets it. Built as JSON so the test reads the same before the member exists.
+#[test]
+fn a_thread_read_result_carries_the_turns_of_its_page_when_present() {
+    let mut value = serde_json::json!({
+        "thread": serde_json::to_value(common::thread()).expect("thread encodes"),
+        "items": [],
+        "next": null,
+    });
+    let without: ThreadReadResult =
+        serde_json::from_value(value.clone()).expect("a result without turns decodes");
+    let written = serde_json::to_value(&without).expect("re-encodes");
+    assert!(
+        written.get("turns").is_none(),
+        "a result without turns writes no member: {written}"
+    );
+    let turns = serde_json::to_value(vec![common::turn_running(), common::turn_completed()])
+        .expect("turns encode");
+    value["turns"] = turns.clone();
+    let with: ThreadReadResult =
+        serde_json::from_value(value.clone()).expect("a result with turns decodes");
+    assert_eq!(
+        serde_json::to_value(&with).expect("re-encodes")["turns"],
+        turns,
+        "the turns round-trip"
+    );
+    value["turns"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<ThreadReadResult>(value).is_err(),
+        "a present null turns is refused"
+    );
+}
+
+/// The word the host grants before it fills `turns`: slash-formed like its neighbours (`turn/waiting`,
+/// `schema/digests`), the area and then what is added (integration's form with Rocket!, 28 Nov 2026).
+#[test]
+fn the_read_turns_capability_word_is_spelled_as_admitted() {
+    assert_eq!(CAPABILITY_THREAD_READ_TURNS, "thread/read_turns");
+}
+
+/// The schema states `turns` as an optional member of at most `PAGE_MAX_ITEMS` turns.
+#[test]
+fn the_thread_read_result_schema_states_turns_as_an_optional_bounded_member() {
+    let schema = ThreadReadResult::schema();
+    let properties = schema["properties"].as_object().expect("an object schema");
+    let turns = properties.get("turns").expect("the schema states turns");
+    assert_eq!(
+        turns["maxItems"],
+        serde_json::json!(hv_contracts::ident::PAGE_MAX_ITEMS),
+        "turns is bounded at PAGE_MAX_ITEMS: {turns}"
+    );
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("required")
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert!(
+        !required.contains(&"turns"),
+        "turns is optional, not required: {required:?}"
+    );
+}
+
 fn initialize_schema_response() -> Response {
     let current = registration::schema_digest();
     Response::new(
@@ -167,20 +232,20 @@ fn fixtures_cover_every_method_result_and_event() {
         .copied()
         .filter(|method| *method != MethodName::Event && !method.is_work_port_method())
         .collect();
-    assert_eq!(ItemKind::ALL.len(), 19, "nineteen item kinds");
+    assert_eq!(ItemKind::ALL.len(), 20, "twenty item kinds");
     assert_eq!(event_kinds.len(), 17, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        59,
-        "36 client methods, 7 server requests, 1 notification, 15 Work port methods"
+        60,
+        "37 client methods, 7 server requests, 1 notification, 15 Work port methods"
     );
     assert_eq!(
         MethodName::ALL
             .iter()
             .filter(|method| !method.is_work_port_method())
             .count(),
-        44,
-        "the rocket.app/1 export: 36 client methods, 7 server requests, 1 notification"
+        45,
+        "the rocket.app/1 export: 37 client methods, 7 server requests, 1 notification"
     );
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
@@ -495,8 +560,10 @@ fn the_holder_gone_word_is_one_constant_that_an_error_item_and_a_turn_end_carry(
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: common::name(EXECUTION_HOLDER_GONE),
         message: common::short("this session can no longer run commands"),
+        detail: None,
     };
     let json = serde_json::to_string(&error).expect("encode the error");
     assert!(json.contains(r#""code":"execution_holder_gone""#), "{json}");
@@ -979,6 +1046,24 @@ fn turn_waiting_is_the_one_event_kind_with_a_capability_word_and_the_word_is_tur
     }
 }
 
+/// A turn/start refused at once because the model service cannot be reached
+/// (the catalogue read answers Unreachable) has a refusal word of its own
+/// (row A-FIRST-TURN-WHOSE-MODEL-SERVICE-IS-AWAY-IS-TOLD-SO). It is not the
+/// exec ending `throttle_unreachable`, whose one meaning is a wait that
+/// reached its bound (VIBE-3832).
+#[test]
+fn a_turn_refused_while_the_model_service_is_away_has_its_own_reason() {
+    assert!(
+        ERROR_REASONS.contains(&"model_service_unreachable"),
+        "model_service_unreachable is not a registered refusal reason"
+    );
+    assert_eq!(MODEL_SERVICE_UNREACHABLE, "model_service_unreachable");
+    assert!(
+        !ERROR_REASONS.contains(&"throttle_unreachable"),
+        "throttle_unreachable keeps its one meaning, the exec ending"
+    );
+}
+
 /// Lowercase ASCII words of letters and digits, joined by single
 /// underscores, starting with a letter.
 fn is_snake_case(text: &str) -> bool {
@@ -1090,8 +1175,9 @@ fn every_added_method_is_a_named_capability() {
     }
     // Twenty-six before the Work socket family; fifteen more with `work/*`
     // (twelve, the offer of a verification among them since VIBE-3404),
-    // `work/execution` (two) and `workspace/enroll` (its own word).
-    assert_eq!(added, 41);
+    // `work/execution` (two) and `workspace/enroll` (its own word); then
+    // `workspace/files` (its own word, VIBE-3720 v2).
+    assert_eq!(added, 42);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(
@@ -1117,6 +1203,7 @@ fn every_added_method_is_a_named_capability() {
         MethodName::WorkflowStatus,
         MethodName::WorkflowList,
         MethodName::UsageRead,
+        MethodName::WorkspaceFiles,
     ] {
         assert!(!method.is_input_bearing(), "{method}");
     }
@@ -1171,4 +1258,53 @@ fn content_refs_hold_only_pageable_kinds() {
             bytes: 4
         })
     );
+}
+
+/// A `workspace/files` row is a path relative to the workspace root, checked
+/// at decode (integration's admission, 23 November 2026): an absolute path,
+/// a part that climbs (`..`), an empty or `.` part and a control character
+/// are refused, so a client is never handed a path outside the root.
+#[test]
+fn a_workspace_path_refuses_an_absolute_climbing_or_control_path_at_decode() {
+    for good in [
+        "note.txt",
+        "docs/notes/old-note.txt",
+        "a b/..c",
+        ".hidden/x",
+    ] {
+        let path: WorkspacePath = serde_json::from_value(serde_json::json!(good))
+            .unwrap_or_else(|error| panic!("OBSERVED {good:?} refused ({error}); EXPECTED kept"));
+        assert_eq!(path.as_str(), good);
+    }
+    for bad in [
+        "/etc/passwd",
+        "../outside.txt",
+        "docs/../../outside.txt",
+        "docs//note.txt",
+        "./note.txt",
+        "docs/",
+        "note\u{7}.txt",
+        "",
+    ] {
+        assert!(
+            serde_json::from_value::<WorkspacePath>(serde_json::json!(bad)).is_err(),
+            "OBSERVED {bad:?} decoded as a workspace path; EXPECTED it refused"
+        );
+    }
+    let long = "a".repeat(WORKSPACE_PATH_MAX_BYTES + 1);
+    assert!(WorkspacePath::new(&long).is_err());
+}
+
+/// Each method no record holds is a read with its own capability word, and
+/// never input-bearing, so no input disposition or exec line can name it
+/// (integration's ruling of 23 November 2026, record-format's condition).
+#[test]
+fn an_unrecorded_method_is_a_read_with_its_own_word_and_bears_no_input() {
+    assert_eq!(UNRECORDED_METHODS, &[MethodName::WorkspaceFiles]);
+    for method in UNRECORDED_METHODS {
+        assert!(!method.is_input_bearing(), "{method}");
+        assert!(method.is_client_method(), "{method}");
+        assert!(!method.is_work_port_method(), "{method}");
+        assert_eq!(method.capability(), Some(method.wire()), "{method}");
+    }
 }

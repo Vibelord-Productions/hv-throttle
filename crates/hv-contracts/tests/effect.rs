@@ -186,3 +186,43 @@ fn exposure_vocabulary_and_visibility_projection() {
     assert_eq!(Exposure::from_wire("external"), None);
     assert!(serde_json::from_value::<Exposure>(Value::from("external")).is_err());
 }
+
+/// Registry 0.17.16 (integration's rulings of 22 November 2026): the
+/// service's session history read is Inspect, and the beta's three writes to
+/// the service's own session record are Configuration, a revisioned owner
+/// record, never Local write; the label takes a name or `--clear`.
+#[test]
+fn the_session_history_and_beta_record_rows_carry_their_ruled_effects() {
+    let rows = [
+        (
+            "command.session.history",
+            "Inspect",
+            "hyper session history [--after <cursor>]",
+        ),
+        (
+            "command.session.label",
+            "Configuration",
+            "hyper session label <session> [<name>] [--clear] [--expected-revision <n>]",
+        ),
+        (
+            "command.session.archive",
+            "Configuration",
+            "hyper session archive <session> [--expected-revision <n>]",
+        ),
+        (
+            "command.session.unarchive",
+            "Configuration",
+            "hyper session unarchive <session> [--expected-revision <n>]",
+        ),
+    ];
+    for (id, effect, cli) in rows {
+        let Some(row) = hv_contracts::command::by_id(id) else {
+            panic!("OBSERVED no {id} in the catalogue; EXPECTED registry 0.17.16's row");
+        };
+        assert_eq!(
+            (row.effect, row.cli),
+            (effect, cli),
+            "OBSERVED {id}'s effect and form; EXPECTED the ruled ones"
+        );
+    }
+}

@@ -256,6 +256,7 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
         status,
         actions: actions(body.kind()),
         body,
+        stretch_summary: None,
     }
 }
 
@@ -266,6 +267,7 @@ pub fn message(role: MessageRole, text: Option<&str>) -> ItemBody {
         text: text.map(content),
         truncated: false,
         attachments: Default::default(),
+        part: None,
     })
 }
 
@@ -332,6 +334,11 @@ pub fn tool() -> ItemBody {
         attempt_owner: Some(AttemptOwner::Throttle),
         origin: None,
         operation: None,
+        admitted_by: None,
+        refusal: None,
+        target: None,
+        refused_by: None,
+        mention: None,
     })
 }
 
@@ -350,6 +357,11 @@ pub fn failed_tool() -> ItemBody {
         attempt_owner: None,
         origin: None,
         operation: None,
+        admitted_by: None,
+        refusal: None,
+        target: None,
+        refused_by: None,
+        mention: None,
     })
 }
 
@@ -391,6 +403,9 @@ pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision
         summary: label("cargo test -p pool select::"),
         risk_flags: BoundedVec::new(vec![RiskFlag::Network]).expect("flags"),
         decision,
+        all_tools: None,
+        summary_cut: None,
+        answered_via: None,
     })
 }
 
@@ -403,8 +418,10 @@ pub fn error_item() -> ItemBody {
         unresolved: None,
         inference_refusal: None,
         effect_change: None,
+        declined: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
+        detail: None,
     })
 }
 
@@ -747,6 +764,8 @@ pub fn artifact() -> ItemBody {
         source: Some(item_id(6)),
         exit_code: Some(-1),
         content: None,
+        title: None,
+        mention: None,
     })
 }
 
@@ -833,6 +852,17 @@ pub fn items_every_kind() -> Vec<Item> {
                 },
             ),
         ),
+        // The inline explainer (VIBE-3726, record word 7).
+        item(
+            28,
+            ItemStatus::Completed,
+            ItemBody::Explainer(ExplainerBody {
+                title: label("How the cache works"),
+                markup: content("<p>The <b>cache</b> keeps the last read.</p>"),
+                text_fallback: content("The cache keeps the last read."),
+                height_max: 400,
+            }),
+        ),
     ]
 }
 
@@ -865,6 +895,7 @@ fn server_request(n: u32, payload: ServerRequestPayload) -> ServerRequest {
         opened_at_unix_ms: T0 + 800,
         decision,
         payload,
+        offered: None,
     }
 }
 
@@ -1006,6 +1037,7 @@ pub fn work_requests() -> Vec<Params> {
             deadline: None,
             recipe_pin: None,
             deadline_at_unix_ms: None,
+            project: None,
         },
         revision_of: None,
     };
@@ -1267,6 +1299,12 @@ pub fn added_requests() -> Vec<Params> {
         Params::HooksList(ThreadScopeParams {
             thread: thread_id(),
         }),
+        Params::WorkspaceFiles(WorkspaceFilesParams {
+            query_id: id("q-7"),
+            query: Some(Text::new("note").expect("a query")),
+            limit: PageLimit::new(20).expect("limit"),
+            cursor: Some(Cursor::new("files:20").expect("a cursor")),
+        }),
     ];
     requests
 }
@@ -1487,6 +1525,7 @@ pub fn added_results() -> Vec<ResultBody> {
             items: BoundedVec::new(items_every_kind().into_iter().take(6).rev().collect())
                 .expect("items"),
             next: None,
+            turns: None,
         }),
         ResultBody::ThreadUpdate(ThreadResult {
             thread: Thread {
@@ -1566,6 +1605,16 @@ pub fn added_results() -> Vec<ResultBody> {
         }),
         ResultBody::ModelCapabilities(model_capabilities()),
         ResultBody::UsageRead(usage_report()),
+        ResultBody::WorkspaceFiles(WorkspaceFilesResult {
+            query_id: id("q-7"),
+            rows: BoundedVec::new(vec![
+                WorkspacePath::new("note.txt").expect("a path"),
+                WorkspacePath::new("docs/notes/old-note.txt").expect("a path"),
+            ])
+            .expect("rows"),
+            next: None,
+            partial: false,
+        }),
         ResultBody::SkillsList(SkillsListResult {
             skills: BoundedVec::new(vec![SkillEntry {
                 name: name("rust-review"),
@@ -1798,6 +1847,7 @@ pub fn responses() -> Vec<(String, Response)> {
             thread: thread(),
             items: BoundedVec::new(items_every_kind()).expect("items"),
             next: Some(item_id(13)),
+            turns: None,
         }),
         ResultBody::ItemPage(ItemPageResult {
             item: item_id(5),

@@ -3,13 +3,16 @@
 //! The reader is the introspected session, never a body or query member: a
 //! session of the team's organization reads every member row when its role is
 //! `owner` or `admin`, and its own row when it is `member`; both read the
-//! team's totals, quota movement and budget. Anyone else, a member of another
+//! team's totals, quota movement and budget. A MACHINE principal's member
+//! session (a benchmark campaign's trial, VIBE-3730) reads its own row
+//! alone: its totals are its own sums, and it reads no quota movement and
+//! no budget of the team. Anyone else, a member of another
 //! organization included, is refused with one body whether or not the team
 //! exists (T7: no existence oracle). The `team` query member only names the
 //! organization asked for; it selects nothing the session does not hold.
 
 use hv_contracts::identity::introspection::LiveSession;
-use hv_contracts::identity::{MembershipRole, PrincipalRef};
+use hv_contracts::identity::{MembershipRole, PrincipalKind, PrincipalRef};
 
 /// What a reader sees.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +21,10 @@ pub enum ReaderScope {
     AllMembers,
     /// Only this principal's row: a member.
     Own(PrincipalRef),
+    /// Only this principal's row, and no figure of the team: its totals are
+    /// its own sums, and it reads no quota movement and no budget. A machine
+    /// principal's session (a benchmark campaign's trial, VIBE-3730).
+    Alone(PrincipalRef),
 }
 
 impl ReaderScope {
@@ -25,7 +32,7 @@ impl ReaderScope {
     pub fn sees(&self, principal: &PrincipalRef) -> bool {
         match self {
             ReaderScope::AllMembers => true,
-            ReaderScope::Own(own) => own == principal,
+            ReaderScope::Own(own) | ReaderScope::Alone(own) => own == principal,
         }
     }
 }
@@ -48,6 +55,11 @@ pub fn scope_for(
     }
     Some(match role {
         MembershipRole::Owner | MembershipRole::Admin => ReaderScope::AllMembers,
+        // A machine's session is no person of the team: it reads nothing
+        // the team's people spent.
+        MembershipRole::Member if principal.kind == PrincipalKind::Machine => {
+            ReaderScope::Alone(principal.clone())
+        }
         MembershipRole::Member => ReaderScope::Own(principal.clone()),
     })
 }

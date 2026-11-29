@@ -25,9 +25,15 @@
 //! with `answered_via`, `option_id` and `superseded_by` on the cause that
 //! owns them.
 //!
-//! The row carries decision text, the first question's text and its option
-//! labels, and never terminal content (LNS-NFR-08): no screen bytes, no
-//! transcript and no conversation body.
+//! A host row and a service row carry decision text, the first question's
+//! text and its option labels, and never terminal content (LNS-NFR-08): no
+//! screen bytes, no transcript and no conversation body. An engine row
+//! carries no request text at all (the coordinator's 5c-1b ruling, 23 Nov
+//! 2026): its `title`, every option `label`, `blocks` and `effect` are
+//! `null`, because what a request says stays in the engine's own record and
+//! a person reads it by opening the conversation
+//! ([`IndexRowInvalid::EngineRowCarriesText`],
+//! [`IndexRowInvalid::TextMissing`]).
 //!
 //! A row without a routing block is a lane-local item: the index takes its
 //! audience to be the lane's owner principal. `routing` is then omitted from
@@ -162,7 +168,8 @@ pub const REVISION_CONFLICT: &str = "revision_conflict";
 pub const INDEX_ROW_MAX_BYTES: usize = 4 * TEXT_MAX_BYTES;
 
 /// The largest title (the first question's text), in bytes: a quarter of the
-/// lanes2 text bound. The list truncates it again for display.
+/// lanes2 text bound. The list truncates it again for display. A host or
+/// service row carries it; an engine row's is `null` (5c-1b).
 pub const INDEX_TITLE_MAX_BYTES: usize = TEXT_MAX_BYTES / 4;
 
 /// The largest option label, in bytes: a quarter of the lanes2 label bound,
@@ -300,8 +307,12 @@ wire_enum! {
 pub struct IndexOption {
     /// The option's id; an answer binds it.
     pub option_id: Id,
-    /// Its display label, at most [`INDEX_OPTION_LABEL_MAX_BYTES`].
-    pub label: OptionLabel,
+    /// Its display label, at most [`INDEX_OPTION_LABEL_MAX_BYTES`]: present
+    /// on a host or service row, `null` on an engine row (the coordinator's
+    /// 5c-1b ruling, 23 Nov 2026: what a request says stays in the engine's
+    /// own record; a person reads it by opening the conversation).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub label: Option<OptionLabel>,
     /// Which answer it is; `null` when the source does not say.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub role: Option<OptionRole>,
@@ -445,8 +456,13 @@ pub struct IndexRow {
     pub host_id: Option<Id>,
     /// What the item asks for.
     pub kind: DecisionKind,
-    /// The first question's text, at most [`INDEX_TITLE_MAX_BYTES`].
-    pub title: Title,
+    /// The first question's text, at most [`INDEX_TITLE_MAX_BYTES`]:
+    /// present on a host or service row, `null` on an engine row (the
+    /// coordinator's 5c-1b ruling, 23 Nov 2026: what a request says stays in
+    /// the engine's own record; a person reads it by opening the
+    /// conversation).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub title: Option<Title>,
     /// How many questions the item asks, one to four; an item with more
     /// than one opens in its lane.
     pub question_count: Limit<PROMPT_QUESTIONS_MAX>,
@@ -455,7 +471,8 @@ pub struct IndexRow {
     /// The agent's pick among `options`, never preselected.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub recommended: Option<Id>,
-    /// What waits on the answer, at most [`INDEX_NOTE_MAX_BYTES`].
+    /// What waits on the answer, at most [`INDEX_NOTE_MAX_BYTES`]; `null` on
+    /// an engine row (5c-1b).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub blocks: Option<Note>,
     /// Whether the approved effect can be undone.
@@ -463,7 +480,7 @@ pub struct IndexRow {
     pub undoable: Option<bool>,
     /// What an approval does, as display text ("If you approve: main moves
     /// to 4f2a91c"), at most [`INDEX_NOTE_MAX_BYTES`]; an A47 class for it
-    /// is later work.
+    /// is later work; `null` on an engine row (5c-1b).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub effect: Option<Note>,
     /// When the authority stops waiting, in Unix milliseconds.
@@ -513,6 +530,20 @@ pub enum IndexRowInvalid {
     /// publishing installation.
     #[error("a host row and an engine row with a lane name their host_id")]
     HostIdMissing,
+    /// An engine row carries request text: a title, an option label,
+    /// `blocks` or `effect` (the coordinator's 5c-1b ruling, 23 Nov 2026).
+    /// Names the first such member.
+    #[error("an engine row carries no request text, but its {member} is present")]
+    EngineRowCarriesText {
+        /// The member.
+        member: &'static str,
+    },
+    /// A host or service row whose title or an option label is `null`.
+    #[error("a host or service row carries its request text, but its {member} is null")]
+    TextMissing {
+        /// The member.
+        member: &'static str,
+    },
     /// A row other than `input` offers no option.
     #[error("a row offers at least one option unless it asks for input")]
     OptionsEmpty,
@@ -559,6 +590,8 @@ impl IndexRowInvalid {
         match self {
             Self::LaneOutsideKey => "lane_outside_key",
             Self::HostIdMissing => "host_id_missing",
+            Self::EngineRowCarriesText { .. } => "engine_row_carries_text",
+            Self::TextMissing { .. } => "text_missing",
             Self::OptionsEmpty => "options_empty",
             Self::RecommendedNotOffered { .. } => "recommended_not_offered",
             Self::ResultOutsideEngine => "result_outside_engine",
@@ -671,9 +704,12 @@ impl IndexRow {
 
     /// The row's rules: a host row's `lane` is `null` and its `host_id`
     /// present, as is an engine row's `host_id` when it has a lane; only an
-    /// engine row is a `result`; at least one option unless the row asks for
-    /// `input`, and a `recommended` that names one; `close_cause` exactly on
-    /// a closed row and never `host_gone`; `answered_via` and `option_id`
+    /// engine row is a `result`; an engine row carries no request text (no
+    /// title, option label, `blocks` or `effect`) and a host or service row
+    /// has its title and every option label; at least one option unless the
+    /// row asks for `input`, and a `recommended` that names one;
+    /// `close_cause` exactly on a closed row and never `host_gone`;
+    /// `answered_via` and `option_id`
     /// only on an `answered` close and `superseded_by` only on a
     /// `superseded` one; an embedded routing block keeps the context-free
     /// routing rules and an authority that agrees with the key.
@@ -695,6 +731,7 @@ impl IndexRow {
         if self.kind == DecisionKind::Result && self.key.publisher() != Publisher::Engine {
             return Err(IndexRowInvalid::ResultOutsideEngine);
         }
+        self.check_text()?;
         if self.options.is_empty() && self.kind != DecisionKind::Input {
             return Err(IndexRowInvalid::OptionsEmpty);
         }
@@ -738,6 +775,30 @@ impl IndexRow {
         if let Some(routing) = &self.routing {
             routing.check_shape()?;
             self.check_authority(&routing.authority)?;
+        }
+        Ok(())
+    }
+
+    /// The 5c-1b rules: an engine row has no request text, and a host or
+    /// service row has its title and every option label. Names the first
+    /// offending member in the order title, label, `blocks`, `effect`.
+    fn check_text(&self) -> Result<(), IndexRowInvalid> {
+        let labels_present = self.options.iter().any(|option| option.label.is_some());
+        let labels_missing = self.options.iter().any(|option| option.label.is_none());
+        if self.key.publisher() == Publisher::Engine {
+            let carried = [
+                ("title", self.title.is_some()),
+                ("label", labels_present),
+                ("blocks", self.blocks.is_some()),
+                ("effect", self.effect.is_some()),
+            ];
+            if let Some((member, _)) = carried.into_iter().find(|(_, present)| *present) {
+                return Err(IndexRowInvalid::EngineRowCarriesText { member });
+            }
+        } else if self.title.is_none() {
+            return Err(IndexRowInvalid::TextMissing { member: "title" });
+        } else if labels_missing {
+            return Err(IndexRowInvalid::TextMissing { member: "label" });
         }
         Ok(())
     }

@@ -15,6 +15,14 @@
 //! must agree on; only `hyper` carries it.
 //! `supervisor`, when present, identifies the installation status incarnation
 //! read by `hyper` and whether that incarnation still holds its liveness lock.
+//! `served_actions`, when present, lists the ActionIds the binary's command
+//! socket serves, sorted and each once, never empty (absent is the one
+//! spelling of "not said"); only hv-service fills it, and only in a later
+//! chain than this member, once every reader carries the field
+//! (integration's ruling of 22 November 2026). Today's installed supervisor
+//! parses the INCOMING `hyper`'s report at a switch, never hv-service's, so
+//! `hyper`'s own report must not carry it while that supervisor is installed
+//! (Reactor's read).
 //!
 //! Pure: the binary fills the report from its own constants, and nothing
 //! here reads the environment, a clock or a file.
@@ -37,6 +45,8 @@ pub const VERSION_MAX_BYTES: usize = 64;
 
 /// A version string such as `0.1.0` or `0.13.0`.
 pub type VersionText = Text<VERSION_MAX_BYTES>;
+/// The most ActionIds one report's `served_actions` lists.
+pub const MAX_SERVED_ACTIONS: usize = 256;
 
 /// What one binary reports about its own build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +70,14 @@ pub struct VersionReport {
     /// The supervisor status incarnation read on this machine, when any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<SupervisorObservation>,
+    /// The ActionIds the binary's command socket serves, sorted, each once
+    /// and never empty; only hv-service carries it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub served_actions: Option<BoundedVec<crate::registry::ActionId, MAX_SERVED_ACTIONS>>,
 }
 
 /// The incarnation read by a version command. A stale observation retains
@@ -80,6 +98,8 @@ pub enum VersionError {
     SourceRevision,
     /// The features are not sorted, or one appears twice.
     Features,
+    /// The served actions are empty, not sorted, or one appears twice.
+    ServedActions,
     /// A field is beyond its bound or holds a refused byte.
     Bound(BoundError),
     /// The text is not a report.
@@ -94,6 +114,10 @@ impl fmt::Display for VersionError {
                 write!(f, "the source revision is not 40 lowercase hex digits")
             }
             Self::Features => write!(f, "the features are not sorted, each once"),
+            Self::ServedActions => write!(
+                f,
+                "the served actions are not a sorted list, each once and not empty"
+            ),
             Self::Bound(error) => write!(f, "{error}"),
             Self::Decode(detail) => write!(f, "not a version report: {detail}"),
         }
@@ -146,6 +170,7 @@ impl VersionReport {
             features,
             command_registry: command_registry.map(VersionText::new).transpose()?,
             supervisor: None,
+            served_actions: None,
         };
         report.check()?;
         Ok(report)
@@ -174,6 +199,12 @@ impl VersionReport {
         let names: Vec<&str> = self.features.as_slice().iter().map(Name::as_str).collect();
         if names.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(VersionError::Features);
+        }
+        if let Some(served) = &self.served_actions {
+            let ids: Vec<&str> = served.as_slice().iter().map(Name::as_str).collect();
+            if ids.is_empty() || ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(VersionError::ServedActions);
+            }
         }
         Ok(())
     }

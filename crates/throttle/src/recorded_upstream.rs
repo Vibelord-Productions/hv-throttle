@@ -118,6 +118,25 @@ const HEAD_DELAY_DIRECTIVE: &str = ": hv-replay head-delay-ms=";
 /// The longest a response's head may be held, in milliseconds.
 pub const HEAD_DELAY_MAX_MS: u64 = 60_000;
 
+/// Whether `presented` is the replay key `expected`, compared in constant
+/// time: every byte of the expected key is looked at whatever was presented,
+/// and the two lengths are folded into the same answer, so the time taken
+/// does not tell a caller how much of a guess was right.
+fn presents_the_key(presented: Option<&str>, expected: &str) -> bool {
+    let Some(presented) = presented else {
+        return false;
+    };
+    let (presented, expected) = (presented.as_bytes(), expected.as_bytes());
+    let mut difference = presented.len() ^ expected.len();
+    for (index, byte) in expected.iter().enumerate() {
+        // Past the end of a shorter presentation the comparison goes on
+        // against a zero byte; the lengths already differ.
+        let other = presented.get(index).copied().unwrap_or(0);
+        difference |= usize::from(other ^ byte);
+    }
+    difference == 0
+}
+
 /// A daemon-owned replay server for one validated Anthropic Messages SSE file.
 pub struct RecordedUpstream {
     url: String,
@@ -143,12 +162,76 @@ impl RecordedUpstream {
         Self::start_with_listener(bytes, listener).await
     }
 
+    /// Start the replay server so that it keeps its place in the recording
+    /// across a restart of the process. The place is the file `place`
+    /// beside the recording ([`place_path`]): one line holding the
+    /// recording's digest and the count of responses already claimed.
+    ///
+    /// `fresh` is a new connect of the recording: it starts at nothing
+    /// claimed, writes nothing before it serves, and removes a place left at
+    /// that path; the first claim writes the place. Otherwise the replay goes
+    /// on from the place, so a restarted process answers the next response
+    /// in file order. A well formed place written for other bytes reads as
+    /// nothing claimed; a place past the recording's end, or one that is not
+    /// exactly the writer's form, refuses the start as `InvalidData`
+    /// (`recording_place_invalid`).
+    pub async fn start_keeping_place(
+        bytes: Vec<u8>,
+        place: &Path,
+        fresh: bool,
+    ) -> Result<Self, std::io::Error> {
+        let digest = recording_digest(&bytes);
+        let place_for_read = place.to_path_buf();
+        let digest_for_read = digest.clone();
+        // The place is read, or written as nothing claimed, before the
+        // listener is bound: a start that cannot keep its place serves
+        // nothing.
+        let start = tokio::task::spawn_blocking(move || {
+            if fresh {
+                // A fresh connect writes nothing before it serves: a place
+                // left at this path goes, and the first claim writes one.
+                match std::fs::remove_file(&place_for_read) {
+                    Ok(()) => Ok(0),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+                    Err(error) => Err(error),
+                }
+            } else {
+                read_place(&place_for_read, &digest_for_read)
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await;
+        Self::start_inner(
+            bytes,
+            listener,
+            Some(KeptPlace {
+                path: place.to_path_buf(),
+                digest,
+                lock: tokio::sync::Mutex::new(()),
+            }),
+            start,
+        )
+        .await
+    }
+
     /// Start the replay server on a caller-provided listener result. The
     /// split keeps binding as an explicit seam for custody tests without
     /// consuming real ports to inject a provider-unreachable start failure.
     pub async fn start_with_listener(
         bytes: Vec<u8>,
         listener: Result<TcpListener, std::io::Error>,
+    ) -> Result<Self, std::io::Error> {
+        Self::start_inner(bytes, listener, None, 0).await
+    }
+
+    /// The one start: `place` is kept on disk when given, and the replay
+    /// begins after `claimed` responses.
+    async fn start_inner(
+        bytes: Vec<u8>,
+        listener: Result<TcpListener, std::io::Error>,
+        place: Option<KeptPlace>,
+        claimed: usize,
     ) -> Result<Self, std::io::Error> {
         let responses: Vec<Vec<u8>> = split_responses(&bytes)
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?
@@ -163,6 +246,12 @@ impl RecordedUpstream {
             .map(|response| head_delay(response))
             .collect::<Result<_, _>>()
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?;
+        if claimed > count {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "recording_place_invalid",
+            ));
+        }
         let listener = listener?;
         let addr = listener.local_addr()?;
         let url = format!("http://{addr}");
@@ -174,8 +263,9 @@ impl RecordedUpstream {
         let key_for_task = key.clone();
         let responses = Arc::new(responses);
         let delays = Arc::new(delays);
-        let served = Arc::new(AtomicUsize::new(0));
+        let served = Arc::new(AtomicUsize::new(claimed));
         let served_for_task = Arc::clone(&served);
+        let place = Arc::new(place);
         let stopped = tokio_util::sync::CancellationToken::new();
         let stopped_for_task = stopped.clone();
         let task = tokio::spawn(async move {
@@ -183,6 +273,7 @@ impl RecordedUpstream {
                 let responses = Arc::clone(&responses);
                 let delays = Arc::clone(&delays);
                 let served = Arc::clone(&served_for_task);
+                let place = Arc::clone(&place);
                 let stopped = stopped_for_task.clone();
                 let key = key_for_task.clone();
                 async move {
@@ -198,7 +289,10 @@ impl RecordedUpstream {
                     let api_key = headers
                         .get("x-api-key")
                         .and_then(|value| value.to_str().ok());
-                    if bearer != Some(key.as_str()) && api_key != Some(key.as_str()) {
+                    // Both carriers are compared whole, and neither
+                    // comparison's time says where a wrong key differs.
+                    let keyed = presents_the_key(bearer, &key) | presents_the_key(api_key, &key);
+                    if !keyed {
                         return Response::builder()
                             .status(StatusCode::UNAUTHORIZED)
                             .header("content-type", "application/json")
@@ -233,12 +327,40 @@ impl RecordedUpstream {
                             .expect("recorded 400");
                     }
                     // Claim the next response; a claim past the end stays
-                    // past the end, so exhaustion is permanent.
+                    // past the end, so exhaustion is permanent. A kept place
+                    // is written, under one lock so its count only grows,
+                    // before the response is sent: a restart never serves a
+                    // claimed response again. A place that cannot be
+                    // written answers 503, and its response stays claimed.
+                    let place_lock = match (*place).as_ref() {
+                        Some(kept) => Some(kept.lock.lock().await),
+                        None => None,
+                    };
                     let claimed = served
                         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |next| {
                             (next < responses.len()).then_some(next + 1)
                         })
                         .ok();
+                    if let (Some(index), Some(kept)) = (claimed, (*place).as_ref()) {
+                        let path = kept.path.clone();
+                        let digest = kept.digest.clone();
+                        let written = tokio::task::spawn_blocking(move || {
+                            write_place(&path, &digest, index + 1)
+                        })
+                        .await;
+                        if !matches!(written, Ok(Ok(()))) {
+                            return Response::builder()
+                                .status(StatusCode::SERVICE_UNAVAILABLE)
+                                .header("content-type", "application/json")
+                                .header("x-throttle-refusal", "recorded_place_unwritten")
+                                .body(Body::from(
+                                    br#"{"refusal":"recorded_place_unwritten","detail":"the replay could not keep its place in the recording"}"#
+                                        .as_slice(),
+                                ))
+                                .expect("recorded place response");
+                        }
+                    }
+                    drop(place_lock);
                     let Some(index) = claimed else {
                         return Response::builder()
                             .status(StatusCode::CONFLICT)
@@ -389,6 +511,136 @@ async fn request_body_read(body: Body) -> bool {
     tokio::time::timeout(REQUEST_BODY_READ_WITHIN, read)
         .await
         .unwrap_or(true)
+}
+
+/// The folder of replay places, beside the recordings folder: a place is
+/// never a file among the recordings, which their readers list.
+pub const PLACES_FOLDER: &str = "recording-places";
+
+/// The place a recording's replay keeps across a restart:
+/// `<recordings folder>/../recording-places/<recording file>.served`.
+pub fn place_path(recording: &Path) -> std::path::PathBuf {
+    let folder = recording.parent().unwrap_or_else(|| Path::new("."));
+    let root = folder.parent().unwrap_or(folder);
+    let mut name = recording
+        .file_name()
+        .map(std::ffi::OsStr::to_owned)
+        .unwrap_or_default();
+    name.push(".served");
+    root.join(PLACES_FOLDER).join(name)
+}
+
+/// A place kept on disk, with the lock its writes take.
+struct KeptPlace {
+    path: std::path::PathBuf,
+    digest: String,
+    lock: tokio::sync::Mutex<()>,
+}
+
+/// The largest place file read: a digest, a space, a count and a newline.
+const MAX_PLACE_BYTES: usize = 128;
+
+/// The recording's digest, which names the bytes a place belongs to.
+fn recording_digest(bytes: &[u8]) -> String {
+    hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+/// The count a place holds for these bytes: none for an absent place or a
+/// well formed place kept for other bytes; `InvalidData` for a place that is
+/// not exactly the writer's form, "<sha256 as 64 lowercase hex> <count in
+/// decimal, no sign, no leading zero>\n". The form is checked before the
+/// digests are compared (VIBE-3866): a damaged digest never reads as other
+/// bytes, which would start the replay at nothing claimed and answer a
+/// response already served again.
+fn read_place(path: &Path, digest: &str) -> std::io::Result<usize> {
+    let invalid =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "recording_place_invalid");
+    let text = match read_bounded_file(path, MAX_PLACE_BYTES) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| invalid())?,
+        Err(BoundedReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(0)
+        }
+        Err(BoundedReadError::Io(error)) => return Err(error),
+        Err(BoundedReadError::NotRegular | BoundedReadError::OverBound { .. }) => {
+            return Err(invalid())
+        }
+    };
+    let line = text.strip_suffix('\n').ok_or_else(invalid)?;
+    let (kept_digest, kept_count) = line.split_once(' ').ok_or_else(invalid)?;
+    let digest_holds = kept_digest.len() == 64
+        && kept_digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    let count = kept_count
+        .parse::<usize>()
+        .ok()
+        .filter(|parsed| parsed.to_string() == kept_count)
+        .ok_or_else(invalid)?;
+    if !digest_holds {
+        return Err(invalid());
+    }
+    if kept_digest != digest {
+        return Ok(0);
+    }
+    Ok(count)
+}
+
+/// Write a place durably: a temporary file beside it, synced, then renamed
+/// over it. The place is the daemon's own: its folder is made 0700 and the
+/// file 0600 (a leftover temporary is removed first, so the mode is the
+/// one this open creates).
+fn write_place(path: &Path, digest: &str, count: usize) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = std::path::PathBuf::from(temporary);
+    if let Some(folder) = path.parent() {
+        private_folder(folder)?;
+    }
+    match std::fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = private_file(&temporary)?;
+    file.write_all(format!("{digest} {count}\n").as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, path)
+}
+
+/// Make `folder` and any missing parent, each created 0700.
+#[cfg(unix)]
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+}
+
+#[cfg(not(unix))]
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)
+}
+
+/// Create `path` new for writing, 0600.
+#[cfg(unix)]
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 /// Extract the model named by the first Anthropic `message_start` event.
@@ -815,6 +1067,63 @@ mod tests {
     /// VIBE-3092 K10: the replay listener is a loopback TCP socket any local
     /// process can reach; a request that does not carry the daemon's replay
     /// key must be refused and must consume no recorded answer.
+    /// The replay key is compared without an early exit, on both carriers a
+    /// request may present it on. A comparison's timing cannot be seen by a
+    /// behaviour test, so this one reads the listener's own source: the check
+    /// calls the one helper for the bearer and for `x-api-key`, and no plain
+    /// comparison of the key stands in the production code.
+    #[test]
+    fn the_key_check_compares_in_constant_time_on_both_carriers() {
+        let source = include_str!("recorded_upstream.rs");
+        let production = source
+            .split("\nmod tests {")
+            .next()
+            .expect("the production part");
+        let plain = ["Some(key.as_str())", "== key", "!= key"]
+            .into_iter()
+            .filter(|shape| production.contains(shape))
+            .collect::<Vec<_>>();
+        assert!(
+            production.contains("presents_the_key(bearer,")
+                && production.contains("presents_the_key(api_key,")
+                && plain.is_empty(),
+            "OBSERVED the helper called for the bearer: {}, for x-api-key: {}, plain \
+             comparisons of the key in the production code: {plain:?}; EXPECTED both carriers \
+             through the helper and no plain comparison",
+            production.contains("presents_the_key(bearer,"),
+            production.contains("presents_the_key(api_key,")
+        );
+    }
+
+    /// The helper's answers: the key itself and nothing else. A longer and a
+    /// shorter presentation, one that differs in one byte, the empty string
+    /// and no header at all are each refused.
+    #[test]
+    fn only_the_whole_replay_key_presents_the_key() {
+        let expected = "replay-0123456789abcdef";
+        assert!(presents_the_key(Some(expected), expected), "the key itself");
+        for (what, presented) in [
+            ("one byte off at the end", Some("replay-0123456789abcdee")),
+            ("one byte off at the start", Some("Replay-0123456789abcdef")),
+            ("a prefix of the key", Some("replay-0123456789abcde")),
+            (
+                "the key and one more byte",
+                Some("replay-0123456789abcdef0"),
+            ),
+            ("the empty string", Some("")),
+            ("no header", None),
+        ] {
+            assert!(
+                !presents_the_key(presented, expected),
+                "OBSERVED the key accepted for {what}; EXPECTED a refusal"
+            );
+        }
+        // An empty expected key is never made; it is matched by the empty
+        // presentation alone.
+        assert!(presents_the_key(Some(""), ""));
+        assert!(!presents_the_key(Some("x"), ""));
+    }
+
     #[tokio::test]
     async fn a_request_without_the_replay_key_is_refused_and_consumes_nothing() {
         let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse").to_vec();
@@ -1191,5 +1500,234 @@ mod tests {
         ]
         .concat();
         assert_eq!(validate_anthropic_sse(both.as_bytes()), Ok(()));
+    }
+
+    /// Two recorded responses (the golden turn twice, the first with its
+    /// block separator), each as the listener serves it.
+    fn two_turns() -> (Vec<u8>, [Vec<u8>; 2]) {
+        let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");
+        let first: Vec<u8> = if golden.ends_with(b"\n\n") {
+            golden.to_vec()
+        } else if golden.ends_with(b"\n") {
+            [golden.as_slice(), b"\n"].concat()
+        } else {
+            [golden.as_slice(), b"\n\n"].concat()
+        };
+        let two = [first.as_slice(), golden.as_slice()].concat();
+        (two, [first, golden.to_vec()])
+    }
+
+    /// One keyed request to the listener: its status and its body.
+    async fn one_turn(server: &RecordedUpstream) -> (u16, Vec<u8>) {
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.bytes().await.unwrap().to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_restarted_replay_that_keeps_its_place_answers_the_next_response_in_file_order() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+        drop(server);
+        // The process starts again: the replay goes on from its place.
+        let server = RecordedUpstream::start_keeping_place(two.clone(), &place, false)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!(
+            status, 200,
+            "OBSERVED status {status} after the restart; EXPECTED the second response"
+        );
+        assert!(
+            body == expected[1],
+            "OBSERVED the {} response after the restart; EXPECTED the second, the next in file order",
+            if body == expected[0] { "first" } else { "unknown" }
+        );
+        drop(server);
+        // Once every response is claimed, a third start answers none.
+        let server = RecordedUpstream::start_keeping_place(two, &place, false)
+            .await
+            .unwrap();
+        assert!(
+            server.consumed(),
+            "OBSERVED a replay with responses left; EXPECTED none"
+        );
+        let (status, _) = one_turn(&server).await;
+        assert_eq!(
+            status, 409,
+            "OBSERVED status {status}; EXPECTED recording_exhausted"
+        );
+    }
+
+    /// The place is the daemon's own: after a claim its file is 0600 and
+    /// its folder 0700, whatever the process's umask lets through.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kept_place_is_private_to_the_daemon() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two, &place, true)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+        let file_mode = std::fs::metadata(&place).unwrap().permissions().mode() & 0o777;
+        let folder_mode = std::fs::metadata(place.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            (file_mode, folder_mode),
+            (0o600, 0o700),
+            "OBSERVED place {file_mode:o} and folder {folder_mode:o}; EXPECTED 600 and 700"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_connect_starts_its_replay_at_the_first_response() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
+            .await
+            .unwrap();
+        let _ = one_turn(&server).await;
+        drop(server);
+        let server = RecordedUpstream::start_keeping_place(two, &place, true)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+    }
+
+    #[tokio::test]
+    async fn a_place_kept_for_other_bytes_reads_as_nothing_claimed() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(expected[0].clone(), &place, true)
+            .await
+            .unwrap();
+        let _ = one_turn(&server).await;
+        drop(server);
+        // Another recording under the same name: its replay starts at its first response.
+        let server = RecordedUpstream::start_keeping_place(two, &place, false)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+    }
+
+    #[tokio::test]
+    async fn a_place_past_the_recordings_end_refuses_the_start() {
+        let (two, _) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&two));
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, format!("{digest} 3\n")).unwrap();
+        let started = RecordedUpstream::start_keeping_place(two, &place, false).await;
+        assert_eq!(
+            started.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::InvalidData),
+            "OBSERVED a start; EXPECTED a place of 3 for 2 responses refused"
+        );
+    }
+
+    /// VIBE-3866: a place that is not exactly "<sha256 hex> <count>\n"
+    /// refuses the start as `recording_place_invalid`. It never reads as a
+    /// place kept for other bytes, which would start at nothing claimed and
+    /// answer a response already served again.
+    #[tokio::test]
+    async fn a_damaged_place_refuses_the_start_and_never_starts_at_nothing_claimed() {
+        let (two, expected) = two_turns();
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&two));
+        let other = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"other bytes"));
+        let damaged = [
+            (
+                "a digest with one letter that is not hex",
+                format!("g{} 1\n", &digest[1..]),
+            ),
+            ("a digest one letter short", format!("{} 1\n", &digest[1..])),
+            ("a digest one letter long", format!("{digest}0 1\n")),
+            (
+                "a digest in capitals",
+                format!("{} 1\n", digest.to_uppercase()),
+            ),
+            (
+                "another digest with a count that is not a number",
+                format!("{other} one\n"),
+            ),
+            (
+                "another digest with a signed count",
+                format!("{other} +1\n"),
+            ),
+            ("a count with a leading zero", format!("{digest} 01\n")),
+            ("two spaces", format!("{digest}  1\n")),
+            ("no closing newline", format!("{digest} 1")),
+            ("a third field", format!("{digest} 1 2\n")),
+            ("no count", format!("{digest}\n")),
+            ("nothing", String::new()),
+        ];
+        for (what, text) in damaged {
+            let folder = tempfile::tempdir().unwrap();
+            let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+            let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
+                .await
+                .unwrap();
+            let (status, body) = one_turn(&server).await;
+            assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+            drop(server);
+            std::fs::write(&place, &text).unwrap();
+            let started = RecordedUpstream::start_keeping_place(two.clone(), &place, false).await;
+            let answer = match started {
+                Ok(server) => {
+                    let (status, body) = one_turn(&server).await;
+                    let which = if body == expected[0] {
+                        "the first response again"
+                    } else if body == expected[1] {
+                        "the second response"
+                    } else {
+                        "an unknown response"
+                    };
+                    format!("a start that answered {status} with {which}")
+                }
+                Err(error) => format!("{:?} {error}", error.kind()),
+            };
+            assert_eq!(
+                answer,
+                "InvalidData recording_place_invalid",
+                "OBSERVED {answer} for {what} ({text:?}); EXPECTED the start refused as recording_place_invalid"
+            );
+        }
+    }
+
+    /// The other side of VIBE-3866: with no place at all a restart starts at
+    /// the first response (a well formed place kept for other bytes still
+    /// reads as nothing claimed: a_place_kept_for_other_bytes_reads_as_nothing_claimed).
+    #[tokio::test]
+    async fn an_absent_place_starts_at_the_first_response() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two, &place, false)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
     }
 }

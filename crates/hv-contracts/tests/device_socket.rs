@@ -4,9 +4,10 @@
 
 use hv_contracts::device_socket::{
     AdmissionAnswer, AdmissionRequest, ClaimStatus, ClaimStatusRequest, ConfirmPairing,
-    ConnectionOpened, DeviceBinding, DeviceSocketFormError, DeviceSocketRefusal, DpopProof,
-    DpopThumbprint, OneTimeReference, OpenConnection, PairingCheck, PairingClaim, PairingClaimed,
-    PairingCode, PairingOffer, PairingQr, RelayAuthority,
+    ConnectionOpened, DeviceBinding, DeviceLinkLevel, DeviceSocketFormError, DeviceSocketRefusal,
+    DpopProof, DpopThumbprint, OneTimeReference, OpenConnection, PairingCheck, PairingClaim,
+    PairingClaimed, PairingCode, PairingOffer, PairingQr, RelayAuthority,
+    UNPAIR_CLOSES_WITHIN_MAX_MS, UNPAIR_PATH, UnpairAnswer, UnpairOutcome, UnpairRequest,
 };
 use hv_contracts::model::WireEnum;
 use serde_json::{Value, json};
@@ -233,6 +234,8 @@ fn the_refusals_are_closed_words_in_this_order_with_their_status() {
             ("pairing_rejected", 403),
             ("pairing_unconfirmed", 410),
             ("session_unknown", 404),
+            ("store_unavailable", 503),
+            ("answer_too_large", 500),
         ]
     );
     assert!(serde_json::from_value::<DeviceSocketRefusal>(json!("forbidden")).is_err());
@@ -464,4 +467,146 @@ fn a_session_not_of_the_bindings_person_reads_as_unknown() {
     let read: AdmissionAnswer =
         serde_json::from_value(answer.clone()).expect("an admission refusal");
     assert_eq!(serde_json::to_value(&read).expect("encode"), answer);
+}
+
+/// The converse level (the coordinator's ruling; integration's absent-only spelling): an admitted answer without
+/// `level` reads read_only and keeps its bytes; `converse` reads converse; a present `read_only`, `null` or
+/// another word is refused.
+#[test]
+fn the_admitted_answers_level_is_absent_only_and_present_only_as_converse() {
+    let admitted = |level: Option<serde_json::Value>| {
+        let mut answer = json!({"schema": "hypervibe.device-admission/1", "outcome": "admitted",
+            "admission": "adm-1", "device": "dev-1",
+            "acts_for": {"kind": "person", "id": "local:1000", "org": "local"},
+            "expires_at_ms": 1_795_000_060_000u64});
+        if let Some(level) = level {
+            answer["level"] = level;
+        }
+        answer
+    };
+    let absent: Result<AdmissionAnswer, _> = serde_json::from_value(admitted(None));
+    let converse: Result<AdmissionAnswer, _> =
+        serde_json::from_value(admitted(Some(json!("converse"))));
+    let read = [
+        absent.as_ref().ok().and_then(AdmissionAnswer::link_level),
+        converse.as_ref().ok().and_then(AdmissionAnswer::link_level),
+    ];
+    let bytes_kept = absent
+        .as_ref()
+        .ok()
+        .map(|answer| serde_json::to_value(answer).expect("encode") == admitted(None))
+        == Some(true)
+        && converse.as_ref().ok().map(|answer| {
+            serde_json::to_value(answer).expect("encode") == admitted(Some(json!("converse")))
+        }) == Some(true);
+    let refused: Vec<bool> = [json!(null), json!("read_only"), json!("drive")]
+        .into_iter()
+        .map(|level| serde_json::from_value::<AdmissionAnswer>(admitted(Some(level))).is_err())
+        .collect();
+    assert!(
+        read == [
+            Some(DeviceLinkLevel::ReadOnly),
+            Some(DeviceLinkLevel::Converse)
+        ] && bytes_kept
+            && refused == [true, true, true],
+        "OBSERVED the levels read {read:?}, bytes kept: {bytes_kept}, null / read_only / drive refused: {refused:?}; EXPECTED read_only then converse, both kept, all three refused"
+    );
+}
+
+/// The device road's names, which the service and the relay both read (integration's ruling of 22 November 2026,
+/// LNS-FR-46 member R-e): pinned letter for letter, so neither side drifts from the other.
+#[test]
+fn the_device_roads_names_are_pinned_letter_for_letter() {
+    use hv_contracts::device_socket::{
+        CLAIM_PATH, CLAIM_STATUS_PATH, DEVICE_BODY_MAX_BYTES, DEVICE_SOCKET_PATH, OPEN_PATH,
+        UNPAIR_PATH,
+    };
+    assert_eq!(DEVICE_SOCKET_PATH, "run/hypervibe-service/hv-device.sock");
+    assert_eq!(CLAIM_PATH, "/api/device/v1/claim");
+    assert_eq!(CLAIM_STATUS_PATH, "/api/device/v1/claim-status");
+    assert_eq!(OPEN_PATH, "/api/device/v1/open");
+    assert_eq!(UNPAIR_PATH, "/api/device/v1/unpair");
+    assert_eq!(DEVICE_BODY_MAX_BYTES, 65_536);
+}
+
+/// AV-G9's two relay reads (the route shape taken by hypervibe-service and integration, 23 November 2026): the
+/// paths the relay forwards and the media types it compares exactly, pinned letter for letter as the registry rows
+/// spell them (0.17.16 for the sessions read, 0.17.20 for the settings read).
+#[test]
+fn the_relay_reads_names_are_pinned_letter_for_letter() {
+    use hv_contracts::device_socket::{
+        DEVICE_REFUSAL_MEDIA_TYPE, SESSIONS_PATH, SESSIONS_RELAY_MEDIA_TYPE, SETTINGS_PATH,
+        SETTINGS_RELAY_MEDIA_TYPE,
+    };
+    assert_eq!(SESSIONS_PATH, "/api/device/v1/sessions");
+    assert_eq!(SETTINGS_PATH, "/api/device/v1/settings");
+    assert_eq!(
+        SESSIONS_RELAY_MEDIA_TYPE,
+        "application/vnd.hypervibe.sessions-relay.v1+json"
+    );
+    assert_eq!(
+        SETTINGS_RELAY_MEDIA_TYPE,
+        "application/vnd.hypervibe.settings-relay.v1+json"
+    );
+    assert_eq!(
+        DEVICE_REFUSAL_MEDIA_TYPE,
+        "application/vnd.throttle.refusal.v1+json"
+    );
+}
+
+// DS-1 amend 3 (row sd-self-revoke-route; integration's admission of 22 November 2026): a phone's own unpair.
+
+#[test]
+fn an_unpair_names_its_path_and_its_request_has_no_member() {
+    assert_eq!(UNPAIR_PATH, "/api/device/v1/unpair");
+    assert_eq!(
+        serde_json::from_value::<UnpairRequest>(json!({})).ok(),
+        Some(UnpairRequest {})
+    );
+    for not_an_object in [json!([]), json!(null), json!("x"), json!(1)] {
+        assert!(
+            serde_json::from_value::<UnpairRequest>(not_an_object.clone()).is_err(),
+            "an unpair request is an empty object, not {not_an_object}"
+        );
+    }
+    for member in ["device", "session", "key", "thumbprint"] {
+        assert!(
+            serde_json::from_value::<UnpairRequest>(json!({ member: "x" })).is_err(),
+            "an unpair request takes no {member}"
+        );
+    }
+}
+
+#[test]
+fn an_unpair_answer_says_removed_within_its_bound_and_refuses_past_it() {
+    assert_eq!(UNPAIR_CLOSES_WITHIN_MAX_MS, 60_000);
+    let answer = UnpairAnswer::removed(30_000).expect("within the bound");
+    assert_eq!(answer.outcome(), UnpairOutcome::Removed);
+    assert_eq!(answer.closes_within_ms(), 30_000);
+    assert!(
+        UnpairAnswer::removed(60_001).is_err(),
+        "the constructor refuses past the bound"
+    );
+    assert!(UnpairAnswer::removed(60_000).is_ok());
+    assert_eq!(
+        serde_json::to_value(answer).ok(),
+        Some(json!({"outcome": "removed", "closes_within_ms": 30_000}))
+    );
+    assert!(
+        serde_json::from_value::<UnpairAnswer>(
+            json!({"outcome": "removed", "closes_within_ms": 60_000})
+        )
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<UnpairAnswer>(
+            json!({"outcome": "removed", "closes_within_ms": 60_001})
+        )
+        .is_err(),
+        "past the bound is refused"
+    );
+    assert!(
+        serde_json::from_value::<UnpairAnswer>(json!({"outcome": "kept", "closes_within_ms": 1}))
+            .is_err()
+    );
 }

@@ -50,6 +50,25 @@ registry's 17 effect words its class. `tests/effect.rs` checks every
 projection over every class and that every effect word in
 `docs/brand/command-registry.json` has a row.
 
+## Projection facts
+
+`projection_facts` defines `hypervibe.projection-facts/1` (VIBE-3861 section 4): the
+source, attestation, freshness, coverage and action availability every added projection
+carries, with one closed reason vocabulary (the contract value `projection.reasons`).
+The export is [projection_facts.schema.json](schema/projection-facts/projection_facts.schema.json).
+`tests/projection_facts.rs` round-trips the goldens under `tests/fixtures/projection_facts/`,
+refuses every document under its `refused/`, keeps the reasons apart from every other
+reason set, and checks the mappings from GraphLake's derived reads and Operations'
+readings; `tests/projection_facts_export.rs` checks export drift and that the schema's members are
+the encoder's. The document carries keys only: the one shared frontend wording per key is
+rocket-ux-mockup's ruling of 28 November 2026 (`lanes/rocket-ux-mockup/vibe-3861-projection-facts-frontend-words-20261128.md`,
+sha256 4470f3151ad0e6e8). For `over_bound` and `not_measured` the design master gives two forms, each
+in its own place: the reason line (`ds-board/hypervibe/hypervibe/words/projection-facts-two-reasons-20261128.md`,
+sha256 1dd0095c6998e87b) where a projection says why its coverage is not whole, and the compact value
+in a figure's own place, "Unknown · too large to show" and "Unknown · nothing measures it" (Operations
+rule 47, `03-operations.contract.md` lines 136 and 137). Neither replaces the other. These are the words of
+record until the design system's registry carries them.
+
 ## Device grant documents
 
 `identity::device_grant` defines `hypervibe.device-grants/1` and its read errors.
@@ -332,6 +351,13 @@ contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
 `LeasePort::list` takes the shared bounded page limit and an optional opaque
 continuation from the preceding page.
 
+`ports::check_job` asks how a check's job stands at the build service, for a
+holder of the Work store about to give the check once more (M35):
+`CheckJobPort` takes an attempt id and a bound and answers one of the four
+words of `CheckJobState`, and only "waiting or running" spares a try. The
+caller names the bound; each holder defines its own. No wire type: nothing
+of it crosses a socket or is kept.
+
 ## Package identities and the run pin
 
 `package::RunPin` is the one identity of what a run pins (AR-3): one
@@ -410,16 +436,22 @@ the ids. Nothing reads or writes the answer at the line yet.
 documents of the socket a team server's inference daemon asks (S2,
 BEY-7637). It has two documents. The request carries a session id and the
 RFC 7638 thumbprint of the key that signed the client's DPoP proof, which the
-caller has verified. The answer is either a live person session or a refusal
+caller has verified. The answer is either a live session or a refusal
 with one of seven reasons. A live session has the principal, the machine,
 the grant subject, the teams, the expiry, the person's `MembershipRole`
 (`member`, `admin` or `owner`) and the `SessionMethod`. The method words are
 the platform's: `browser_pkce`, `device_code`, `web_pkce`,
-`machine_standing` and `device_token`.
+`machine_standing` and `device_token`, plus `campaign_trial`.
 
-v1 answers person sessions only. `LiveSession::new` and the decoder refuse a
-live answer for a `machine_standing` or `device_token` session, and a
-`device_code` session with any role but `member`. `hv-service` serves the
+v1 answers person sessions, and one machine session: a campaign trial's
+(VIBE-3730). `LiveSession::new` and the decoder refuse a live answer for a
+`machine_standing` or `device_token` session, and a `device_code` session
+with any role but `member`. A `campaign_trial` session is built by
+`LiveSession::campaign_trial` alone and is answered live only with its
+`trial` member (`TrialGrant`: the trial's execution id, the one model row and
+the ceiling in micro-dollars). Its principal is a dedicated machine principal,
+never a person, its role is `member`, and it carries at most one team, the campaign's own; its `expires_at` is the trial's
+expiry. The team gate enforces the grant. `hv-service` serves the
 socket. `ports::identity::SessionIntrospectionPort` is the caller's port.
 
 The golden documents in `tests/fixtures/identity/introspection/` are
@@ -556,6 +588,18 @@ and fails on any difference. To regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
+
+`run_receipt::record` is `hypervibe.run-record/1`: the run record, the Work
+half of a receipt and the first input of `run_receipt::assemble`, as one
+strict, bounded document. The store's owner answers it at one cut, and the
+program that composes the receipt reads it. An attempt is written by its
+number; the sums of model-call operations and of jobs over all attempts are
+bounded by the lines a receipt holds, by the decoder, not by the schema, and
+a document that decodes always has a record. Its schema is
+`schema/run-receipt/run_record.schema.json`, beside the receipt's, and its
+golden documents are `conformance/run-record/`. The same test file
+regenerates them; `HV_CONFORMANCE_OUT_RECORD=$BUILD_ARTIFACT_DIR/conformance-record`
+names the copy of the golden documents.
 
 ## The graph contracts
 

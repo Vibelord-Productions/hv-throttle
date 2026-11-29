@@ -60,7 +60,22 @@ pub struct ServerRequest {
     pub decision: DecisionFields,
     /// What it asks.
     pub payload: ServerRequestPayload,
+    /// The answers an approval offers, in the order the card draws them
+    /// (VIBE-3724's record word): written by the engine, and the ONLY answers
+    /// it accepts for this request. Absent means the four of
+    /// [`ApprovalDecision::V1_OFFER`]. Decode refuses a set without
+    /// `allow_once` and `deny`, one with a duplicate, a present `null`, and a
+    /// set on a payload that is not an approval.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub offered: Option<BoundedVec<ApprovalDecision, OFFERED_MAX>>,
 }
+
+/// The most answers an approval offers (VIBE-3724).
+pub const OFFERED_MAX: usize = 6;
 
 impl ServerRequest {
     /// The decision's options, in order. An approval offers the four
@@ -73,7 +88,12 @@ impl ServerRequest {
         match &self.payload {
             ServerRequestPayload::ApprovalCommand(_)
             | ServerRequestPayload::ApprovalFileChange(_)
-            | ServerRequestPayload::ApprovalPermissions(_) => ApprovalDecision::ALL
+            | ServerRequestPayload::ApprovalPermissions(_) => self
+                .offered
+                .as_ref()
+                .map_or(&ApprovalDecision::V1_OFFER[..], |offered| {
+                    offered.as_slice()
+                })
                 .iter()
                 .map(|decision| DecisionOption {
                     id: option_id(decision.wire()),
@@ -158,6 +178,8 @@ struct ServerRequestWire {
     opened_at_unix_ms: u64,
     decision: DecisionFields,
     payload: ServerRequestPayload,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    offered: Option<BoundedVec<ApprovalDecision, OFFERED_MAX>>,
 }
 
 impl TryFrom<ServerRequestWire> for ServerRequest {
@@ -175,7 +197,36 @@ impl TryFrom<ServerRequestWire> for ServerRequest {
             opened_at_unix_ms: wire.opened_at_unix_ms,
             decision: wire.decision,
             payload: wire.payload,
+            offered: wire.offered,
         };
+        if let Some(offered) = &request.offered {
+            let approval = matches!(
+                request.payload,
+                ServerRequestPayload::ApprovalCommand(_)
+                    | ServerRequestPayload::ApprovalFileChange(_)
+                    | ServerRequestPayload::ApprovalPermissions(_)
+            );
+            if !approval {
+                return Err(DecisionError::OfferedSet(
+                    "only an approval names its offered answers",
+                ));
+            }
+            let has = |d: ApprovalDecision| offered.contains(&d);
+            if !has(ApprovalDecision::AllowOnce) || !has(ApprovalDecision::Deny) {
+                return Err(DecisionError::OfferedSet(
+                    "an offered set holds allow_once and deny",
+                ));
+            }
+            if offered
+                .iter()
+                .enumerate()
+                .any(|(i, d)| offered.iter().skip(i + 1).any(|e| e == d))
+            {
+                return Err(DecisionError::OfferedSet(
+                    "an offered set names each answer once",
+                ));
+            }
+        }
         request.check()?;
         Ok(request)
     }
@@ -246,6 +297,9 @@ pub enum DecisionError {
     /// accepts a result.
     #[error("the fallback `{0}` approves, and waiting never authorizes an effect")]
     FallbackApproves(String),
+    /// An approval's offered set is out of its bounds (VIBE-3724).
+    #[error("{0}")]
+    OfferedSet(&'static str),
     /// An option set names `cancel`, which is a local dismiss and never an
     /// option.
     #[error("cancel is a local dismiss, never an option")]

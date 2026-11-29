@@ -116,6 +116,23 @@ pub fn cutover_refusal_is_ambiguous_store(detail: &str) -> bool {
         .is_some_and(|(word, _)| word == CUTOVER_AMBIGUOUS_STORE)
 }
 
+/// The opening word of the detail of a cutover refusal made by the owner's
+/// probe before anything moves: this host's kernel names no peer program, or
+/// a program the target set records is not the installed file (A5-1 of the
+/// cutover switch; integration's ruling of 19 November 2026). It travels
+/// under [`RefusalReason::PreconditionFailed`] and is a reader's handle until
+/// [`RefusalReason`] carries the reason. Read a detail with
+/// [`cutover_refusal_is_peer_admission_unavailable`].
+pub const CUTOVER_PEER_ADMISSION_UNAVAILABLE: &str = "peer_admission_unavailable";
+
+/// Whether a cutover refusal's detail opens with
+/// [`CUTOVER_PEER_ADMISSION_UNAVAILABLE`] before its first colon.
+pub fn cutover_refusal_is_peer_admission_unavailable(detail: &str) -> bool {
+    detail
+        .split_once(':')
+        .is_some_and(|(word, _)| word == CUTOVER_PEER_ADMISSION_UNAVAILABLE)
+}
+
 /// The version a migration schema string names, if it is one.
 pub fn schema_version(schema: &str) -> Option<u32> {
     let digits = schema.strip_prefix(MIGRATION_SCHEMA_PREFIX)?;

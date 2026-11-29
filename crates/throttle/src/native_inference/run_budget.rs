@@ -2,14 +2,17 @@
 //!
 //! The authority reads settled facts from the mounted usage store and keeps
 //! only open reservations in memory. A daemon restart therefore retains all
-//! settled spend and drops only reservations that never produced a fact.
+//! settled spend and drops the reservations. A call cut by the stop leaves
+//! no fact; with claim rows mounted ([`ClaimRows`], VIBE-3660a) its claim
+//! row, served with no outcome, refuses the commission's next call instead
+//! of being read as zero.
 //!
 //! The ledger is read with no lock held and the reservations are looked at
 //! afterwards. An admission takes the two as one observation only when no
 //! reservation of its key was settled in between; otherwise it reads again
 //! ([`LEDGER_READS_MAX`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::Body;
@@ -28,7 +31,10 @@ use super::{NativeRouteContext, PersonalUsageSink, UsageFact};
 
 /// The refusal detail for a commission ceiling that would be exceeded.
 pub const REFUSED_DETAIL: &str = "commission_budget_refused";
-/// The refusal detail for an unpriced route under a strict policy.
+/// The refusal detail for a call whose own model has no price, under a
+/// strict policy or where an API-key account could serve it. It means that
+/// and nothing else: an earlier call of the run with no recorded amount has
+/// a word of its own ([`CALL_NO_AMOUNT_DETAIL`]).
 pub const UNPRICED_DETAIL: &str = "commission_budget_unpriced";
 /// The refusal detail for a run whose spending could not be read
 /// (VIBE-3368), or could not be read as of one moment with its
@@ -37,6 +43,43 @@ pub const UNPRICED_DETAIL: &str = "commission_budget_unpriced";
 /// that matches that word's beginning does not take "could not read" for
 /// "over budget". Nothing follows it on the wire.
 pub const UNREAD_DETAIL: &str = "commission_budget_unread";
+/// The refusal detail for a commission with a served call whose outcome
+/// and usage were never recorded (VIBE-3660a): a call that was under way
+/// when the model service stopped. Its cost is unknown, never zero, so the
+/// commission starts no further call; a new commission does. It names no
+/// price and offers no raise (rocket-review's condition).
+pub const CALL_UNSETTLED_DETAIL: &str = "commission_call_unsettled";
+/// The refusal detail for a commission with an earlier API-key call that
+/// ended with no recorded amount and that no hold of this daemon counts
+/// (VIBE-3651; after a restart every such call). Its cost is unknown, never
+/// zero, so the commission starts no further call; a new commission does.
+/// For a person it is the same state as [`CALL_UNSETTLED_DETAIL`], a cost of
+/// this run is unknown, reached by another road, and a reader tells the two
+/// roads apart by the word (the contract's owner admitted it, 25 November
+/// 2026). It was [`UNPRICED_DETAIL`], which blamed a missing price.
+pub const CALL_NO_AMOUNT_DETAIL: &str = "commission_call_no_amount";
+
+/// The served calls of a commission whose outcome is not recorded
+/// (VIBE-3660a): their claim rows, written before dispatch, with route
+/// `served` and outcome NULL. On a personal install they are the state
+/// store's (`StateStore`); the gate reads them before its usage snapshot.
+pub trait ClaimRows: std::fmt::Debug + Send + Sync + 'static {
+    /// The request ids of `commission_id`'s served calls with no outcome,
+    /// in counting `scope` (`local`, or an organization's id).
+    fn unsettled_served(&self, scope: &str, commission_id: &str) -> Result<Vec<String>, String>;
+
+    /// The served calls with no outcome whose commission begins with
+    /// `commission_prefix`, in counting `scope`: each call's commission and
+    /// request id, in that order, at most `limit` (VIBE-3831). The trial
+    /// gate reads a campaign's cut calls through it; a reader that cannot
+    /// answer errs, and the gate then refuses.
+    fn unsettled_served_under(
+        &self,
+        scope: &str,
+        commission_prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>, String>;
+}
 
 /// How many times one admission reads the ledger at most: once, and again
 /// each time a reservation of the same key was settled while it read (bug
@@ -170,7 +213,13 @@ pub enum BudgetKey {
     /// A commission id.
     Commission(String),
     /// A native session id's 128 bits in canonical UUID text, the form the
-    /// fact writer stores and the session's ledger is asked with.
+    /// fact writer stores and the session's ledger is asked with. TEST-ONLY
+    /// (VIBE-3690 member 3, rocket-review's S2): the fact's session is the
+    /// caller's unsigned word, so no production budget is keyed by it until
+    /// a later member binds the session to something the service knows; a
+    /// session budget on an unsigned word could be stepped around by naming
+    /// another session.
+    #[cfg(test)]
     Session(String),
 }
 
@@ -184,6 +233,9 @@ impl BudgetKey {
 /// budgeted request names no commission.
 pub struct RunBudgetGate {
     usage: Arc<dyn PersonalUsageSink>,
+    /// The claim rows a commission's unsettled calls are read from
+    /// (VIBE-3660a); none where the mount has no claim store.
+    claims: Option<Arc<dyn ClaimRows>>,
     held: Mutex<Held>,
 }
 
@@ -202,6 +254,16 @@ struct Held {
     /// The keys whose ledger an admission is reading now (VIBE-3523). A key
     /// is here only while an admission of it reads.
     watched: HashMap<BudgetKey, Watch>,
+    /// The request ids of the calls this daemon holds in flight, by key
+    /// (VIBE-3660a): recorded at admission, BEFORE the call's claim row is
+    /// committed, so no claim row of this daemon's is read without its id
+    /// held; removed when the hold ends. Calls are told apart by id, never
+    /// by a count (D1).
+    open_ids: HashMap<BudgetKey, HashSet<String>>,
+    /// The request ids of the kept calls (VIBE-3167), whose kept
+    /// reservation already counts them: their claim rows are not counted
+    /// again as unsettled.
+    kept_ids: HashMap<BudgetKey, HashSet<String>>,
 }
 
 /// One key under watch: the admissions reading its ledger now, and how many
@@ -282,6 +344,31 @@ impl Held {
     /// A reservation of `key` was released or kept: an admission that is
     /// reading the key's ledger must not take that reading and the
     /// reservations it finds afterwards as of one moment.
+    /// The ids among `unsettled` (claim rows of `key` with no outcome and
+    /// no fact) that no hold of this daemon counts: neither in flight nor
+    /// kept (VIBE-3660a).
+    fn unheld_unsettled(&self, key: &BudgetKey, unsettled: &[String]) -> usize {
+        let open = self.open_ids.get(key);
+        let kept = self.kept_ids.get(key);
+        unsettled
+            .iter()
+            .filter(|id| {
+                !open.is_some_and(|ids| ids.contains(*id))
+                    && !kept.is_some_and(|ids| ids.contains(*id))
+            })
+            .count()
+    }
+
+    /// The call `id` of `key` is no longer in flight.
+    fn forget_open(&mut self, key: &BudgetKey, id: &str) {
+        if let Some(ids) = self.open_ids.get_mut(key) {
+            ids.remove(id);
+            if ids.is_empty() {
+                self.open_ids.remove(key);
+            }
+        }
+    }
+
     fn settled(&mut self, key: &BudgetKey) {
         if let Some(watch) = self.watched.get_mut(key) {
             watch.settled = watch.settled.wrapping_add(1);
@@ -300,8 +387,40 @@ impl RunBudgetGate {
     pub fn new(usage: Arc<dyn PersonalUsageSink>) -> Self {
         Self {
             usage,
+            claims: None,
             held: Mutex::new(Held::default()),
         }
+    }
+
+    /// [`Self::new`] with the claim rows of this home (VIBE-3660a), so a
+    /// commission's call cut by a stop is counted.
+    pub fn with_claims(usage: Arc<dyn PersonalUsageSink>, claims: Arc<dyn ClaimRows>) -> Self {
+        Self {
+            usage,
+            claims: Some(claims),
+            held: Mutex::new(Held::default()),
+        }
+    }
+
+    /// [`Self::admit_for`] for the call whose request id is `request_id`
+    /// (VIBE-3660a): the gate knows the calls it holds by their ids.
+    pub fn admit_for_request(
+        self: &Arc<Self>,
+        scope: &str,
+        commission_id: &str,
+        request_id: &str,
+        budget: &RunBudget,
+        reserve_micros: u64,
+        pool: PoolBilling,
+    ) -> Result<RunHold, InferenceError> {
+        self.admit_keyed_with(
+            scope,
+            &BudgetKey::commission(commission_id),
+            budget,
+            reserve_micros,
+            pool,
+            Some(request_id),
+        )
     }
 
     /// [`Self::admit_for`] on a pool where nothing is billed per call.
@@ -367,22 +486,73 @@ impl RunBudgetGate {
         reserve_micros: u64,
         pool: PoolBilling,
     ) -> Result<RunHold, InferenceError> {
-        let (ledger, mut held) = self.read_as_of_one_moment(scope, key)?;
+        self.admit_keyed_with(scope, key, budget, reserve_micros, pool, None)
+    }
+
+    /// [`Self::admit_keyed`] for the call `request_id` when it is known
+    /// (VIBE-3660a). With claim rows mounted and a commission's key, the
+    /// commission's served calls with no outcome are read FIRST, then the
+    /// ledger and which of them have a fact in ONE snapshot
+    /// (rocket-review's order condition), and a call this daemon neither
+    /// holds nor keeps refuses the next call by
+    /// [`CALL_UNSETTLED_DETAIL`].
+    fn admit_keyed_with(
+        self: &Arc<Self>,
+        scope: &str,
+        key: &BudgetKey,
+        budget: &RunBudget,
+        reserve_micros: u64,
+        pool: PoolBilling,
+        request_id: Option<&str>,
+    ) -> Result<RunHold, InferenceError> {
+        let (ledger, unsettled, mut held) = match (&self.claims, key) {
+            (Some(claims), BudgetKey::Commission(commission_id)) => {
+                self.read_with_claims(scope, key, claims.as_ref(), commission_id)?
+            }
+            _ => {
+                let (ledger, held) = self.read_as_of_one_moment(scope, key)?;
+                (ledger, Vec::new(), held)
+            }
+        };
         let reserved = held.reserved(key);
         let no_price_refused = reserve_micros == 0
             && (budget.unpriced == RunUnpriced::Refuse || pool == PoolBilling::ApiKeyCanServe);
         // An API-key call that ended with no amount is never read as zero
         // (VIBE-3651). While this daemon holds its reservation it counts at
         // that reservation; once no hold counts it (the daemon restarted),
-        // its amount is unknown and the commission's next call is refused by
-        // the same word as a model with no price.
+        // its amount is unknown and the commission's next call is refused
+        // by that road's own word. It is asked first: an unknown cost of an
+        // earlier call holds the run whatever the next call is.
         let unheld = held.unheld_api_key_calls(key, &ledger) > 0;
-        if no_price_refused || unheld {
+        if unheld {
+            return Err(InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                scope: CapacityScope::Person,
+                retry_after_ms: None,
+                detail: short(CALL_NO_AMOUNT_DETAIL),
+                run_budget: Some(Self::state(budget, &ledger, &held, key)),
+            });
+        }
+        // The call's own model has no price.
+        if no_price_refused {
             return Err(InferenceError::Capacity {
                 cause: CapacityCause::CommissionBudget,
                 scope: CapacityScope::Person,
                 retry_after_ms: None,
                 detail: short(UNPRICED_DETAIL),
+                run_budget: Some(Self::state(budget, &ledger, &held, key)),
+            });
+        }
+        // VIBE-3660a: a served call of the commission whose outcome and
+        // usage were never recorded, and that no hold of this daemon counts
+        // (after a restart, a call cut by the stop), has an unknown cost,
+        // never zero: the commission starts no further call.
+        if held.unheld_unsettled(key, &unsettled) > 0 {
+            return Err(InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                scope: CapacityScope::Person,
+                retry_after_ms: None,
+                detail: short(CALL_UNSETTLED_DETAIL),
                 run_budget: Some(Self::state(budget, &ledger, &held, key)),
             });
         }
@@ -406,12 +576,19 @@ impl RunBudgetGate {
             let calls = held.open_calls.entry(key.clone()).or_default();
             *calls = calls.saturating_add(1);
         }
+        if let Some(id) = request_id {
+            held.open_ids
+                .entry(key.clone())
+                .or_default()
+                .insert(id.to_owned());
+        }
         Ok(RunHold {
             gate: self.clone(),
             key: key.clone(),
             reserved: reserve_micros,
             pool,
             dispatched: None,
+            request_id: request_id.map(str::to_owned),
         })
     }
 
@@ -434,27 +611,71 @@ impl RunBudgetGate {
         scope: &str,
         key: &BudgetKey,
     ) -> Result<(RunLedger, MutexGuard<'_, Held>), InferenceError> {
+        self.read_watched(key, "the commission ledger", || match key {
+            BudgetKey::Commission(commission_id) => {
+                self.usage.commission_ledger(scope, commission_id)
+            }
+            #[cfg(test)]
+            BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
+        })
+    }
+
+    /// [`Self::read_as_of_one_moment`] with the commission's unsettled claim
+    /// rows (VIBE-3660a): the claim rows are read FIRST, then the ledger and
+    /// which of those ids have a fact in one snapshot of the usage store,
+    /// so a fact landing at any moment is counted once: in the ledger, or
+    /// as unsettled. Answers the ledger, the ids with no fact, and the lock.
+    /// A claim store or a usage reader that cannot answer refuses as
+    /// unread: fail closed.
+    fn read_with_claims(
+        &self,
+        scope: &str,
+        key: &BudgetKey,
+        claims: &dyn ClaimRows,
+        commission_id: &str,
+    ) -> Result<(RunLedger, Vec<String>, MutexGuard<'_, Held>), InferenceError> {
+        let ((ledger, ids, with_fact), held) =
+            self.read_watched(key, "the commission's claims or ledger", || {
+                claims
+                    .unsettled_served(scope, commission_id)
+                    .and_then(|ids| {
+                        self.usage
+                            .commission_ledger_with_facts(scope, commission_id, &ids)
+                            .map(|(ledger, with_fact)| (ledger, ids, with_fact))
+                    })
+            })?;
+        let unsettled = ids
+            .into_iter()
+            .filter(|id| !with_fact.contains(id))
+            .collect();
+        Ok((ledger, unsettled, held))
+    }
+
+    /// The one watched read both readings above share: `read` runs with no
+    /// lock held while `key` is watched, and its answer is taken with the
+    /// lock only when no reservation of `key` was released or kept
+    /// meanwhile; otherwise it runs again, at most [`LEDGER_READS_MAX`]
+    /// times in all. A read that fails, or a key that keeps settling,
+    /// refuses as unread with no figures: fail closed. The store's own text
+    /// stays here: a refusal and a log line hold closed words, never
+    /// another layer's sentence (VIBE-3368).
+    fn read_watched<T>(
+        &self,
+        key: &BudgetKey,
+        what: &'static str,
+        mut read: impl FnMut() -> Result<T, String>,
+    ) -> Result<(T, MutexGuard<'_, Held>), InferenceError> {
         for _ in 0..LEDGER_READS_MAX {
             let before = self.lock().watch(key);
-            let read = match key {
-                BudgetKey::Commission(commission_id) => {
-                    self.usage.commission_ledger(scope, commission_id)
-                }
-                BudgetKey::Session(session_id) => self.usage.session_ledger(scope, session_id),
-            };
+            let answer = read();
             let mut held = self.lock();
             let after = held.unwatch(key);
-            let ledger = read.map_err(|_store_text| {
-                // The store's own text stays here: a refusal and a log line
-                // hold closed words, never another layer's sentence
-                // (VIBE-3368). The call is still refused: fail closed.
-                tracing::warn!(
-                    "the commission ledger could not be read; the budgeted call is refused"
-                );
+            let answer = answer.map_err(|_store_text| {
+                tracing::warn!("{what} could not be read; the budgeted call is refused");
                 unread()
             })?;
             if after == Some(before) {
-                return Ok((ledger, held));
+                return Ok((answer, held));
             }
         }
         tracing::warn!(
@@ -494,8 +715,9 @@ impl RunBudgetGate {
             .map_or(0, |kept| kept.fact_calls)
     }
 
-    fn keep(&self, key: &BudgetKey, reserved: u64, call: KeptCall) {
+    fn keep(&self, key: &BudgetKey, reserved: u64, call: KeptCall, id: Option<String>) {
         if reserved == 0 {
+            self.forget(key, id.as_deref());
             return;
         }
         let mut held = self
@@ -503,6 +725,10 @@ impl RunBudgetGate {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         held.close(key, reserved);
+        if let Some(id) = id {
+            held.forget_open(key, &id);
+            held.kept_ids.entry(key.clone()).or_default().insert(id);
+        }
         let kept = held.kept.entry(key.clone()).or_default();
         kept.micros = kept.micros.saturating_add(reserved);
         if call == KeptCall::FactWithoutAmount {
@@ -533,13 +759,24 @@ impl RunBudgetGate {
         }
     }
 
-    fn release(&self, key: &BudgetKey, reserved: u64) {
+    fn release(&self, key: &BudgetKey, reserved: u64, id: Option<String>) {
         if reserved == 0 {
+            self.forget(key, id.as_deref());
             return;
         }
         let mut held = self.lock();
         held.close(key, reserved);
+        if let Some(id) = id {
+            held.forget_open(key, &id);
+        }
         held.settled(key);
+    }
+
+    /// A hold with nothing reserved ended: its call is no longer in flight.
+    fn forget(&self, key: &BudgetKey, id: Option<&str>) {
+        if let Some(id) = id {
+            self.lock().forget_open(key, id);
+        }
     }
 
     /// The currently open reservation for tests and receipt diagnostics.
@@ -572,6 +809,8 @@ pub struct RunHold {
     /// The billing the call was admitted under.
     pool: PoolBilling,
     dispatched: Option<PoolBilling>,
+    /// The call's request id where admission knew it (VIBE-3660a).
+    request_id: Option<String>,
 }
 
 impl std::fmt::Debug for RunHold {
@@ -587,7 +826,8 @@ impl RunHold {
     /// Release this hold exactly once.
     pub fn release(mut self) {
         let reserved = std::mem::take(&mut self.reserved);
-        self.gate.release(&self.key, reserved);
+        let id = self.request_id.take();
+        self.gate.release(&self.key, reserved, id);
     }
 
     /// The reservation amount.
@@ -604,7 +844,8 @@ impl RunHold {
     /// counted against the ceiling while the daemon runs.
     pub fn keep(mut self, call: KeptCall) {
         let reserved = std::mem::take(&mut self.reserved);
-        self.gate.keep(&self.key, reserved, call);
+        let id = self.request_id.take();
+        self.gate.keep(&self.key, reserved, call, id);
     }
 
     /// Apply the settlement of the call's ended body. A team's call is
@@ -620,16 +861,18 @@ impl RunHold {
 
 impl Drop for RunHold {
     fn drop(&mut self) {
+        let id = self.request_id.take();
         if self.reserved == 0 {
+            self.gate.forget(&self.key, id.as_deref());
             return;
         }
         let reserved = std::mem::take(&mut self.reserved);
         match self.dispatched {
             Some(PoolBilling::ApiKeyCanServe) => {
-                self.gate.keep(&self.key, reserved, KeptCall::NoFact);
+                self.gate.keep(&self.key, reserved, KeptCall::NoFact, id);
             }
             Some(PoolBilling::SubscriptionOnly | PoolBilling::TeamSettled) | None => {
-                self.gate.release(&self.key, reserved);
+                self.gate.release(&self.key, reserved, id);
             }
         }
     }
@@ -732,6 +975,16 @@ pub fn settle_when_body_ends(
 }
 
 impl PoolBilling {
+    /// The word the request record keeps for this billing (migration 0018,
+    /// `dispatch_billing`): the store's own three, in its CHECK.
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::SubscriptionOnly => "subscription_only",
+            Self::ApiKeyCanServe => "api_key_can_serve",
+            Self::TeamSettled => "team_settled",
+        }
+    }
+
     /// The billing of the pool that serves the call of `context`.
     pub fn of(context: &NativeRouteContext) -> Self {
         if context.identity().organization.is_some() {
@@ -783,6 +1036,7 @@ mod tests {
             after: (None, None),
             parked,
             header_stage: header_stage.map(str::to_owned),
+            usage: None,
         }
     }
 
@@ -1297,6 +1551,415 @@ mod tests {
         );
     }
 
+    /// THR-FR-17, m1 (the cache marks' money condition): a run's call is held,
+    /// before it is sent, with its whole prompt at the model's cache-WRITE
+    /// rate, the most a marked prompt can cost. So a run whose remaining
+    /// ceiling covers the call at the plain input price, and not the write
+    /// premium, is refused before the call; the same call under a ceiling
+    /// that covers the premium is admitted (the control: the refusal is the
+    /// premium's, not the gate's habit).
+    ///
+    /// A pin, not red first: the reservation priced the prompt at the write
+    /// rate before the route wrote any mark. The plant C1 of
+    /// `crates/throttle/tests/cache-marks-sabotage.sh` prices the prompt at
+    /// the plain input rate and this test goes red on it.
+    // req: THR-FR-17
+    #[test]
+    fn a_run_whose_ceiling_covers_plain_input_but_not_the_write_premium_is_refused_before_the_call()
+    {
+        const MODEL: &str = "claude-sonnet-4-6";
+        const BODY_BYTES: u64 = 4_000_000;
+        let rates = crate::pricing::strict_api_price_rates_at(MODEL, false)
+            .expect("the model has a price row");
+        let prompt_tokens = crate::pricing::reservation_prompt_tokens(BODY_BYTES);
+        // A rate is micro-dollars for a million tokens.
+        let at_input = prompt_tokens * rates.input / 1_000_000;
+        let at_write = prompt_tokens * rates.cache_creation / 1_000_000;
+        assert!(
+            at_write > at_input,
+            "the fixture needs a write rate above the input rate: {at_write} against {at_input}"
+        );
+        // No output limit: the reservation is the prompt's alone.
+        let reserve = reservation_micros(
+            MODEL,
+            false,
+            crate::pricing::RequestedCacheTtl::FiveMinute,
+            BODY_BYTES,
+            0,
+        );
+        assert_eq!(
+            reserve, at_write,
+            "OBSERVED a reservation of {reserve} micro-dollars for a prompt of {prompt_tokens} \
+             tokens; EXPECTED the prompt at the cache-write rate, {at_write} (at the plain input \
+             rate it is {at_input})"
+        );
+        let gate = || {
+            Arc::new(RunBudgetGate::new(Arc::new(TwoLedgers::new(
+                RunLedger::default(),
+                RunLedger::default(),
+            ))))
+        };
+        let between = (at_input + at_write) / 2;
+        let refused = gate().admit_keyed(
+            "local",
+            &session_key(),
+            &budget(between),
+            reserve,
+            PoolBilling::ApiKeyCanServe,
+        );
+        assert!(
+            refused.is_err(),
+            "OBSERVED the call admitted under a ceiling of {between} micro-dollars, which covers \
+             its prompt at the input rate ({at_input}) and not at the write rate ({at_write}); \
+             EXPECTED it refused before the call"
+        );
+        let admitted = gate().admit_keyed(
+            "local",
+            &session_key(),
+            &budget(at_write),
+            reserve,
+            PoolBilling::ApiKeyCanServe,
+        );
+        assert!(
+            admitted.is_ok(),
+            "OBSERVED the call refused under a ceiling of {at_write} micro-dollars, which covers \
+             its prompt at the write rate; EXPECTED it admitted"
+        );
+    }
+
+    /// The claim rows of a home, for VIBE-3660a's tests: the served calls of
+    /// any commission whose outcome is not recorded, or an unreadable store.
+    #[derive(Debug, Default)]
+    struct Claims {
+        ids: Mutex<Vec<String>>,
+        unreadable: bool,
+    }
+
+    impl Claims {
+        fn set(&self, ids: &[&str]) {
+            *self.ids.lock().unwrap() = ids.iter().map(|id| (*id).to_owned()).collect();
+        }
+    }
+
+    impl ClaimRows for Claims {
+        fn unsettled_served(
+            &self,
+            _scope: &str,
+            _commission_id: &str,
+        ) -> Result<Vec<String>, String> {
+            if self.unreadable {
+                return Err("the claim store could not be read".to_owned());
+            }
+            Ok(self.ids.lock().unwrap().clone())
+        }
+
+        fn unsettled_served_under(
+            &self,
+            _scope: &str,
+            _commission_prefix: &str,
+            _limit: u32,
+        ) -> Result<Vec<(String, String)>, String> {
+            Err("the run budget reads no prefix".to_owned())
+        }
+    }
+
+    /// A usage reader with the one-snapshot read (VIBE-3660a): the ledger,
+    /// and which asked ids have a fact. It records what it was asked.
+    #[derive(Debug, Default)]
+    struct FactsLedger {
+        ledger: RunLedger,
+        with_fact: Mutex<std::collections::BTreeSet<String>>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl PersonalUsageSink for FactsLedger {
+        fn record(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &super::super::NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<hv_contracts::ports::inference::CapacityClass>,
+        ) -> UsageFact {
+            UsageFact::WithoutAmount
+        }
+
+        fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
+            self.asked.lock().unwrap().push("ledger".to_owned());
+            Ok(self.ledger)
+        }
+
+        fn commission_ledger_with_facts(
+            &self,
+            _scope: &str,
+            _commission: &str,
+            request_ids: &[String],
+        ) -> Result<(RunLedger, std::collections::BTreeSet<String>), String> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("with_facts {}", request_ids.join(",")));
+            let with_fact = self.with_fact.lock().unwrap();
+            Ok((
+                self.ledger,
+                request_ids
+                    .iter()
+                    .filter(|id| with_fact.contains(*id))
+                    .cloned()
+                    .collect(),
+            ))
+        }
+    }
+
+    const CUT: &str = "00000000-0000-4000-8000-0000000000c1";
+    const NEXT: &str = "00000000-0000-4000-8000-0000000000c2";
+    const IN_FLIGHT: &str = "00000000-0000-4000-8000-0000000000c3";
+
+    fn sealed(ceiling: u64) -> RunBudget {
+        RunBudget {
+            ceiling_micro_usd: MicroDollars(ceiling),
+            unpriced: RunUnpriced::Refuse,
+        }
+    }
+
+    fn gate_with(sink: Arc<FactsLedger>, claims: Arc<Claims>) -> Arc<RunBudgetGate> {
+        Arc::new(RunBudgetGate::with_claims(sink, claims))
+    }
+
+    fn detail_of(refusal: &InferenceError) -> String {
+        match refusal {
+            InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                detail,
+                ..
+            } => detail.as_str().to_owned(),
+            other => format!("not a commission budget refusal: {other:?}"),
+        }
+    }
+
+    /// VIBE-3660a: after a restart (a fresh gate holds nothing), a served
+    /// call of the commission with no outcome and no usage fact, a call cut
+    /// by the stop, refuses the commission's next call by its own word,
+    /// `commission_call_unsettled`: never the unpriced word, which would
+    /// blame a missing price (rocket-review's condition). Before the repair
+    /// such a call was counted nowhere and the next call was admitted.
+    #[test]
+    fn a_call_cut_by_a_stop_refuses_the_commissions_next_call_after_a_restart() {
+        let claims = Arc::new(Claims::default());
+        claims.set(&[CUT]);
+        let gate = gate_with(Arc::new(FactsLedger::default()), claims);
+        let refusal = gate
+            .admit_for_request(
+                "local",
+                "commission",
+                NEXT,
+                &sealed(100),
+                10,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .map(|_| ())
+            .expect_err("a call cut by a stop must refuse the next call");
+        assert_eq!(detail_of(&refusal), CALL_UNSETTLED_DETAIL);
+        assert_ne!(detail_of(&refusal), UNPRICED_DETAIL);
+        // The stop road keeps its own word beside the no-amount road's, and
+        // its refusal still carries the run's figures.
+        assert_ne!(detail_of(&refusal), CALL_NO_AMOUNT_DETAIL);
+        assert!(
+            matches!(
+                refusal,
+                InferenceError::Capacity {
+                    run_budget: Some(_),
+                    ..
+                }
+            ),
+            "OBSERVED the stop road's refusal with no figures; EXPECTED the run's state"
+        );
+    }
+
+    /// VIBE-3660a: a call this daemon holds in flight has its claim row and
+    /// no fact yet; it is the daemon's own and refuses nothing.
+    #[test]
+    fn a_call_in_flight_in_this_daemon_refuses_nothing() {
+        let claims = Arc::new(Claims::default());
+        let gate = gate_with(Arc::new(FactsLedger::default()), Arc::clone(&claims));
+        let _in_flight = gate
+            .admit_for_request(
+                "local",
+                "commission",
+                IN_FLIGHT,
+                &sealed(100),
+                10,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("the first call");
+        claims.set(&[IN_FLIGHT]);
+        gate.admit_for_request(
+            "local",
+            "commission",
+            NEXT,
+            &sealed(100),
+            10,
+            PoolBilling::ApiKeyCanServe,
+        )
+        .expect("a concurrent call beside the daemon's own in-flight call");
+    }
+
+    /// VIBE-3660a, rocket-review's condition: the ledger and the fact check
+    /// are ONE read (one snapshot), asked with the claim ids read before it;
+    /// a cut call whose fact was written is counted in the ledger, not as
+    /// unsettled. The gate never reads the plain ledger beside it.
+    #[test]
+    fn a_cut_call_with_its_fact_is_counted_once_in_one_snapshot() {
+        let claims = Arc::new(Claims::default());
+        claims.set(&[CUT]);
+        let sink = Arc::new(FactsLedger {
+            ledger: RunLedger {
+                settled_micros: 40,
+                counted_calls: 1,
+                facts: 1,
+                ..RunLedger::default()
+            },
+            ..FactsLedger::default()
+        });
+        sink.with_fact.lock().unwrap().insert(CUT.to_owned());
+        let gate = gate_with(Arc::clone(&sink), claims);
+        gate.admit_for_request(
+            "local",
+            "commission",
+            NEXT,
+            &sealed(100),
+            10,
+            PoolBilling::ApiKeyCanServe,
+        )
+        .expect("a cut call with its fact is in the ledger, not unsettled");
+        assert_eq!(
+            *sink.asked.lock().unwrap(),
+            vec![format!("with_facts {CUT}")],
+            "OBSERVED the reads the gate asked; EXPECTED one snapshot read with the claim ids"
+        );
+    }
+
+    /// VIBE-3660a, D1 by id: a leftover cut call is not cancelled by an
+    /// unrelated call this daemon holds in flight whose row the claim read
+    /// did not hold. Subtracting a COUNT of open calls would cancel it.
+    #[test]
+    fn a_leftover_is_not_cancelled_by_an_unrelated_call_in_flight() {
+        let claims = Arc::new(Claims::default());
+        let gate = gate_with(Arc::new(FactsLedger::default()), Arc::clone(&claims));
+        let _in_flight = gate
+            .admit_for_request(
+                "local",
+                "commission",
+                IN_FLIGHT,
+                &sealed(100),
+                10,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("the call in flight");
+        claims.set(&[CUT]);
+        let refusal = gate
+            .admit_for_request(
+                "local",
+                "commission",
+                NEXT,
+                &sealed(100),
+                10,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .map(|_| ())
+            .expect_err("the leftover must still refuse");
+        assert_eq!(detail_of(&refusal), CALL_UNSETTLED_DETAIL);
+    }
+
+    /// VIBE-3660a: an API-key call dropped after dispatch with no fact keeps
+    /// its reservation (VIBE-3167), which counts it; its row is not also
+    /// counted as unsettled.
+    #[test]
+    fn a_kept_call_is_not_counted_twice() {
+        let claims = Arc::new(Claims::default());
+        let gate = gate_with(Arc::new(FactsLedger::default()), Arc::clone(&claims));
+        let mut kept = gate
+            .admit_for_request(
+                "local",
+                "commission",
+                CUT,
+                &sealed(100),
+                30,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .expect("the call");
+        kept.dispatching(PoolBilling::ApiKeyCanServe);
+        drop(kept);
+        assert_eq!(gate.kept_reserved("commission"), 30);
+        claims.set(&[CUT]);
+        gate.admit_for_request(
+            "local",
+            "commission",
+            NEXT,
+            &sealed(100),
+            10,
+            PoolBilling::ApiKeyCanServe,
+        )
+        .expect("a kept call counts once, by its kept reservation");
+    }
+
+    /// VIBE-3660a: claim rows that cannot be read refuse the call as
+    /// unread spending: fail closed.
+    #[test]
+    fn unreadable_claim_rows_refuse_the_call() {
+        let claims = Arc::new(Claims {
+            unreadable: true,
+            ..Claims::default()
+        });
+        let gate = gate_with(Arc::new(FactsLedger::default()), claims);
+        let refusal = gate
+            .admit_for_request(
+                "local",
+                "commission",
+                NEXT,
+                &sealed(100),
+                10,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .map(|_| ())
+            .expect_err("unreadable claims must refuse");
+        assert_eq!(detail_of(&refusal), UNREAD_DETAIL);
+    }
+
+    /// VIBE-3660a: a usage reader with no one-snapshot read, beside claim
+    /// rows, refuses the call as unread spending: the gate never falls back
+    /// to two reads.
+    #[test]
+    fn a_reader_without_the_one_snapshot_read_refuses_the_call() {
+        let gate = Arc::new(RunBudgetGate::with_claims(
+            Arc::new(Ledger {
+                row: RunLedger::default(),
+            }),
+            Arc::new(Claims::default()),
+        ));
+        let refusal = gate
+            .admit_for_request(
+                "local",
+                "commission",
+                NEXT,
+                &sealed(100),
+                10,
+                PoolBilling::ApiKeyCanServe,
+            )
+            .map(|_| ())
+            .expect_err("no one-snapshot read must refuse");
+        assert_eq!(detail_of(&refusal), UNREAD_DETAIL);
+    }
+
     fn budget(ceiling: u64) -> RunBudget {
         RunBudget {
             ceiling_micro_usd: MicroDollars(ceiling),
@@ -1709,9 +2372,14 @@ mod tests {
 
     /// VIBE-3651: an API-key call that ended with no amount, whose
     /// reservation no hold of this daemon counts (the daemon restarted), is
-    /// never read as zero: the commission's next call is refused by the
-    /// unpriced word, on any pool, and the figures say the call is not held.
-    /// Before, the ledger summed it as nothing and the call was admitted.
+    /// never read as zero: the commission's next call is refused, on any
+    /// pool, and the figures say the call is not held. Before, the ledger
+    /// summed it as nothing and the call was admitted.
+    ///
+    /// The word is `commission_call_no_amount`, this road's own: a cost of
+    /// this run is unknown, as for a call cut by a stop, and a reader tells
+    /// the two roads apart by the word. It was the unpriced word, which now
+    /// means one thing only, a call whose own model has no price.
     #[test]
     fn an_api_key_call_with_no_amount_that_no_hold_counts_refuses_the_next_call() {
         let row = RunLedger {
@@ -1727,7 +2395,13 @@ mod tests {
                 .expect_err(
                     "a call with no amount that no hold counts is never read as zero: refused",
                 );
-            assert_eq!(refused_detail(&refusal), UNPRICED_DETAIL, "{pool:?}");
+            assert_eq!(
+                refused_detail(&refusal),
+                CALL_NO_AMOUNT_DETAIL,
+                "OBSERVED the refusal's word on {pool:?} for an earlier call with no amount \
+                 that nothing counts; EXPECTED that road's own word, not the word of a model \
+                 with no price and not the stop road's"
+            );
             let InferenceError::Capacity { run_budget, .. } = refusal else {
                 unreachable!()
             };
@@ -1737,6 +2411,66 @@ mod tests {
                 "OBSERVED the figures on {pool:?}; EXPECTED the one call said to be not held"
             );
         }
+    }
+
+    /// Each word has one meaning. A call whose own model has no price, in a
+    /// run that also has an earlier call with no amount that nothing counts,
+    /// is refused for the earlier call: the run starts no further call
+    /// whatever the next one is. The same call in a run with no such earlier
+    /// call keeps the unpriced word.
+    #[test]
+    fn the_five_refusal_words_are_five_and_as_the_contract_admitted_them() {
+        let words = [
+            REFUSED_DETAIL,
+            UNREAD_DETAIL,
+            UNPRICED_DETAIL,
+            CALL_UNSETTLED_DETAIL,
+            CALL_NO_AMOUNT_DETAIL,
+        ];
+        assert_eq!(
+            words,
+            [
+                "commission_budget_refused",
+                "commission_budget_unread",
+                "commission_budget_unpriced",
+                "commission_call_unsettled",
+                "commission_call_no_amount",
+            ],
+            "the words on the wire, each with one meaning"
+        );
+        let distinct: std::collections::BTreeSet<&str> = words.into_iter().collect();
+        assert_eq!(distinct.len(), 5);
+    }
+
+    #[test]
+    fn a_call_with_no_price_beside_an_earlier_unknown_cost_answers_the_runs_word() {
+        let unknown = RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        };
+        let words: Vec<String> = [unknown, RunLedger::default()]
+            .into_iter()
+            .map(|row| {
+                let refusal = open_gate(row)
+                    .admit_for(
+                        "local",
+                        "commission",
+                        &budget(100),
+                        0,
+                        PoolBilling::ApiKeyCanServe,
+                    )
+                    .expect_err("a call with no price is refused where an API key can serve");
+                refused_detail(&refusal).to_owned()
+            })
+            .collect();
+        assert_eq!(
+            words,
+            [CALL_NO_AMOUNT_DETAIL, UNPRICED_DETAIL],
+            "OBSERVED the words of a call with no price, beside an earlier call of unknown \
+             cost and alone; EXPECTED the earlier call's word first and the model's word alone"
+        );
     }
 
     /// VIBE-3651's guard does not refuse a call whose own hold still counts:
@@ -1782,6 +2516,73 @@ mod tests {
             )
             .expect("the first call's reservation is kept: held, not unheld");
         drop((second, third));
+    }
+
+    /// THR-FR-17 (the coordinator's r4, rocket-review's m2c), both
+    /// directions on the gate. A run with a ceiling of 100 makes two marked
+    /// calls on an API-key pool, each held for 60. When the first call's fact
+    /// carries its amount (20), the ledger counts it and the hold is
+    /// released: the second call is served, not refused for a missing
+    /// amount. When the first call's fact carries no amount, its hold of 60
+    /// stays against the ceiling: the second call does not fit and is
+    /// refused by the ceiling; the first is never read as zero spend and its
+    /// reservation is never given back as unspent.
+    // req: THR-FR-17
+    #[test]
+    fn a_runs_second_marked_call_is_served_after_a_fact_with_its_amount_and_held_out_after_one_without(
+    ) {
+        let admit = |gate: &Arc<RunBudgetGate>| {
+            gate.admit_for(
+                "local",
+                "commission",
+                &budget(100),
+                60,
+                PoolBilling::ApiKeyCanServe,
+            )
+        };
+        // With its amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            settled_micros: 20,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithAmount), true));
+        let second = admit(&gate).expect(
+            "OBSERVED the second marked call refused; EXPECTED it served: 20 spent and 60 held \
+             fit a ceiling of 100",
+        );
+        drop(second);
+
+        // With no amount.
+        let ledger = Arc::new(SwitchLedger::default());
+        let gate = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let mut first = admit(&gate).expect("the first marked call fits");
+        first.dispatching(PoolBilling::ApiKeyCanServe);
+        ledger.set(RunLedger {
+            unpriced_calls: 1,
+            api_key_unpriced_calls: 1,
+            facts: 1,
+            ..RunLedger::default()
+        });
+        first.settle(settlement(Some(UsageFact::WithoutAmount), true));
+        let refusal = admit(&gate).expect_err(
+            "OBSERVED the second call admitted; EXPECTED it held out: the first call's 60 stays \
+             against the ceiling of 100",
+        );
+        assert!(
+            matches!(
+                refusal,
+                InferenceError::Capacity {
+                    cause: CapacityCause::CommissionBudget,
+                    ..
+                }
+            ),
+            "OBSERVED {refusal:?}; EXPECTED the ceiling's own refusal"
+        );
     }
 
     #[test]
@@ -2528,5 +3329,25 @@ mod tests {
             "80 settled and 30 asked fit a ceiling of 150 once the reservation is released",
         );
         assert_eq!(hold.reserved_micros(), 30);
+    }
+}
+
+#[cfg(test)]
+mod billing_words {
+    use super::PoolBilling;
+
+    /// The three words are the request record's CHECK (migration 0018): a
+    /// changed word here is refused by the store at the first claim.
+    #[test]
+    fn the_pool_billings_words_are_the_request_records_three() {
+        assert_eq!(
+            [
+                PoolBilling::SubscriptionOnly,
+                PoolBilling::ApiKeyCanServe,
+                PoolBilling::TeamSettled,
+            ]
+            .map(PoolBilling::wire),
+            ["subscription_only", "api_key_can_serve", "team_settled"]
+        );
     }
 }

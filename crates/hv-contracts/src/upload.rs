@@ -257,7 +257,7 @@ wire_enum! {
         TooLarge = "too_large",
         /// More files in one drop than the place takes at once.
         TooMany = "too_many",
-        /// The uploads place has no room under its bound.
+        /// The uploads place has no room under its bound, or no free stored name for this file.
         PlaceFull = "place_full",
         /// A kind the target refuses (Hyper takes only what the model service takes, D5).
         KindRefused = "kind_refused",
@@ -267,6 +267,8 @@ wire_enum! {
         OtherMachine = "other_machine",
         /// The transfer stopped before the stored copy was whole; nothing was kept.
         Interrupted = "interrupted",
+        /// The file holds no bytes; nothing was kept.
+        Empty = "empty",
     }
 }
 

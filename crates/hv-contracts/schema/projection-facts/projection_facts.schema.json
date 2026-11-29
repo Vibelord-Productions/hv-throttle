@@ -1,0 +1,160 @@
+{
+  "$id": "projection_facts.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 64
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "performable_by": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "text",
+            "x-lanes-max-bytes": 256
+          },
+          "reason": {
+            "enum": [
+              "no_applicable_action",
+              "unsupported_in_build",
+              "unsupported_on_host",
+              "not_authorized",
+              "access_lost",
+              "source_unreachable",
+              "source_stale",
+              "outcome_unknown",
+              "binding_revoked",
+              "over_bound",
+              "not_measured"
+            ],
+            "maxLength": 20,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 20
+          }
+        },
+        "required": [
+          "action",
+          "available"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "attestation": {
+      "enum": [
+        "owner_record",
+        "reported"
+      ],
+      "maxLength": 12,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 12
+    },
+    "coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "no_applicable_action",
+            "unsupported_in_build",
+            "unsupported_on_host",
+            "not_authorized",
+            "access_lost",
+            "source_unreachable",
+            "source_stale",
+            "outcome_unknown",
+            "binding_revoked",
+            "over_bound",
+            "not_measured"
+          ],
+          "maxLength": 20,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 20
+        },
+        "state": {
+          "enum": [
+            "complete",
+            "partial",
+            "none"
+          ],
+          "maxLength": 8,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 8
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "observed_at_unix_ms": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "schema": {
+      "const": "hypervibe.projection-facts/1",
+      "maxLength": 28,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 28
+    },
+    "source": {
+      "additionalProperties": false,
+      "properties": {
+        "owner": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        "revision": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        }
+      },
+      "required": [
+        "owner",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "stale_after_ms": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "attestation",
+    "observed_at_unix_ms",
+    "coverage",
+    "actions"
+  ],
+  "title": "Projection facts hypervibe.projection-facts/1",
+  "type": "object"
+}

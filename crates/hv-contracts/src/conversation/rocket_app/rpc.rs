@@ -38,11 +38,25 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// receiver, before it reaches Work (RK2; Work's own word for the rule).
 /// `queue_full` refuses a `turn/queue` when the thread already holds the
 /// most follow-ups the setting `engine.queue_max_per_thread` allows.
+/// `threads_full` refuses a `thread/start` when the session already holds the
+/// most conversations the setting `engine.threads_max_per_session` allows,
+/// counting every thread it has started; nothing of the start is recorded.
 /// `store_unavailable` refuses a mutating call while the journal cannot
 /// commit: new effects wait for the store, never run unjournaled (PRD
 /// section 5B.20; SPEC-TURN T3).
 /// `cursor_of_another_thread` refuses a cursor that names another thread's
 /// event. It is a routing error, never a replay horizon or a retry signal.
+/// `standing_answer_from_view` ([`STANDING_ANSWER_FROM_VIEW`]) refuses a
+/// standing answer (`allow_always`, `allow_tool`, `allow_all_tools`) from a
+/// connection whose grant is not the terminal's drive grant: a page or a
+/// phone shows the offer as status and answers none (VIBE-3724). The host
+/// decides it from the answering connection's grant, never from the answer's
+/// `answered_via`.
+/// `model_service_unreachable` ([`MODEL_SERVICE_UNREACHABLE`]) refuses a
+/// `turn/start` at once when the model service cannot be reached: the
+/// catalogue read answers Unreachable, so the turn has no model. Nothing of
+/// the turn is recorded. It is not the exec ending `throttle_unreachable`,
+/// whose one meaning is a wait that reached its bound (VIBE-3832).
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
@@ -55,6 +69,7 @@ pub const ERROR_REASONS: &[&str] = &[
     "input_draining",
     "item_not_found",
     "item_not_pageable",
+    "model_service_unreachable",
     "model_unknown",
     "model_unqualified",
     "not_admitted",
@@ -71,14 +86,25 @@ pub const ERROR_REASONS: &[&str] = &[
     "revision_conflict",
     "run_not_found",
     "session_name_taken",
+    "standing_answer_from_view",
     "store_unavailable",
     "thread_archived",
     "thread_not_found",
+    "threads_full",
     "turn_active",
     "turn_not_active",
     "work_refused",
     "work_unavailable",
 ];
+
+/// The refusal of a standing answer from a connection that is not the
+/// terminal's (VIBE-3724): one of [`ERROR_REASONS`].
+pub const STANDING_ANSWER_FROM_VIEW: &str = "standing_answer_from_view";
+
+/// The refusal of a `turn/start` while the model service cannot be reached
+/// (row A-FIRST-TURN-WHOSE-MODEL-SERVICE-IS-AWAY-IS-TOLD-SO): one of
+/// [`ERROR_REASONS`].
+pub const MODEL_SERVICE_UNREACHABLE: &str = "model_service_unreachable";
 
 /// The `jsonrpc` member: always the string `2.0`. Anything else is refused
 /// as an unknown variant (the schema says `{"const": "2.0"}`).

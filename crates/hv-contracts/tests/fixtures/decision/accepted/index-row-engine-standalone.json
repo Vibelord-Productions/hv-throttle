@@ -9,17 +9,17 @@
   "lane_label": null,
   "host_id": null,
   "kind": "question",
-  "title": "Which database should the tests use?",
+  "title": null,
   "question_count": 2,
   "options": [
     {
       "option_id": "postgres",
-      "label": "PostgreSQL",
+      "label": null,
       "role": null
     },
     {
       "option_id": "sqlite",
-      "label": "SQLite",
+      "label": null,
       "role": null
     }
   ],

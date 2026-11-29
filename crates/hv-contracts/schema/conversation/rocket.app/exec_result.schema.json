@@ -204,6 +204,7 @@
           "enum": [
             "unresolved_effects",
             "throttle_unreachable",
+            "throttle_call_failed",
             "binding_refused",
             "pool_refused",
             "budget_refused",
@@ -213,6 +214,7 @@
             "tools_too_many",
             "tool_spec_too_large",
             "event_too_large",
+            "model_declined",
             "client_not_admitted",
             "composition_refused",
             "pinned_route_unavailable",
@@ -228,7 +230,8 @@
             "session_live",
             "writer_fenced",
             "registry_disabled",
-            "cancelled"
+            "cancelled",
+            "service_unreachable"
           ],
           "type": "string"
         },

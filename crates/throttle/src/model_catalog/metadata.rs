@@ -570,7 +570,13 @@ mod tests {
             "{unpriced} has no recorded rate"
         );
         assert!(!automatic_eligible("claude", unpriced));
-        let priced = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
+        let priced = [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+        ];
         for id in priced {
             assert!(automatic_eligible("claude", id), "{id} is priced");
         }
@@ -587,7 +593,8 @@ mod tests {
             );
         }
         let all = registry().unwrap()["claude"].len();
-        assert_eq!(all, 17, "lookup records are unchanged");
+        // The base's 17 records plus Fable 5.2 and Mythos 5.2 (BEY-7887).
+        assert_eq!(all, 19, "all maintained Claude records remain available");
         assert_eq!(
             rows.len(),
             all - 1,
@@ -596,6 +603,43 @@ mod tests {
         // The gate is surface-scoped: other surfaces do not consult Claude prices.
         assert!(automatic_eligible("openai-api", "gpt-5.4"));
         assert!(automatic_eligible("deepseek", "deepseek-flash"));
+    }
+
+    /// AN AMENDMENT OF THIS TREE (THR-PRICE-ROWS and MODEL-CAPS-NEWEST,
+    /// 2026-11-25). The gate above makes a price row the key to automatic
+    /// membership, so the three price rows THR-PRICE-ROWS adds also let a
+    /// `claude` pool take these ids from a provider listing that reports
+    /// them. The bundled list holds Fable 5.2 and Mythos 5.2, the donor's two
+    /// supplements (BEY-7887), and still no Mythos 5.1: a pool that reads only
+    /// the bundled list offers the two and not the third.
+    #[test]
+    fn the_three_newly_priced_claude_models_are_eligible_and_two_of_them_are_bundled() {
+        let bundled = fallback("claude").unwrap();
+        for id in ["claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2"] {
+            assert!(
+                automatic_eligible("claude", id),
+                "{id} has a price row, so a listing that reports it is taken"
+            );
+        }
+        for id in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            assert!(
+                exact("claude", id).unwrap().is_some(),
+                "{id} is in the bundled metadata"
+            );
+            assert!(
+                bundled.iter().any(|row| row.id == id),
+                "{id} is in the bundled list"
+            );
+        }
+        let absent = "claude-mythos-5-1";
+        assert!(
+            exact("claude", absent).unwrap().is_none(),
+            "{absent} is not in the bundled metadata"
+        );
+        assert!(
+            bundled.iter().all(|row| row.id != absent),
+            "{absent} is not in the bundled list"
+        );
     }
 
     #[test]

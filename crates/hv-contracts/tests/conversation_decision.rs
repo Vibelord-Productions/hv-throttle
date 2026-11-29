@@ -184,7 +184,16 @@ fn note(value: &str) -> Note {
 fn option(option_id: &str, label: &str, role: Option<OptionRole>) -> IndexOption {
     IndexOption {
         option_id: id(option_id),
-        label: OptionLabel::new(label).expect("fixture label"),
+        label: Some(OptionLabel::new(label).expect("fixture label")),
+        role,
+    }
+}
+
+/// An engine row's option: no label (5c-1b).
+fn bare_option(option_id: &str, role: Option<OptionRole>) -> IndexOption {
+    IndexOption {
+        option_id: id(option_id),
+        label: None,
         role,
     }
 }
@@ -221,7 +230,7 @@ fn host_row(close: Option<CloseCause>, observed_at_unix_ms: u64) -> IndexRow {
         lane_label: Some(Label::new("rocket").expect("label")),
         host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Permission,
-        title: title("Run the migration against main?"),
+        title: Some(title("Run the migration against main?")),
         question_count: questions(1),
         options: options(vec![
             option("allow_once", "Allow once", Some(OptionRole::Approve)),
@@ -263,7 +272,7 @@ fn lane_local() -> IndexRow {
         },
         revision: positive(1),
         kind: DecisionKind::Question,
-        title: title("Which branch should the fix land on?"),
+        title: Some(title("Which branch should the fix land on?")),
         options: options(vec![
             option("tools-e2e", "tools-e2e", None),
             option("main", "main", None),
@@ -286,13 +295,15 @@ fn input_row() -> IndexRow {
             prompt: id("p-0004"),
         },
         kind: DecisionKind::Input,
-        title: title("Describe the failing test."),
+        title: Some(title("Describe the failing test.")),
         options: BoundedVec::empty(),
         ..lane_local()
     }
 }
 
-/// A full engine row: a Work result of an engine Lanes launched.
+/// A full engine row: a Work result of an engine Lanes launched. It carries
+/// no request text (5c-1b): no title, no option label, no `blocks` and no
+/// `effect`.
 fn engine_launched() -> IndexRow {
     IndexRow {
         key: IndexKey::Engine {
@@ -304,16 +315,16 @@ fn engine_launched() -> IndexRow {
         lane_label: Some(Label::new("rocket").expect("label")),
         host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Result,
-        title: title("Accept the Work result for the migration fix?"),
+        title: None,
         question_count: questions(1),
         options: options(vec![
-            option("accept", "Accept", Some(OptionRole::Approve)),
-            option("reject", "Reject", Some(OptionRole::Reject)),
+            bare_option("accept", Some(OptionRole::Approve)),
+            bare_option("reject", Some(OptionRole::Reject)),
         ]),
         recommended: None,
-        blocks: Some(note("The candidate waits for acceptance.")),
+        blocks: None,
         undoable: Some(true),
-        effect: Some(note("Accepting records the disposition on the Work item.")),
+        effect: None,
         expires_at_unix_ms: None,
         routing: Some(keep_waiting()),
         phase: Phase::Open,
@@ -327,7 +338,8 @@ fn engine_launched() -> IndexRow {
     }
 }
 
-/// A standalone engine's question (Just me): no lane, no routing, expired.
+/// A standalone engine's question (Just me): no lane, no routing, expired,
+/// and no request text (5c-1b).
 fn engine_standalone() -> IndexRow {
     IndexRow {
         key: IndexKey::Engine {
@@ -339,11 +351,11 @@ fn engine_standalone() -> IndexRow {
         lane_label: None,
         host_id: None,
         kind: DecisionKind::Question,
-        title: title("Which database should the tests use?"),
+        title: None,
         question_count: questions(2),
         options: options(vec![
-            option("postgres", "PostgreSQL", None),
-            option("sqlite", "SQLite", None),
+            bare_option("postgres", None),
+            bare_option("sqlite", None),
         ]),
         recommended: Some(id("postgres")),
         blocks: None,
@@ -370,7 +382,7 @@ fn service_row() -> IndexRow {
             item: id("w-17"),
         },
         lane: Some(lane()),
-        title: title("Close the stale Work item w-17?"),
+        title: Some(title("Close the stale Work item w-17?")),
         options: options(vec![
             option("close", "Close it", Some(OptionRole::Approve)),
             option("keep", "Keep it", Some(OptionRole::Reject)),
@@ -672,7 +684,7 @@ enum Expect {
 }
 
 /// Every refused fixture and its one reason.
-const REFUSED: [(&str, Expect); 22] = [
+const REFUSED: [(&str, Expect); 25] = [
     (
         "routing-escalation-lengthened.json",
         Expect::Rule("escalation_lengthened"),
@@ -781,6 +793,18 @@ const REFUSED: [(&str, Expect); 22] = [
     (
         "index-row-revision-conflict.json",
         Expect::Conflict("index-row-host-open.json"),
+    ),
+    (
+        "index-row-engine-carries-title.json",
+        Expect::Rule("engine_row_carries_text"),
+    ),
+    (
+        "index-row-engine-carries-option-label.json",
+        Expect::Rule("engine_row_carries_text"),
+    ),
+    (
+        "index-row-host-title-missing.json",
+        Expect::Rule("text_missing"),
     ),
 ];
 
@@ -1378,7 +1402,7 @@ fn a_republish_of_one_id_is_a_replay_or_a_revision_conflict() {
     let later = host_row(None, OBSERVED_UNIX_MS + 5_000);
     assert_eq!(judge_republish(&stored, &later), Republish::Replay);
     let other = IndexRow {
-        title: title("Run the migration against main now?"),
+        title: Some(title("Run the migration against main now?")),
         ..stored.clone()
     };
     assert_eq!(judge_republish(&stored, &other), Republish::Conflict);
@@ -1422,6 +1446,220 @@ fn each_key_form_has_one_publisher() {
     assert_eq!(INDEX_UNAVAILABLE, "index_unavailable");
 }
 
+/// `value` without request text: its title, every option label, `blocks`
+/// and `effect` written `null`.
+fn without_text(mut value: Value) -> Value {
+    for member in ["title", "blocks", "effect"] {
+        value[member] = Value::Null;
+    }
+    if let Some(options) = value["options"].as_array_mut() {
+        for option in options {
+            option["label"] = Value::Null;
+        }
+    }
+    value
+}
+
+/// What the row decoder answers for `value`: accepted, or the rule's code
+/// and sentence, or (for a decode refusal) the index's refusal and serde's
+/// message.
+fn judged(value: &Value) -> Result<(), (String, String)> {
+    let bytes = serde_json::to_vec(value).expect("bytes");
+    match index::decode(&bytes) {
+        Ok(_) => Ok(()),
+        Err(IndexRowError::Invalid(invalid)) => {
+            Err((invalid.code().to_owned(), invalid.to_string()))
+        }
+        Err(other) => Err((
+            format!("a decode refusal answered {}", other.refusal()),
+            other.to_string(),
+        )),
+    }
+}
+
+/// The coordinator's 5c-1b ruling (23 November 2026): an engine row of the
+/// decisions index carries no request text. What a request says stays in
+/// the engine's own record, and a person reads it by opening the
+/// conversation. Its title, every option label, `blocks` and `effect` are
+/// written `null`: such a row decodes, passes its rules, re-encodes with the
+/// same members and fits the export, and both engine builders write it so.
+/// A host row and a service row keep their text.
+#[test]
+fn an_engine_row_carries_no_text() {
+    let schema = decision_schema::index_row_document();
+    for (case, row) in [
+        ("a launched engine", engine_launched()),
+        ("a standalone engine", engine_standalone()),
+    ] {
+        let built = serde_json::to_value(&row).expect("value");
+        let bare = without_text(built.clone());
+        assert_eq!(
+            judged(&bare),
+            Ok(()),
+            "{case}: an engine row without request text is accepted"
+        );
+        let decoded = index::decode(&serde_json::to_vec(&bare).expect("bytes"))
+            .map(|row| serde_json::to_value(row).expect("value"));
+        assert_eq!(
+            decoded.as_ref().ok(),
+            Some(&bare),
+            "{case}: re-encodes with every text member written null"
+        );
+        assert!(
+            valid(&schema, &bare),
+            "{case}: the export accepts an engine row without text"
+        );
+        assert_eq!(
+            built, bare,
+            "{case}: the builder writes no request text on an engine row"
+        );
+    }
+    for (case, row) in [
+        ("a host row", host_row(None, OBSERVED_UNIX_MS)),
+        ("an answered host row", answered_row()),
+        ("a lane-local host row", lane_local()),
+        ("an input row", input_row()),
+        ("a service row", service_row()),
+    ] {
+        let value = serde_json::to_value(&row).expect("value");
+        assert!(value["title"].is_string(), "{case}: keeps its title");
+        for option in value["options"].as_array().expect("options") {
+            assert!(option["label"].is_string(), "{case}: keeps its labels");
+        }
+        assert_eq!(judged(&value), Ok(()), "{case}");
+    }
+}
+
+/// The two rules of the 5c-1b ruling: an engine row with any request text
+/// (a title, an option label, `blocks` or `effect`) is refused
+/// `engine_row_carries_text`, naming the first such member; a host or
+/// service row whose title or an option label is `null` is refused
+/// `text_missing`. Both are rules, so the refused row keeps a valid shape
+/// and the index answers `index_row_invalid`.
+#[test]
+fn text_on_an_engine_row_or_missing_on_a_host_row_is_refused() {
+    let schema = decision_schema::index_row_document();
+    let launched = without_text(serde_json::to_value(engine_launched()).expect("value"));
+    let standalone = without_text(serde_json::to_value(engine_standalone()).expect("value"));
+    let host = serde_json::to_value(host_row(None, OBSERVED_UNIX_MS)).expect("value");
+    let service = serde_json::to_value(service_row()).expect("value");
+    let input = serde_json::to_value(input_row()).expect("value");
+    type Case = (
+        &'static str,
+        Value,
+        fn(&mut Value),
+        &'static str,
+        &'static str,
+    );
+    let cases: [Case; 10] = [
+        (
+            "a title on an engine row",
+            launched.clone(),
+            |v| v["title"] = json!("Accept the Work result for the migration fix?"),
+            "engine_row_carries_text",
+            "title",
+        ),
+        (
+            "an option label on an engine row",
+            launched.clone(),
+            |v| v["options"][1]["label"] = json!("Reject"),
+            "engine_row_carries_text",
+            "label",
+        ),
+        (
+            "blocks on an engine row",
+            launched.clone(),
+            |v| v["blocks"] = json!("The candidate waits for acceptance."),
+            "engine_row_carries_text",
+            "blocks",
+        ),
+        (
+            "effect on an engine row",
+            launched.clone(),
+            |v| v["effect"] = json!("Accepting records the disposition on the Work item."),
+            "engine_row_carries_text",
+            "effect",
+        ),
+        (
+            "an option label on a standalone engine's row",
+            standalone,
+            |v| v["options"][0]["label"] = json!("PostgreSQL"),
+            "engine_row_carries_text",
+            "label",
+        ),
+        (
+            "a null title on a host row",
+            host.clone(),
+            |v| v["title"] = Value::Null,
+            "text_missing",
+            "title",
+        ),
+        (
+            "a null option label on a host row",
+            host,
+            |v| v["options"][2]["label"] = Value::Null,
+            "text_missing",
+            "label",
+        ),
+        (
+            "a null title on an input row",
+            input,
+            |v| v["title"] = Value::Null,
+            "text_missing",
+            "title",
+        ),
+        (
+            "a null title on a service row",
+            service.clone(),
+            |v| v["title"] = Value::Null,
+            "text_missing",
+            "title",
+        ),
+        (
+            "a null option label on a service row",
+            service,
+            |v| v["options"][0]["label"] = Value::Null,
+            "text_missing",
+            "label",
+        ),
+    ];
+    for (case, base, plant, code, member) in cases {
+        let mut value = base;
+        plant(&mut value);
+        match judged(&value) {
+            Err((found, sentence)) => {
+                assert_eq!(found, code, "{case}: {sentence}");
+                assert!(
+                    sentence.contains(member),
+                    "{case}: the sentence names {member}: {sentence}"
+                );
+            }
+            Ok(()) => panic!("{case}: accepted; expected {code}"),
+        }
+        assert!(
+            valid(&schema, &value),
+            "{case}: a rule refusal keeps a valid shape"
+        );
+    }
+    // The first offending member is the one named: the title before the
+    // labels, the labels before `blocks`, `blocks` before `effect`.
+    let mut several = launched;
+    several["effect"] = json!("Accepting records the disposition on the Work item.");
+    several["title"] = json!("Accept the Work result for the migration fix?");
+    let named = judged(&several);
+    assert_eq!(
+        named.as_ref().map_err(|(code, _)| code.as_str()),
+        Err("engine_row_carries_text"),
+        "{named:?}"
+    );
+    if let Err((_, sentence)) = &named {
+        assert!(
+            sentence.contains("title") && !sentence.contains("effect"),
+            "the first offending member is named: {sentence}"
+        );
+    }
+}
+
 /// A faulty row, by case: the edit of a valid row and the rule word its
 /// detector must report.
 type PlantedRow = (&'static str, fn() -> IndexRow, &'static str);
@@ -1446,7 +1684,7 @@ fn every_row_detector_bites_on_its_planted_fault() {
     ] {
         assert_eq!(row.check(), Ok(()), "{:?}", row.key);
     }
-    let planted: [PlantedRow; 15] = [
+    let planted: [PlantedRow; 20] = [
         (
             "a host row with a lane member",
             || IndexRow {
@@ -1478,6 +1716,52 @@ fn every_row_detector_bites_on_its_planted_fault() {
                 ..host_row(None, OBSERVED_UNIX_MS)
             },
             "result_outside_engine",
+        ),
+        (
+            "a title on an engine row",
+            || IndexRow {
+                title: Some(title("Accept the Work result for the migration fix?")),
+                ..engine_launched()
+            },
+            "engine_row_carries_text",
+        ),
+        (
+            "option labels on an engine row",
+            || IndexRow {
+                options: options(vec![
+                    option("accept", "Accept", Some(OptionRole::Approve)),
+                    option("reject", "Reject", Some(OptionRole::Reject)),
+                ]),
+                ..engine_launched()
+            },
+            "engine_row_carries_text",
+        ),
+        (
+            "effect on a standalone engine's row",
+            || IndexRow {
+                effect: Some(note("Accepting records the disposition on the Work item.")),
+                ..engine_standalone()
+            },
+            "engine_row_carries_text",
+        ),
+        (
+            "a host row without its title",
+            || IndexRow {
+                title: None,
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "text_missing",
+        ),
+        (
+            "a service row with an unlabelled option",
+            || IndexRow {
+                options: options(vec![
+                    option("close", "Close it", Some(OptionRole::Approve)),
+                    bare_option("keep", Some(OptionRole::Reject)),
+                ]),
+                ..service_row()
+            },
+            "text_missing",
         ),
         (
             "a question without options",
@@ -1710,15 +1994,16 @@ fn a_full_row_fits_the_row_bound_and_a_larger_one_is_too_large() {
     ));
 }
 
-/// Every member at its limit: an engine key and lane (the longest key),
-/// the longest kind, cause and channel words, 32 options and a routing
-/// block of four steps; the texts made of `fill`.
+/// Every member at its limit: a service key and a lane (an engine row is
+/// longer by its key but carries no request text, 5c-1b, so the longest row
+/// is a service row with every text), the longest kind, cause and channel
+/// words, 32 options and a routing block of four steps; the texts made of
+/// `fill`.
 fn worst_row(fill: char) -> IndexRow {
     let token = |c: char, n: usize| c.to_string().repeat(n);
     let text = |n: usize| fill.to_string().repeat(n);
     let wide_lane =
         LaneIdentity::new(&token('a', 64), &token('w', 128), &token('l', 128)).expect("lane");
-    let session = id(&token('s', 128));
     let wide = || {
         Audience::Subject(
             GrantSubject::new(SubjectKind::Workspace, &token('i', 128), &token('g', 128))
@@ -1738,7 +2023,7 @@ fn worst_row(fill: char) -> IndexRow {
         ),
         escalation_cap_s: Some(seconds(u32::MAX)),
         fallback: Fallback::Option(id(&token('o', 128))),
-        authority: Authority::Engine(session.clone()),
+        authority: Authority::Service,
         link: Link::Lane(LaneLink {
             lane: wide_lane.clone(),
             host: id(&token('h', 128)),
@@ -1748,22 +2033,24 @@ fn worst_row(fill: char) -> IndexRow {
         }),
     };
     IndexRow {
-        key: IndexKey::Engine {
-            session,
-            request: id(&token('r', 128)),
+        key: IndexKey::Service {
+            module: name(&token('m', 64)),
+            item: id(&token('r', 128)),
         },
         revision: positive(u64::MAX),
         lane: Some(wide_lane),
         lane_label: Some(Label::new(&text(256)).expect("label")),
         host_id: Some(id(&token('h', 128))),
         kind: DecisionKind::Permission,
-        title: Title::new(&text(INDEX_TITLE_MAX_BYTES)).expect("title"),
+        title: Some(Title::new(&text(INDEX_TITLE_MAX_BYTES)).expect("title")),
         question_count: questions(4),
         options: options(
             (0..PROMPT_OPTIONS_MAX)
                 .map(|_| IndexOption {
                     option_id: id(&token('o', 128)),
-                    label: OptionLabel::new(&text(INDEX_OPTION_LABEL_MAX_BYTES)).expect("label"),
+                    label: Some(
+                        OptionLabel::new(&text(INDEX_OPTION_LABEL_MAX_BYTES)).expect("label"),
+                    ),
                     role: Some(OptionRole::Approve),
                 })
                 .collect(),
