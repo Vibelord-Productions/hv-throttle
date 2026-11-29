@@ -225,13 +225,51 @@ pub enum CopyFormRefusal {
     PageCountStale,
 }
 
-/// The ONE byte rule for an owner's plaintext backup copy (VIBE-4031).
+/// The ONE byte rule for an owner's plaintext backup copy (VIBE-4031, option
+/// (b)): the copy is the one file [`owner_backup_copy`] names, and it stands
+/// alone. The owner that writes it judges it before it gives its evidence,
+/// and the activation that proves it judges the same bytes, so neither keeps
+/// a second reading. It reads only the 100-byte header and the length:
+///
+/// * SQLite's magic, `SQLite format 3` and a zero byte;
+/// * a page size that is a power of two from 512 to 65536 (1 is 65536);
+/// * both journal-mode bytes (18 and 19) are 1, the rollback form. A copy
+///   whose header names a WAL may have had commits in a `-wal` file that
+///   was not copied; no `-wal`, `-shm` or `-journal` file beside the copy is
+///   part of it, and its digest is over this file's bytes alone;
+/// * the page count is valid for the header's change counter, and the page
+///   count times the page size is the file's length.
+///
+/// `VACUUM INTO` writes this form. A file copy after a TRUNCATE checkpoint,
+/// or the online backup API, keeps the WAL bytes of its source, so the owner
+/// sets the copy's journal mode to DELETE before it digests the copy. An
+/// encrypted store's copy is ciphertext from its first byte, so this rule
+/// does not read it; its owner's restore check, run with the key, does.
 pub fn sqlite_copy_form(bytes: &[u8]) -> Result<SqliteCopy, CopyFormRefusal> {
-    let _ = bytes;
-    Ok(SqliteCopy {
-        page_size: 0,
-        pages: 0,
-    })
+    const MAGIC: &[u8; 16] = b"SQLite format 3\0";
+    let header = bytes.get(..100).ok_or(CopyFormRefusal::NotSqlite)?;
+    if &header[..16] != MAGIC {
+        return Err(CopyFormRefusal::NotSqlite);
+    }
+    let page_size = match u16::from_be_bytes([header[16], header[17]]) {
+        1 => 65536,
+        size if size >= 512 && size.is_power_of_two() => u32::from(size),
+        _ => return Err(CopyFormRefusal::PageSize),
+    };
+    if header[18] != 1 || header[19] != 1 {
+        return Err(CopyFormRefusal::JournalMode);
+    }
+    let word = |at: usize| {
+        u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+    };
+    if word(92) != word(24) {
+        return Err(CopyFormRefusal::PageCountStale);
+    }
+    let pages = word(28);
+    if u64::from(pages) * u64::from(page_size) != bytes.len() as u64 {
+        return Err(CopyFormRefusal::Length);
+    }
+    Ok(SqliteCopy { page_size, pages })
 }
 
 /// A migration file's digest, as an owner's journal records it and a release
@@ -932,10 +970,11 @@ pub struct BackupEvidence {
     /// Resolves only inside the owner, e.g. `backup:control-sqlite/<op>`.
     pub reference: Opaque,
     pub method: BackupMethod,
-    /// Over the stored bytes (ciphertext for an encrypted store), so the copy
-    /// can be re-verified without a key. A multi-file backup digests the
-    /// canonical list of its data files' digests; key material copied beside
-    /// the data is outside it. Absent only for a provider snapshot.
+    /// Over the stored bytes of the ONE copy file [`owner_backup_copy`] names
+    /// (ciphertext for an encrypted store), so the copy can be re-verified
+    /// without a key. A plaintext copy passes [`sqlite_copy_form`]; nothing
+    /// beside the file, a `-wal`, a `-shm` or key material, is part of it.
+    /// Absent only for a provider snapshot (VIBE-4031, option (b)).
     pub digest: Option<Digest>,
     /// Absent only for a provider snapshot.
     pub bytes: Option<u64>,
