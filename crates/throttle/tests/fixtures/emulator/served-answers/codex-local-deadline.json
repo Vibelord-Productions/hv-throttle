@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "local_deadline_exceeded",
+      "message": "the proxy's attempt and wait budget for this request is spent and no recovery time is known",
+      "reason": "attempt_budget",
+      "type": "rate_limit_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-should-retry": "false"
+  },
+  "id": "codex-local-deadline",
+  "refusal": "codex_unavailable",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "openai"
+}

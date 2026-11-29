@@ -1,0 +1,23 @@
+{
+  "body": {
+    "error": {
+      "code": "usage_limit_reached",
+      "message": "every eligible Codex subscription is window-exhausted on fresh provider evidence; capacity returns at resets_at",
+      "reason": "provider_exhausted",
+      "resets_at": 1795000000,
+      "retry_after_seconds": 3600,
+      "type": "usage_limit_reached"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "3600",
+    "x-should-retry": "false"
+  },
+  "id": "codex-usage-limit-reached",
+  "refusal": "codex_unavailable",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "openai"
+}
