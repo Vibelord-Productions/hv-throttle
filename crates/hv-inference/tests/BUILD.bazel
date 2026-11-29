@@ -1362,6 +1362,7 @@ hv_integration_test(
         ":all_files",
         "admission_owner_simulation.rs",
         "invariant_register.rs",
+        "money_fixtures.rs",
     ],
     size = "medium",
 )
@@ -2644,6 +2645,55 @@ hv_integration_test(
         ":all_files",
         "admission_owner_simulation.rs",
         "invariant_register.rs",
+        "money_fixtures.rs",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "money_fixtures",
+    package = "crates/hv-inference",
+    crate_name = "money_fixtures",
+    crate_root = "money_fixtures.rs",
+    srcs = ["money_fixtures.rs"],
+    features = [
+        "default",
+        "pg",
+        "sqlite",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv",
+        "//crates/hv-sys:hv-sys",
+    ],
+    data = [
+        "//crates/hv-inference:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "money_fixtures__hv_all",
+    package = "crates/hv-inference",
+    crate_name = "money_fixtures",
+    crate_root = "money_fixtures.rs",
+    srcs = ["money_fixtures.rs"],
+    features = [
+        "default",
+        "pg",
+        "pg-tests",
+        "sqlite",
+        "test-support",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv_all",
+        "//crates/hv-sys:hv-sys_hv_all",
+    ],
+    data = [
+        "//crates/hv-inference:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
