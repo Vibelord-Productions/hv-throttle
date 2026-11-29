@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use hv_contracts::ports::inference::{
     InferenceError, RunBudget, RunBudgetState, RunUnpriced, COMMISSION_BUDGET_UNPRICED_DETAIL,
 };
-use hv_contracts::run_receipt::{LineCost, UsageReadDocument};
+use hv_contracts::run_receipt::{LineCost, UnknownReason, UsageReadDocument};
 use serde_json::{json, Value};
 
 const ROOT_IN_REPOSITORY: &str = "crates/hv-inference/tests/fixtures/money";
@@ -237,6 +237,11 @@ fn every_money_fixture_is_held_to_its_reader() {
             (Err(_), false) => {}
         }
     }
+    assert_eq!(
+        listed.len(),
+        entries.len(),
+        "OBSERVED a file listed more than once in the index; EXPECTED each file once"
+    );
     let mut on_disk = BTreeSet::new();
     json_files(&root(), &root(), &mut on_disk);
     on_disk.remove("index.json");
@@ -457,7 +462,15 @@ fn bless_money_fixtures_into_the_artifact_folder() {
         files.push((line_file, text(&fact.cost())));
     }
 
-    let mut zero_for_unknown = json!({ "state": "unknown" });
+    // An unknown cost that also carries a zero amount. It keeps its reason, so
+    // the amount member alone is what its reader refuses.
+    let unknown_twin = serde_json::to_value(LineCost::Unknown {
+        reason: UnknownReason::NotPriced,
+    })
+    .expect("the unknown line cost encodes");
+    // The twin without the amount decodes: the amount is the one fault.
+    let _ = encoded(Reader::LineCost, &unknown_twin);
+    let mut zero_for_unknown = unknown_twin.clone();
     zero_for_unknown["micros"] = json!(0);
     files.push((
         "refused/line-cost-unknown-as-zero.json",
@@ -489,7 +502,7 @@ fn bless_money_fixtures_into_the_artifact_folder() {
         "reserved_micro_usd": 0,
         "unpriced_calls": 2,
         "priced_calls": 2,
-        "unpriced_unheld_calls": 1
+        "unpriced_unheld_calls": 0
     });
     files.push((
         "run-budget-state-complete.json",
@@ -526,6 +539,15 @@ fn bless_money_fixtures_into_the_artifact_folder() {
         "refused/run-budget-zero-ceiling.json",
         refused(Reader::RunBudget, &zero_ceiling),
     ));
+    // Throttle asks first whether an earlier call ended with no amount and no
+    // hold (it then answers `commission_call_no_amount`); only a run with no
+    // such call is refused by the word for a model with no price
+    // (crates/throttle/src/native_inference/run_budget.rs). So the figures
+    // beside this refusal carry no unheld call.
+    assert_eq!(
+        at_least["unpriced_unheld_calls"], 0,
+        "OBSERVED {at_least}; EXPECTED no unheld call beside the unpriced refusal"
+    );
     let refusal = json!({
         "capacity": {
             "cause": "commission_budget",
