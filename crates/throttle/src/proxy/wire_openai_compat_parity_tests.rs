@@ -54,17 +54,12 @@ mod parity {
         },
     ];
 
-    // Verdict::from_legacy_response retains body-first precedence. These are the
-    // complete recorded disagreements with the status-first DeepSeek loop in this
-    // module. The 429 invalid-request case is the R1 guard called out by the lane.
+    // The status-first helper now agrees with every status guard, including the
+    // R1 generic 429 case. The remaining entry is provider-specific.
     const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict)] = &[
-        ("guard/status-200-insufficient-balance-word", Verdict::BalanceExhausted),
-        ("guard/status-400-insufficient-balance-word", Verdict::BalanceExhausted),
-        ("guard/status-401-rate-limit-word", Verdict::RateLimited),
-        ("guard/status-500-rate-limit-word", Verdict::RateLimited),
-        ("guard/status-529-insufficient-balance-word", Verdict::BalanceExhausted),
+        // The DeepSeek 403 arm does not read model evidence. The shared helper
+        // reads its model marker before returning ModelUnavailable.
         ("entitlement-model-refusal", Verdict::ModelUnavailable),
-        ("legacy-429/deepseek/generic-invalid-request", Verdict::RequestRejected),
     ];
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,8 +319,11 @@ mod parity {
         let expected = verdict_for_legacy(legacy_outcome(bad_parameter.status, bad_parameter.body));
         let helper = Verdict::from_legacy_response(bad_parameter.status, None, bad_parameter.body)
             .expect("the invalid-request body has a helper verdict");
-        assert_ne!(helper, expected, "the R1 429 helper divergence must remain visible");
-        helper_divergences.push((bad_parameter.name, helper));
+        assert_eq!(
+            helper,
+            expected,
+            "the R1 429 case: the helper reads the status first and agrees with the legacy loop"
+        );
         cases += 1;
 
         assert_eq!(helper_divergences, KNOWN_HELPER_DIVERGENCES);
