@@ -958,6 +958,25 @@
                                             "body"
                                           ],
                                           "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "lfg"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
                                         }
                                       ]
                                     },
@@ -6549,6 +6568,25 @@
                                             "body"
                                           ],
                                           "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "lfg"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
                                         }
                                       ]
                                     },
@@ -12081,6 +12119,25 @@
                                             },
                                             "kind": {
                                               "const": "grant"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "lfg"
                                             }
                                           },
                                           "required": [
