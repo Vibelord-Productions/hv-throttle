@@ -599,7 +599,13 @@ where
                         .step(AttemptEvent::ClientGone)
                         .map_err(DriverError::Attempt);
                 }
-                Err(UpstreamFailure::Deadline) => continue,
+                Err(UpstreamFailure::Deadline) => {
+                    self.facts.terminal = Some(TerminalEvent::UpstreamError);
+                    return self
+                        .machine
+                        .step(AttemptEvent::UpstreamError(self.facts.clone()))
+                        .map_err(DriverError::Attempt);
+                }
                 Err(error) => return Err(DriverError::Upstream(error)),
             };
             match event {
@@ -632,7 +638,13 @@ where
                         .step(AttemptEvent::ClientGone)
                         .map_err(DriverError::Attempt);
                 }
-                UpstreamEvent::Deadline => continue,
+                UpstreamEvent::Deadline => {
+                    self.facts.terminal = Some(TerminalEvent::UpstreamError);
+                    return self
+                        .machine
+                        .step(AttemptEvent::UpstreamError(self.facts.clone()))
+                        .map_err(DriverError::Attempt);
+                }
             }
         }
     }
