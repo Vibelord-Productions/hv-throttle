@@ -368,9 +368,7 @@ impl AttemptMachine {
                 self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
             }
             Verdict::LongContextRejected => {
-                if !self.long_context_repaired
-                    && self.upstream_attempts < self.max_upstream_attempts
-                {
+                if self.upstream_attempts <= self.max_upstream_attempts {
                     self.long_context_repaired = true;
                     self.upstream_attempts += 1;
                     self.state = AttemptState::Sending;
