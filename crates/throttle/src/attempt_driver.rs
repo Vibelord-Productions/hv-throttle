@@ -990,6 +990,7 @@ mod tests {
     #[derive(Clone)]
     struct MoneyDouble {
         record: Arc<Mutex<MoneyRecord>>,
+        observed_facts: Arc<Mutex<Vec<(String, Option<String>)>>>,
         refuse: bool,
         refuse_on_call: Option<usize>,
         reserved: u64,
@@ -1006,6 +1007,7 @@ mod tests {
                     acknowledged_ids: Vec::new(),
                     settlements: Vec::new(),
                 })),
+                observed_facts: Arc::new(Mutex::new(Vec::new())),
                 refuse: false,
                 refuse_on_call: None,
                 reserved,
@@ -1018,14 +1020,31 @@ mod tests {
             money.order = order;
             money
         }
+
+        fn observed_facts(&self) -> Vec<(String, Option<String>)> {
+            self.observed_facts
+                .lock()
+                .expect("observed money facts lock")
+                .clone()
+        }
     }
 
     impl MoneyPort for MoneyDouble {
         fn hold<'a>(
             &'a mut self,
             _lease: &'a Lease,
-            _facts: &'a RequestFacts,
+            facts: &'a RequestFacts,
         ) -> PortFuture<'a, Result<HoldGuard, MoneyRefusal>> {
+            self.observed_facts
+                .lock()
+                .expect("observed money facts lock")
+                .push((
+                    facts.model.as_str().to_owned(),
+                    facts
+                        .speed
+                        .as_ref()
+                        .map(|speed| speed.as_str().to_owned()),
+                ));
             let record = Arc::clone(&self.record);
             let reserved = self.reserved;
             let call_index = {
@@ -1205,6 +1224,8 @@ mod tests {
         verdicts: Arc<Mutex<VecDeque<Verdict>>>,
         classified_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
         edited_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+        rendered_facts: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        fixed_edit_body: Option<Vec<u8>>,
     }
 
     impl WireDouble {
@@ -1213,7 +1234,18 @@ mod tests {
                 verdicts: Arc::new(Mutex::new(verdicts.into_iter().collect())),
                 classified_bodies: Arc::new(Mutex::new(Vec::new())),
                 edited_bodies: Arc::new(Mutex::new(Vec::new())),
+                rendered_facts: Arc::new(Mutex::new(Vec::new())),
+                fixed_edit_body: None,
             }
+        }
+
+        fn with_fixed_edit_body(
+            verdicts: impl IntoIterator<Item = Verdict>,
+            fixed_edit_body: &[u8],
+        ) -> Self {
+            let mut wire = Self::new(verdicts);
+            wire.fixed_edit_body = Some(fixed_edit_body.to_vec());
+            wire
         }
 
         fn classified_bodies(&self) -> Vec<Vec<u8>> {
@@ -1229,15 +1261,32 @@ mod tests {
                 .expect("edited bodies lock")
                 .clone()
         }
+
+        fn rendered_facts(&self) -> Vec<(String, Option<String>)> {
+            self.rendered_facts
+                .lock()
+                .expect("rendered facts lock")
+                .clone()
+        }
     }
 
     impl WireAdapter for WireDouble {
         fn render(
             &self,
-            _facts: &RequestFacts,
+            facts: &RequestFacts,
             body: &[u8],
             output: &mut Vec<u8>,
         ) -> Result<(), WireError> {
+            self.rendered_facts
+                .lock()
+                .expect("rendered facts lock")
+                .push((
+                    facts.model.as_str().to_owned(),
+                    facts
+                        .speed
+                        .as_ref()
+                        .map(|speed| speed.as_str().to_owned()),
+                ));
             output.extend_from_slice(body);
             Ok(())
         }
@@ -1281,6 +1330,14 @@ mod tests {
             output: &mut Vec<u8>,
         ) -> Result<(), WireError> {
             output.clear();
+            if let Some(fixed_edit_body) = &self.fixed_edit_body {
+                output.extend_from_slice(fixed_edit_body);
+                self.edited_bodies
+                    .lock()
+                    .expect("edited bodies lock")
+                    .push(output.clone());
+                return Ok(());
+            }
             output.extend_from_slice(body);
             for edit in edits {
                 output.extend_from_slice(match edit {
@@ -2350,6 +2407,79 @@ mod tests {
         assert_eq!(settlements.len(), 2);
         assert_eq!(settlements[0].site, SettlementSite::Explicit);
         assert_eq!(settlements[0].amount, SettlementAmount::Reserved);
+    }
+
+    #[test]
+    fn after_a_repair_the_hold_and_the_render_get_the_facts_of_the_edited_body() {
+        let fast_body = br#"{"model":"fast-model","stream":true,"speed":"fast"}"#;
+        let fast_facts = RequestFacts::from_body(fast_body, RequestClass::Main).expect("fast facts");
+        let mut fast_lease = LeaseDouble::new(true, [true]);
+        let mut fast_money = MoneyDouble::new(100);
+        let mut fast_upstream = UpstreamDouble::new(
+            [reply(400), reply(200)],
+            [Ok(UpstreamEvent::End)],
+        );
+        let mut fast_timer = TimerDouble;
+        let fast_wire = WireDouble::with_fixed_edit_body(
+            [Verdict::SpeedRejected, Verdict::Accepted],
+            br#"{"model":"edited-fast-model","stream":true}"#,
+        );
+        let mut fast_request = request(&fast_facts, ProviderClass::Subscription);
+        fast_request.body = fast_body;
+        fast_request.fast_mode = true;
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            fast_request,
+            &mut fast_lease,
+            &mut fast_money,
+            &mut fast_upstream,
+            &mut fast_timer,
+            &fast_wire,
+        ))
+        .expect("fast-mode repair facts");
+        assert_eq!(report.response.map(|response| response.status), Some(200));
+        let expected_fast_facts = vec![
+            ("fast-model".to_owned(), Some("fast".to_owned())),
+            ("edited-fast-model".to_owned(), None),
+        ];
+        assert_eq!(fast_money.observed_facts(), expected_fast_facts);
+        assert_eq!(fast_wire.rendered_facts(), expected_fast_facts);
+
+        let long_body = br#"{"model":"long-model-1m","stream":true}"#;
+        let long_facts = RequestFacts::from_body(long_body, RequestClass::Main).expect("long facts");
+        let long_model_without_suffix = Name::new("long-model").expect("long model");
+        let mut long_lease = LeaseDouble::new(true, [true]);
+        let mut long_money = MoneyDouble::new(100);
+        let mut long_upstream = UpstreamDouble::new(
+            [reply(400), reply(200)],
+            [Ok(UpstreamEvent::End)],
+        );
+        let mut long_timer = TimerDouble;
+        let long_wire = WireDouble::with_fixed_edit_body(
+            [Verdict::LongContextRejected, Verdict::Accepted],
+            br#"{"model":"long-model","stream":true}"#,
+        );
+        let mut long_request = request(&long_facts, ProviderClass::Subscription);
+        long_request.body = long_body;
+        long_request.advertises_long_context_beta = true;
+        long_request.model_without_long_context_suffix = &long_model_without_suffix;
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            long_request,
+            &mut long_lease,
+            &mut long_money,
+            &mut long_upstream,
+            &mut long_timer,
+            &long_wire,
+        ))
+        .expect("long-context repair facts");
+        assert_eq!(report.response.map(|response| response.status), Some(200));
+        let expected_long_facts = vec![
+            ("long-model-1m".to_owned(), None),
+            ("long-model".to_owned(), None),
+        ];
+        assert_eq!(long_money.observed_facts(), expected_long_facts);
+        assert_eq!(long_wire.rendered_facts(), expected_long_facts);
     }
 
     #[test]
