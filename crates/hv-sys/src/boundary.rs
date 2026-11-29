@@ -6,7 +6,7 @@
 //!
 //! 1. judges and makes the plan's made folders (each must sit in a folder
 //!    that is the person's own and that no one else can write), makes each
-//!    absent hidden folder (P3, [`program`]'s `make_hidden`), refuses a home
+//!    absent hidden folder (P3, `program`'s `make_hidden`), refuses a home
 //!    whose folder the person can write, makes each absent start file and
 //!    folder the plan names and completes bash's login chain (member 2a,
 //!    part 2), and resolves every path once;
@@ -50,11 +50,11 @@
 //! namespace, as the person, in a folder judged the person's own, and then
 //! bound read-only like every other read-only path: a file empty (0600), a
 //! folder empty (0700), and bash's login chain completed in one order
-//! ([`program`]'s `complete_login_chain_at`). Where the nearest existing folder
+//! (`program`'s `complete_login_chain_at`). Where the nearest existing folder
 //! above a start entry is a symbolic link (a dotfile manager's
 //! `~/.config -> dotfiles/config`; part 3), its target is opened once and
 //! judged by that descriptor, and the entry is made through it
-//! ([`program`]'s `hold_link_target`); the read-only bind then lands on the
+//! (`program`'s `hold_link_target`); the read-only bind then lands on the
 //! made object itself, checked by its device and inode. Other absent hidden
 //! files, read-only paths, pins and allow-list entries are
 //! skipped. A path that is a symbolic link when the plan names it is
@@ -72,7 +72,7 @@
 //! `/var/tmp` and `/dev/shm`; the runtime folder (`--private-runtime`) is
 //! covered with an empty tmpfs (mode 0700) the person owns, and only the
 //! sockets the plan names (`--bind-in`) are bound back into it. These are
-//! the last mounts, in that order ([`program`]'s `hold_all`).
+//! the last mounts, in that order (`program`'s `hold_all`).
 //!
 //! What this boundary does not close is the spawner's to name: the network
 //! (loopback included) stays reachable, and on kernels below 6.12 so do
@@ -1059,10 +1059,13 @@ mod program {
     /// The mounts the namespace's first process would make for `plan`, as
     /// [`Op::describe`] names them: the outer process's preparation and
     /// every hold, which need no namespace (tests only).
+    /// One mount as [`Op::describe`] names it: its kind, its target and its
+    /// source (tests only).
     #[cfg(test)]
-    pub(super) fn mounts_for(
-        plan: &Plan,
-    ) -> Result<Vec<(&'static str, PathBuf, Option<PathBuf>)>, Refusal> {
+    pub(super) type Mount = (&'static str, PathBuf, Option<PathBuf>);
+
+    #[cfg(test)]
+    pub(super) fn mounts_for(plan: &Plan) -> Result<Vec<Mount>, Refusal> {
         let resolved = prepare(plan)?;
         let ops = hold_all(&resolved)?;
         Ok(ops.iter().map(Op::describe).collect())
