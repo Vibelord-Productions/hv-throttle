@@ -8,6 +8,19 @@
   "rows": [
     {
       "id": "projection-facts",
+      "kind": "document",
+      "route": null,
+      "type": "hypervibe.projection-facts/1",
+      "type_owner": "@hypervibe.integration",
+      "reader": "hv_contracts::projection_facts#decode",
+      "projection": {
+        "source_owner": "source.owner",
+        "revision": "source.revision",
+        "freshness": "observed_at_unix_ms",
+        "coverage": "coverage",
+        "action_availability": "actions[]"
+      },
+      "note": "A document every added projection carries, read by no route of its own; its projection members name its own paths. freshness is observed_at_unix_ms, with stale_after_ms beside it where the owner bounds staleness.",
       "cases": {
         "positive": [
           {

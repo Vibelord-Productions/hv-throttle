@@ -565,3 +565,76 @@ fn the_emulator_index_lists_every_fixture_once_with_what_decode_does() {
     listed.sort();
     assert_eq!(listed, present, "every fixture is listed exactly once");
 }
+
+/// The index's row carries the members Hyper's index rows carry (hypervibe-plugins' shape, 28 Nov 17:16Z): `kind`,
+/// `route` (none: this is a document every projection carries, not a read of its own), `type`, `type_owner`, the
+/// row's `reader`, which every entry names, and `projection`, whose five members each name a path the complete
+/// golden holds.
+#[test]
+fn the_emulator_index_row_names_its_type_reader_and_projection_members() {
+    let root = fixtures();
+    let index: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join("index.json")).expect("the emulator index exists"),
+    )
+    .expect("the index is JSON");
+    let golden: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join("record-complete.json")).expect("the complete golden"),
+    )
+    .expect("the golden is JSON");
+    let rows = index["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "one row");
+    let row = &rows[0];
+    let observed = (
+        row["kind"].clone(),
+        row["route"].clone(),
+        row["type"].clone(),
+        row["type_owner"].clone(),
+        row["reader"].clone(),
+    );
+    assert_eq!(
+        observed,
+        (
+            serde_json::json!("document"),
+            serde_json::Value::Null,
+            serde_json::json!("hypervibe.projection-facts/1"),
+            serde_json::json!("@hypervibe.integration"),
+            serde_json::json!("hv_contracts::projection_facts#decode"),
+        ),
+        "OBSERVED (kind, route, type, type_owner, reader) {observed:?}"
+    );
+    for entries in row["cases"].as_object().expect("cases").values() {
+        for entry in entries.as_array().into_iter().flatten() {
+            assert_eq!(entry["reader"], row["reader"], "{entry}");
+        }
+    }
+    let projection = row["projection"].as_object().expect("a projection object");
+    let mut keys: Vec<&str> = projection.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "action_availability",
+            "coverage",
+            "freshness",
+            "revision",
+            "source_owner"
+        ]
+    );
+    let unheld: Vec<String> = projection
+        .iter()
+        .filter_map(|(member, path)| {
+            let path = path.as_str().expect("a member path");
+            let held = path
+                .split('.')
+                .try_fold(&golden, |value, step| {
+                    value.get(step.trim_end_matches("[]"))
+                })
+                .is_some();
+            (!held).then(|| format!("{member}: {path}"))
+        })
+        .collect();
+    assert!(
+        unheld.is_empty(),
+        "OBSERVED projection paths the complete golden does not hold: {unheld:?}"
+    );
+}
