@@ -3,8 +3,7 @@
   "reader": "Operations health glance on web, terminal and phone",
   "source_fixtures": [
     "tests/fixtures/operations/all-not-served.json",
-    "tests/fixtures/operations/mixed.json",
-    "tests/fixtures/operations/titles-units-words.json"
+    "tests/fixtures/operations/mixed.json"
   ],
   "sections": [
     {
@@ -20,10 +19,7 @@
         "platform/hosts.coverage",
         "platform/hosts.registered",
         "platform/hosts.unknown",
-        "reactor/installation.readiness",
-        "reactor/supervisor.reading",
-        "lanes/host.load",
-        "lanes/host.memory_stall"
+        "reactor/installation.readiness"
       ]
     }
   ]
