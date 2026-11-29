@@ -355,7 +355,8 @@
       "risk_flags": false,
       "statuses": [
         "running",
-        "completed"
+        "completed",
+        "interrupted"
       ]
     },
     {
