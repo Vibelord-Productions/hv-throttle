@@ -367,8 +367,9 @@ fn declared(kind: ItemKind) -> Declared {
             compact: "omission.reason_count",
             body_kinds: &[],
             // An omission starts Running in its durable item_started and
-            // completes at once.
-            statuses: &[S::Running, S::Completed],
+            // completes at once; recovery's sweep closes one still open at a
+            // crash Interrupted.
+            statuses: &[S::Running, S::Completed, S::Interrupted],
             risk_flags: false,
             actions: vec![ACTION_ITEM_EXPAND],
             pageable: &[],
