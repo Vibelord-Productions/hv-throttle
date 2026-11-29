@@ -4813,3 +4813,59 @@ async fn the_cache_marks_reach_the_calls_first_account_and_never_a_replay_on_ano
         "OBSERVED (first attempt, replay) cache marks {attempts:?}; EXPECTED (1, 0)"
     );
 }
+
+/// VIBE-4059 (THR-FR-31; the port's rule: "A call Throttle does not admit for
+/// capacity is `InferenceError::Capacity`: an admission refusal, answered with
+/// HTTP 503 and never 429"): a refusal the in-process serve pipeline's own
+/// ingress makes after the operation is in custody, with no provider attempt,
+/// is the port's capacity answer, carrying the ingress Retry-After. The
+/// ingress's parse deadline is set to 1 ms and the call's prompt is 16 MiB of
+/// escapes, far slower to parse, so the pipeline refuses
+/// `ingress_parse_timeout` (as the ingress manifest's own parse-deadline test
+/// does). Before, it reached the engine as `Failed { upstream_status_503 }`,
+/// with the Retry-After dropped.
+#[tokio::test]
+async fn a_local_ingress_refusal_after_custody_is_the_capacity_answer() {
+    let daemon = start_daemon_with(|config| {
+        config.server.ingress.inline_parse_max_bytes = 1024;
+        config.server.ingress.parse_workers = 1;
+        config.server.ingress.parse_queue = 1;
+        config.server.ingress.parse_timeout_ms = 1;
+        config.server.ingress.retry_after_secs = 7;
+    })
+    .await;
+    let big = "\n".repeat(16 * 1024 * 1024);
+    let call = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, &big)],
+        None,
+    );
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(
+        daemon.upstream.len(),
+        0,
+        "the ingress refused before any provider attempt"
+    );
+    let error: Result<hv_contracts::ports::inference::InferenceError, _> =
+        serde_json::from_slice(&reply.body);
+    assert!(
+        reply.status == 503
+            && matches!(
+                error,
+                Ok(hv_contracts::ports::inference::InferenceError::Capacity {
+                    retry_after_ms: Some(7_000),
+                    ..
+                })
+            ),
+        "OBSERVED status {} and body {} for a local ingress refusal after custody; EXPECTED HTTP 503 \
+         and the port's Capacity answer with retry_after_ms 7000",
+        reply.status,
+        String::from_utf8_lossy(&reply.body[..reply.body.len().min(400)])
+    );
+    assert!(
+        reply.head.contains("retry-after: 7\r\n"),
+        "OBSERVED the head {:?}; EXPECTED the ingress Retry-After, 7",
+        reply.head
+    );
+}
