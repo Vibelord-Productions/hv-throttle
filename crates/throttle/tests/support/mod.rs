@@ -639,6 +639,34 @@ credential_id = "claude/test-a"
         token
     }
 
+    /// VIBE-3916: the managed local client token `pool`'s data port accepts,
+    /// derived exactly as the CLI derives it, under THIS daemon's scratch XDG
+    /// dirs. A pool listener without a remote key serves only this token.
+    #[allow(dead_code)]
+    pub fn pool_token(&self, pool: &str) -> String {
+        let mut cmd = hv_sys::command::child_command(&self.executable);
+        if self.clear_env {
+            cmd.env_clear();
+        }
+        let out = cmd
+            .args(["client-token", pool])
+            .env("XDG_CONFIG_HOME", self.scratch.join("config"))
+            .env("XDG_DATA_HOME", self.scratch.join("data"))
+            .env("XDG_RUNTIME_DIR", self.scratch.join("run"))
+            .env("HOME", self.scratch.join("home"))
+            .env("THROTTLE_NO_TELEMETRY", "1")
+            .output()
+            .unwrap_or_else(|e| panic!("run throttle client-token {pool}: {e}"));
+        assert!(
+            out.status.success(),
+            "client-token {pool} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        assert!(!token.is_empty(), "client-token printed nothing");
+        token
+    }
+
     /// Authenticated GET against this daemon's control port, parsed as JSON.
     #[allow(dead_code)]
     pub async fn control_json(&self, path: &str) -> serde_json::Value {

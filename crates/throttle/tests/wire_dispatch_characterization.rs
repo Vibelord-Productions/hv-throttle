@@ -44,7 +44,6 @@ use axum::routing::post;
 use axum::Router;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use reqwest::Client;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -294,7 +293,7 @@ async fn wire_dispatch_identity_detector_child() {
 }
 
 async fn post_messages(proxy: &TestServer, body: Value) -> reqwest::Response {
-    Client::new()
+    isolated_install_identity::managed_client()
         .post(format!("{}/v1/messages", proxy.url()))
         .header("content-type", "application/json")
         .header("anthropic-version", "2023-06-01")
@@ -355,7 +354,7 @@ async fn combo1_anthropic_to_anthropic_is_byte_passthrough() {
     // A body with an exotic key ordering + extra field: passthrough must NOT
     // re-serialize it — the exact bytes reach upstream.
     let raw = br#"{"model":"claude-fable-5","max_tokens":16,"zzz_extra":1,"tools":[{"name":"mcp__throttle__demo__read","description":"read","input_schema":{"type":"object"},"defer_loading":true}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"tool_reference","tool_name":"mcp__throttle__demo__read"}]}]}]}"#;
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/messages", proxy.url()))
         .header("content-type", "application/json")
         .header("anthropic-version", "2023-06-01")
@@ -547,7 +546,7 @@ async fn direct_openai_client_to_chatgpt_composes_request_and_response() {
             .unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&json!({
@@ -1046,7 +1045,7 @@ async fn combo4_openai_compat_handler_non_streaming_translates_both_directions()
     .unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&json!({
@@ -1137,7 +1136,7 @@ data: {\"type\":\"message_stop\"}\n\n";
     .unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&json!({
@@ -1260,7 +1259,7 @@ fn start_app_with_response_capture(
 }
 
 async fn post_reverse_anthropic_stream(proxy: &TestServer) -> reqwest::Response {
-    Client::new()
+    isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&json!({
@@ -1509,7 +1508,7 @@ async fn self_loopback_openai_compat_passthrough_keeps_the_final_body_as_deliver
         .await;
         let (proxy, state, response_rx) = start_app_with_response_capture(app, state, listener);
 
-        let placeholder = Client::new()
+        let placeholder = isolated_install_identity::managed_client()
             .post(format!("{}/v1/chat/completions", proxy.url()))
             .header("content-type", "application/json")
             .json(&json!({
@@ -1605,7 +1604,7 @@ data: [DONE]\n\n";
     .await;
     let proxy = TestServer::start_on(app, listener);
 
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&json!({
@@ -1694,7 +1693,7 @@ async fn self_loopback_early_prologues_translate_to_openai_exactly_once() {
     ];
 
     for (case, request, expected_text) in cases {
-        let response = Client::new()
+        let response = isolated_install_identity::managed_client()
             .post(format!("{}/v1/chat/completions", proxy.url()))
             .header("content-type", "application/json")
             .json(&request)
@@ -1772,7 +1771,7 @@ async fn combo5_codex_to_codex_is_byte_transparent_no_translation() {
     // byte-for-byte, unlike every translating bridge above.
     let raw =
         br#"{"model":"gpt-5.4","stream":true,"input":[{"role":"user","content":"hi"}],"z":1}"#;
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!(
             "{}/backend-api/codex/responses?store=false",
             proxy.url()
@@ -2016,7 +2015,7 @@ async fn fast_mode_toggle_never_touches_count_tokens_probes() {
     let (app, _, _) = create_app_with_state(cfg(accounts, upstream.url()), state, None).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/messages/count_tokens", proxy.url()))
         .header("content-type", "application/json")
         .header("anthropic-version", "2023-06-01")

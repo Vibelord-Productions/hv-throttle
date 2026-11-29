@@ -450,7 +450,7 @@ async fn char_burst_429_cools_short_and_fails_over() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200, "fails over to B after A's burst 429");
@@ -513,7 +513,7 @@ async fn char_exhausted_429_cools_until_window_reset() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200);
@@ -591,7 +591,7 @@ async fn char_production_rejected_window_routes_and_reports_exhausted() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let first = post_messages(&client, &proxy).await;
     assert_eq!(first.status(), 200, "the healthy account serves failover");
@@ -670,7 +670,7 @@ async fn char_overage_credit_rejection_benches_family_once_without_blocking_sibl
         state.set_pinned(Some("acct-1".into()));
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let client = Client::new();
+        let client = isolated_install_identity::managed_client();
         for _ in 0..2 {
             let response = post_messages(&client, &proxy).await;
             assert_eq!(response.status(), 200);
@@ -765,7 +765,7 @@ async fn char_overage_rejection_on_exhausted_five_hour_window_benches_fable_unti
         state.set_pinned(Some("acct-1".into()));
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let client = Client::new();
+        let client = isolated_install_identity::managed_client();
         for _ in 0..2 {
             let response = post_messages(&client, &proxy).await;
             assert_eq!(response.status(), 200, "{reason}: Fable fails over");
@@ -852,7 +852,7 @@ async fn char_fable_share_exhaustion_honors_provider_reset_for_fable_only() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200, "Fable request fails over to B");
@@ -914,7 +914,7 @@ async fn char_529_overloaded_cools_thirty_seconds() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200, "529 fails over to B");
@@ -959,7 +959,7 @@ async fn char_403_forbidden_cools_thirty_minutes() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200, "403 fails over to B");
@@ -1004,7 +1004,7 @@ async fn char_403_organization_code_blocks_without_false_exhaustion() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let first = post_messages(&client, &proxy).await;
     assert_eq!(first.status(), 200, "healthy account serves failover");
@@ -1060,7 +1060,7 @@ async fn char_all_organization_blocked_returns_permission_403() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let response = post_messages(&Client::new(), &proxy).await;
+    let response = post_messages(&isolated_install_identity::managed_client(), &proxy).await;
 
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
     assert!(response.headers().get("retry-after").is_none());
@@ -1085,7 +1085,7 @@ async fn char_past_due_status_and_readiness_are_not_exhaustion() {
     let cfg = base_cfg(upstream.url(), vec![oauth_account("acct-1", TOKEN_A)]);
     let (app, _, _) = create_app_with_state(cfg, state, None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let status = status_json(&client, &proxy).await;
     let account = account_named(&status, "acct-1");
@@ -1142,7 +1142,7 @@ async fn char_near_cap_7d_guard_cools_two_minutes_on_success() {
     let cfg = base_cfg(upstream.url(), vec![oauth_account("acct-1", TOKEN_A)]);
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200, "near-cap request still succeeds");
@@ -1191,7 +1191,7 @@ async fn char_overage_disabled_exhaustion_cools_on_success() {
     let cfg = base_cfg(upstream.url(), vec![oauth_account("acct-1", TOKEN_A)]);
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(
@@ -1238,7 +1238,7 @@ async fn char_400_long_context_self_heals_by_stripping_beta() {
     let cfg = base_cfg(upstream.url(), vec![oauth_account("acct-1", TOKEN_A)]);
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -1308,7 +1308,7 @@ async fn char_400_non_long_context_is_returned_unchanged() {
     let cfg = base_cfg(upstream.url(), vec![oauth_account("acct-1", TOKEN_A)]);
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -1357,7 +1357,7 @@ async fn char_apikey_401_cools_five_minutes_no_refresh() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     // No servable account left → honest 429.
@@ -1415,7 +1415,7 @@ async fn char_exclusion_set_grows_across_two_failovers() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200, "the third, untried account succeeds");
@@ -1514,7 +1514,7 @@ async fn char_overflow_spill_when_subscription_exhausts() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 200, "spills to overflow and succeeds");
@@ -1601,7 +1601,7 @@ async fn char_fable_5_1_exhaustion_spills_to_the_metered_lane() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -1716,7 +1716,7 @@ async fn spill_with_cache_ttl(
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/messages", proxy.url()))
         .header("content-type", "application/json")
         .json(&json!({
@@ -1937,7 +1937,7 @@ async fn char_count_tokens_on_an_exhausted_pool_never_reaches_the_metered_lane()
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/messages/count_tokens", proxy.url()))
         .header("content-type", "application/json")
         .header("x-throttle-trace", "host/wt/count-exhausted/agent")
@@ -2008,7 +2008,7 @@ async fn char_count_tokens_never_consumes_warm_start() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let trace = "host/wt/count-warm-session/agent";
 
     let counted = client
@@ -2080,7 +2080,7 @@ async fn char_over_budget_overflow_rejected_then_honest_429() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(
@@ -2150,7 +2150,7 @@ async fn char_emergency_ceiling_zero_disables_the_paid_lane() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 429, "no paid lane left → honest 429");
@@ -2210,7 +2210,7 @@ async fn char_excluded_family_never_spills_to_the_metered_lane() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // post_messages sends claude-fable-5.
     let resp = post_messages(&client, &proxy).await;
@@ -2286,7 +2286,7 @@ async fn char_metered_lane_is_dispatched_at_most_once_per_request() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let _ = post_messages(&client, &proxy).await;
 
@@ -2329,7 +2329,7 @@ async fn char_warm_start_prefers_overflow_then_graduates() {
     );
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Same trace across all three requests — warm-start is keyed per trace.
     let trace = "host/wt/warm-session/agent";
@@ -2423,7 +2423,7 @@ async fn char_claude_sticky_slides_on_success_and_survives_gap_unless_cooling_or
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let fp = conversation_fp();
     let bearer_a = format!("Bearer {TOKEN_A}");
     let bearer_b = format!("Bearer {TOKEN_B}");
@@ -2522,7 +2522,7 @@ async fn char_claude_warm_start_records_no_sticky_for_the_unused_subscription_pi
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let fp = conversation_fp();
     let trace = "host/wt/affinity-warm-session/agent";
 
@@ -2600,7 +2600,7 @@ async fn hold_home_slot(
         r#"{{"model":"claude-fable-5","max_tokens":8,"messages":[{{"role":"user","content":"{label} blocker"}}]}}"#
     );
     let blocker = tokio::spawn(async move {
-        let _ = Client::new()
+        let _ = isolated_install_identity::managed_client()
             .post(format!("{url}/v1/messages"))
             .header("content-type", "application/json")
             .body(body)
@@ -2656,7 +2656,7 @@ async fn char_claude_saturated_sticky_waits_affinity_yield_then_rebinds() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let fp = conversation_fp();
     let bearer_home = format!("Bearer {TOKEN_A}");
     let bearer_sib = format!("Bearer {TOKEN_B}");
@@ -2754,7 +2754,7 @@ async fn char_anthropic_honest_429_shape() {
     let cfg = base_cfg(upstream.url(), vec![oauth_account("acct-1", TOKEN_A)]);
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = post_messages(&client, &proxy).await;
     assert_eq!(resp.status(), 429);
@@ -2850,7 +2850,7 @@ async fn char_codex_over_budget_honest_429_shape() {
     };
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
@@ -2915,7 +2915,7 @@ async fn char_claude_last_resort_skips_false_concurrency_headroom_and_serves_sib
     state.set_cooldown("claude/calm", 0);
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Drain the depleted lane's three-token burst bucket while returning all
     // four concurrency slots. Pinning is a routing preference only and does
@@ -3244,7 +3244,7 @@ async fn char_codex_admission_saturated_releases_permit_by_deadline() {
     cfg.pools.codex.fallback_models = vec!["gpt-5.6-sol".into()];
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Two blockers pin BOTH admission slots (the fresh limiter's initial
     // concurrency is 2) and stay parked in the forward for the whole test.
@@ -3252,7 +3252,7 @@ async fn char_codex_admission_saturated_releases_permit_by_deadline() {
     for _ in 0..2 {
         let url = proxy.url();
         blockers.push(tokio::spawn(async move {
-            let _ = Client::new()
+            let _ = isolated_install_identity::managed_client()
                 .post(format!("{url}/backend-api/codex/responses"))
                 .json(&json!({"model":"gpt-5.4","input":"hi","stream":true}))
                 .send()
@@ -3362,7 +3362,7 @@ async fn char_codex_idle_headroom_serves_instead_of_local_429() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Saturate BOTH of codex/hot's cold-start admission slots with pinned,
     // parked forwards.
@@ -3371,7 +3371,7 @@ async fn char_codex_idle_headroom_serves_instead_of_local_429() {
     for _ in 0..2 {
         let url = proxy.url();
         blockers.push(tokio::spawn(async move {
-            let _ = Client::new()
+            let _ = isolated_install_identity::managed_client()
                 .post(format!("{url}/backend-api/codex/responses"))
                 .json(&json!({"model":"gpt-5.4","input":"hi","stream":true}))
                 .send()
@@ -3470,7 +3470,7 @@ async fn codex_model_refusal_preserves_sibling_lanes(paid_inventory: bool) {
     }
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let astra = json!({"model":"gpt-6-astra","input":"hi","stream":true});
     let sol = json!({"model":"gpt-5.6-sol","input":"hi","stream":true});
 
@@ -3566,7 +3566,7 @@ async fn char_codex_astra_lane_dry_falls_back_to_sol_only_when_configured() {
         let state = StateStore::new_empty();
         let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
         let proxy = TestServer::start(app).await;
-        let resp = Client::new()
+        let resp = isolated_install_identity::managed_client()
             .post(format!("{}/backend-api/codex/responses", proxy.url()))
             .json(&json!({"model":"gpt-6-astra","input":"hi","stream":true}))
             .send()
@@ -3605,7 +3605,7 @@ async fn char_codex_astra_lane_dry_falls_back_to_sol_only_when_configured() {
             );
             // Even an unmapped presented turn key forbids a downgrade.
             let captures_before = a_caps.len() + b_caps.len();
-            let response = Client::new()
+            let response = isolated_install_identity::managed_client()
                 .post(format!("{}/backend-api/codex/responses", proxy.url()))
                 .header("x-codex-turn-state", "unmapped-strict-turn")
                 .json(&json!({"model":"gpt-6-astra","input":"hi","stream":true}))
@@ -3636,7 +3636,7 @@ async fn char_codex_astra_lane_dry_falls_back_to_sol_only_when_configured() {
                 served_models.iter().all(|m| m.as_str() == "gpt-6-astra"),
                 "no silent downgrade without configuration: {served_models:?}"
             );
-            let response = Client::new()
+            let response = isolated_install_identity::managed_client()
                 .post(format!("{}/backend-api/codex/responses", proxy.url()))
                 .json(&json!({"model":"gpt-6-astra","input":"next turn","stream":true}))
                 .send()
@@ -3668,7 +3668,7 @@ async fn char_codex_astra_lane_dry_falls_back_to_sol_only_when_configured() {
             assert_eq!(refusal["error"]["reason"], "model_entitlement");
             assert!(refusal["error"].get("retry_after_seconds").is_none());
             assert_eq!(a_caps.len() + b_caps.len(), 2);
-            let status = status_json(&Client::new(), &proxy).await;
+            let status = status_json(&isolated_install_identity::managed_client(), &proxy).await;
             assert!(
                 status["local_429_reasons"]["model_entitlement"]
                     .as_u64()
@@ -3706,7 +3706,7 @@ async fn char_codex_soft_affinity_yields_to_idle_sibling_after_patience() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Seed the soft binding: a completed request on codex/hot binds the
     // session there.
@@ -3727,7 +3727,7 @@ async fn char_codex_soft_affinity_yields_to_idle_sibling_after_patience() {
     for _ in 0..2 {
         let url = proxy.url();
         blockers.push(tokio::spawn(async move {
-            let _ = Client::new()
+            let _ = isolated_install_identity::managed_client()
                 .post(format!("{url}/backend-api/codex/responses"))
                 .json(&json!({"model":"gpt-5.4","input":"hi","stream":true}))
                 .send()
@@ -3833,7 +3833,7 @@ async fn char_codex_near_cap_binding_rebinds_at_turn_boundary() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let body = json!({"model":"gpt-5.4","input":"hi","stream":true});
 
     // Seed the soft binding on codex/hot.
@@ -3896,7 +3896,7 @@ async fn char_codex_below_threshold_binding_holds() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let body = json!({"model":"gpt-5.4","input":"hi","stream":true});
     state.set_pinned(Some("codex/hot".into()));
     let seed = client
@@ -3937,7 +3937,7 @@ async fn char_codex_near_cap_without_sibling_serves_on_the_binding() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let body = json!({"model":"gpt-5.4","input":"hi","stream":true});
     let seed = client
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
@@ -3983,7 +3983,7 @@ async fn char_codex_drain_restore_serves_bound_when_sibling_unselectable() {
     let state = StateStore::new_empty();
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let body = json!({"model":"gpt-5.4","input":"hi","stream":true});
 
     state.set_pinned(Some("codex/hot".into()));
@@ -4081,7 +4081,7 @@ async fn char_codex_stream_not_capped_after_headers() {
     cfg.pools.codex.traffic_control.subscription_wait_ms = 50;
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let started = now_ms();
     let resp = client

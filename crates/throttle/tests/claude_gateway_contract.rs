@@ -469,7 +469,7 @@ async fn seat_choice_never_moves_the_caller_meter_and_fleet_keeps_account_facts(
         ],
     ))
     .await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let first = post_json(
         &client,
@@ -627,7 +627,7 @@ async fn pool_exhaustion_and_entitlement_never_present_as_billing_refusals() {
         vec![oauth_account("acct-1", TOKEN_A)],
     ))
     .await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let exhausted = post_json(
         &client,
         &proxy,
@@ -704,7 +704,10 @@ async fn beta_query_and_unknown_fields_pass_while_hints_and_local_bearer_stay_lo
     ))
     .await;
     let client = Client::new();
-    let local_bearer = format!("throttle_{}", "e".repeat(64));
+    // VIBE-3916: the pool port serves only its managed client token, so the
+    // local bearer is the one the gateway attachment presents; it must still
+    // never reach upstream.
+    let local_bearer = isolated_install_identity::managed_local_client_token("claude");
     let body = request_body(
         "hi",
         json!({
@@ -842,7 +845,7 @@ async fn fallback_credit_reaches_only_its_issuer_and_credit_refusals_never_touch
     let park_budget_ms = TrafficControlConfig::default().queue_wait_ms;
     cfg.pools.claude.traffic_control.queue_wait_ms = park_budget_ms;
     let proxy = start(cfg).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
     let issuer_auth = format!("Bearer {TOKEN_A}");
     let other_auth = format!("Bearer {TOKEN_B}");
 
@@ -1163,7 +1166,7 @@ async fn auto_mode_exchange_survives_subscription_and_paid_routes() {
         ..ApiOverflowConfig::default()
     };
     let proxy = start(cfg).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     for (content, stream, expected_auth) in [
         ("subscription", false, format!("Bearer {TOKEN_A}")),

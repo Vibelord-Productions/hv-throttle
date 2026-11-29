@@ -750,7 +750,6 @@ mod inference {
     use axum::routing::post;
     use axum::Router;
     use bytes::Bytes;
-    use reqwest::Client;
     use serde_json::{json, Value};
     use tokio::net::TcpListener;
 
@@ -1068,7 +1067,7 @@ event: ping\ndata: {\"type\": \"ping\"}\n\n";
 
     /// Send one streamed request through the proxy and read whatever comes.
     async fn send_and_read(proxy_url: String, body: Value) {
-        let Ok(mut response) = Client::new()
+        let Ok(mut response) = super::isolated_install_identity::managed_client()
             .post(format!("{proxy_url}/v1/messages"))
             .header("content-type", "application/json")
             .header("anthropic-version", "2023-06-01")
