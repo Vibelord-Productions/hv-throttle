@@ -336,6 +336,8 @@ struct DriverReport {
     response: Option<ResponseFacts>,
     /// The bounded response body bytes handed to the caller.
     body: Vec<u8>,
+    /// The stream frames in arrival order, when the request asked the driver
+    /// to retain them; empty otherwise.
     frames: Vec<Vec<u8>>,
     facts: StreamFacts,
     refusal: Option<Refusal>,
@@ -765,7 +767,9 @@ where
                         self.release_after_error(LeaseOutcome::Unknown);
                         return Err(DriverError::Wire(error));
                     }
-                    self.frames.push(frame);
+                    if self.request.retain_frames {
+                        self.frames.push(frame);
+                    }
                 }
                 UpstreamEvent::End => {
                     if self.facts.terminal.is_none() {
