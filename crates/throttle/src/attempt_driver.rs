@@ -1248,6 +1248,7 @@ mod tests {
         scanned_frames: Arc<Mutex<Vec<Vec<u8>>>>,
         asked_edits: Arc<Mutex<Vec<Vec<WireEdit>>>>,
         fixed_edit_body: Option<Vec<u8>>,
+        failing_edit: bool,
     }
 
     impl WireDouble {
@@ -1260,6 +1261,7 @@ mod tests {
                 scanned_frames: Arc::new(Mutex::new(Vec::new())),
                 asked_edits: Arc::new(Mutex::new(Vec::new())),
                 fixed_edit_body: None,
+                failing_edit: false,
             }
         }
 
@@ -1269,6 +1271,13 @@ mod tests {
         ) -> Self {
             let mut wire = Self::new(verdicts);
             wire.fixed_edit_body = Some(fixed_edit_body.to_vec());
+            wire
+        }
+
+        /// A double whose `edit` refuses every edit.
+        fn with_failing_edit(verdicts: impl IntoIterator<Item = Verdict>) -> Self {
+            let mut wire = Self::new(verdicts);
+            wire.failing_edit = true;
             wire
         }
 
@@ -1371,6 +1380,9 @@ mod tests {
                 .expect("asked edits lock")
                 .push(edits.to_vec());
             output.clear();
+            if self.failing_edit {
+                return Err(WireError::InvalidRequest);
+            }
             if let Some(fixed_edit_body) = &self.fixed_edit_body {
                 output.extend_from_slice(fixed_edit_body);
                 self.edited_bodies
@@ -2628,6 +2640,65 @@ mod tests {
             assert_eq!(
                 money.record.lock().expect("money record").settlements.len(),
                 1
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_repair_releases_the_lease_unknown_and_the_first_hold_stays_reserved() {
+        // The provider answered the first send, so the lease is not cancelled:
+        // its outcome is unknown, as after a render error. Two ways a repair
+        // fails: the adapter refuses the edit, and the adapter's edited body
+        // does not parse (the plain double appends a marker to the body).
+        for (case, wire) in [
+            (
+                "the adapter refuses the edit",
+                WireDouble::with_failing_edit([Verdict::SpeedRejected]),
+            ),
+            (
+                "the edited body does not parse",
+                WireDouble::new([Verdict::SpeedRejected]),
+            ),
+        ] {
+            let request_facts = facts();
+            let mut lease = LeaseDouble::new(true, [true]);
+            let mut money = MoneyDouble::new(100);
+            let mut upstream = UpstreamDouble::new([reply(400)], []);
+            let mut timer = TimerDouble;
+            let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+            attempt_request.fast_mode = true;
+            let result = poll_to_ready(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            ));
+            assert_eq!(
+                result,
+                Err(DriverError::Wire(WireError::InvalidRequest)),
+                "{case}"
+            );
+            assert_eq!(
+                lease.record.lock().expect("lease record").releases,
+                vec![LeaseOutcome::Unknown],
+                "{case}"
+            );
+            let settlements = money
+                .record
+                .lock()
+                .expect("money record")
+                .settlements
+                .clone();
+            assert_eq!(settlements.len(), 1, "{case}");
+            assert_eq!(settlements[0].site, SettlementSite::Explicit, "{case}");
+            assert_eq!(settlements[0].amount, SettlementAmount::Reserved, "{case}");
+            assert_eq!(
+                *upstream.completed_sends.lock().expect("send count"),
+                1,
+                "{case}"
             );
         }
     }
