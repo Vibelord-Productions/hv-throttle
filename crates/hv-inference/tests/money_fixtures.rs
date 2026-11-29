@@ -422,18 +422,11 @@ fn refused(reader: Reader, document: &Value) -> String {
     text(document)
 }
 
-/// Writes the corpus from the real decoders and encoders, only inside a
-/// managed job that asks for it. It never writes into the source tree.
-#[test]
-fn bless_money_fixtures_into_the_artifact_folder() {
-    let (Some(_), Some(artifacts)) = (
-        std::env::var_os("HV_BLESS_MONEY_FIXTURES"),
-        std::env::var_os("BUILD_ARTIFACT_DIR"),
-    ) else {
-        println!("money_fixtures_bless=off");
-        return;
-    };
-    let mut files: Vec<(&str, String)> = Vec::new();
+/// The corpus: every file's name and the text its record form writes, built
+/// from the real decoders and encoders. The bless test writes it and the
+/// equality test holds the committed files to it.
+fn corpus() -> Vec<(&'static str, String)> {
+    let mut files: Vec<(&'static str, String)> = Vec::new();
 
     let known = usage_read_seed(usage_fact(json!(1250), json!(1250), "list_price", "known"));
     let unknown = usage_read_seed(usage_fact(Value::Null, Value::Null, "unknown", "unknown"));
@@ -562,10 +555,53 @@ fn bless_money_fixtures_into_the_artifact_folder() {
         encoded(Reader::InferenceError, &refusal),
     ));
 
+    files
+}
+
+/// Writes the corpus, only inside a managed job that asks for it. It never
+/// writes into the source tree.
+#[test]
+fn bless_money_fixtures_into_the_artifact_folder() {
+    let (Some(_), Some(artifacts)) = (
+        std::env::var_os("HV_BLESS_MONEY_FIXTURES"),
+        std::env::var_os("BUILD_ARTIFACT_DIR"),
+    ) else {
+        println!("money_fixtures_bless=off");
+        return;
+    };
+    let files = corpus();
     let out = PathBuf::from(artifacts).join("money-fixtures");
     fs::create_dir_all(out.join("refused")).expect("the artifact folder is writable");
     for (file, body) in &files {
         fs::write(out.join(file), body).unwrap_or_else(|error| panic!("{file}: {error}"));
     }
     println!("money_fixtures_blessed={}", files.len());
+}
+
+/// The committed files are exactly what the record forms write for this
+/// corpus. A file edited by hand, or left behind when a seed changes, fails
+/// here by name even when it is still a valid document of its form.
+#[test]
+fn every_money_fixture_is_what_its_record_form_writes() {
+    let files = corpus();
+    let mut problems = Vec::new();
+    for (file, body) in &files {
+        match fs::read_to_string(root().join(file)) {
+            Ok(on_disk) if on_disk == *body => {}
+            Ok(_) => problems.push(format!("{file}: differs from what its record form writes")),
+            Err(error) => problems.push(format!("{file}: not readable ({error})")),
+        }
+    }
+    let written: BTreeSet<String> = files.iter().map(|(file, _)| (*file).to_owned()).collect();
+    let listed: BTreeSet<String> = entries().into_iter().map(|entry| entry.file).collect();
+    assert_eq!(
+        written, listed,
+        "OBSERVED an index that lists other files than the corpus writes; EXPECTED the same set"
+    );
+    assert!(
+        problems.is_empty(),
+        "OBSERVED {} problem(s): {problems:#?}; EXPECTED every committed money fixture to be what its record form writes",
+        problems.len()
+    );
+    println!("money_fixture_files_equal_to_the_corpus={}", files.len());
 }
