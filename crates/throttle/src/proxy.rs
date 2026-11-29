@@ -24392,6 +24392,7 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     Ok(Bytes::from(rewritten))
 }
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/served_answer_fixtures.rs"] mod served_answer_fixtures;
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_anthropic_parity_tests.rs"] mod wire_anthropic_parity_tests;
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_codex_parity_tests.rs"] mod wire_codex_parity_tests;
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_openai_compat_parity_tests.rs"] mod wire_openai_compat_parity_tests;
