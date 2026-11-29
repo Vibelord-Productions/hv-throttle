@@ -1,0 +1,961 @@
+{
+  "$id": "task_view.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "commissions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "admitted_at_unix_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blocked": {
+            "additionalProperties": false,
+            "properties": {
+              "by": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  "kind": {
+                    "enum": [
+                      "person",
+                      "device",
+                      "machine",
+                      "lane_agent"
+                    ],
+                    "type": "string"
+                  },
+                  "org": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "org"
+                ],
+                "type": "object"
+              },
+              "reason": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 1024,
+                "x-lanes-max-encoded-bytes": 1024
+              }
+            },
+            "required": [
+              "by",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "candidates": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "digest": {
+                  "maxLength": 64,
+                  "minLength": 40,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "disposition": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "accepted",
+                        "rejected"
+                      ],
+                      "type": "string"
+                    },
+                    "reason": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "category": {
+                          "enum": [
+                            "needs_revision",
+                            "incorrect",
+                            "wrong_target",
+                            "insufficient_evidence",
+                            "not_needed",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        "text": {
+                          "maxLength": 512,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 512,
+                          "x-lanes-max-encoded-bytes": 512
+                        },
+                        "text_complete": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "category",
+                        "text_complete"
+                      ],
+                      "type": "object"
+                    },
+                    "receiver": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        "kind": {
+                          "enum": [
+                            "person",
+                            "device",
+                            "machine",
+                            "lane_agent"
+                          ],
+                          "type": "string"
+                        },
+                        "org": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "id",
+                        "org"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "receiver"
+                  ],
+                  "type": "object"
+                },
+                "proposed_at_unix_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "proposed_by": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                },
+                "verdict": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "base": {
+                      "maxLength": 64,
+                      "minLength": 40,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    },
+                    "case": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "outcome": {
+                      "enum": [
+                        "pass",
+                        "fail",
+                        "inconclusive",
+                        "error"
+                      ],
+                      "type": "string"
+                    },
+                    "verifier": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        "kind": {
+                          "enum": [
+                            "person",
+                            "device",
+                            "machine",
+                            "lane_agent"
+                          ],
+                          "type": "string"
+                        },
+                        "org": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "id",
+                        "org"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "case",
+                    "outcome",
+                    "base",
+                    "verifier"
+                  ],
+                  "type": "object"
+                },
+                "verification": {
+                  "enum": [
+                    "verification_failed",
+                    "verification_cancelled",
+                    "verification_without_verdict",
+                    "verification_verdict_refused",
+                    "verification_recorded",
+                    "verification_handed_over"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "attempt",
+                "digest",
+                "proposed_by"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "candidates_complete": {
+            "type": "boolean"
+          },
+          "commission": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "opened_by": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              },
+              "kind": {
+                "enum": [
+                  "person",
+                  "device",
+                  "machine",
+                  "lane_agent"
+                ],
+                "type": "string"
+              },
+              "org": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "org"
+            ],
+            "type": "object"
+          },
+          "outcome": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "text",
+            "x-lanes-max-bytes": 4096,
+            "x-lanes-max-encoded-bytes": 4096
+          },
+          "repository": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "revision_of": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "runs": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "ended_unix_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "ending": {
+                  "enum": [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "timed_out",
+                    "lost"
+                  ],
+                  "type": "string"
+                },
+                "number": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "session": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 512
+                },
+                "started_at_unix_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "started_by": {
+                  "maxLength": 36,
+                  "minLength": 36,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 36
+                },
+                "started_by_principal": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                },
+                "state": {
+                  "enum": [
+                    "queued",
+                    "running",
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "unknown",
+                    "timed_out",
+                    "lost"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "number",
+                "state",
+                "started_by"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "runs_complete": {
+            "type": "boolean"
+          },
+          "runs_total": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spec_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "admitted",
+              "blocked",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "tool_attempts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "call_id": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 256,
+                  "x-lanes-max-encoded-bytes": 256
+                },
+                "caller": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                },
+                "cancel_requested": {
+                  "type": "boolean"
+                },
+                "changed_files": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "maxLength": 71,
+                        "minLength": 71,
+                        "type": "string",
+                        "x-lanes-alphabet": "payload-digest",
+                        "x-lanes-max-bytes": 71
+                      },
+                      "before": {
+                        "maxLength": 71,
+                        "minLength": 71,
+                        "type": "string",
+                        "x-lanes-alphabet": "payload-digest",
+                        "x-lanes-max-bytes": 71
+                      },
+                      "path": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "text",
+                        "x-lanes-max-bytes": 256,
+                        "x-lanes-max-encoded-bytes": 256
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                "changed_total": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "command": {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 1024,
+                  "x-lanes-max-encoded-bytes": 1024
+                },
+                "command_complete": {
+                  "type": "boolean"
+                },
+                "cwd": {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 1024,
+                  "x-lanes-max-encoded-bytes": 1024
+                },
+                "exit_code": {
+                  "maximum": 9223372036854775807,
+                  "minimum": -9223372036854775808,
+                  "type": "integer"
+                },
+                "failure_code": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "operation": {
+                  "maxLength": 36,
+                  "minLength": 36,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 36
+                },
+                "run": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "settled_at_unix_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "state": {
+                  "enum": [
+                    "queued",
+                    "running",
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "unknown",
+                    "awaiting_input"
+                  ],
+                  "type": "string"
+                },
+                "submitted_at_unix_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "taken_at_unix_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "thread": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "tool": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 128,
+                  "x-lanes-max-encoded-bytes": 128
+                },
+                "turn": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "attempt",
+                "operation",
+                "run",
+                "tool",
+                "command",
+                "command_complete",
+                "thread",
+                "turn",
+                "call_id",
+                "state",
+                "changed_files",
+                "changed_total",
+                "caller",
+                "cancel_requested"
+              ],
+              "type": "object"
+            },
+            "maxItems": 96,
+            "type": "array"
+          },
+          "tool_attempts_complete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "commission",
+          "state",
+          "spec_revision",
+          "opened_by",
+          "outcome",
+          "candidates",
+          "candidates_complete",
+          "runs",
+          "runs_total",
+          "runs_complete",
+          "tool_attempts",
+          "tool_attempts_complete"
+        ],
+        "type": "object"
+      },
+      "maxItems": 8,
+      "type": "array"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "task": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "additionalProperties": false,
+          "properties": {
+            "inference_micro_usd": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "inference_micro_usd"
+          ],
+          "type": "object"
+        },
+        "created_by": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            },
+            "kind": {
+              "enum": [
+                "person",
+                "device",
+                "machine",
+                "lane_agent"
+              ],
+              "type": "string"
+            },
+            "org": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "org"
+          ],
+          "type": "object"
+        },
+        "criteria": {
+          "items": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "text",
+            "x-lanes-max-bytes": 4096,
+            "x-lanes-max-encoded-bytes": 4096
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "deadline": {
+          "additionalProperties": false,
+          "properties": {
+            "minutes": {
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "minutes"
+          ],
+          "type": "object"
+        },
+        "outcome": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "text",
+          "x-lanes-max-bytes": 4096,
+          "x-lanes-max-encoded-bytes": 4096
+        },
+        "receiver": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            },
+            "kind": {
+              "enum": [
+                "person",
+                "device",
+                "machine",
+                "lane_agent"
+              ],
+              "type": "string"
+            },
+            "org": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "org"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scope": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        "stage": {
+          "enum": [
+            "backlog",
+            "in_progress",
+            "in_review",
+            "done",
+            "cancelled",
+            "duplicate"
+          ],
+          "type": "string"
+        },
+        "task": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        "verifier": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            },
+            "kind": {
+              "enum": [
+                "person",
+                "device",
+                "machine",
+                "lane_agent"
+              ],
+              "type": "string"
+            },
+            "org": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "org"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "task",
+        "scope",
+        "revision",
+        "outcome",
+        "criteria",
+        "receiver",
+        "verifier",
+        "created_by"
+      ],
+      "type": "object"
+    },
+    "unknown": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "commission": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "kind": {
+            "enum": [
+              "tool_attempt",
+              "run_attempt"
+            ],
+            "type": "string"
+          },
+          "operation": {
+            "maxLength": 36,
+            "minLength": 36,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 36
+          }
+        },
+        "required": [
+          "kind",
+          "commission",
+          "attempt",
+          "operation"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "type": "array"
+    }
+  },
+  "required": [
+    "task",
+    "commissions",
+    "complete",
+    "unknown"
+  ],
+  "title": "Work task view (WorkPort::task, command.work.show)",
+  "type": "object"
+}
