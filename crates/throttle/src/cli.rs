@@ -3552,13 +3552,8 @@ async fn cmd_sessions_start(
             // VIBE-3916: the DeepSeek pool port takes only its managed client
             // token, so a launch without one is refused here with its reason
             // instead of starting dsh with no key.
-            token: crate::config::local_client_token("deepseek").map_err(|error| {
-                anyhow::anyhow!(
-                    "no managed DeepSeek client token ({error}); the DeepSeek pool port serves \
-                     only this install's client token (throttle client-token deepseek), so dsh \
-                     is not started"
-                )
-            })?,
+            token: crate::config::local_client_token("deepseek")
+                .map_err(|error| anyhow::anyhow!(dsh_no_client_token_line(&error)))?,
         };
         let base_url = format!("http://127.0.0.1:{}", attachment.port);
         #[allow(unused_unsafe)]
@@ -12297,12 +12292,29 @@ async fn wait_for_health(host: &str, port: u16, timeout_secs: u64) -> bool {
 const CLIENT_TOKEN_EXPORT_HINT: &str =
     "export ANTHROPIC_API_KEY=\"$(throttle client-token claude)\"";
 
+/// The lead line before [`CLIENT_TOKEN_EXPORT_HINT`], the design master's
+/// FINAL (ds-board/hypervibe/hypervibe/words/vibe3916-client-token-words-
+/// 20261129.md, 29 Nov 2026, 03:23Z, sha256 d57453a642f2957a), after its "· "
+/// mark.
+const CLIENT_TOKEN_HINT_LEAD: &str = "Tools you point at the pool port with ANTHROPIC_BASE_URL, such as curl or an SDK, also need this install's client token. Set it with:";
+
 fn print_client_token_hint() {
-    println!(
-        "  {} the pool port also needs this install's client token; for curl or an SDK, set:",
-        dim("·")
-    );
+    println!("  {} {CLIENT_TOKEN_HINT_LEAD}", dim("·"));
     println!("    {}", cyan(CLIENT_TOKEN_EXPORT_HINT));
+}
+
+/// The dsh launch's refusal when no DeepSeek client token can be made, in the
+/// design master's FINAL words (vibe3916-client-token-words-20261129.md,
+/// 03:23Z, d57453a642f2957a). The FINAL's step ("Run throttle client-token
+/// deepseek …") is left out by its own rule: that command derives the token
+/// through the same `local_client_token`, so it fails for the same reason.
+/// `error` is the install identity's reason (its path and an I/O or format
+/// reason); no token exists when it fails, so none can be printed.
+fn dsh_no_client_token_line(error: &anyhow::Error) -> String {
+    format!(
+        "dsh did not start: the DeepSeek pool port now takes only this install's client token, \
+         and none could be made ({error})."
+    )
 }
 
 fn auto_write_shell_export(port: u16) {
@@ -21131,7 +21143,7 @@ fn offer_shell_export(port: u16) -> Result<()> {
     println!();
     println!("  For other tools (curl, Python SDK, …), set:");
     println!("    {}", cyan(line));
-    println!("    {}", cyan(CLIENT_TOKEN_EXPORT_HINT));
+    print_client_token_hint();
 
     // Never treat EOF on a non-interactive stdin (curl | sh, CI, exhausted
     // script pipe) as consent — modifying a shell profile requires a real
@@ -24226,6 +24238,27 @@ mod doctor_gap_checks {
 
 #[cfg(test)]
 mod tests {
+    /// VIBE-3916: the two lines are the design master's FINAL
+    /// (vibe3916-client-token-words-20261129.md, 03:23Z, d57453a642f2957a),
+    /// and neither can carry a token.
+    #[test]
+    fn the_client_token_lines_are_the_final_words() {
+        assert_eq!(
+            CLIENT_TOKEN_HINT_LEAD,
+            "Tools you point at the pool port with ANTHROPIC_BASE_URL, such as curl or an SDK, also need this install's client token. Set it with:"
+        );
+        assert_eq!(
+            CLIENT_TOKEN_EXPORT_HINT,
+            "export ANTHROPIC_API_KEY=\"$(throttle client-token claude)\""
+        );
+        let reason =
+            anyhow::anyhow!("read install identity /home/person/.local/share/throttle/install-id");
+        assert_eq!(
+            dsh_no_client_token_line(&reason),
+            "dsh did not start: the DeepSeek pool port now takes only this install's client token, and none could be made (read install identity /home/person/.local/share/throttle/install-id)."
+        );
+    }
+
     use super::*;
 
     /// DEF-625: a status card never names a plan tier the loader invented. A
