@@ -368,12 +368,26 @@ impl AttemptMachine {
                 self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
             }
             Verdict::LongContextRejected => {
-                let _already_repaired = self.long_context_repaired;
-                self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+                if !self.long_context_repaired
+                    && self.upstream_attempts < self.max_upstream_attempts
+                {
+                    self.long_context_repaired = true;
+                    self.upstream_attempts += 1;
+                    self.state = AttemptState::Sending;
+                    Ok(vec![AttemptAction::Repair(RequestRepair::LongContext)])
+                } else {
+                    self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+                }
             }
             Verdict::SpeedRejected => {
-                let _already_repaired = self.fast_mode_repaired;
-                self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+                if !self.fast_mode_repaired && self.upstream_attempts < self.max_upstream_attempts {
+                    self.fast_mode_repaired = true;
+                    self.upstream_attempts += 1;
+                    self.state = AttemptState::Sending;
+                    Ok(vec![AttemptAction::Repair(RequestRepair::FastMode)])
+                } else {
+                    self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+                }
             }
         }
     }

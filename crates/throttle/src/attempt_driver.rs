@@ -15,7 +15,9 @@ use hv_contracts::ident::Name;
 use hv_inference::admission::owner::core::{AccountRef, Lease, LeaseOutcome, Refusal, Tick};
 use hv_inference::dispatch::attempt::{AttemptAction, AttemptError, AttemptEvent, AttemptMachine};
 use hv_inference::dispatch::tap::{StreamFacts, TerminalEvent, UsageFacts};
-use hv_inference::dispatch::wire::{RequestRepair, ResponseFacts, Verdict, WireAdapter, WireError};
+use hv_inference::dispatch::wire::{
+    RequestRepair, ResponseFacts, Verdict, WireAdapter, WireEdit, WireError,
+};
 use hv_inference::http::facts::RequestFacts;
 
 /// A port's answer. It is `Send`, so the future of one driver run can be
@@ -474,10 +476,11 @@ where
                         next = Some(self.dispatch().await?);
                         break;
                     }
-                    AttemptAction::Repair(_repair) => {
+                    AttemptAction::Repair(repair) => {
                         self.settle_for_redispatch();
-                        self.terminal_settlements += 1;
-                        return self.finish(unknown_facts(false, TerminalEvent::UpstreamError));
+                        self.apply_repair(repair)?;
+                        next = Some(self.dispatch().await?);
+                        break;
                     }
                     AttemptAction::Rotate(outcome) => {
                         if self.dispatches >= self.request.request_budget {
@@ -607,11 +610,13 @@ where
                 return Err(DriverError::Wire(error));
             }
         };
-        if matches!(
-            verdict,
-            Verdict::LongContextRejected | Verdict::SpeedRejected
-        ) {
-            verdict = Verdict::RequestRejected;
+        if !self.repair_allowed(verdict) {
+            if matches!(
+                verdict,
+                Verdict::LongContextRejected | Verdict::SpeedRejected
+            ) {
+                verdict = Verdict::RequestRejected;
+            }
         }
         if verdict == Verdict::RetryableFailure {
             if self.retryable_rotation_allowed(reply.response) {
@@ -638,6 +643,41 @@ where
                 verdict,
             })
             .map_err(DriverError::Attempt)
+    }
+
+    fn repair_allowed(&self, verdict: Verdict) -> bool {
+        if self.dispatches >= self.request.request_budget {
+            return false;
+        }
+        match verdict {
+            Verdict::LongContextRejected => self.request.advertises_long_context_beta,
+            Verdict::SpeedRejected => self.request.fast_mode,
+            _ => true,
+        }
+    }
+
+    fn apply_repair(&mut self, repair: RequestRepair) -> Result<(), DriverError> {
+        let facts =
+            RequestFacts::from_body(&self.request_body, self.request.facts.classifier.class)
+                .map_err(|_| DriverError::Wire(WireError::InvalidRequest))?;
+        let edit = match repair {
+            RequestRepair::LongContext => {
+                WireEdit::Model(self.request.model_without_long_context_suffix.clone())
+            }
+            RequestRepair::FastMode => WireEdit::RemoveSpeed,
+        };
+        let mut edited = Vec::new();
+        self.wire
+            .edit(
+                &facts,
+                &self.request_body,
+                std::slice::from_ref(&edit),
+                &mut edited,
+            )
+            .map_err(DriverError::Wire)?;
+        self.request_body = edited;
+        self.repairs.push(repair);
+        Ok(())
     }
 
     /// Whether the driver may itself send this request again after an attempt
@@ -855,7 +895,6 @@ mod tests {
     use hv_inference::admission::owner::core::{LeaseId, ModelFamily};
     use hv_inference::admission::trace::WaitTrace;
     use hv_inference::dispatch::tap::StreamMarker;
-    use hv_inference::dispatch::wire::WireEdit;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct LeaseRecord {
