@@ -2321,7 +2321,10 @@ mod tests {
         let mut upstream =
             UpstreamDouble::with_order([reply(400), reply(200)], [Ok(UpstreamEvent::End)], order);
         let mut timer = TimerDouble;
-        let wire = WireDouble::new([Verdict::LongContextRejected, Verdict::Accepted]);
+        let wire = WireDouble::with_fixed_edit_body(
+            [Verdict::LongContextRejected, Verdict::Accepted],
+            br#"{"model":"edited-model","stream":true}"#,
+        );
         let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
         attempt_request.advertises_long_context_beta = true;
         let report = poll_to_ready(run_attempt(
@@ -2374,7 +2377,10 @@ mod tests {
         let mut money = MoneyDouble::new(100);
         let mut upstream = UpstreamDouble::new([reply(400), reply(200)], [Ok(UpstreamEvent::End)]);
         let mut timer = TimerDouble;
-        let wire = WireDouble::new([Verdict::SpeedRejected, Verdict::Accepted]);
+        let wire = WireDouble::with_fixed_edit_body(
+            [Verdict::SpeedRejected, Verdict::Accepted],
+            br#"{"model":"edited-model","stream":true}"#,
+        );
         let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
         attempt_request.fast_mode = true;
         let report = poll_to_ready(run_attempt(
