@@ -62,9 +62,14 @@
 //! that `hyper work reconcile` did not confirm, the act a person owes, where
 //! to look and whether running the reconcile again helps. It is a body that
 //! surfaces read, and it crosses no port.
+//!
+//! [`tasks_schema`] exports the JSON Schema of [`TasksPage`], with Work's
+//! one closed stage set, for every exporter, loader and client of the task
+//! list (VIBE-3861 section 6).
 
 pub mod admission;
 mod commission;
+pub mod tasks_schema;
 pub mod unresolved;
 pub mod wire;
 
