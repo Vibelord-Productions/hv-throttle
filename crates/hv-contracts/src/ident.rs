@@ -379,6 +379,32 @@ fn check_text(value: &str, max: usize) -> Result<(), BoundError> {
     }
 }
 
+/// The bytes `value` takes inside a JSON string as this crate's encoder
+/// (serde_json) writes it, without the two quotes: `"` and `\\` take two
+/// bytes, as do newline, tab, carriage return, backspace and form feed;
+/// every other control character below U+0020 takes six (`\\u00XX`); every
+/// other character takes its UTF-8 bytes. A text's bound by its encoded
+/// length (row 4's bounds, integration 29 Nov 2026) is read from here.
+pub fn json_encoded_len(value: &str) -> usize {
+    value
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\t' | '\r' | '\u{8}' | '\u{c}' => 2,
+            c if u32::from(c) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
+
+fn check_encoded_text(value: &str, max: usize) -> Result<(), BoundError> {
+    check_text(value, max)?;
+    let len = json_encoded_len(value);
+    if len > max {
+        return Err(BoundError::TooLong { max, len });
+    }
+    Ok(())
+}
+
 fn check_person_label(value: &str) -> Result<(), BoundError> {
     check_text(value, LABEL_MAX_BYTES)?;
     match value.chars().find(|c| is_direction_control(*c)) {
@@ -551,6 +577,16 @@ impl<const MAX: usize> WireStr for Text<MAX> {
     }
 }
 
+impl<const MAX: usize> WireStr for EncodedText<MAX> {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a text of at most {MAX} bytes once encoded")
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
 impl WireStr for PersonLabel {
     fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -621,6 +657,60 @@ impl<const MAX: usize> Text<MAX> {
     #[doc(hidden)]
     pub fn from_unchecked_for_test(value: impl Into<String>) -> Self {
         Self(value.into())
+    }
+}
+
+/// A [`Text`] bounded by its encoded length: non-empty, no control
+/// character other than newline and tab, and at most `MAX` bytes once
+/// written inside a JSON string ([`json_encoded_len`]), so a document of
+/// such texts keeps its frame bound whatever characters they hold (row 4's
+/// bounds, integration 29 Nov 2026). The wire shape is a plain string.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EncodedText<const MAX: usize>(String);
+
+string_type!(EncodedText<const MAX: usize>, |value: &str| check_encoded_text(value, MAX));
+
+impl<const MAX: usize> EncodedText<MAX> {
+    /// The bytes this text takes inside a JSON string.
+    pub fn encoded_len(&self) -> usize {
+        json_encoded_len(&self.0)
+    }
+
+    /// `value` as a declared cut: each character outside the text alphabet
+    /// becomes U+FFFD, then the text is cut on a character boundary at its
+    /// encoded length, never inside a character or an escape. The flag is
+    /// true only when nothing was replaced or cut. `None` when nothing is
+    /// left to show (an empty value).
+    pub fn cut(value: &str) -> Option<(Self, bool)> {
+        let mut whole = true;
+        let mut kept = String::new();
+        let mut used = 0_usize;
+        for c in value.chars() {
+            let c = if is_text_char(c) {
+                c
+            } else {
+                whole = false;
+                char::REPLACEMENT_CHARACTER
+            };
+            let width = json_encoded_len(c.encode_utf8(&mut [0_u8; 4]));
+            if used.saturating_add(width) > MAX {
+                whole = false;
+                break;
+            }
+            used += width;
+            kept.push(c);
+        }
+        if kept.is_empty() {
+            return None;
+        }
+        Self::new(&kept).ok().map(|text| (text, whole))
+    }
+}
+
+impl<const MAX: usize> Text<MAX> {
+    /// The bytes this text takes inside a JSON string ([`json_encoded_len`]).
+    pub fn encoded_len(&self) -> usize {
+        json_encoded_len(&self.0)
     }
 }
 

@@ -6,7 +6,8 @@
 //!
 //! It states the shape, the bounds and the one closed stage set,
 //! [`TaskStageKey`], so an exporter, a loader and a client check the same
-//! four stages before a page reaches a frontend, and a Project id's
+//! stage table (its four written stages and the two planned keys) before a
+//! page reaches a frontend, and a Project id's
 //! canonical UUIDv7 form.
 //!
 //! The schema is the stricter side in one place: it refuses `null` for

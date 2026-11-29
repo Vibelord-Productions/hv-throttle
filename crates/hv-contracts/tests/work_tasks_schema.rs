@@ -91,7 +91,7 @@ fn summary(stage: &str) -> Value {
 }
 
 #[test]
-fn the_task_list_schema_states_exactly_works_four_stages() {
+fn the_task_list_schema_states_exactly_works_stage_table() {
     let keys: Vec<String> = TaskStageKey::ALL
         .iter()
         .map(|key| key.wire().to_owned())
