@@ -49,21 +49,36 @@ fi
 
 out="${BUILD_ARTIFACT_DIR:?run inside a managed job}/state-way-back"
 mkdir -p "$out"
+# Where the run returns after each checkout of the pinned line: the branch it
+# started on, or, on a detached HEAD (a managed job's checkout), the commit
+# itself (since 28 Nov; before, a detached HEAD ended the run here with no
+# line). Each refusal says why on one line.
 starting_head=$(git rev-parse HEAD)
-starting_ref=$(git symbolic-ref --quiet --short HEAD)
-test -n "$starting_ref"
-test -z "$(git status --porcelain)"
+starting_ref=$(git symbolic-ref --quiet --short HEAD || true)
+return_to=${starting_ref:-$starting_head}
+if [ -n "$(git status --porcelain)" ]; then
+    echo "REFUSED: the tree has changes before the run; the way-back check needs a clean checkout" >&2
+    exit 1
+fi
+if ! git cat-file -e "$pinned_line^{commit}" 2>/dev/null; then
+    echo "REFUSED: the pinned line $pinned_line is not in this checkout's objects" >&2
+    exit 1
+fi
+echo "state way-back: starting at $starting_head (${starting_ref:-detached HEAD}); the pinned line is $pinned_line"
 cp "$source_file" "$out/state.rs.original"
 
 cleanup() {
     status=$?
     trap - EXIT
-    git checkout -q "$starting_ref"
+    git checkout -q "$return_to"
     git reset --hard -q "$starting_head"
     git clean -f -- "$old_test" >/dev/null 2>&1 || true
     if ! git diff --exit-code --quiet; then
         echo "state way-back sabotage left a dirty tree" >&2
         status=1
+    fi
+    if [ "$status" -ne 0 ]; then
+        echo "state way-back: ended with status $status; its logs are in $out" >&2
     fi
     exit "$status"
 }
@@ -177,7 +192,7 @@ git checkout -q "$pinned_line"
 run_old json "$out/json-state.json"
 rm -f "$out/keyed-state.json"
 run_old keyed "$out/keyed-state.json"
-git checkout -q "$starting_ref"
+git checkout -q "$return_to"
 git reset --hard -q "$starting_head"
 
 # Plant a known-row change. The older line must read the member's new fixture
@@ -202,7 +217,7 @@ git checkout -q "$pinned_line"
 run_old_expected_red json
 rm -f "$out/keyed-state.json"
 run_old_expected_red keyed
-git checkout -q "$starting_ref"
+git checkout -q "$return_to"
 git reset --hard -q "$starting_head"
 
 # Plant an undeclared credit row. The member's no-grant detector must fail by
