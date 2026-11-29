@@ -16,6 +16,7 @@ exports_files(
         "conformance/client-rules/stretch.json",
         "conformance/client-rules/turn-commands.json",
         "conformance/lanes-workspace-id/cases.json",
+        "conformance/operations/sections.json",
         "conformance/rocket.app-rpc/cursor_of_another_thread/request.json",
         "conformance/rocket.app-rpc/cursor_of_another_thread/response.json",
         "conformance/rocket.app/agents_workflow/events.jsonl",
