@@ -171,9 +171,10 @@ impl RecordedUpstream {
     /// claimed, writes nothing before it serves, and removes a place left at
     /// that path; the first claim writes the place. Otherwise the replay goes
     /// on from the place, so a restarted process answers the next response
-    /// in file order. A place written for other bytes reads as nothing
-    /// claimed, and a place past the recording's end refuses the start as
-    /// `InvalidData`.
+    /// in file order. A well formed place written for other bytes reads as
+    /// nothing claimed; a place past the recording's end, or one that is not
+    /// exactly the writer's form, refuses the start as `InvalidData`
+    /// (`recording_place_invalid`).
     pub async fn start_keeping_place(
         bytes: Vec<u8>,
         place: &Path,
@@ -545,8 +546,12 @@ fn recording_digest(bytes: &[u8]) -> String {
 }
 
 /// The count a place holds for these bytes: none for an absent place or a
-/// place kept for other bytes; `InvalidData` for a place that does not read
-/// as a digest and a count.
+/// well formed place kept for other bytes; `InvalidData` for a place that is
+/// not exactly the writer's form, "<sha256 as 64 lowercase hex> <count in
+/// decimal, no sign, no leading zero>\n". The form is checked before the
+/// digests are compared (VIBE-3866): a damaged digest never reads as other
+/// bytes, which would start the replay at nothing claimed and answer a
+/// response already served again.
 fn read_place(path: &Path, digest: &str) -> std::io::Result<usize> {
     let invalid =
         || std::io::Error::new(std::io::ErrorKind::InvalidData, "recording_place_invalid");
@@ -560,11 +565,24 @@ fn read_place(path: &Path, digest: &str) -> std::io::Result<usize> {
             return Err(invalid())
         }
     };
-    let (kept_digest, count) = text.trim_end().split_once(' ').ok_or_else(invalid)?;
+    let line = text.strip_suffix('\n').ok_or_else(invalid)?;
+    let (kept_digest, kept_count) = line.split_once(' ').ok_or_else(invalid)?;
+    let digest_holds = kept_digest.len() == 64
+        && kept_digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    let count = kept_count
+        .parse::<usize>()
+        .ok()
+        .filter(|parsed| parsed.to_string() == kept_count)
+        .ok_or_else(invalid)?;
+    if !digest_holds {
+        return Err(invalid());
+    }
     if kept_digest != digest {
         return Ok(0);
     }
-    count.parse::<usize>().map_err(|_| invalid())
+    Ok(count)
 }
 
 /// Write a place durably: a temporary file beside it, synced, then renamed
@@ -1628,5 +1646,88 @@ mod tests {
             Some(std::io::ErrorKind::InvalidData),
             "OBSERVED a start; EXPECTED a place of 3 for 2 responses refused"
         );
+    }
+
+    /// VIBE-3866: a place that is not exactly "<sha256 hex> <count>\n"
+    /// refuses the start as `recording_place_invalid`. It never reads as a
+    /// place kept for other bytes, which would start at nothing claimed and
+    /// answer a response already served again.
+    #[tokio::test]
+    async fn a_damaged_place_refuses_the_start_and_never_starts_at_nothing_claimed() {
+        let (two, expected) = two_turns();
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&two));
+        let other = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"other bytes"));
+        let damaged = [
+            (
+                "a digest with one letter that is not hex",
+                format!("g{} 1\n", &digest[1..]),
+            ),
+            ("a digest one letter short", format!("{} 1\n", &digest[1..])),
+            ("a digest one letter long", format!("{digest}0 1\n")),
+            (
+                "a digest in capitals",
+                format!("{} 1\n", digest.to_uppercase()),
+            ),
+            (
+                "another digest with a count that is not a number",
+                format!("{other} one\n"),
+            ),
+            (
+                "another digest with a signed count",
+                format!("{other} +1\n"),
+            ),
+            ("a count with a leading zero", format!("{digest} 01\n")),
+            ("two spaces", format!("{digest}  1\n")),
+            ("no closing newline", format!("{digest} 1")),
+            ("a third field", format!("{digest} 1 2\n")),
+            ("no count", format!("{digest}\n")),
+            ("nothing", String::new()),
+        ];
+        for (what, text) in damaged {
+            let folder = tempfile::tempdir().unwrap();
+            let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+            let server = RecordedUpstream::start_keeping_place(two.clone(), &place, true)
+                .await
+                .unwrap();
+            let (status, body) = one_turn(&server).await;
+            assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
+            drop(server);
+            std::fs::write(&place, &text).unwrap();
+            let started = RecordedUpstream::start_keeping_place(two.clone(), &place, false).await;
+            let answer = match started {
+                Ok(server) => {
+                    let (status, body) = one_turn(&server).await;
+                    let which = if body == expected[0] {
+                        "the first response again"
+                    } else if body == expected[1] {
+                        "the second response"
+                    } else {
+                        "an unknown response"
+                    };
+                    format!("a start that answered {status} with {which}")
+                }
+                Err(error) => format!("{:?} {error}", error.kind()),
+            };
+            assert_eq!(
+                answer,
+                "InvalidData recording_place_invalid",
+                "OBSERVED {answer} for {what} ({text:?}); EXPECTED the start refused as recording_place_invalid"
+            );
+        }
+    }
+
+    /// The other side of VIBE-3866: with no place at all a restart starts at
+    /// the first response (a well formed place kept for other bytes still
+    /// reads as nothing claimed: a_place_kept_for_other_bytes_reads_as_nothing_claimed).
+    #[tokio::test]
+    async fn an_absent_place_starts_at_the_first_response() {
+        let (two, expected) = two_turns();
+        let folder = tempfile::tempdir().unwrap();
+        let place = place_path(&folder.path().join("recordings").join("recording.sse"));
+        let server = RecordedUpstream::start_keeping_place(two, &place, false)
+            .await
+            .unwrap();
+        let (status, body) = one_turn(&server).await;
+        assert_eq!((status, body.as_slice()), (200, expected[0].as_slice()));
     }
 }

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # plant-anchors: yes
+# plant-detectors: crates/throttle/src/pricing.rs the_price_rows_of_sonnet_5_sonnet_5_5_fable_5_2_and_the_two_mythos_models_are_the_providers
+# plant-detectors: crates/throttle/src/model_catalog/metadata.rs the_three_newly_priced_claude_models_are_eligible_and_two_of_them_are_bundled
 #
 # Plants for THR-PRICE-ROWS: each puts one wrong figure back into the price
 # table (`crates/throttle/src/pricing.rs`) and requires the test that prices
@@ -19,7 +21,7 @@ called_as="$0"
 cd "$(dirname "$0")/../../.."
 target=crates/throttle/src/pricing.rs
 price_test=the_price_rows_of_sonnet_5_sonnet_5_5_fable_5_2_and_the_two_mythos_models_are_the_providers
-member_test=the_three_newly_priced_claude_models_are_eligible_and_not_in_the_bundled_list
+member_test=the_three_newly_priced_claude_models_are_eligible_and_two_of_them_are_bundled
 
 # One definition serves anchor counting and planting.
 plants() {

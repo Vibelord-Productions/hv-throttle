@@ -132,6 +132,10 @@
 //!   answers them: per item a value (figure, state or table) or one of nine
 //!   closed absent codes, bounded and closed (VIBE-3445; the design
 //!   system's `OperationsReading`).
+//! * [`projection_facts`]: the common facts every added projection carries,
+//!   `hypervibe.projection-facts/1` (VIBE-3861 section 4): source and its
+//!   revision, who attests it, freshness, coverage, and each action's
+//!   availability with one closed reason vocabulary.
 //! * [`local_file`]: the access recheck of a local-file mention (Wave 5,
 //!   journey 4): a pure check that only narrows the read tool's path guard,
 //!   and the one list of credential places in a person's home.
@@ -162,6 +166,7 @@ pub mod ident;
 pub mod identity;
 pub mod installation;
 pub mod installation_record;
+pub mod key_seen_open;
 pub mod local_file;
 pub mod mention;
 pub mod model;
@@ -169,6 +174,7 @@ pub mod money;
 pub mod operations;
 pub mod package;
 pub mod ports;
+pub mod projection_facts;
 pub mod refusal;
 pub mod registry;
 pub mod relay_documents;
@@ -179,6 +185,7 @@ pub mod settings;
 pub mod tools;
 pub mod upload;
 pub mod usage;
+pub mod web_launcher;
 pub mod web_module;
 pub mod web_place;
 pub mod wire;

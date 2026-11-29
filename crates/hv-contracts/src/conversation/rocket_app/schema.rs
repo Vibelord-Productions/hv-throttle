@@ -1895,6 +1895,7 @@ impl WireSchema for ThreadReadResult {
             required::<Thread>("thread"),
             required::<BoundedVec<Item, PAGE_MAX_ITEMS>>("items"),
             required_nullable::<ItemId>("next"),
+            optional::<BoundedVec<Turn, PAGE_MAX_ITEMS>>("turns"),
         ])
     }
 }

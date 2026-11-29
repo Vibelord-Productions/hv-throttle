@@ -1,0 +1,92 @@
+{
+  "$id": "tasks_page.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "complete": {
+      "type": "boolean"
+    },
+    "next": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "read_at_unix_ms": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "open_commission": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "outcome": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "text",
+            "x-lanes-max-bytes": 4096
+          },
+          "project": {
+            "maxLength": 44,
+            "minLength": 44,
+            "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 44
+          },
+          "revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "stage": {
+            "enum": [
+              "backlog",
+              "in_progress",
+              "in_review",
+              "done"
+            ],
+            "type": "string"
+          },
+          "task": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          }
+        },
+        "required": [
+          "task",
+          "scope",
+          "revision",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "maxItems": 100,
+      "type": "array"
+    }
+  },
+  "required": [
+    "tasks",
+    "complete"
+  ],
+  "title": "Work task list page (WorkPort::tasks)",
+  "type": "object"
+}
