@@ -1,0 +1,17 @@
+{
+  "body": {
+    "error": {
+      "message": "failed to read request body",
+      "type": "api_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "body-read",
+  "refusal": "body_read",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 400,
+  "wire": "anthropic"
+}

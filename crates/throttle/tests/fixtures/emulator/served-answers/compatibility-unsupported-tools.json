@@ -1,0 +1,18 @@
+{
+  "body": {
+    "error": {
+      "code": "claude_compatibility",
+      "message": "unsupported Anthropic compatibility tool shape",
+      "type": "invalid_request_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "compatibility-unsupported-tools",
+  "refusal": "compatibility",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 400,
+  "wire": "anthropic"
+}

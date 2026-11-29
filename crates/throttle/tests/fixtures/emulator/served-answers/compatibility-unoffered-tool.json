@@ -1,0 +1,18 @@
+{
+  "body": {
+    "error": {
+      "code": "claude_compatibility",
+      "message": "Anthropic response names a tool not offered by this request",
+      "type": "invalid_request_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "compatibility-unoffered-tool",
+  "refusal": "compatibility",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 400,
+  "wire": "anthropic"
+}
