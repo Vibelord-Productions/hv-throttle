@@ -103,6 +103,7 @@ exports_files(
         "src/conversation/rocket_app/telemetry.rs",
         "src/conversation/rocket_app/thread.rs",
         "src/conversation/rocket_app/turn_instructions.rs",
+        "src/conversation/rocket_app/word12.rs",
         "src/conversation/rocket_app/word4.rs",
         "src/conversation/rocket_app/word5.rs",
         "src/conversation/rocket_app/word6.rs",
