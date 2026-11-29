@@ -414,10 +414,10 @@ fn the_one_operation_named(
 /// The words are the design board's FINAL (words file
 /// `vibe3886-usage-facts-too-many-words-20261129.md`, sha256
 /// `5cf819a6e97f6c3c36ef8907489f7b997e35ee99a1f866dd13de0998e15b56ec`, the
-/// table of its FINAL section). There are two forms. A read that names several
-/// operations can be made smaller, so its last sentence says how. A read that
-/// names one operation cannot, so its last sentence says that this version
-/// can't read it; it names the operation as the person named it.
+/// table of its FINAL section of 04:00Z). There are two forms. A read that
+/// names several operations can be made smaller, so its last sentence says
+/// how. A read that names one operation cannot, so its last sentence says that
+/// this version can't read it; it names the operation as the person named it.
 fn usage_facts_too_many_detail(
     bound: usize,
     one_operation: Option<&hv_contracts::ident::OperationId>,
