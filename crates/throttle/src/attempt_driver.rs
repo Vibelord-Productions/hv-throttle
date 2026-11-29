@@ -36,6 +36,14 @@ struct AttemptRequest<'a> {
     max_replays: u32,
     /// Remaining dispatch budget for this request.
     request_budget: u32,
+    /// Statuses of an answer before content for which the provider bills
+    /// nothing. The binding supplies them; the driver holds no status of its
+    /// own. A paid hold whose attempt is answered with one of them, with a
+    /// verdict other than accepted, settles at a known zero. With an empty
+    /// list every such hold stays at its reserved amount, which books more
+    /// than the provider bills: the safe direction, and a known difference
+    /// between bindings.
+    known_zero_statuses: &'a [u16],
 }
 
 /// The request-scoped class used by the 5xx rotation gate.
@@ -1139,6 +1147,7 @@ mod tests {
             provider_executed_tool: false,
             max_replays: 2,
             request_budget: 4,
+            known_zero_statuses: &[],
         }
     }
 
@@ -1912,6 +1921,20 @@ mod tests {
         assert_eq!(report.refusal, None);
         assert_eq!(report.terminal_settlements, 1);
         assert_eq!(upstream.next_call_count(), 2);
+        let money_record = money.record.lock().expect("money record").clone();
+        assert_eq!(
+            money_record.settlements.len(),
+            1,
+            "OBSERVED {:?}; EXPECTED one settlement for the one hold",
+            money_record.settlements
+        );
+        assert_eq!(
+            money_record.settlements[0].amount,
+            SettlementAmount::Exact,
+            "OBSERVED {:?}; EXPECTED the usage scanned before the deadline priced exactly",
+            money_record.settlements[0]
+        );
+        assert_eq!(money_record.settlements[0].site, SettlementSite::Explicit);
 
         let mut lease = LeaseDouble::new(true, [true]);
         let mut money = MoneyDouble::new(100);
@@ -1934,6 +1957,20 @@ mod tests {
         assert_eq!(report.refusal, None);
         assert_eq!(report.terminal_settlements, 1);
         assert_eq!(upstream.next_call_count(), 1);
+        let money_record = money.record.lock().expect("money record").clone();
+        assert_eq!(
+            money_record.settlements.len(),
+            1,
+            "OBSERVED {:?}; EXPECTED one settlement for the one hold",
+            money_record.settlements
+        );
+        assert_eq!(
+            money_record.settlements[0].amount,
+            SettlementAmount::Reserved,
+            "OBSERVED {:?}; EXPECTED the reserved amount when nothing was scanned",
+            money_record.settlements[0]
+        );
+        assert_eq!(money_record.settlements[0].site, SettlementSite::Explicit);
     }
 
     #[test]
@@ -2505,6 +2542,218 @@ mod tests {
         assert!(settlements.iter().all(|record| {
             record.facts.usage == UsageFacts::Unknown && record.amount == SettlementAmount::Reserved
         }));
+    }
+
+    /// The statuses a binding names when its provider bills nothing for an
+    /// answer before content (amendment 2 of the plan): the four server
+    /// errors and the overload status of the legacy loop that settles them at
+    /// a known zero.
+    const KNOWN_ZERO: [u16; 5] = [500, 502, 503, 504, 529];
+
+    fn zero_usage() -> UsageFacts {
+        UsageFacts::Known {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: Some(0),
+            cache_creation_tokens: Some(0),
+        }
+    }
+
+    /// One paid request whose first answer has `status` and `verdict`. With
+    /// `rotation_open` a second account answers 200 and ends; without it the
+    /// request may not be dispatched again and the answer is returned.
+    fn settlements_for_a_first_answer(
+        status: u16,
+        verdict: Verdict,
+        known_zero_statuses: &[u16],
+        rotation_open: bool,
+    ) -> (Vec<SettlementRecord>, usize) {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true, true]);
+        let mut money = MoneyDouble::new(100);
+        let (script, verdicts) = if rotation_open {
+            (
+                vec![reply(status), reply(200)],
+                vec![verdict, Verdict::Accepted],
+            )
+        } else {
+            (vec![reply(status)], vec![verdict])
+        };
+        let mut upstream = UpstreamDouble::new(script, [Ok(UpstreamEvent::End)]);
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new(verdicts);
+        let mut attempt_request = request(
+            &request_facts,
+            if rotation_open {
+                ProviderClass::Subscription
+            } else {
+                ProviderClass::Metered
+            },
+        );
+        attempt_request.known_zero_statuses = known_zero_statuses;
+        if !rotation_open {
+            attempt_request.max_replays = 0;
+        }
+        poll_to_ready(run_attempt(
+            machine(),
+            attempt_request,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("the driver returns a report");
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
+        let sends = *upstream.completed_sends.lock().expect("send count");
+        (settlements, sends)
+    }
+
+    #[test]
+    fn a_paid_answer_before_content_settles_at_a_known_zero_for_the_statuses_the_request_names() {
+        let mut cases = 0;
+        for (status, verdict) in [
+            (529, Verdict::Overloaded),
+            (500, Verdict::RetryableFailure),
+            (502, Verdict::RetryableFailure),
+            (503, Verdict::RetryableFailure),
+            (504, Verdict::RetryableFailure),
+        ] {
+            let (settlements, sends) =
+                settlements_for_a_first_answer(status, verdict, &KNOWN_ZERO, true);
+            assert_eq!(
+                sends, 2,
+                "OBSERVED {sends} sends after a {status}; EXPECTED a rotation and a second send"
+            );
+            assert_eq!(
+                settlements.len(),
+                2,
+                "OBSERVED {settlements:?} after a {status}; EXPECTED one settlement for each of the two holds"
+            );
+            assert_eq!(
+                settlements[0].amount,
+                SettlementAmount::Exact,
+                "OBSERVED {:?} for a paid {status} before content; EXPECTED a known zero",
+                settlements[0]
+            );
+            assert_eq!(
+                settlements[0].facts.usage,
+                zero_usage(),
+                "OBSERVED {:?} for a paid {status} before content; EXPECTED zero usage",
+                settlements[0]
+            );
+            assert_eq!(settlements[0].site, SettlementSite::Explicit);
+            assert!(
+                !settlements[0].facts.committed,
+                "OBSERVED a committed zero for {status}; EXPECTED the zero only before content"
+            );
+            assert_eq!(
+                settlements[1].amount,
+                SettlementAmount::Reserved,
+                "OBSERVED {:?}; EXPECTED the second hold settled as its own stream says",
+                settlements[1]
+            );
+            cases += 1;
+        }
+
+        // The answer is returned, not rotated: the zero does not depend on a
+        // second dispatch.
+        let (settlements, sends) =
+            settlements_for_a_first_answer(503, Verdict::RetryableFailure, &KNOWN_ZERO, false);
+        assert_eq!(
+            sends, 1,
+            "OBSERVED {sends} sends; EXPECTED the answer returned"
+        );
+        assert_eq!(
+            settlements.len(),
+            1,
+            "OBSERVED {settlements:?}; EXPECTED one settlement for the one hold"
+        );
+        assert_eq!(
+            settlements[0].amount,
+            SettlementAmount::Exact,
+            "OBSERVED {:?} for a returned paid 503 before content; EXPECTED a known zero",
+            settlements[0]
+        );
+        assert_eq!(settlements[0].facts.usage, zero_usage());
+        cases += 1;
+        println!(
+            "a_paid_answer_before_content_settles_at_a_known_zero_for_the_statuses_the_request_names_cases={cases}"
+        );
+    }
+
+    #[test]
+    fn every_other_answer_before_content_keeps_its_reserved_hold() {
+        let none: [u16; 0] = [];
+        let rows: [(u16, Verdict, &[u16], bool, &str); 6] = [
+            (
+                501,
+                Verdict::RetryableFailure,
+                &KNOWN_ZERO,
+                true,
+                "a server status outside the named list",
+            ),
+            (
+                505,
+                Verdict::RetryableFailure,
+                &KNOWN_ZERO,
+                true,
+                "a server status outside the named list",
+            ),
+            (
+                429,
+                Verdict::RateLimited,
+                &KNOWN_ZERO,
+                true,
+                "a rate limit answer",
+            ),
+            (
+                503,
+                Verdict::RetryableFailure,
+                &none,
+                true,
+                "a binding that names no status",
+            ),
+            (
+                529,
+                Verdict::Overloaded,
+                &none,
+                true,
+                "a binding that names no status",
+            ),
+            (
+                503,
+                Verdict::RetryableFailure,
+                &none,
+                false,
+                "a binding that names no status, answer returned",
+            ),
+        ];
+        for (status, verdict, known_zero_statuses, rotation_open, case) in rows {
+            let (settlements, _sends) =
+                settlements_for_a_first_answer(status, verdict, known_zero_statuses, rotation_open);
+            assert_eq!(
+                settlements[0].amount,
+                SettlementAmount::Reserved,
+                "OBSERVED {:?} for {status} ({case}); EXPECTED the reserved amount",
+                settlements[0]
+            );
+            assert_eq!(
+                settlements[0].facts.usage,
+                UsageFacts::Unknown,
+                "OBSERVED {:?} for {status} ({case}); EXPECTED unknown usage",
+                settlements[0]
+            );
+        }
+        println!(
+            "every_other_answer_before_content_keeps_its_reserved_hold_cases={}",
+            rows.len()
+        );
     }
 
     fn poll_to_ready<F: Future>(future: F) -> F::Output {
