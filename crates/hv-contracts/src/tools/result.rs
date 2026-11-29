@@ -164,6 +164,18 @@ pub enum StructuredResult {
         matches: Vec<GrepMatch>,
         /// Every match, including those cut.
         total: u64,
+        /// The files and folders the walk met and could not read (permission
+        /// refused or an I/O error), each counted once, nothing under an
+        /// unreadable folder counted. Absent when none (record word 12,
+        /// VIBE-4048): a present 0 or null is refused, so a result with
+        /// nothing unread keeps its bytes. Apart from `total` (what was
+        /// found) and from `truncated` (a limit cut the walk).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        unread: Option<std::num::NonZeroU64>,
     },
     /// Matched paths.
     Glob {
@@ -180,6 +192,18 @@ pub enum StructuredResult {
         paths: Vec<String>,
         /// Every match, including those cut.
         total: u64,
+        /// The files and folders the walk met and could not read (permission
+        /// refused or an I/O error), each counted once, nothing under an
+        /// unreadable folder counted. Absent when none (record word 12,
+        /// VIBE-4048): a present 0 or null is refused, so a result with
+        /// nothing unread keeps its bytes. Apart from `total` (what was
+        /// found) and from `truncated` (a limit cut the walk).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        unread: Option<std::num::NonZeroU64>,
     },
     /// A listing.
     Ls {
@@ -196,6 +220,18 @@ pub enum StructuredResult {
         entries: Vec<LsEntry>,
         /// Every entry, including those cut.
         total: u64,
+        /// The files and folders the walk met and could not read (permission
+        /// refused or an I/O error), each counted once, nothing under an
+        /// unreadable folder counted. Absent when none (record word 12,
+        /// VIBE-4048): a present 0 or null is refused, so a result with
+        /// nothing unread keeps its bytes. Apart from `total` (what was
+        /// found) and from `truncated` (a limit cut the walk).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        unread: Option<std::num::NonZeroU64>,
     },
     /// A shell command or session.
     Shell {

@@ -12,7 +12,19 @@ use super::word4::{AbsentOnlyMember, ListedKind, ListedValue};
 pub const WORD: u32 = 12;
 
 /// Word 12's absent-only members.
-pub const WORD12_MEMBERS: &[AbsentOnlyMember] = &[];
+pub const WORD12_MEMBERS: &[AbsentOnlyMember] = &[
+    // VIBE-4048: `unread` on the Grep, Glob and Ls heads of a walk's result,
+    // journalled in an attempt's completed status. The tool result has no
+    // exported schema, so the row is read by its decoder only (as word 7's
+    // journal row is).
+    AbsentOnlyMember {
+        document: "rocket.engine-journal",
+        type_name: "StructuredResult",
+        member: "unread",
+        pointer: "",
+        word: WORD,
+    },
+];
 
 /// Word 12 adds no closed values.
 pub const WORD12_VALUES: &[ListedValue] = &[];
