@@ -57,6 +57,13 @@ struct AttemptRequest<'a> {
     fast_mode: bool,
     /// Model name supplied by the binding after removing its long-context suffix.
     model_without_long_context_suffix: &'a Name,
+    /// Whether the report keeps every stream frame. A binding whose upstream
+    /// port relays each frame to the client as it arrives says `false`: the
+    /// driver still scans every frame for the stream facts and then drops it,
+    /// so a long answer is never held in memory twice. A caller that reads the
+    /// frames from the report (a buffered answer, a comparison in a test) says
+    /// `true`.
+    retain_frames: bool,
 }
 
 /// The request-scoped class used by the 5xx rotation gate.
@@ -285,6 +292,12 @@ trait UpstreamPort {
         repairs: &'a [RequestRepair],
     ) -> PortFuture<'a, Result<UpstreamReply, UpstreamFailure>>;
 
+    /// The next event of the committed answer. A port that relays the answer
+    /// to a client has handed a frame to the client before it returns that
+    /// frame here, and it answers [`UpstreamEvent::ClientGone`] or
+    /// [`UpstreamFailure::ClientGone`] once the client is gone, instead of
+    /// reading on. The driver scans each returned frame; whether it also keeps
+    /// the frame is the request's `retain_frames`.
     fn next<'a>(&'a mut self) -> PortFuture<'a, Result<UpstreamEvent, UpstreamFailure>>;
 }
 
@@ -1228,6 +1241,7 @@ mod tests {
         classified_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
         edited_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
         rendered_facts: Arc<Mutex<Vec<ObservedRequestFacts>>>,
+        scanned_frames: Arc<Mutex<Vec<Vec<u8>>>>,
         fixed_edit_body: Option<Vec<u8>>,
     }
 
@@ -1238,6 +1252,7 @@ mod tests {
                 classified_bodies: Arc::new(Mutex::new(Vec::new())),
                 edited_bodies: Arc::new(Mutex::new(Vec::new())),
                 rendered_facts: Arc::new(Mutex::new(Vec::new())),
+                scanned_frames: Arc::new(Mutex::new(Vec::new())),
                 fixed_edit_body: None,
             }
         }
@@ -1269,6 +1284,13 @@ mod tests {
             self.rendered_facts
                 .lock()
                 .expect("rendered facts lock")
+                .clone()
+        }
+
+        fn scanned_frames(&self) -> Vec<Vec<u8>> {
+            self.scanned_frames
+                .lock()
+                .expect("scanned frames lock")
                 .clone()
         }
     }
@@ -1307,6 +1329,10 @@ mod tests {
         }
 
         fn scan(&self, frame: &[u8], facts: &mut StreamFacts) -> Result<(), WireError> {
+            self.scanned_frames
+                .lock()
+                .expect("scanned frames lock")
+                .push(frame.to_vec());
             facts.first_event = Some(StreamMarker::MessageStart);
             facts.end_event = Some(StreamMarker::MessageStop);
             facts.terminal = Some(TerminalEvent::Complete);
@@ -1404,6 +1430,7 @@ mod tests {
             advertises_long_context_beta: false,
             fast_mode: false,
             model_without_long_context_suffix: &facts.model,
+            retain_frames: true,
         }
     }
 
@@ -2163,6 +2190,63 @@ mod tests {
             Some(TerminalEvent::ClientGone)
         );
         assert_eq!(*upstream.sends.lock().expect("send count"), 1);
+    }
+
+    #[test]
+    fn frames_not_retained_leave_the_report_empty_and_every_frame_is_still_scanned() {
+        let sent = [b"first".to_vec(), b"known".to_vec(), b"last".to_vec()];
+        for (retain_frames, kept) in [(false, Vec::new()), (true, sent.to_vec())] {
+            let request_facts = facts();
+            let mut lease = LeaseDouble::new(true, [true]);
+            let mut money = MoneyDouble::new(100);
+            let mut upstream = UpstreamDouble::new(
+                [reply(200)],
+                [
+                    Ok(UpstreamEvent::Frame(sent[0].clone())),
+                    Ok(UpstreamEvent::Frame(sent[1].clone())),
+                    Ok(UpstreamEvent::Frame(sent[2].clone())),
+                    Ok(UpstreamEvent::End),
+                ],
+            );
+            let mut timer = TimerDouble;
+            let wire = WireDouble::new([Verdict::Accepted]);
+            let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+            attempt_request.retain_frames = retain_frames;
+            let report = poll_to_ready(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            ))
+            .expect("streamed answer");
+            assert_eq!(report.frames, kept, "retain_frames = {retain_frames}");
+            assert_eq!(
+                wire.scanned_frames(),
+                sent.to_vec(),
+                "retain_frames = {retain_frames}"
+            );
+            let known = UsageFacts::Known {
+                input_tokens: 3,
+                output_tokens: 2,
+                cache_read_tokens: None,
+                cache_creation_tokens: None,
+            };
+            assert_eq!(report.facts.usage, known, "retain_frames = {retain_frames}");
+            let settlements = money
+                .record
+                .lock()
+                .expect("money record")
+                .settlements
+                .clone();
+            assert_eq!(settlements.len(), 1, "retain_frames = {retain_frames}");
+            assert_eq!(
+                settlements[0].facts.usage, known,
+                "retain_frames = {retain_frames}"
+            );
+        }
     }
 
     #[test]
