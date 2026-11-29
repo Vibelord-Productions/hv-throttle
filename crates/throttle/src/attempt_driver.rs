@@ -360,6 +360,7 @@ struct AttemptDriver<'a, L, M, U, T, W> {
     /// provider acted on the request is unknown.
     uncertain_send: bool,
     request_body: Vec<u8>,
+    current_facts: Option<RequestFacts>,
     repairs: Vec<RequestRepair>,
 }
 
@@ -403,6 +404,7 @@ where
         used_accounts: Vec::new(),
         uncertain_send: false,
         request_body,
+        current_facts: None,
         repairs: Vec::new(),
     }
     .run()
@@ -543,7 +545,8 @@ where
             // active lease with its release guard would make the run's future
             // unable to cross threads: the guard's callback is not shareable.
             let lease = &self.active.as_ref().ok_or(DriverError::MissingLease)?.lease;
-            let hold = self.money_port.hold(lease, self.request.facts).await;
+            let facts = self.current_facts.as_ref().unwrap_or(self.request.facts);
+            let hold = self.money_port.hold(lease, facts).await;
             match hold {
                 Ok(hold) => self.hold = Some(hold),
                 Err(refusal) => {
@@ -554,10 +557,8 @@ where
         }
 
         let mut rendered = Vec::new();
-        if let Err(error) = self
-            .wire
-            .render(self.request.facts, &self.request_body, &mut rendered)
-        {
+        let facts = self.current_facts.as_ref().unwrap_or(self.request.facts);
+        if let Err(error) = self.wire.render(facts, &self.request_body, &mut rendered) {
             self.release_after_error(LeaseOutcome::Unknown);
             return Err(DriverError::Wire(error));
         }
@@ -673,7 +674,10 @@ where
                 &mut edited,
             )
             .map_err(DriverError::Wire)?;
+        let edited_facts = RequestFacts::from_body(&edited, self.request.facts.classifier.class)
+            .map_err(|_| DriverError::Wire(WireError::InvalidRequest))?;
         self.request_body = edited;
+        self.current_facts = Some(edited_facts);
         self.repairs.push(repair);
         Ok(())
     }
