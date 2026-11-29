@@ -518,13 +518,11 @@ where
             .map(|active| active.lease.paid)
             .ok_or(DriverError::MissingLease)?;
         if paid {
-            let hold = self
-                .money_port
-                .hold(
-                    &self.active.as_ref().ok_or(DriverError::MissingLease)?.lease,
-                    self.request.facts,
-                )
-                .await;
+            // Only the lease is borrowed across the await. A borrow of the
+            // active lease with its release guard would make the run's future
+            // unable to cross threads: the guard's callback is not shareable.
+            let lease = &self.active.as_ref().ok_or(DriverError::MissingLease)?.lease;
+            let hold = self.money_port.hold(lease, self.request.facts).await;
             match hold {
                 Ok(hold) => self.hold = Some(hold),
                 Err(refusal) => {
@@ -543,14 +541,8 @@ where
             return Err(DriverError::Wire(error));
         }
 
-        let reply = match self
-            .upstream_port
-            .send(
-                &self.active.as_ref().ok_or(DriverError::MissingLease)?.lease,
-                &rendered,
-            )
-            .await
-        {
+        let lease = &self.active.as_ref().ok_or(DriverError::MissingLease)?.lease;
+        let reply = match self.upstream_port.send(lease, &rendered).await {
             Ok(reply) => reply,
             Err(UpstreamFailure::BeforeBytes) => {
                 return self
