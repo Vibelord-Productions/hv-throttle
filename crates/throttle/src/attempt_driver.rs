@@ -17,7 +17,9 @@ use hv_inference::dispatch::tap::{StreamFacts, TerminalEvent, UsageFacts};
 use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireError};
 use hv_inference::http::facts::RequestFacts;
 
-type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+/// A port's answer. It is `Send`, so the future of one driver run can be
+/// awaited by a handler or a task on the multi-thread runtime.
+type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The request facts the driver may use while it runs the machine.
 #[derive(Clone, Copy, Debug)]
@@ -73,13 +75,13 @@ struct LeaseGrant {
 
 /// A lease release callback that runs once at the terminal boundary or on drop.
 struct LeaseGuard {
-    release: Option<Box<dyn FnOnce(LeaseOutcome)>>,
+    release: Option<Box<dyn FnOnce(LeaseOutcome) + Send>>,
 }
 
 impl LeaseGuard {
     fn new<F>(release: F) -> Self
     where
-        F: FnOnce(LeaseOutcome) + 'static,
+        F: FnOnce(LeaseOutcome) + Send + 'static,
     {
         Self {
             release: Some(Box::new(release)),
@@ -132,13 +134,13 @@ struct SettlementRecord {
 struct HoldGuard {
     hold_id: usize,
     reserved: u64,
-    settle: Option<Box<dyn FnOnce(SettlementRecord)>>,
+    settle: Option<Box<dyn FnOnce(SettlementRecord) + Send>>,
 }
 
 impl HoldGuard {
     fn new<F>(hold_id: usize, reserved: u64, settle: F) -> Self
     where
-        F: FnOnce(SettlementRecord) + 'static,
+        F: FnOnce(SettlementRecord) + Send + 'static,
     {
         Self {
             hold_id,
@@ -551,6 +553,18 @@ where
                 verdict = Verdict::TerminalFailure;
             }
         }
+        // This answer arrived before any content. When the request names its
+        // status as one the provider bills nothing for, the price of this
+        // attempt is known and it is zero, whether the request now rotates or
+        // returns the answer.
+        if verdict != Verdict::Accepted
+            && self
+                .request
+                .known_zero_statuses
+                .contains(&reply.response.status)
+        {
+            self.settle_known_zero_before_content();
+        }
         self.machine
             .step(AttemptEvent::Headers {
                 response: reply.response,
@@ -666,6 +680,16 @@ where
             .map_err(DriverError::Attempt)
     }
 
+    /// Settle the live hold of an attempt that was answered before content
+    /// with a status the provider bills nothing for. Later settlement calls
+    /// find no hold, so the hold still has exactly one settlement, and the
+    /// next dispatch takes a new hold.
+    fn settle_known_zero_before_content(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            hold.settle(known_zero_facts());
+        }
+    }
+
     fn settle_for_redispatch(&mut self) {
         if let Some(hold) = self.hold.take() {
             hold.settle(unknown_facts(false, TerminalEvent::UnexpectedEnd));
@@ -716,6 +740,22 @@ fn lease_outcome(facts: &StreamFacts) -> LeaseOutcome {
             | TerminalEvent::BodyLimit,
         )
         | None => LeaseOutcome::Unknown,
+    }
+}
+
+/// The facts of an attempt the provider refused before content and bills
+/// nothing for: usage is known, and every count is zero.
+fn known_zero_facts() -> StreamFacts {
+    StreamFacts {
+        committed: false,
+        usage: UsageFacts::Known {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: Some(0),
+            cache_creation_tokens: Some(0),
+        },
+        terminal: Some(TerminalEvent::UpstreamError),
+        ..StreamFacts::default()
     }
 }
 
@@ -2754,6 +2794,25 @@ mod tests {
             "every_other_answer_before_content_keeps_its_reserved_hold_cases={}",
             rows.len()
         );
+    }
+
+    // A missing bound here is a compile refusal, not a failed assertion: the
+    // handler that will await the driver runs on the multi-thread runtime.
+    #[test]
+    fn the_future_of_a_driver_run_can_cross_threads() {
+        fn assert_send<T: Send>(_: &T) {}
+        let request_facts = facts();
+        let (mut lease, mut money, mut upstream, mut timer) = drop_script();
+        let wire = WireDouble::new([Verdict::Accepted]);
+        let future = full_driver(
+            &request_facts,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        );
+        assert_send(&future);
     }
 
     fn poll_to_ready<F: Future>(future: F) -> F::Output {
