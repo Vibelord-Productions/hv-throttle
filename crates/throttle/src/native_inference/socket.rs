@@ -1724,10 +1724,81 @@ mod tests {
         let error: hv_contracts::ports::inference::InferenceError =
             serde_json::from_str(body).unwrap();
         assert!(
-            matches!(&error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4096")),
-            "OBSERVED {error:?}; EXPECTED usage_facts_too_many with bound 4096"
+            matches!(&error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4,096")),
+            "OBSERVED {error:?}; EXPECTED usage_facts_too_many with the bound written 4,096"
         );
         println!("a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable_cases=2");
+    }
+
+    // The sentence a person reads is the design board's FINAL (words file
+    // vibe3886-usage-facts-too-many-words-20261129.md, sha256
+    // 5cf819a6e97f6c3c36ef8907489f7b997e35ee99a1f866dd13de0998e15b56ec, the
+    // table of its FINAL section). Both forms are held letter for letter.
+    #[tokio::test]
+    async fn a_usage_read_over_the_fact_bound_says_the_final_words_in_both_forms() {
+        const FIRST: &str = "0192a4c2-7d3e-7a10-8b2c-000000000001";
+        const SECOND: &str = "0192a4c2-7d3e-7a10-8b2c-000000000002";
+        async fn reason_for(operations: &str) -> String {
+            let services = Arc::new(NativeServices {
+                usage: Some(Arc::new(FailureUsage {
+                    failure: UsageReadFailure::FactsOverBound { bound: 4096 },
+                })),
+                ..NativeServices::default()
+            });
+            let (_dir, path, shutdown) = start_with_config(
+                Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+                services,
+                test_limits(),
+                Arc::new(NativeServeCounters::default()),
+            )
+            .await;
+            let response = exchange(
+                &path,
+                &format!(
+                    "GET /hv.inference/1/usage?operations={operations} HTTP/1.1\r\nhost: hv\r\naccept: application/vnd.hypervibe.inference.v1+json\r\nconnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            shutdown.cancel();
+            assert!(
+                response.starts_with("HTTP/1.1 400"),
+                "OBSERVED {response:?}; EXPECTED 400 usage_facts_too_many"
+            );
+            let body = response.split("\r\n\r\n").nth(1).unwrap_or_default();
+            match serde_json::from_str(body).unwrap() {
+                hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } => reason,
+                other => panic!("OBSERVED {other:?}; EXPECTED not admitted"),
+            }
+        }
+
+        let several = "usage_facts_too_many: more than 4,096 usage records match the operations you named, and one read returns at most 4,096, so none were returned. Name fewer operations and read again.";
+        let one = format!(
+            "usage_facts_too_many: operation {FIRST} holds more than 4,096 usage records, and one read returns at most 4,096, so none were returned. This version can't read that operation's usage."
+        );
+        let cases = [
+            (
+                format!("{FIRST},{SECOND}"),
+                several.to_owned(),
+                "two operations named",
+            ),
+            (FIRST.to_owned(), one.clone(), "one operation named"),
+            (
+                format!("{FIRST},{FIRST}"),
+                one,
+                "one operation named twice is one operation",
+            ),
+        ];
+        for (operations, expected, case) in &cases {
+            let observed = reason_for(operations).await;
+            assert_eq!(
+                &observed, expected,
+                "OBSERVED {observed:?} for {case}; EXPECTED the FINAL words"
+            );
+        }
+        println!(
+            "a_usage_read_over_the_fact_bound_says_the_final_words_in_both_forms_cases={}",
+            cases.len()
+        );
     }
 }
 
