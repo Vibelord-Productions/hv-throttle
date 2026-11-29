@@ -332,6 +332,50 @@ mod parity {
     }
 
     #[test]
+    fn openai_compat_never_classifies_request_repairs() {
+        let adapter = crate::wire::openai_compat::OpenAiCompatAdapter;
+        let markers = [
+            br#"{"error":{"message":"long context beta"}}"#.as_slice(),
+            br#"{"error":{"message":"not yet available for this subscription"}}"#.as_slice(),
+            br#"{"error":{"message":"unknown parameter speed"}}"#.as_slice(),
+        ];
+        let mut cases = 0usize;
+        for recorded in RECORDED_RESPONSES.iter().chain(STATUS_GUARDS.iter()) {
+            let actual = adapter
+                .classify(
+                    &ResponseFacts {
+                        status: recorded.status,
+                        retry_after_ms: None,
+                    },
+                    recorded.body,
+                )
+                .expect("recorded body is classifiable");
+            assert!(!matches!(
+                actual,
+                Verdict::LongContextRejected | Verdict::SpeedRejected
+            ));
+            cases += 1;
+        }
+        for body in markers {
+            let actual = adapter
+                .classify(
+                    &ResponseFacts {
+                        status: 400,
+                        retry_after_ms: None,
+                    },
+                    body,
+                )
+                .expect("marker body is classifiable");
+            assert!(!matches!(
+                actual,
+                Verdict::LongContextRejected | Verdict::SpeedRejected
+            ));
+            cases += 1;
+        }
+        assert!(cases > 0);
+    }
+
+    #[test]
     fn openai_compat_deepseek_429_arms_match_legacy_helpers() {
         let adapter = crate::wire::openai_compat::OpenAiCompatAdapter;
         let mut cases = 0usize;

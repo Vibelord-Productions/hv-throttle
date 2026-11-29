@@ -11,10 +11,13 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use hv_contracts::ident::Name;
 use hv_inference::admission::owner::core::{AccountRef, Lease, LeaseOutcome, Refusal, Tick};
 use hv_inference::dispatch::attempt::{AttemptAction, AttemptError, AttemptEvent, AttemptMachine};
 use hv_inference::dispatch::tap::{StreamFacts, TerminalEvent, UsageFacts};
-use hv_inference::dispatch::wire::{ResponseFacts, Verdict, WireAdapter, WireError};
+use hv_inference::dispatch::wire::{
+    RequestRepair, ResponseFacts, Verdict, WireAdapter, WireEdit, WireError,
+};
 use hv_inference::http::facts::RequestFacts;
 
 /// A port's answer. It is `Send`, so the future of one driver run can be
@@ -48,6 +51,12 @@ struct AttemptRequest<'a> {
     /// for a provider that refused to serve, and a request naming any other
     /// status is refused before anything is acquired.
     known_zero_statuses: &'a [u16],
+    /// Whether the request advertises the registered long-context beta.
+    advertises_long_context_beta: bool,
+    /// Whether the dispatch carries the registered fast-mode control.
+    fast_mode: bool,
+    /// Model name supplied by the binding after removing its long-context suffix.
+    model_without_long_context_suffix: &'a Name,
 }
 
 /// The request-scoped class used by the 5xx rotation gate.
@@ -273,6 +282,7 @@ trait UpstreamPort {
         &'a mut self,
         lease: &'a Lease,
         bytes: &'a [u8],
+        repairs: &'a [RequestRepair],
     ) -> PortFuture<'a, Result<UpstreamReply, UpstreamFailure>>;
 
     fn next<'a>(&'a mut self) -> PortFuture<'a, Result<UpstreamEvent, UpstreamFailure>>;
@@ -349,6 +359,8 @@ struct AttemptDriver<'a, L, M, U, T, W> {
     /// The last send failed after its bytes left the process: whether the
     /// provider acted on the request is unknown.
     uncertain_send: bool,
+    request_body: Vec<u8>,
+    repairs: Vec<RequestRepair>,
 }
 
 /// Run one attempt machine through its three effect ports.
@@ -368,6 +380,7 @@ where
     T: TimerPort,
     W: WireAdapter,
 {
+    let request_body = request.body.to_vec();
     AttemptDriver {
         machine,
         request,
@@ -389,6 +402,8 @@ where
         terminal_settlements: 0,
         used_accounts: Vec::new(),
         uncertain_send: false,
+        request_body,
+        repairs: Vec::new(),
     }
     .run()
     .await
@@ -460,6 +475,11 @@ where
                         }
                         next = Some(self.dispatch().await?);
                         break;
+                    }
+                    AttemptAction::Repair(_repair) => {
+                        self.settle_for_redispatch();
+                        self.terminal_settlements += 1;
+                        return self.finish(unknown_facts(false, TerminalEvent::UpstreamError));
                     }
                     AttemptAction::Rotate(outcome) => {
                         if self.dispatches >= self.request.request_budget {
@@ -535,14 +555,18 @@ where
         let mut rendered = Vec::new();
         if let Err(error) = self
             .wire
-            .render(self.request.facts, self.request.body, &mut rendered)
+            .render(self.request.facts, &self.request_body, &mut rendered)
         {
             self.release_after_error(LeaseOutcome::Unknown);
             return Err(DriverError::Wire(error));
         }
 
         let lease = &self.active.as_ref().ok_or(DriverError::MissingLease)?.lease;
-        let reply = match self.upstream_port.send(lease, &rendered).await {
+        let reply = match self
+            .upstream_port
+            .send(lease, &rendered, &self.repairs)
+            .await
+        {
             Ok(reply) => reply,
             Err(UpstreamFailure::BeforeBytes) => {
                 return self
@@ -584,6 +608,12 @@ where
                 return Err(DriverError::Wire(error));
             }
         };
+        if matches!(
+            verdict,
+            Verdict::LongContextRejected | Verdict::SpeedRejected
+        ) {
+            verdict = Verdict::RequestRejected;
+        }
         if verdict == Verdict::RetryableFailure {
             if self.retryable_rotation_allowed(reply.response) {
                 self.replays = self.replays.saturating_add(1);
@@ -997,6 +1027,8 @@ mod tests {
     #[derive(Clone)]
     struct UpstreamDouble {
         sends: Arc<Mutex<usize>>,
+        sent_bytes: Arc<Mutex<Vec<Vec<u8>>>>,
+        sent_repairs: Arc<Mutex<Vec<Vec<RequestRepair>>>>,
         completed_sends: Arc<Mutex<usize>>,
         cancelled_sends: Arc<Mutex<usize>>,
         next_calls: Arc<Mutex<usize>>,
@@ -1012,6 +1044,8 @@ mod tests {
         ) -> Self {
             Self {
                 sends: Arc::new(Mutex::new(0)),
+                sent_bytes: Arc::new(Mutex::new(Vec::new())),
+                sent_repairs: Arc::new(Mutex::new(Vec::new())),
                 completed_sends: Arc::new(Mutex::new(0)),
                 cancelled_sends: Arc::new(Mutex::new(0)),
                 next_calls: Arc::new(Mutex::new(0)),
@@ -1038,15 +1072,32 @@ mod tests {
         fn next_call_count(&self) -> usize {
             *self.next_calls.lock().expect("next call count lock")
         }
+
+        fn sent_bytes(&self) -> Vec<Vec<u8>> {
+            self.sent_bytes.lock().expect("sent bytes lock").clone()
+        }
+
+        fn sent_repairs(&self) -> Vec<Vec<RequestRepair>> {
+            self.sent_repairs.lock().expect("sent repairs lock").clone()
+        }
     }
 
     impl UpstreamPort for UpstreamDouble {
         fn send<'a>(
             &'a mut self,
             _lease: &'a Lease,
-            _bytes: &'a [u8],
+            bytes: &'a [u8],
+            repairs: &'a [RequestRepair],
         ) -> PortFuture<'a, Result<UpstreamReply, UpstreamFailure>> {
             *self.sends.lock().expect("send count lock") += 1;
+            self.sent_bytes
+                .lock()
+                .expect("sent bytes lock")
+                .push(bytes.to_vec());
+            self.sent_repairs
+                .lock()
+                .expect("sent repairs lock")
+                .push(repairs.to_vec());
             let completed = Arc::clone(&self.completed_sends);
             let cancelled = Arc::clone(&self.cancelled_sends);
             let script = Arc::clone(&self.script);
@@ -1116,6 +1167,7 @@ mod tests {
     struct WireDouble {
         verdicts: Arc<Mutex<VecDeque<Verdict>>>,
         classified_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+        edited_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
     }
 
     impl WireDouble {
@@ -1123,6 +1175,7 @@ mod tests {
             Self {
                 verdicts: Arc::new(Mutex::new(verdicts.into_iter().collect())),
                 classified_bodies: Arc::new(Mutex::new(Vec::new())),
+                edited_bodies: Arc::new(Mutex::new(Vec::new())),
             }
         }
 
@@ -1130,6 +1183,13 @@ mod tests {
             self.classified_bodies
                 .lock()
                 .expect("classified bodies lock")
+                .clone()
+        }
+
+        fn edited_bodies(&self) -> Vec<Vec<u8>> {
+            self.edited_bodies
+                .lock()
+                .expect("edited bodies lock")
                 .clone()
         }
     }
@@ -1180,10 +1240,23 @@ mod tests {
             &self,
             _facts: &RequestFacts,
             body: &[u8],
-            _edits: &[hv_inference::dispatch::wire::WireEdit],
+            edits: &[WireEdit],
             output: &mut Vec<u8>,
         ) -> Result<(), WireError> {
+            output.clear();
             output.extend_from_slice(body);
+            for edit in edits {
+                output.extend_from_slice(match edit {
+                    WireEdit::Model(_) => b"|model".as_slice(),
+                    WireEdit::RemoveSpeed => b"|speed".as_slice(),
+                    WireEdit::MaxTokens(_) => b"|max-tokens".as_slice(),
+                    WireEdit::MaxOutputTokens(_) => b"|max-output".as_slice(),
+                });
+            }
+            self.edited_bodies
+                .lock()
+                .expect("edited bodies lock")
+                .push(output.clone());
             Ok(())
         }
     }
@@ -1234,6 +1307,9 @@ mod tests {
             max_replays: 2,
             request_budget: 4,
             known_zero_statuses: &[],
+            advertises_long_context_beta: false,
+            fast_mode: false,
+            model_without_long_context_suffix: &facts.model,
         }
     }
 
@@ -2143,6 +2219,168 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_sends_again_on_the_same_lease_with_the_adapters_edit() {
+        let request_facts = facts();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::with_order(100, Arc::clone(&order));
+        let mut upstream =
+            UpstreamDouble::with_order([reply(400), reply(200)], [Ok(UpstreamEvent::End)], order);
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::LongContextRejected, Verdict::Accepted]);
+        let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+        attempt_request.advertises_long_context_beta = true;
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            attempt_request,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("long-context repair driver");
+        assert_eq!(report.response.map(|response| response.status), Some(200));
+        assert_eq!(*upstream.completed_sends.lock().expect("send count"), 2);
+        assert_eq!(lease.record.lock().expect("lease record").acquisitions, 1);
+        assert_eq!(
+            upstream.sent_repairs(),
+            vec![vec![], vec![RequestRepair::LongContext]]
+        );
+        let sent = upstream.sent_bytes();
+        let edited = wire.edited_bodies();
+        assert_eq!(edited.len(), 1);
+        assert_eq!(sent[1], edited[0]);
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
+        assert_eq!(settlements.len(), 2);
+        assert_eq!(settlements[0].site, SettlementSite::Explicit);
+        assert_eq!(settlements[0].amount, SettlementAmount::Reserved);
+        assert_eq!(
+            *money.order.lock().expect("order lock"),
+            vec![
+                "hold-acked",
+                "send",
+                "settle",
+                "hold-acked",
+                "send",
+                "settle"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fast_mode_repair_sends_again_on_the_same_lease_with_remove_speed() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new([reply(400), reply(200)], [Ok(UpstreamEvent::End)]);
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::SpeedRejected, Verdict::Accepted]);
+        let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+        attempt_request.fast_mode = true;
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            attempt_request,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("fast-mode repair driver");
+        assert_eq!(report.response.map(|response| response.status), Some(200));
+        assert_eq!(*upstream.completed_sends.lock().expect("send count"), 2);
+        assert_eq!(lease.record.lock().expect("lease record").acquisitions, 1);
+        assert_eq!(
+            upstream.sent_repairs(),
+            vec![vec![], vec![RequestRepair::FastMode]]
+        );
+        let sent = upstream.sent_bytes();
+        let edited = wire.edited_bodies();
+        assert_eq!(edited.len(), 1);
+        assert_eq!(sent[1], edited[0]);
+        let settlements = money
+            .record
+            .lock()
+            .expect("money record")
+            .settlements
+            .clone();
+        assert_eq!(settlements.len(), 2);
+        assert_eq!(settlements[0].site, SettlementSite::Explicit);
+        assert_eq!(settlements[0].amount, SettlementAmount::Reserved);
+    }
+
+    #[test]
+    fn a_request_that_cannot_take_the_repair_ends_request_rejected_with_one_send() {
+        let rows = [
+            (Verdict::LongContextRejected, false, false),
+            (Verdict::SpeedRejected, false, false),
+        ];
+        for (verdict, advertises_long_context_beta, fast_mode) in rows {
+            let request_facts = facts();
+            let mut lease = LeaseDouble::new(true, [true]);
+            let mut money = MoneyDouble::new(100);
+            let mut upstream = UpstreamDouble::new([reply(400)], []);
+            let mut timer = TimerDouble;
+            let wire = WireDouble::new([verdict]);
+            let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+            attempt_request.advertises_long_context_beta = advertises_long_context_beta;
+            attempt_request.fast_mode = fast_mode;
+            let report = poll_to_ready(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            ))
+            .expect("request rejection report");
+            assert_eq!(report.response.map(|response| response.status), Some(400));
+            assert_eq!(*upstream.completed_sends.lock().expect("send count"), 1);
+            assert_eq!(
+                money.record.lock().expect("money record").settlements.len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn a_repair_counts_against_the_request_budget() {
+        let request_facts = facts();
+        let mut lease = LeaseDouble::new(true, [true]);
+        let mut money = MoneyDouble::new(100);
+        let mut upstream = UpstreamDouble::new([reply(400)], []);
+        let mut timer = TimerDouble;
+        let wire = WireDouble::new([Verdict::LongContextRejected]);
+        let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+        attempt_request.advertises_long_context_beta = true;
+        attempt_request.request_budget = 1;
+        let report = poll_to_ready(run_attempt(
+            machine(),
+            attempt_request,
+            &mut lease,
+            &mut money,
+            &mut upstream,
+            &mut timer,
+            &wire,
+        ))
+        .expect("request budget report");
+        assert_eq!(report.response.map(|response| response.status), Some(400));
+        assert_eq!(*upstream.completed_sends.lock().expect("send count"), 1);
+        assert!(wire.edited_bodies().is_empty());
+        assert_eq!(
+            money.record.lock().expect("money record").settlements.len(),
+            1
+        );
+    }
+
+    #[test]
     fn attempt_budget_stops_further_rotations() {
         let request_facts = facts();
         let mut lease = LeaseDouble::new(true, [true, true, true, true]);
@@ -2512,6 +2750,8 @@ mod tests {
             Verdict::AuthenticationRejected,
             Verdict::ModelUnavailable,
             Verdict::RequestRejected,
+            Verdict::LongContextRejected,
+            Verdict::SpeedRejected,
             Verdict::BalanceExhausted,
             Verdict::RetryableFailure,
             Verdict::TerminalFailure,
@@ -2524,6 +2764,8 @@ mod tests {
                 Verdict::AuthenticationRejected => "authentication_rejected",
                 Verdict::ModelUnavailable => "model_unavailable",
                 Verdict::RequestRejected => "request_rejected",
+                Verdict::LongContextRejected => "long_context_rejected",
+                Verdict::SpeedRejected => "speed_rejected",
                 Verdict::BalanceExhausted => "balance_exhausted",
                 Verdict::RetryableFailure => "retryable_failure",
                 Verdict::TerminalFailure => "terminal_failure",

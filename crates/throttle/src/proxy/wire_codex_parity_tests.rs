@@ -229,6 +229,58 @@ mod parity {
         report_cases("Responses guard", count);
     }
 
+    #[test]
+    fn codex_never_classifies_request_repairs() {
+        let recorded = [
+            (429, recording!("headers-both-windows.json")),
+            (429, recording!("headers-far-future-reset.json")),
+            (429, recording!("headers-limited-unsaturated.json")),
+            (429, recording!("headers-signal-saturation.json")),
+            (429, recording!("headers-weekly-primary.json")),
+            (200, recording!("resource-poll-exhausted.body.json")),
+            (200, recording!("sse-rate-limits-current.sse")),
+            (200, recording!("sse-rate-limits-legacy.sse")),
+            (200, recording!("sse-rate-limits-primary-only.sse")),
+            (200, recording!("sse-rate-limits-relative-reset.sse")),
+            (200, recording!("sse-response-failed-server-is-overloaded.sse")),
+            (200, recording!("sse-response-failed-slow-down.sse")),
+            (200, recording!("sse-usage-omitted.sse")),
+            (
+                403,
+                include_bytes!("../../tests/fixtures/wire_verdicts/proxy-entitlement-denial.body.json")
+                    .as_slice(),
+            ),
+            (
+                429,
+                include_bytes!("../../tests/fixtures/wire_verdicts/proxy-rate-limit-diagnostic.body.json")
+                    .as_slice(),
+            ),
+        ];
+        let markers = [
+            br#"{"error":{"message":"long context beta"}}"#.as_slice(),
+            br#"{"error":{"message":"not yet available for this subscription"}}"#.as_slice(),
+            br#"{"error":{"message":"unknown parameter speed"}}"#.as_slice(),
+        ];
+        let mut cases = 0usize;
+        for (status, body) in recorded.into_iter().chain(markers.into_iter().map(|body| (400, body))) {
+            let actual = CodexWireAdapter
+                .classify(
+                    &ResponseFacts {
+                        status,
+                        retry_after_ms: None,
+                    },
+                    body,
+                )
+                .expect("recorded body is classifiable");
+            assert!(!matches!(
+                actual,
+                Verdict::LongContextRejected | Verdict::SpeedRejected
+            ));
+            cases += 1;
+        }
+        assert!(cases > 0);
+    }
+
     #[tokio::test]
     async fn scan_reports_the_legacy_usage_and_terminal() {
         let mut count = 0;
