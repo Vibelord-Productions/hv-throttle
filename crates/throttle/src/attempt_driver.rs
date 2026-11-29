@@ -894,6 +894,8 @@ mod tests {
     use hv_inference::admission::trace::WaitTrace;
     use hv_inference::dispatch::tap::StreamMarker;
 
+    type ObservedRequestFacts = (String, Option<String>);
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct LeaseRecord {
         acquisitions: usize,
@@ -990,7 +992,7 @@ mod tests {
     #[derive(Clone)]
     struct MoneyDouble {
         record: Arc<Mutex<MoneyRecord>>,
-        observed_facts: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        observed_facts: Arc<Mutex<Vec<ObservedRequestFacts>>>,
         refuse: bool,
         refuse_on_call: Option<usize>,
         reserved: u64,
@@ -1021,7 +1023,7 @@ mod tests {
             money
         }
 
-        fn observed_facts(&self) -> Vec<(String, Option<String>)> {
+        fn observed_facts(&self) -> Vec<ObservedRequestFacts> {
             self.observed_facts
                 .lock()
                 .expect("observed money facts lock")
@@ -1040,10 +1042,7 @@ mod tests {
                 .expect("observed money facts lock")
                 .push((
                     facts.model.as_str().to_owned(),
-                    facts
-                        .speed
-                        .as_ref()
-                        .map(|speed| speed.as_str().to_owned()),
+                    facts.speed.as_ref().map(|speed| speed.as_str().to_owned()),
                 ));
             let record = Arc::clone(&self.record);
             let reserved = self.reserved;
@@ -1224,7 +1223,7 @@ mod tests {
         verdicts: Arc<Mutex<VecDeque<Verdict>>>,
         classified_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
         edited_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
-        rendered_facts: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        rendered_facts: Arc<Mutex<Vec<ObservedRequestFacts>>>,
         fixed_edit_body: Option<Vec<u8>>,
     }
 
@@ -1262,7 +1261,7 @@ mod tests {
                 .clone()
         }
 
-        fn rendered_facts(&self) -> Vec<(String, Option<String>)> {
+        fn rendered_facts(&self) -> Vec<ObservedRequestFacts> {
             self.rendered_facts
                 .lock()
                 .expect("rendered facts lock")
@@ -1282,10 +1281,7 @@ mod tests {
                 .expect("rendered facts lock")
                 .push((
                     facts.model.as_str().to_owned(),
-                    facts
-                        .speed
-                        .as_ref()
-                        .map(|speed| speed.as_str().to_owned()),
+                    facts.speed.as_ref().map(|speed| speed.as_str().to_owned()),
                 ));
             output.extend_from_slice(body);
             Ok(())
@@ -2412,13 +2408,12 @@ mod tests {
     #[test]
     fn after_a_repair_the_hold_and_the_render_get_the_facts_of_the_edited_body() {
         let fast_body = br#"{"model":"fast-model","stream":true,"speed":"fast"}"#;
-        let fast_facts = RequestFacts::from_body(fast_body, RequestClass::Main).expect("fast facts");
+        let fast_facts =
+            RequestFacts::from_body(fast_body, RequestClass::Main).expect("fast facts");
         let mut fast_lease = LeaseDouble::new(true, [true]);
         let mut fast_money = MoneyDouble::new(100);
-        let mut fast_upstream = UpstreamDouble::new(
-            [reply(400), reply(200)],
-            [Ok(UpstreamEvent::End)],
-        );
+        let mut fast_upstream =
+            UpstreamDouble::new([reply(400), reply(200)], [Ok(UpstreamEvent::End)]);
         let mut fast_timer = TimerDouble;
         let fast_wire = WireDouble::with_fixed_edit_body(
             [Verdict::SpeedRejected, Verdict::Accepted],
@@ -2446,14 +2441,13 @@ mod tests {
         assert_eq!(fast_wire.rendered_facts(), expected_fast_facts);
 
         let long_body = br#"{"model":"long-model-1m","stream":true}"#;
-        let long_facts = RequestFacts::from_body(long_body, RequestClass::Main).expect("long facts");
+        let long_facts =
+            RequestFacts::from_body(long_body, RequestClass::Main).expect("long facts");
         let long_model_without_suffix = Name::new("long-model").expect("long model");
         let mut long_lease = LeaseDouble::new(true, [true]);
         let mut long_money = MoneyDouble::new(100);
-        let mut long_upstream = UpstreamDouble::new(
-            [reply(400), reply(200)],
-            [Ok(UpstreamEvent::End)],
-        );
+        let mut long_upstream =
+            UpstreamDouble::new([reply(400), reply(200)], [Ok(UpstreamEvent::End)]);
         let mut long_timer = TimerDouble;
         let long_wire = WireDouble::with_fixed_edit_body(
             [Verdict::LongContextRejected, Verdict::Accepted],
