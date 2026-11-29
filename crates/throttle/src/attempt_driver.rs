@@ -15,9 +15,7 @@ use hv_contracts::ident::Name;
 use hv_inference::admission::owner::core::{AccountRef, Lease, LeaseOutcome, Refusal, Tick};
 use hv_inference::dispatch::attempt::{AttemptAction, AttemptError, AttemptEvent, AttemptMachine};
 use hv_inference::dispatch::tap::{StreamFacts, TerminalEvent, UsageFacts};
-use hv_inference::dispatch::wire::{
-    RequestRepair, ResponseFacts, Verdict, WireAdapter, WireEdit, WireError,
-};
+use hv_inference::dispatch::wire::{RequestRepair, ResponseFacts, Verdict, WireAdapter, WireError};
 use hv_inference::http::facts::RequestFacts;
 
 /// A port's answer. It is `Send`, so the future of one driver run can be
@@ -552,6 +550,7 @@ where
             }
         }
 
+        let _model_without_long_context_suffix = self.request.model_without_long_context_suffix;
         let mut rendered = Vec::new();
         if let Err(error) = self
             .wire
@@ -856,6 +855,7 @@ mod tests {
     use hv_inference::admission::owner::core::{LeaseId, ModelFamily};
     use hv_inference::admission::trace::WaitTrace;
     use hv_inference::dispatch::tap::StreamMarker;
+    use hv_inference::dispatch::wire::WireEdit;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct LeaseRecord {

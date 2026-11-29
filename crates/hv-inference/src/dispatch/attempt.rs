@@ -364,10 +364,15 @@ impl AttemptMachine {
             // for this rotation (HV-TRR-45). The machine lacks those facts, so
             // this arm does not mean an unconditional rotation.
             Verdict::RetryableFailure => self.rotate_or_settle(),
-            Verdict::RequestRejected
-            | Verdict::LongContextRejected
-            | Verdict::SpeedRejected
-            | Verdict::TerminalFailure => {
+            Verdict::RequestRejected | Verdict::TerminalFailure => {
+                self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+            }
+            Verdict::LongContextRejected => {
+                let _already_repaired = self.long_context_repaired;
+                self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+            }
+            Verdict::SpeedRejected => {
+                let _already_repaired = self.fast_mode_repaired;
                 self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
             }
         }
