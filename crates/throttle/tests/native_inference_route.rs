@@ -4819,8 +4819,8 @@ async fn the_cache_marks_reach_the_calls_first_account_and_never_a_replay_on_ano
 /// HTTP 503 and never 429"): a refusal the in-process serve pipeline's own
 /// ingress makes after the operation is in custody, with no provider attempt,
 /// is the port's capacity answer, carrying the ingress Retry-After. The
-/// ingress's parse deadline is set to 1 ms and the call's prompt is 16 MiB of
-/// escapes, far slower to parse, so the pipeline refuses
+/// ingress's parse deadline is set to 1 ms and the call's prompt is about 7 MiB
+/// of newlines (14 MiB escaped), far slower to parse, so the pipeline refuses
 /// `ingress_parse_timeout` (as the ingress manifest's own parse-deadline test
 /// does). Before, it reached the engine as `Failed { upstream_status_503 }`,
 /// with the Retry-After dropped.
@@ -4834,11 +4834,19 @@ async fn a_local_ingress_refusal_after_custody_is_the_capacity_answer() {
         config.server.ingress.retry_after_secs = 7;
     })
     .await;
-    let big = "\n".repeat(16 * 1024 * 1024);
+    // One user message of 48 text parts of 150 KiB of newlines each (a text
+    // part holds at most 160 KiB, a message at most 64 parts): about 7 MiB
+    // of text, twice that once escaped, far slower to parse than 1 ms.
+    let part = "\n".repeat(150 * 1024);
+    let parts = (0..48)
+        .map(|_| Part::Text {
+            text: Content::new(&part).unwrap(),
+        })
+        .collect();
     let call = request(
         daemon.revision,
         sonnet(),
-        vec![text(PromptRole::User, &big)],
+        vec![message(PromptRole::User, parts)],
         None,
     );
     let reply = infer(&daemon.socket, &encode(&call)).await;
