@@ -2296,6 +2296,44 @@ mod tests {
         assert_eq!(gate.open_reserved("commission"), 0);
     }
 
+    /// VIBE-3851 (the coordinator's red): a hand-written configuration whose
+    /// account has provider `anthropic` and holds an API key bills per call.
+    /// The call's context, built as the route builds it from the
+    /// configuration, reads as one an API key can serve, and a model with no
+    /// price is refused under a ceiling before anything is sent.
+    #[test]
+    fn a_hand_written_anthropic_account_with_an_api_key_refuses_an_unpriced_call() {
+        use super::super::per_call_account_tests::{account, config_with, key};
+        let config = config_with(vec![account(
+            "main",
+            "max",
+            crate::provider::Provider::Anthropic,
+            key("planted-hand-written-key-0001"),
+        )]);
+        let routed = context(None, false)
+            .with_api_key_accounts(super::super::api_key_account_names(&config));
+        assert_eq!(
+            PoolBilling::of(&routed),
+            PoolBilling::ApiKeyCanServe,
+            "OBSERVED the billing of a pool whose one account holds an API key under provider \
+             anthropic; EXPECTED billed per call"
+        );
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
+        let allow = budget(100);
+        let Err(refusal) =
+            gate.admit_for("local", "commission", &allow, 0, PoolBilling::of(&routed))
+        else {
+            panic!(
+                "OBSERVED a model with no price admitted under a ceiling on a hand-written \
+                 account that holds an API key; EXPECTED it refused before anything is sent"
+            );
+        };
+        assert_eq!(refused_detail(&refusal), UNPRICED_DETAIL);
+        assert_eq!(gate.open_reserved("commission"), 0);
+    }
+
     /// The figures of a refusal (VIBE-3167): the estimate beside the settled
     /// amount, the calls the two sums count, the kept reservation in the
     /// reserved figure, and the API-key calls with no amount whose

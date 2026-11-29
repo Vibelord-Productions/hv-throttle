@@ -11070,7 +11070,18 @@ async fn cmd_start(
         if !config_exists {
             return Ok(());
         }
-        let mut config = crate::website::load_config_resolved(config_override.as_deref())?;
+        // VIBE-3851: a value only the built-in recorded test account may use
+        // ends the start with the FINAL line, naming this file and Throttle.
+        let mut config =
+            crate::website::load_config_resolved(config_override.as_deref()).map_err(|error| {
+                match error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<crate::config::ReservedValueRefusal>())
+                {
+                    Some(reserved) => anyhow::anyhow!(reserved.line(&config_p, "Throttle")),
+                    None => error,
+                }
+            })?;
         let client_routing_ownership =
             global_client_routing_ownership(&config, config_override.as_deref(), port_override);
         let host = host_override.unwrap_or_else(|| config.server.host.clone());
