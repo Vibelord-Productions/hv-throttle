@@ -12332,6 +12332,31 @@ daily_budget_usd = 1.0
         );
     }
 
+    /// VIBE-3851 (the coordinator's ruling on rocket-review's P1): a key that
+    /// starts with a recording's replay prefix is exempt from per-call
+    /// billing, and only the daemon mints one for its recorded account. A
+    /// configuration file that writes such a key is refused before any
+    /// credential is read, so a real key carrying the prefix cannot slip
+    /// past billing.
+    #[test]
+    fn a_configuration_file_may_not_write_a_recording_key() {
+        let text = "schema_version = 5\n[pools.claude]\nport = 8082\n[[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\ncredential_source = \"throttle_store\"\ncredential_id = \"main\"\napi_key = \"recorded-planted0false0never0real0000\"\n";
+        let said = match try_load_exact_config_from_str(text) {
+            Ok(_) => panic!(
+                "OBSERVED a configuration writing a \"recorded-\" key loaded; EXPECTED it \
+                 refused, naming the account"
+            ),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(
+            said.contains("'main'")
+                && said.contains(crate::credential::REPLAY_KEY_PREFIX)
+                && !said.contains("planted0false"),
+            "OBSERVED the refusal {said:?}; EXPECTED it to name the account and the reserved \
+             prefix, never the key"
+        );
+    }
+
     fn try_load_config_from_str(contents: &str) -> Result<Config> {
         // Append a minimal valid account so `load_config` (which requires at least
         // one serving authority) exercises the caller's intended resolution path
