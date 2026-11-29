@@ -2129,6 +2129,74 @@ mod tests {
         assert_eq!(records[0].site, SettlementSite::Explicit);
     }
 
+    // The rotation gate is the driver's own decision. These three closings
+    // are not rows of the table below: a request that is not replay safe, a
+    // spent request budget, and a retryable verdict on a status outside the
+    // server range.
+    #[test]
+    fn the_retryable_failure_gate_also_closes_for_an_unsafe_replay_a_spent_budget_and_another_status(
+    ) {
+        let rows: [(&str, bool, u32, u16); 3] = [
+            ("the request is not replay safe", false, 4, 500),
+            ("the request budget is spent", true, 1, 500),
+            ("the status is outside the server range", true, 4, 408),
+        ];
+        for (name, replay_safe, budget, status) in rows {
+            let request_facts = facts();
+            let mut lease = LeaseDouble::new(true, [true, true]);
+            let mut money = MoneyDouble::new(100);
+            let mut upstream =
+                UpstreamDouble::new([reply(status), reply(200)], [Ok(UpstreamEvent::End)]);
+            let mut timer = TimerDouble;
+            let wire = WireDouble::new([Verdict::RetryableFailure, Verdict::Accepted]);
+            let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
+            attempt_request.replay_safe = replay_safe;
+            attempt_request.request_budget = budget;
+            let report = poll_to_ready(run_attempt(
+                machine(),
+                attempt_request,
+                &mut lease,
+                &mut money,
+                &mut upstream,
+                &mut timer,
+                &wire,
+            ))
+            .expect("the gated answer is returned");
+            assert_eq!(
+                report.response.map(|response| response.status),
+                Some(status),
+                "OBSERVED {:?} when {name}; EXPECTED the first answer returned",
+                report.response
+            );
+            let sends = *upstream.completed_sends.lock().expect("send count");
+            assert_eq!(
+                sends, 1,
+                "OBSERVED {sends} sends when {name}; EXPECTED no second dispatch"
+            );
+            let lease_record = lease.record.lock().expect("lease record").clone();
+            assert_eq!(
+                lease_record.acquisitions, 1,
+                "OBSERVED {lease_record:?} when {name}; EXPECTED no second account"
+            );
+            let settlements = money
+                .record
+                .lock()
+                .expect("money record")
+                .settlements
+                .clone();
+            assert_eq!(
+                settlements.len(),
+                1,
+                "OBSERVED {settlements:?} when {name}; EXPECTED one settlement"
+            );
+            assert_eq!(settlements[0].amount, SettlementAmount::Reserved, "{name}");
+        }
+        println!(
+            "the_retryable_failure_gate_also_closes_for_an_unsafe_replay_a_spent_budget_and_another_status_cases={}",
+            rows.len()
+        );
+    }
+
     #[test]
     fn retryable_failure_gate_requires_replay_safe_provider_and_budget() {
         for (name, class, replay_safe, provider_executed_tool, max_replays, budget) in [
