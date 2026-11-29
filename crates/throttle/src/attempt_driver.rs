@@ -87,7 +87,7 @@ impl LeaseGuard {
 
 impl Drop for LeaseGuard {
     fn drop(&mut self) {
-        drop(self.release.take());
+        self.terminal(LeaseOutcome::Cancelled);
     }
 }
 
