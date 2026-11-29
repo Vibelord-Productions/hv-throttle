@@ -635,35 +635,47 @@ mod program {
         };
         links.sort();
         links.dedup();
-        let resolve_all = |paths: &[PathBuf]| -> Vec<PathBuf> {
-            paths
-                .iter()
-                .map(PathBuf::as_path)
-                .filter_map(resolve)
-                .collect()
+        // Only a path that does not exist is left out; any other error
+        // (EACCES behind a folder a command made unreadable, ELOOP, EIO)
+        // refuses the boundary, so no cover is ever dropped silently
+        // (rocket-review's F1 on 2a).
+        let resolve_all = |paths: &[PathBuf]| -> Result<Vec<PathBuf>, Refusal> {
+            let mut kept = Vec::with_capacity(paths.len());
+            for path in paths {
+                if let Some(at) = resolve(path)? {
+                    kept.push(at);
+                }
+            }
+            Ok(kept)
         };
+        let mut hide_except = Vec::with_capacity(plan.hide_except.len());
+        for (folder, names) in &plan.hide_except {
+            if let Some(at) = resolve(folder)? {
+                hide_except.push((at, names.clone()));
+            }
+        }
+        let mut read_only = Vec::with_capacity(plan.read_only.len());
+        for path in &plan.read_only {
+            match made.iter().find(|entry| entry.path == *path) {
+                Some(entry) => read_only.push(entry.at.clone()),
+                None => {
+                    if let Some(at) = resolve(path)? {
+                        read_only.push(at);
+                    }
+                }
+            }
+        }
         Ok(Resolved {
-            hide: resolve_all(&hide),
-            hide_files: resolve_all(&plan.hide_files),
-            hide_except: plan
-                .hide_except
-                .iter()
-                .filter_map(|(folder, names)| resolve(folder).map(|f| (f, names.clone())))
-                .collect(),
-            read_only: plan
-                .read_only
-                .iter()
-                .filter_map(|path| match made.iter().find(|entry| entry.path == *path) {
-                    Some(entry) => Some(entry.at.clone()),
-                    None => resolve(path),
-                })
-                .collect(),
-            pin: resolve_all(&plan.pin),
+            hide: resolve_all(&hide)?,
+            hide_files: resolve_all(&plan.hide_files)?,
+            hide_except,
+            read_only,
+            pin: resolve_all(&plan.pin)?,
             made: made.into_iter().map(|entry| (entry.at, entry.id)).collect(),
             links,
             private,
             runtime,
-            bind_in: resolve_all(&plan.bind_in),
+            bind_in: resolve_all(&plan.bind_in)?,
         })
     }
 
@@ -720,8 +732,18 @@ mod program {
     }
 
     /// The canonical path of `path`, or `None` when it does not exist.
-    fn resolve(path: &Path) -> Option<PathBuf> {
-        std::fs::canonicalize(path).ok()
+    /// Every other error refuses the boundary (step `folder`): a path that
+    /// exists but cannot be read (a folder above it made unreadable) would
+    /// otherwise drop its cover while the shell still ran contained.
+    fn resolve(path: &Path) -> Result<Option<PathBuf>, Refusal> {
+        match std::fs::canonicalize(path) {
+            Ok(at) => Ok(Some(at)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Refusal::new(
+                "folder",
+                format!("{} cannot be read to be covered ({error})", path.display()),
+            )),
+        }
     }
 
     /// Every path the plan names, as it names them: what it hides, keeps
@@ -3988,6 +4010,40 @@ mod tests {
         assert!(
             held.is_ok(),
             "OBSERVED a link held in place refused: {held:?}"
+        );
+    }
+
+    /// rocket-review's F1 on 2a: a cover whose path exists but cannot be
+    /// read refuses the boundary; it is never dropped while the shell still
+    /// runs contained. The path is made unreadable by a link that loops,
+    /// which refuses even root (a folder made 0000 would not). An absent
+    /// path is still left out.
+    #[test]
+    fn a_cover_whose_path_cannot_be_read_refuses_the_boundary() {
+        let base = scratch_home("unreadable-cover");
+        std::os::unix::fs::symlink("loop", base.join("loop")).expect("a link that loops");
+        let credential = base.join("loop/.credentials.json");
+        let plan = Plan {
+            hide_files: vec![credential.clone()],
+            ..Plan::default()
+        };
+        match program::mounts_for(&plan) {
+            Err(refusal) => assert!(
+                refusal.step == "folder" && refusal.why.contains("cannot be read to be covered"),
+                "OBSERVED the refusal {refusal:?}; EXPECTED step folder, \"… cannot be read to be covered\""
+            ),
+            Ok(mounts) => panic!(
+                "OBSERVED the preparation drop the cover of {} and go on with {mounts:?}; EXPECTED the boundary refused",
+                credential.display()
+            ),
+        }
+        let absent = Plan {
+            hide_files: vec![base.join("absent/.credentials.json")],
+            ..Plan::default()
+        };
+        assert!(
+            program::mounts_for(&absent).is_ok(),
+            "an absent cover is left out, not refused"
         );
     }
 
