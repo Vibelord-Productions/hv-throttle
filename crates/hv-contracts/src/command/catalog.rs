@@ -4777,7 +4777,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         path: &["work", "project", "show"],
         args: &[Arg::positional("project", true, false)],
         cli: "hyper work project show <project>",
-        label: "Show a work project",
+        label: "Show work project",
         summary: "Show one Work Project of the caller's own record scope. A read: it writes nothing and is served ahead of the way-back guard (VIBE-4012); a Project of another scope, or one that does not exist, answers Work's typed not_found.",
         family: "work",
         product: "Hypervibe",
