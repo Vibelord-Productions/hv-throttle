@@ -1246,6 +1246,7 @@ mod tests {
         edited_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
         rendered_facts: Arc<Mutex<Vec<ObservedRequestFacts>>>,
         scanned_frames: Arc<Mutex<Vec<Vec<u8>>>>,
+        asked_edits: Arc<Mutex<Vec<Vec<WireEdit>>>>,
         fixed_edit_body: Option<Vec<u8>>,
     }
 
@@ -1257,6 +1258,7 @@ mod tests {
                 edited_bodies: Arc::new(Mutex::new(Vec::new())),
                 rendered_facts: Arc::new(Mutex::new(Vec::new())),
                 scanned_frames: Arc::new(Mutex::new(Vec::new())),
+                asked_edits: Arc::new(Mutex::new(Vec::new())),
                 fixed_edit_body: None,
             }
         }
@@ -1296,6 +1298,11 @@ mod tests {
                 .lock()
                 .expect("scanned frames lock")
                 .clone()
+        }
+
+        /// The edits of each `edit` call, in the order the driver asked.
+        fn asked_edits(&self) -> Vec<Vec<WireEdit>> {
+            self.asked_edits.lock().expect("asked edits lock").clone()
         }
     }
 
@@ -1359,6 +1366,10 @@ mod tests {
             edits: &[WireEdit],
             output: &mut Vec<u8>,
         ) -> Result<(), WireError> {
+            self.asked_edits
+                .lock()
+                .expect("asked edits lock")
+                .push(edits.to_vec());
             output.clear();
             if let Some(fixed_edit_body) = &self.fixed_edit_body {
                 output.extend_from_slice(fixed_edit_body);
@@ -2409,9 +2420,14 @@ mod tests {
         let mut upstream =
             UpstreamDouble::with_order([reply(400), reply(200)], [Ok(UpstreamEvent::End)], order);
         let mut timer = TimerDouble;
-        let wire = WireDouble::new([Verdict::LongContextRejected, Verdict::Accepted]);
+        let wire = WireDouble::with_fixed_edit_body(
+            [Verdict::LongContextRejected, Verdict::Accepted],
+            br#"{"model":"edited-model","stream":true}"#,
+        );
+        let model_without_suffix = Name::new("model-without-suffix").expect("model");
         let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
         attempt_request.advertises_long_context_beta = true;
+        attempt_request.model_without_long_context_suffix = &model_without_suffix;
         let report = poll_to_ready(run_attempt(
             machine(),
             attempt_request,
@@ -2428,6 +2444,11 @@ mod tests {
         assert_eq!(
             upstream.sent_repairs(),
             vec![vec![], vec![RequestRepair::LongContext]]
+        );
+        assert_eq!(
+            wire.asked_edits(),
+            vec![vec![WireEdit::Model(model_without_suffix.clone())]],
+            "the long-context repair asks for the request's model without its suffix"
         );
         let sent = upstream.sent_bytes();
         let edited = wire.edited_bodies();
@@ -2462,7 +2483,10 @@ mod tests {
         let mut money = MoneyDouble::new(100);
         let mut upstream = UpstreamDouble::new([reply(400), reply(200)], [Ok(UpstreamEvent::End)]);
         let mut timer = TimerDouble;
-        let wire = WireDouble::new([Verdict::SpeedRejected, Verdict::Accepted]);
+        let wire = WireDouble::with_fixed_edit_body(
+            [Verdict::SpeedRejected, Verdict::Accepted],
+            br#"{"model":"edited-model","stream":true}"#,
+        );
         let mut attempt_request = request(&request_facts, ProviderClass::Subscription);
         attempt_request.fast_mode = true;
         let report = poll_to_ready(run_attempt(
@@ -2481,6 +2505,11 @@ mod tests {
         assert_eq!(
             upstream.sent_repairs(),
             vec![vec![], vec![RequestRepair::FastMode]]
+        );
+        assert_eq!(
+            wire.asked_edits(),
+            vec![vec![WireEdit::RemoveSpeed]],
+            "the fast-mode repair asks for the speed member to be removed"
         );
         let sent = upstream.sent_bytes();
         let edited = wire.edited_bodies();
