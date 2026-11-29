@@ -4854,12 +4854,13 @@ async fn a_local_ingress_refusal_after_custody_is_the_capacity_answer() {
             && matches!(
                 error,
                 Ok(hv_contracts::ports::inference::InferenceError::Capacity {
+                    cause: hv_contracts::ports::inference::CapacityCause::Concurrency,
                     retry_after_ms: Some(7_000),
                     ..
                 })
             ),
         "OBSERVED status {} and body {} for a local ingress refusal after custody; EXPECTED HTTP 503 \
-         and the port's Capacity answer with retry_after_ms 7000",
+         and the port's Capacity answer, cause concurrency, with retry_after_ms 7000",
         reply.status,
         String::from_utf8_lossy(&reply.body[..reply.body.len().min(400)])
     );

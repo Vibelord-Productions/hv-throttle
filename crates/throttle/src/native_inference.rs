@@ -559,6 +559,14 @@ pub const CAPACITY_STATUS: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 /// whose local pool it is; a typed `concurrency` or `budget` cause comes
 /// with the admission checks that know it (team wave PR 6).
 pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
+    capacity_response_with(CapacityCause::Pool, headers, detail)
+}
+
+/// [`capacity_response`] under `cause`: the pool's own refusal is
+/// [`CapacityCause::Pool`]; a refusal of the model service's own intake
+/// (VIBE-4059) is [`CapacityCause::Concurrency`], since the ingress
+/// manifest says its pressure is not a provider or pool capacity statement.
+pub fn capacity_response_with(cause: CapacityCause, headers: &HeaderMap, detail: &str) -> Response {
     let retry_after_ms = headers
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -567,7 +575,7 @@ pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
     let detail_text = ShortText::new(detail)
         .unwrap_or_else(|_| ShortText::new("no capacity").expect("a static text"));
     let error = InferenceError::Capacity {
-        cause: CapacityCause::Pool,
+        cause,
         scope: CapacityScope::Person,
         retry_after_ms,
         run_budget: None,
@@ -2991,6 +2999,11 @@ pub enum UnservedAnswer {
     /// operation's claim released. The caller may send the same operation
     /// again, and the engine does.
     Capacity,
+    /// The model service's own intake refused the call after its claim,
+    /// before any provider attempt (VIBE-4059): the port's capacity answer
+    /// under [`CapacityCause::Concurrency`], with the intake's Retry-After,
+    /// and the claim released as a refusal.
+    LocalCapacity,
     /// A failed call: the attempts' lines and one `Failed` line under this
     /// status. The engine sends nothing again on it.
     Failed(StatusCode),
@@ -3018,6 +3031,41 @@ pub fn unserved_answer(status: StatusCode, attempts: &[NativeAttempt]) -> Unserv
     } else {
         UnservedAnswer::Capacity
     }
+}
+
+/// The header that names a typed refusal of the serve pipeline
+/// (`IngressRefusal::render`), and the prefix of the intake's own codes.
+const PIPELINE_REFUSAL_HEADER: &str = "x-throttle-refusal";
+const INGRESS_REFUSAL_PREFIX: &str = "ingress_";
+
+/// The answer for `status` with its `headers` after `attempts`
+/// ([`unserved_answer`], plus VIBE-4059): a 503 the serve pipeline's own
+/// intake made (`x-throttle-refusal: ingress_…`), retryable (it carries a
+/// `Retry-After`), after NO provider attempt, is
+/// [`UnservedAnswer::LocalCapacity`]. A 503 after an attempt, or with no
+/// intake code, is a provider's answer and stays a failed call.
+pub fn unserved_answer_with(
+    status: StatusCode,
+    headers: &HeaderMap,
+    attempts: &[NativeAttempt],
+) -> UnservedAnswer {
+    if status == StatusCode::SERVICE_UNAVAILABLE
+        && attempts.is_empty()
+        && headers.contains_key(header::RETRY_AFTER)
+        && ingress_refusal_code(headers).is_some()
+    {
+        return UnservedAnswer::LocalCapacity;
+    }
+    unserved_answer(status, attempts)
+}
+
+/// The intake's refusal code in `headers`, when the serve pipeline's intake
+/// made the answer.
+fn ingress_refusal_code(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(PIPELINE_REFUSAL_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|code| code.starts_with(INGRESS_REFUSAL_PREFIX))
 }
 
 /// The reason word of a call that ended failed after an attempt on an
@@ -3055,10 +3103,16 @@ pub fn answer_unserved(
     request: &InferenceRequest,
     context: &NativeRouteContext,
 ) -> Response {
-    match unserved_answer(status, &context.attempts()) {
+    match unserved_answer_with(status, headers, &context.attempts()) {
         UnservedAnswer::Capacity => {
             claim.release_refused();
             capacity_response(headers, "the pool has no capacity for this call now")
+        }
+        UnservedAnswer::LocalCapacity => {
+            claim.release_refused();
+            // The detail is the intake's own refusal code, a machine word.
+            let code = ingress_refusal_code(headers).unwrap_or(INGRESS_REFUSAL_PREFIX);
+            capacity_response_with(CapacityCause::Concurrency, headers, code)
         }
         UnservedAnswer::Failed(status) => {
             claim.release();
@@ -3184,6 +3238,85 @@ mod tests {
             payload_digest: payload_digest(b"{}"),
             catalog_revision: String::new(),
         }
+    }
+
+    /// The headers of a real intake refusal, as the serve pipeline renders
+    /// them (`x-throttle-refusal`, `Retry-After`, `x-should-retry`).
+    fn intake_refusal_headers(refusal: crate::ingress_manifest::IngressRefusal) -> HeaderMap {
+        refusal.render(7).headers().clone()
+    }
+
+    /// VIBE-4059: a 503 the serve pipeline's own intake made after the claim,
+    /// before any provider attempt, is the port's capacity answer under
+    /// `concurrency`, with the intake's Retry-After; every retryable intake
+    /// refusal is.
+    #[test]
+    fn a_local_intake_refusal_with_no_attempt_is_the_capacity_answer() {
+        use crate::ingress_manifest::IngressRefusal;
+        for refusal in [
+            IngressRefusal::StreamsSaturated,
+            IngressRefusal::BytesSaturated,
+            IngressRefusal::ParseSaturated,
+            IngressRefusal::ParseTimeout,
+        ] {
+            let headers = intake_refusal_headers(refusal);
+            assert_eq!(
+                unserved_answer_with(StatusCode::SERVICE_UNAVAILABLE, &headers, &[]),
+                UnservedAnswer::LocalCapacity,
+                "OBSERVED a failed call for the intake refusal {}; EXPECTED the capacity answer",
+                refusal.code()
+            );
+        }
+        let response = capacity_response_with(
+            CapacityCause::Concurrency,
+            &intake_refusal_headers(IngressRefusal::ParseTimeout),
+            "ingress_parse_timeout",
+        );
+        assert_eq!(response.status(), CAPACITY_STATUS);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("7")
+        );
+    }
+
+    /// VIBE-4059's counterexamples: a provider's own 503 (after an attempt,
+    /// or with no intake code) stays a failed call, as does an intake code
+    /// after an attempt and an intake refusal that is not retryable.
+    #[test]
+    fn a_real_upstream_503_stays_a_failed_call() {
+        use crate::ingress_manifest::IngressRefusal;
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let mut plain = HeaderMap::new();
+        plain.insert(header::RETRY_AFTER, HeaderValue::from_static("7"));
+        assert_eq!(
+            unserved_answer_with(unavailable, &plain, &[attempt(false, 503)]),
+            UnservedAnswer::Failed(unavailable),
+            "a provider's 503 after an attempt"
+        );
+        assert_eq!(
+            unserved_answer_with(unavailable, &plain, &[]),
+            UnservedAnswer::Failed(unavailable),
+            "a 503 with no intake code"
+        );
+        assert_eq!(
+            unserved_answer_with(
+                unavailable,
+                &intake_refusal_headers(IngressRefusal::ParseTimeout),
+                &[attempt(false, 503)]
+            ),
+            UnservedAnswer::Failed(unavailable),
+            "an intake code after a provider attempt"
+        );
+        let mut not_retryable = intake_refusal_headers(IngressRefusal::ParseTimeout);
+        not_retryable.remove(header::RETRY_AFTER);
+        assert_eq!(
+            unserved_answer_with(unavailable, &not_retryable, &[]),
+            UnservedAnswer::Failed(unavailable),
+            "an intake refusal with no Retry-After"
+        );
     }
 
     fn requested() -> ModelRef {
