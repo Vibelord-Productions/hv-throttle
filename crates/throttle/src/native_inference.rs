@@ -631,9 +631,12 @@ pub fn api_key_account_names(config: &crate::config::Config) -> HashSet<String> 
 /// variable or kept in the local store (each resolves to the same
 /// credential). A signed-in account and an account with no credential are
 /// not. The recorded test account is billed by no provider and is not
-/// counted: its key names a recording (the recorded source's marker, or the
-/// replay key the daemon mints), or its plan is the recorded plan, which only
-/// code sets (the loader refuses a file that names it).
+/// counted, by its KEY alone: a key that names a recording (the recorded
+/// source's marker, or the replay key the daemon mints). The recorded plan
+/// alone never exempts an account (recorded_binding.rs: the plan alone never
+/// makes an account recorded); the loader refuses a file that names that plan
+/// or writes a key with the replay prefix (review-inference's P1 and
+/// rocket-review's P1, the coordinator's rulings, 29 Nov).
 pub fn account_bills_per_call(account: &crate::config::AccountConfig) -> bool {
     if !serves_native_route(&account.provider) {
         return false;
@@ -641,12 +644,11 @@ pub fn account_bills_per_call(account: &crate::config::AccountConfig) -> bool {
     if account.provider == Provider::AnthropicApi {
         return true;
     }
-    account.plan_type != crate::config::RECORDED_PLAN_TYPE
-        && matches!(
-            &account.credential,
-            Some(crate::credential::Credential::Apikey { key })
-                if !crate::credential::is_recorded_key(key)
-        )
+    matches!(
+        &account.credential,
+        Some(crate::credential::Credential::Apikey { key })
+            if !crate::credential::is_recorded_key(key)
+    )
 }
 
 /// Whether a configured account can serve the native route: an Anthropic
@@ -5235,9 +5237,10 @@ pub(crate) mod per_call_account_tests {
     /// (inline, from the environment or from the local store: each resolves
     /// to the same credential) is billed per call, as `anthropic-api` is. A
     /// signed-in account and an account with no credential are not. The
-    /// recorded test account (the replay key the daemon mints, or the
-    /// recorded source's marker, or the plan only code sets) is billed by
-    /// no provider and is not counted.
+    /// recorded test account is billed by no provider and is not counted, by
+    /// its key alone (the replay key the daemon mints, or the recorded
+    /// source's marker): an account of the recorded plan that holds a real
+    /// key bills per call like any other (review-inference's P1, 29 Nov).
     #[test]
     fn every_account_that_holds_an_api_key_is_read_as_billed_per_call() {
         let config = config_with(vec![
@@ -5282,7 +5285,7 @@ pub(crate) mod per_call_account_tests {
                 key(crate::credential::RECORDED_MARKER),
             ),
             account(
-                "recorded-plan",
+                "recorded-plan-with-a-real-key",
                 "recorded",
                 Provider::Anthropic,
                 key("planted-replay-0003"),
@@ -5304,11 +5307,16 @@ pub(crate) mod per_call_account_tests {
         names.sort();
         assert_eq!(
             names,
-            vec!["api".to_owned(), "hand-written-key".to_owned()],
+            vec![
+                "api".to_owned(),
+                "hand-written-key".to_owned(),
+                "recorded-plan-with-a-real-key".to_owned()
+            ],
             "OBSERVED the accounts read as billed per call; EXPECTED every account holding an API \
              key on the native route (provider anthropic or anthropic-api), and not the \
-             signed-in account, the account with no credential, the recorded test account or \
-             a key of a provider the native route does not serve"
+             signed-in account, the account with no credential, a recording's key or a key of \
+             a provider the native route does not serve; the recorded plan alone exempts \
+             nothing"
         );
     }
 }

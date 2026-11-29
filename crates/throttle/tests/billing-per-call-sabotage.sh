@@ -3,6 +3,8 @@
 # plant-detectors: crates/throttle/src/native_inference.rs every_account_that_holds_an_api_key_is_read_as_billed_per_call
 # plant-detectors: crates/throttle/src/native_inference/run_budget.rs a_hand_written_anthropic_account_with_an_api_key_refuses_an_unpriced_call
 # plant-detectors: crates/throttle/src/config.rs a_configuration_file_may_not_name_the_recorded_plan
+# plant-detectors: crates/throttle/src/config.rs a_configuration_file_may_not_write_a_recording_key
+# plant-detectors: crates/throttle/src/config.rs the_reserved_value_refusals_are_the_final_words
 # plant-detectors: crates/throttle/tests/native_inference_route.rs a_hand_written_key_attempt_that_breaks_before_its_head_ends_failed_and_is_sent_once
 #
 # Managed sabotage legs for VIBE-3851: an account that holds an API key on
@@ -16,13 +18,18 @@
 #      metered lane.
 #   P2 the replay-key exemption removed: the recorded test account's keys
 #      read as billed per call; red in the account test.
-#   P3 the recorded-plan exemption removed: red in the account test.
+#   P3 the recorded-plan arm put back (review-inference's P1: the plan alone
+#      must never exempt an account): red in the account test.
 #   P4 the native-route guard removed: a key of a provider the native route
 #      does not serve is counted; red in the account test.
-#   P5 the loader's reservation of the recorded plan removed: red in the
+#   P5 the loader's refusal of plan_type = "recorded" removed: red in the
 #      loader test.
+#   P6 the loader's refusal of a file-written "recorded-" key removed: red in
+#      the recording-key test (rocket-review's P1).
+#   P7 the model service's record no longer carries the FINAL words: red in
+#      the words test.
 # Each red prints "RED BY NAME <test> (<plant>)", and the script closes on
-# "PLANTS 5, RED BY NAME 7". Each plant is restored and the detectors run
+# "PLANTS 7, RED BY NAME 9". Each plant is restored and the detectors run
 # green again; the script ends on a clean tree.
 set -euo pipefail
 
@@ -34,6 +41,8 @@ features=(--features sqlite,test-support)
 account_test=native_inference::per_call_account_tests::every_account_that_holds_an_api_key_is_read_as_billed_per_call
 unpriced_test=native_inference::run_budget::tests::a_hand_written_anthropic_account_with_an_api_key_refuses_an_unpriced_call
 loader_test=config::tests::a_configuration_file_may_not_name_the_recorded_plan
+key_test=config::tests::a_configuration_file_may_not_write_a_recording_key
+words_test=config::tests::the_reserved_value_refusals_are_the_final_words
 handler_test=a_hand_written_key_attempt_that_breaks_before_its_head_ends_failed_and_is_sent_once
 
 # One definition serves anchor counting and planting.
@@ -47,20 +56,26 @@ NATIVE = "crates/throttle/src/native_inference.rs"
 CONFIG = "crates/throttle/src/config.rs"
 PLANTS = {
     "P1": (NATIVE,
-           "        && matches!(\n            &account.credential,\n",
-           "        && false\n        && matches!(\n            &account.credential,\n"),
+           "    matches!(\n        &account.credential,\n",
+           "    false && matches!(\n        &account.credential,\n"),
     "P2": (NATIVE,
-           "                if !crate::credential::is_recorded_key(key)\n",
-           "                if true || !crate::credential::is_recorded_key(key)\n"),
+           "            if !crate::credential::is_recorded_key(key)\n",
+           "            if true || !crate::credential::is_recorded_key(key)\n"),
     "P3": (NATIVE,
-           "    account.plan_type != crate::config::RECORDED_PLAN_TYPE\n",
-           "    account.plan_type != crate::config::RECORDED_PLAN_TYPE || true\n"),
+           "    matches!(\n        &account.credential,\n",
+           "    account.plan_type != crate::config::RECORDED_PLAN_TYPE && matches!(\n        &account.credential,\n"),
     "P4": (NATIVE,
            "    if !serves_native_route(&account.provider) {\n        return false;\n    }\n    if account.provider == Provider::AnthropicApi {\n",
            "    if false && !serves_native_route(&account.provider) {\n        return false;\n    }\n    if account.provider == Provider::AnthropicApi {\n"),
     "P5": (CONFIG,
            "        if account.plan_type.declared && account.plan_type.value == RECORDED_PLAN_TYPE {\n",
            "        if false && account.plan_type.declared && account.plan_type.value == RECORDED_PLAN_TYPE {\n"),
+    "P6": (CONFIG,
+           "            .is_some_and(|key| key.starts_with(crate::credential::REPLAY_KEY_PREFIX))\n",
+           "            .is_some_and(|key| false && key.starts_with(crate::credential::REPLAY_KEY_PREFIX))\n"),
+    "P7": (CONFIG,
+           "            .find_map(|cause| cause.downcast_ref::<ReservedValueRefusal>())\n",
+           "            .find_map(|cause| cause.downcast_ref::<ReservedValueRefusal>())\n            .filter(|_| false)\n"),
 }
 
 if mode == "count":
@@ -134,6 +149,10 @@ green() {
   grep -Fq "test $unpriced_test ... ok" "$out/$tag-unpriced.log"
   lib "$loader_test" "$out/$tag-loader.log"
   grep -Fq "test $loader_test ... ok" "$out/$tag-loader.log"
+  lib "$key_test" "$out/$tag-key.log"
+  grep -Fq "test $key_test ... ok" "$out/$tag-key.log"
+  lib "$words_test" "$out/$tag-words.log"
+  grep -Fq "test $words_test ... ok" "$out/$tag-words.log"
   handler "$out/$tag-handler.log"
   grep -Fq "test $handler_test ... ok" "$out/$tag-handler.log"
 }
@@ -152,16 +171,24 @@ expect_red() {
 }
 
 green baseline
-echo "GREEN baseline: the four detectors"
+echo "GREEN baseline: the six detectors"
 
 plants=0
-for leg in P1 P2 P3 P4 P5; do
+for leg in P1 P2 P3 P4 P5 P6 P7; do
   plant put "$leg"
   plants=$((plants + 1))
   case "$leg" in
     P5)
       status=0; lib "$loader_test" "$out/$leg-loader.log" || status=$?
       expect_red "$leg" "$loader_test" "$status" "$out/$leg-loader.log"
+      ;;
+    P6)
+      status=0; lib "$key_test" "$out/$leg-key.log" || status=$?
+      expect_red "$leg" "$key_test" "$status" "$out/$leg-key.log"
+      ;;
+    P7)
+      status=0; lib "$words_test" "$out/$leg-words.log" || status=$?
+      expect_red "$leg" "$words_test" "$status" "$out/$leg-words.log"
       ;;
     *)
       status=0; lib "$account_test" "$out/$leg-account.log" || status=$?
@@ -178,7 +205,7 @@ for leg in P1 P2 P3 P4 P5; do
 done
 
 green restored
-echo "GREEN restored: the four detectors"
+echo "GREEN restored: the six detectors"
 if [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
   echo "TREE NOT CLEAN after restore"
   exit 1

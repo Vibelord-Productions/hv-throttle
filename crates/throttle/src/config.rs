@@ -6662,6 +6662,26 @@ impl ConfigRefusal {
                 .map(|before| before.matches('\n').count() + 1)
         };
         let mut line = span.as_ref().and_then(|span| line_at(span.start));
+        // VIBE-3851: a reserved value is said in the FINAL words, on the line
+        // of the account's key; the key itself is never in the reason.
+        if let Some(reserved) = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<ReservedValueRefusal>())
+        {
+            let at = match reserved {
+                ReservedValueRefusal::RecordedPlan { account } => {
+                    leaves.place_in_account(account, "plan_type")
+                }
+                ReservedValueRefusal::RecordingKey { account } => {
+                    leaves.place_in_account(account, "api_key")
+                }
+            };
+            return Self {
+                path: path.to_owned(),
+                line: at.and_then(line_at),
+                reason: reserved.reason(),
+            };
+        }
         let reworded = match (parse, span.as_ref()) {
             (Some(parse), span) => {
                 let key = span.and_then(|span| {
@@ -7177,6 +7197,53 @@ fn reworded_load_refusal(said: &str) -> Option<(String, RefusalPlace)> {
     None
 }
 
+/// A configuration value only the built-in recorded test account may use
+/// (VIBE-3851), refused at load before any credential is read. The words are
+/// the design master's FINAL: ds-board/hypervibe/hypervibe/words/
+/// vibe3851-recorded-reserved-words-20261129.md (29 Nov 2026, 02:49Z,
+/// sha256 5cf80a58ac3571c4). The key itself is never carried, only the
+/// reserved prefix the check matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReservedValueRefusal {
+    /// The account declares `plan_type = "recorded"`.
+    RecordedPlan { account: String },
+    /// The account writes an `api_key` that starts with the replay prefix.
+    RecordingKey { account: String },
+}
+
+impl ReservedValueRefusal {
+    /// The FINAL line between "‹file›: " and " ‹service› did not start.".
+    pub fn reason(&self) -> String {
+        match self {
+            Self::RecordedPlan { account } => format!(
+                "account {account} sets plan_type = \"{RECORDED_PLAN_TYPE}\", which only the built-in recorded test account may use. Remove that line, or set the account's real plan."
+            ),
+            Self::RecordingKey { account } => format!(
+                "account {account} has an API key that starts with \"{}\", a prefix only the built-in recorded test account may use. Replace it with the account's real key.",
+                crate::credential::REPLAY_KEY_PREFIX
+            ),
+        }
+    }
+
+    /// The whole FINAL line for the file and the service that refused
+    /// ("Throttle" or "The model service").
+    pub fn line(&self, file: &Path, service: &str) -> String {
+        format!(
+            "{}: {} {service} did not start.",
+            file.display(),
+            self.reason()
+        )
+    }
+}
+
+impl std::fmt::Display for ReservedValueRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason())
+    }
+}
+
+impl std::error::Error for ReservedValueRefusal {}
+
 /// The plan of the recorded test account (VIBE-3851). Only code sets it
 /// (hv-inferenced's recorded account); the loader refuses a configuration
 /// file that names it, and the native route never reads an account of this
@@ -7353,12 +7420,21 @@ fn load_config_text_with_broker(
         // VIBE-3851: the recorded plan is set only by code, and the native
         // route never reads it as billed per call, so a file may not name it.
         if account.plan_type.declared && account.plan_type.value == RECORDED_PLAN_TYPE {
-            bail!(
-                "Account '{}' declares plan_type = \"{RECORDED_PLAN_TYPE}\"; that plan is reserved \
-                 for the recorded test account the daemon builds itself, and a configuration file \
-                 may not name it",
-                account.name
-            );
+            return Err(anyhow::Error::new(ReservedValueRefusal::RecordedPlan {
+                account: account.name.clone(),
+            }));
+        }
+        // VIBE-3851 (the coordinator's ruling on rocket-review's P1): a key
+        // that starts with a recording's replay prefix is exempt from per-call
+        // billing, and only the daemon mints one, so a file may not write one.
+        if account
+            .api_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with(crate::credential::REPLAY_KEY_PREFIX))
+        {
+            return Err(anyhow::Error::new(ReservedValueRefusal::RecordingKey {
+                account: account.name.clone(),
+            }));
         }
         if let Some(team_id) = account.team_id.as_deref() {
             crate::website::validate_canonical_uuid(team_id, "config team_id").with_context(
@@ -12327,8 +12403,8 @@ daily_budget_usd = 1.0
             Err(error) => format!("{error:#}"),
         };
         assert!(
-            said.contains("plan_type") && said.contains("recorded") && said.contains("reserved"),
-            "OBSERVED the refusal {said:?}; EXPECTED it to name plan_type = \"recorded\" as reserved"
+            said.contains("account main sets plan_type = \"recorded\", which only the built-in recorded test account may use. Remove that line, or set the account's real plan."),
+            "OBSERVED the refusal {said:?}; EXPECTED the FINAL words naming the account"
         );
     }
 
@@ -12349,11 +12425,46 @@ daily_budget_usd = 1.0
             Err(error) => format!("{error:#}"),
         };
         assert!(
-            said.contains("'main'")
-                && said.contains(crate::credential::REPLAY_KEY_PREFIX)
+            said.contains("account main has an API key that starts with \"recorded-\", a prefix only the built-in recorded test account may use. Replace it with the account's real key.")
                 && !said.contains("planted0false"),
             "OBSERVED the refusal {said:?}; EXPECTED it to name the account and the reserved \
              prefix, never the key"
+        );
+    }
+
+    /// VIBE-3851: the two reserved-value refusals in the design master's FINAL
+    /// words (vibe3851-recorded-reserved-words-20261129.md, 02:49Z,
+    /// 5cf80a58ac3571c4), as Throttle's start ends with them and as the model
+    /// service's record carries them: the reason, the file, and the line of
+    /// the account's key; never the key.
+    #[test]
+    fn the_reserved_value_refusals_are_the_final_words() {
+        let file = Path::new("/home/person/.config/throttle/config.toml");
+        let plan = ReservedValueRefusal::RecordedPlan {
+            account: "main".to_owned(),
+        };
+        let key = ReservedValueRefusal::RecordingKey {
+            account: "main".to_owned(),
+        };
+        assert_eq!(
+            plan.line(file, "Throttle"),
+            "/home/person/.config/throttle/config.toml: account main sets plan_type = \"recorded\", which only the built-in recorded test account may use. Remove that line, or set the account's real plan. Throttle did not start."
+        );
+        assert_eq!(
+            key.line(file, "The model service"),
+            "/home/person/.config/throttle/config.toml: account main has an API key that starts with \"recorded-\", a prefix only the built-in recorded test account may use. Replace it with the account's real key. The model service did not start."
+        );
+        let text = "schema_version = 5\n[pools.claude]\nport = 8082\n[[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\napi_key = \"recorded-planted0false0never0real0000\"\n";
+        let refusal = ConfigRefusal::of_text(file, Some(text), &anyhow::Error::new(key.clone()));
+        assert_eq!(
+            (refusal.reason.as_str(), refusal.line),
+            (key.reason().as_str(), Some(7)),
+            "OBSERVED the model service's record {refusal:?}; EXPECTED the FINAL reason on the api_key line"
+        );
+        assert!(
+            !refusal.to_line().contains("planted0false"),
+            "OBSERVED the key in the record line {}; EXPECTED only the reserved prefix",
+            refusal.to_line()
         );
     }
 
