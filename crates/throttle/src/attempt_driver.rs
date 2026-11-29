@@ -646,7 +646,16 @@ where
 
     fn settle_for_redispatch(&mut self) {
         if let Some(hold) = self.hold.take() {
-            hold.settle(unknown_facts(false, TerminalEvent::UnexpectedEnd));
+            hold.settle(StreamFacts {
+                usage: UsageFacts::Known {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: None,
+                    cache_creation_tokens: None,
+                },
+                terminal: Some(TerminalEvent::UnexpectedEnd),
+                ..StreamFacts::default()
+            });
         }
     }
 
