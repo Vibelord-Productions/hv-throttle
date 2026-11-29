@@ -161,7 +161,8 @@ fn the_exported_value_is_the_declaration() {
 
 /// The statuses an engine already writes to session journals are declared for their kind (integration's ruling of
 /// 29 November 2026, on Rocket!'s trace at 335e20d9ee78): reasoning ended Failed by a failed stream, an error item's
-/// settled outcome Refused, Completed or Cancelled, and an omission started Running. A reader renders every journalled
+/// settled outcome Refused, Completed or Cancelled, and an omission started Running, or closed Interrupted by
+/// recovery's sweep when a crash fell between its start and its end. A reader renders every journalled
 /// record, so the declaration holds them.
 #[test]
 fn the_statuses_an_engine_journals_are_declared() {
@@ -176,7 +177,10 @@ fn the_statuses_an_engine_journals_are_declared() {
                 ItemStatus::Cancelled,
             ],
         ),
-        (ItemKind::Omission, vec![ItemStatus::Running]),
+        (
+            ItemKind::Omission,
+            vec![ItemStatus::Running, ItemStatus::Interrupted],
+        ),
     ] {
         let declared = declaration.declaration(kind).expect("declared");
         for status in statuses {
