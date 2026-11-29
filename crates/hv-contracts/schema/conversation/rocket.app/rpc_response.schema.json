@@ -1108,25 +1108,6 @@
                                           "body"
                                         ],
                                         "type": "object"
-                                      },
-                                      {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "body": {
-                                            "additionalProperties": false,
-                                            "properties": {},
-                                            "required": [],
-                                            "type": "object"
-                                          },
-                                          "kind": {
-                                            "const": "lfg"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "body"
-                                        ],
-                                        "type": "object"
                                       }
                                     ]
                                   },
@@ -6355,6 +6336,148 @@
                     "lineage"
                   ],
                   "type": "object"
+                },
+                "turns": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "completed_at_unix_ms": {
+                        "oneOf": [
+                          {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "generation": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "id": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 128
+                      },
+                      "outcome": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "delivery": {
+                                "enum": [
+                                  "complete",
+                                  "partial",
+                                  "failed"
+                                ],
+                                "type": "string"
+                              },
+                              "durability": {
+                                "enum": [
+                                  "durable",
+                                  "degraded",
+                                  "failed"
+                                ],
+                                "type": "string"
+                              },
+                              "effects": {
+                                "enum": [
+                                  "settled",
+                                  "unresolved"
+                                ],
+                                "type": "string"
+                              },
+                              "execution": {
+                                "enum": [
+                                  "completed",
+                                  "failed",
+                                  "cancelled",
+                                  "interrupted"
+                                ],
+                                "type": "string"
+                              },
+                              "reason": {
+                                "oneOf": [
+                                  {
+                                    "maxLength": 64,
+                                    "minLength": 1,
+                                    "type": "string",
+                                    "x-lanes-alphabet": "token",
+                                    "x-lanes-max-bytes": 64
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "validation": {
+                                "enum": [
+                                  "passed",
+                                  "failed",
+                                  "blocked",
+                                  "not_required"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "execution",
+                              "validation",
+                              "durability",
+                              "delivery",
+                              "effects",
+                              "reason"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "started_at_unix_ms": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "state": {
+                        "enum": [
+                          "running",
+                          "steering",
+                          "awaiting_approval",
+                          "awaiting_input",
+                          "paused",
+                          "completed",
+                          "interrupted",
+                          "failed",
+                          "cancelled"
+                        ],
+                        "type": "string"
+                      },
+                      "thread": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 128
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "thread",
+                      "generation",
+                      "state",
+                      "started_at_unix_ms",
+                      "completed_at_unix_ms",
+                      "outcome"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 500,
+                  "type": "array"
                 }
               },
               "required": [
@@ -8412,25 +8535,6 @@
                                           "body"
                                         ],
                                         "type": "object"
-                                      },
-                                      {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "body": {
-                                            "additionalProperties": false,
-                                            "properties": {},
-                                            "required": [],
-                                            "type": "object"
-                                          },
-                                          "kind": {
-                                            "const": "lfg"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "body"
-                                        ],
-                                        "type": "object"
                                       }
                                     ]
                                   },
@@ -13659,6 +13763,148 @@
                     "lineage"
                   ],
                   "type": "object"
+                },
+                "turns": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "completed_at_unix_ms": {
+                        "oneOf": [
+                          {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "generation": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "id": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 128
+                      },
+                      "outcome": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "delivery": {
+                                "enum": [
+                                  "complete",
+                                  "partial",
+                                  "failed"
+                                ],
+                                "type": "string"
+                              },
+                              "durability": {
+                                "enum": [
+                                  "durable",
+                                  "degraded",
+                                  "failed"
+                                ],
+                                "type": "string"
+                              },
+                              "effects": {
+                                "enum": [
+                                  "settled",
+                                  "unresolved"
+                                ],
+                                "type": "string"
+                              },
+                              "execution": {
+                                "enum": [
+                                  "completed",
+                                  "failed",
+                                  "cancelled",
+                                  "interrupted"
+                                ],
+                                "type": "string"
+                              },
+                              "reason": {
+                                "oneOf": [
+                                  {
+                                    "maxLength": 64,
+                                    "minLength": 1,
+                                    "type": "string",
+                                    "x-lanes-alphabet": "token",
+                                    "x-lanes-max-bytes": 64
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "validation": {
+                                "enum": [
+                                  "passed",
+                                  "failed",
+                                  "blocked",
+                                  "not_required"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "execution",
+                              "validation",
+                              "durability",
+                              "delivery",
+                              "effects",
+                              "reason"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "started_at_unix_ms": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "state": {
+                        "enum": [
+                          "running",
+                          "steering",
+                          "awaiting_approval",
+                          "awaiting_input",
+                          "paused",
+                          "completed",
+                          "interrupted",
+                          "failed",
+                          "cancelled"
+                        ],
+                        "type": "string"
+                      },
+                      "thread": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 128
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "thread",
+                      "generation",
+                      "state",
+                      "started_at_unix_ms",
+                      "completed_at_unix_ms",
+                      "outcome"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 500,
+                  "type": "array"
                 }
               },
               "required": [

@@ -96,6 +96,13 @@ enum Optional {
     /// when unset would put it on every approval and break that reader on
     /// all of them.
     ApprovalItem,
+    /// `turns` at the `thread/read` and `thread/page_from` results' body (the
+    /// read-turn row, TURN-END-READ-TURN m1): on the wire only, never
+    /// journaled, and filled only on a connection granted
+    /// `thread/read_turns`, so a reader from before it never meets it. A
+    /// required member, null when unset, would be on every page and break that
+    /// reader on all of them.
+    ThreadReadResult,
 }
 
 impl Optional {
@@ -105,6 +112,7 @@ impl Optional {
             Self::Never => None,
             Self::InitializeResult => Some("schema"),
             Self::ApprovalItem => Some("withdrawn"),
+            Self::ThreadReadResult => Some("turns"),
         }
     }
 
@@ -120,6 +128,8 @@ impl Optional {
         };
         if tag("method") == Some("initialize") {
             Self::InitializeResult
+        } else if matches!(tag("method"), Some("thread/read" | "thread/page_from")) {
+            Self::ThreadReadResult
         } else if tag("kind") == Some("approval") {
             Self::ApprovalItem
         } else {

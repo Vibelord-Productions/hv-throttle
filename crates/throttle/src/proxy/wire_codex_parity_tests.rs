@@ -166,20 +166,9 @@ mod parity {
     }
 
     const KNOWN_HELPER_DIVERGENCES: &[(&str, Verdict, Verdict)] = &[
-        ("rate limit", Verdict::Accepted, Verdict::RateLimited),
-        ("server_is_overloaded", Verdict::Accepted, Verdict::Overloaded),
-        ("invalid request", Verdict::Accepted, Verdict::RequestRejected),
-        ("401 diagnostic", Verdict::AuthenticationRejected, Verdict::RateLimited),
-        ("500 diagnostic", Verdict::RetryableFailure, Verdict::RateLimited),
-        ("529 diagnostic", Verdict::Overloaded, Verdict::RateLimited),
-        ("ordinary forbidden", Verdict::AuthenticationRejected, Verdict::RequestRejected),
+        // The Codex server-error arm retries every status at or above 500. The
+        // shared helper names only statuses 500 through 504.
         ("unlisted server error", Verdict::RetryableFailure, Verdict::TerminalFailure),
-        ("stream rate code", Verdict::RateLimited, Verdict::Accepted),
-        ("stream server code", Verdict::RetryableFailure, Verdict::Accepted),
-        ("stream policy capacity", Verdict::Overloaded, Verdict::Accepted),
-        ("stream credit", Verdict::BalanceExhausted, Verdict::Accepted),
-        ("stream flex", Verdict::RequestRejected, Verdict::Accepted),
-        ("stream unknown code", Verdict::TerminalFailure, Verdict::Accepted),
     ];
 
     // Synthetic guards are separate from the recorded corpus. F-41a covers the

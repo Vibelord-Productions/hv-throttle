@@ -52,6 +52,11 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// phone shows the offer as status and answers none (VIBE-3724). The host
 /// decides it from the answering connection's grant, never from the answer's
 /// `answered_via`.
+/// `model_service_unreachable` ([`MODEL_SERVICE_UNREACHABLE`]) refuses a
+/// `turn/start` at once when the model service cannot be reached: the
+/// catalogue read answers Unreachable, so the turn has no model. Nothing of
+/// the turn is recorded. It is not the exec ending `throttle_unreachable`,
+/// whose one meaning is a wait that reached its bound (VIBE-3832).
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
@@ -64,6 +69,7 @@ pub const ERROR_REASONS: &[&str] = &[
     "input_draining",
     "item_not_found",
     "item_not_pageable",
+    "model_service_unreachable",
     "model_unknown",
     "model_unqualified",
     "not_admitted",
@@ -94,6 +100,11 @@ pub const ERROR_REASONS: &[&str] = &[
 /// The refusal of a standing answer from a connection that is not the
 /// terminal's (VIBE-3724): one of [`ERROR_REASONS`].
 pub const STANDING_ANSWER_FROM_VIEW: &str = "standing_answer_from_view";
+
+/// The refusal of a `turn/start` while the model service cannot be reached
+/// (row A-FIRST-TURN-WHOSE-MODEL-SERVICE-IS-AWAY-IS-TOLD-SO): one of
+/// [`ERROR_REASONS`].
+pub const MODEL_SERVICE_UNREACHABLE: &str = "model_service_unreachable";
 
 /// The `jsonrpc` member: always the string `2.0`. Anything else is refused
 /// as an unknown variant (the schema says `{"const": "2.0"}`).
