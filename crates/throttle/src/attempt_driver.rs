@@ -610,13 +610,12 @@ where
                 return Err(DriverError::Wire(error));
             }
         };
-        if !self.repair_allowed(verdict) {
-            if matches!(
-                verdict,
-                Verdict::LongContextRejected | Verdict::SpeedRejected
-            ) {
-                verdict = Verdict::RequestRejected;
-            }
+        if matches!(
+            verdict,
+            Verdict::LongContextRejected | Verdict::SpeedRejected
+        ) && !self.repair_allowed(verdict)
+        {
+            verdict = Verdict::RequestRejected;
         }
         if verdict == Verdict::RetryableFailure {
             if self.retryable_rotation_allowed(reply.response) {
