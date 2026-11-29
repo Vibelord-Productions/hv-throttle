@@ -46,6 +46,8 @@ mod team_usage;
 pub mod client_journal;
 pub mod peek;
 mod team_budget;
+// An owner's backup copy in the shared rule's rollback form (VIBE-4031).
+pub mod backup_copy;
 
 /// The fold of one organization-day: `?1` organization, `?2` the day
 /// (YYYY-MM-DD), `?3`/`?4` its `[start, end)` in microseconds. The class
