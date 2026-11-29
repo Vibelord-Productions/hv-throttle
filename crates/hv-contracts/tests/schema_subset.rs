@@ -1675,6 +1675,8 @@ fn word7_items() -> Vec<Item> {
             serde_json::json!({"kind": "grant", "body": {"scope": "all_tools_but_shell"}}),
             "fetch",
         ),
+        // Word 10: a call the session's standing /lfg admitted (AdmittedBy lfg).
+        (990, serde_json::json!({"kind": "lfg", "body": {}}), "edit"),
     ] {
         let mut value = serde_json::to_value(&tool).expect("encode the tool body");
         value["admitted_by"] = admitted_by;
