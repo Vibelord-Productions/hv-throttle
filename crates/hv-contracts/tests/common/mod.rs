@@ -1525,6 +1525,7 @@ pub fn added_results() -> Vec<ResultBody> {
             items: BoundedVec::new(items_every_kind().into_iter().take(6).rev().collect())
                 .expect("items"),
             next: None,
+            turns: None,
         }),
         ResultBody::ThreadUpdate(ThreadResult {
             thread: Thread {
@@ -1846,6 +1847,7 @@ pub fn responses() -> Vec<(String, Response)> {
             thread: thread(),
             items: BoundedVec::new(items_every_kind()).expect("items"),
             next: Some(item_id(13)),
+            turns: None,
         }),
         ResultBody::ItemPage(ItemPageResult {
             item: item_id(5),
