@@ -17,12 +17,16 @@ fn w10_lfg_is_an_admission_with_an_empty_body() {
         "OBSERVED {read:?}; EXPECTED the word-10 reader to decode AdmittedBy lfg"
     );
     let written = serde_json::to_value(read.expect("decoded")).expect("encoded");
-    assert_eq!(written, wire, "AdmittedBy lfg must encode back byte for byte");
+    assert_eq!(
+        written, wire,
+        "AdmittedBy lfg must encode back byte for byte"
+    );
 }
 
 #[test]
 fn w10_lfg_takes_no_member_in_its_body() {
-    let read = serde_json::from_value::<AdmittedBy>(json!({"kind": "lfg", "body": {"scope": "tool"}}));
+    let read =
+        serde_json::from_value::<AdmittedBy>(json!({"kind": "lfg", "body": {"scope": "tool"}}));
     assert!(
         read.is_err(),
         "OBSERVED {read:?}; EXPECTED a member in lfg's body to be refused (a later member is a later word)"
