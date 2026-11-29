@@ -622,7 +622,10 @@ mod program {
             }
         }
         let runtime = match &plan.private_runtime {
-            Some(dir) => make_hidden(dir, uid)?.as_deref().and_then(resolve),
+            Some(dir) => match make_hidden(dir, uid)?.as_deref() {
+                Some(at) => resolve(at)?,
+                None => None,
+            },
             None => None,
         };
         let mut links = match &plan.home {
