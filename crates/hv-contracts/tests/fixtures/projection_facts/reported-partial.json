@@ -1,0 +1,1 @@
+{"schema":"hypervibe.projection-facts/1","source":{"owner":"rocket","revision":"thread-3@turn-9"},"attestation":"reported","observed_at_unix_ms":1795850000000,"stale_after_ms":60000,"coverage":{"state":"partial","reason":"source_unreachable"},"actions":[{"action":"task.resume","available":true},{"action":"task.cancel","available":false,"reason":"outcome_unknown"}]}

@@ -86,6 +86,71 @@ fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
     );
 }
 
+/// `ThreadReadResult.turns` (rocket.app/1, the read-turn row's m1, TURN-END-READ-TURN): the `Turn` records of the
+/// turns whose items the page holds, present only (omitted when absent, a present `null` refused); the engine sends it
+/// only on a connection whose `initialize` answer granted the capability word `thread/read_turns`, so an older
+/// `deny_unknown_fields` reader never meets it. Built as JSON so the test reads the same before the member exists.
+#[test]
+fn a_thread_read_result_carries_the_turns_of_its_page_when_present() {
+    let mut value = serde_json::json!({
+        "thread": serde_json::to_value(common::thread()).expect("thread encodes"),
+        "items": [],
+        "next": null,
+    });
+    let without: ThreadReadResult =
+        serde_json::from_value(value.clone()).expect("a result without turns decodes");
+    let written = serde_json::to_value(&without).expect("re-encodes");
+    assert!(
+        written.get("turns").is_none(),
+        "a result without turns writes no member: {written}"
+    );
+    let turns = serde_json::to_value(vec![common::turn_running(), common::turn_completed()])
+        .expect("turns encode");
+    value["turns"] = turns.clone();
+    let with: ThreadReadResult =
+        serde_json::from_value(value.clone()).expect("a result with turns decodes");
+    assert_eq!(
+        serde_json::to_value(&with).expect("re-encodes")["turns"],
+        turns,
+        "the turns round-trip"
+    );
+    value["turns"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<ThreadReadResult>(value).is_err(),
+        "a present null turns is refused"
+    );
+}
+
+/// The word the host grants before it fills `turns`: slash-formed like its neighbours (`turn/waiting`,
+/// `schema/digests`), the area and then what is added (integration's form with Rocket!, 28 Nov 2026).
+#[test]
+fn the_read_turns_capability_word_is_spelled_as_admitted() {
+    assert_eq!(CAPABILITY_THREAD_READ_TURNS, "thread/read_turns");
+}
+
+/// The schema states `turns` as an optional member of at most `PAGE_MAX_ITEMS` turns.
+#[test]
+fn the_thread_read_result_schema_states_turns_as_an_optional_bounded_member() {
+    let schema = ThreadReadResult::schema();
+    let properties = schema["properties"].as_object().expect("an object schema");
+    let turns = properties.get("turns").expect("the schema states turns");
+    assert_eq!(
+        turns["maxItems"],
+        serde_json::json!(hv_contracts::ident::PAGE_MAX_ITEMS),
+        "turns is bounded at PAGE_MAX_ITEMS: {turns}"
+    );
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("required")
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert!(
+        !required.contains(&"turns"),
+        "turns is optional, not required: {required:?}"
+    );
+}
+
 fn initialize_schema_response() -> Response {
     let current = registration::schema_digest();
     Response::new(
@@ -979,6 +1044,24 @@ fn turn_waiting_is_the_one_event_kind_with_a_capability_word_and_the_word_is_tur
             "OBSERVED the method {method} granted by the event kind's word (left); EXPECTED the word to grant no method"
         );
     }
+}
+
+/// A turn/start refused at once because the model service cannot be reached
+/// (the catalogue read answers Unreachable) has a refusal word of its own
+/// (row A-FIRST-TURN-WHOSE-MODEL-SERVICE-IS-AWAY-IS-TOLD-SO). It is not the
+/// exec ending `throttle_unreachable`, whose one meaning is a wait that
+/// reached its bound (VIBE-3832).
+#[test]
+fn a_turn_refused_while_the_model_service_is_away_has_its_own_reason() {
+    assert!(
+        ERROR_REASONS.contains(&"model_service_unreachable"),
+        "model_service_unreachable is not a registered refusal reason"
+    );
+    assert_eq!(MODEL_SERVICE_UNREACHABLE, "model_service_unreachable");
+    assert!(
+        !ERROR_REASONS.contains(&"throttle_unreachable"),
+        "throttle_unreachable keeps its one meaning, the exec ending"
+    );
 }
 
 /// Lowercase ASCII words of letters and digits, joined by single
