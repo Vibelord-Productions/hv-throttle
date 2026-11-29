@@ -198,8 +198,10 @@ enum UpstreamFailure {
 /// A response envelope returned before the stream frames.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct UpstreamReply {
+    /// Sanitized response status and retry facts.
     response: ResponseFacts,
-    headers: Vec<u8>,
+    /// The bounded body bytes available to the wire classifier.
+    body: Vec<u8>,
 }
 
 /// One observation from the upstream stream.
@@ -234,7 +236,7 @@ trait MoneyPort {
     ) -> PortFuture<'a, Result<HoldGuard, MoneyRefusal>>;
 }
 
-/// The upstream forwarder port. It exposes response headers and then frames.
+/// The upstream forwarder port. It exposes the response body and then frames.
 trait UpstreamPort {
     fn send<'a>(
         &'a mut self,
@@ -274,8 +276,10 @@ enum DriverError {
 /// The completed facts and bytes produced by one driver run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DriverReport {
+    /// Sanitized response status and retry facts.
     response: Option<ResponseFacts>,
-    headers: Vec<u8>,
+    /// The bounded response body bytes handed to the caller.
+    body: Vec<u8>,
     frames: Vec<Vec<u8>>,
     facts: StreamFacts,
     refusal: Option<Refusal>,
@@ -301,13 +305,14 @@ struct AttemptDriver<'a, L, M, U, T, W> {
     pending_guard: Option<LeaseGuard>,
     hold: Option<HoldGuard>,
     response: Option<ResponseFacts>,
-    headers: Vec<u8>,
+    body: Vec<u8>,
     frames: Vec<Vec<u8>>,
     facts: StreamFacts,
     refusal: Option<Refusal>,
     dispatches: u32,
     replays: u32,
     terminal_settlements: usize,
+    used_accounts: Vec<AccountRef>,
 }
 
 /// Run one attempt machine through its three effect ports.
@@ -339,13 +344,14 @@ where
         pending_guard: None,
         hold: None,
         response: None,
-        headers: Vec::new(),
+        body: Vec::new(),
         frames: Vec::new(),
         facts: StreamFacts::default(),
         refusal: None,
         dispatches: 0,
         replays: 0,
         terminal_settlements: 0,
+        used_accounts: Vec::new(),
     }
     .run()
     .await
@@ -368,6 +374,7 @@ where
             .acquire(&[])
             .await
             .map_err(DriverError::Admission)?;
+        self.used_accounts.push(grant.lease.account.clone());
         self.pending_guard = Some(grant.guard);
         let actions = self
             .machine
@@ -382,7 +389,6 @@ where
     ) -> Result<DriverReport, DriverError> {
         loop {
             let mut next = None;
-            let mut waited = false;
             for action in actions {
                 match action {
                     AttemptAction::Send(lease) => {
@@ -402,6 +408,7 @@ where
                     AttemptAction::Rotate(outcome) => {
                         if self.dispatches >= self.request.request_budget {
                             self.settle_for_redispatch();
+                            self.release_active(outcome);
                             return self.finish(unknown_facts(false, TerminalEvent::UnexpectedEnd));
                         }
                         next = Some(self.rotate(outcome).await?);
@@ -409,7 +416,6 @@ where
                     }
                     AttemptAction::Backoff(until) => {
                         self.timer_port.wait(until).await;
-                        waited = true;
                     }
                     AttemptAction::Commit => {
                         next = Some(self.stream().await?);
@@ -427,9 +433,6 @@ where
             if let Some(next_actions) = next {
                 actions = next_actions;
                 continue;
-            }
-            if waited {
-                return Err(DriverError::InvalidAction);
             }
             return Err(DriverError::InvalidAction);
         }
@@ -469,7 +472,7 @@ where
             match hold {
                 Ok(hold) => self.hold = Some(hold),
                 Err(refusal) => {
-                    self.release_after_error(LeaseOutcome::Failed);
+                    self.release_after_error(LeaseOutcome::Cancelled);
                     return Err(DriverError::Money(refusal));
                 }
             }
@@ -525,8 +528,8 @@ where
             return Err(DriverError::Attempt(error));
         }
         self.response = Some(reply.response);
-        self.headers = reply.headers.clone();
-        let mut verdict = match self.wire.classify(&reply.response, &reply.headers) {
+        self.body = reply.body.clone();
+        let mut verdict = match self.wire.classify(&reply.response, &reply.body) {
             Ok(verdict) => verdict,
             Err(error) => {
                 self.release_after_error(LeaseOutcome::Unknown);
@@ -561,10 +564,10 @@ where
         self.settle_for_redispatch();
         let active = self.active.take().ok_or(DriverError::MissingLease)?;
         let ActiveLease {
-            lease: old_lease,
+            lease: _old_lease,
             mut guard,
         } = active;
-        let excluded = vec![old_lease.account.clone()];
+        let excluded = self.used_accounts.clone();
         guard.terminal(outcome);
 
         let grant = self
@@ -572,6 +575,7 @@ where
             .acquire(&excluded)
             .await
             .map_err(DriverError::Admission)?;
+        self.used_accounts.push(grant.lease.account.clone());
         self.pending_guard = Some(grant.guard);
         self.machine
             .step(AttemptEvent::LeaseGranted(grant.lease))
@@ -595,7 +599,13 @@ where
                         .step(AttemptEvent::ClientGone)
                         .map_err(DriverError::Attempt);
                 }
-                Err(UpstreamFailure::Deadline) => continue,
+                Err(UpstreamFailure::Deadline) => {
+                    self.facts.terminal = Some(TerminalEvent::UpstreamError);
+                    return self
+                        .machine
+                        .step(AttemptEvent::UpstreamError(self.facts.clone()))
+                        .map_err(DriverError::Attempt);
+                }
                 Err(error) => return Err(DriverError::Upstream(error)),
             };
             match event {
@@ -629,7 +639,11 @@ where
                         .map_err(DriverError::Attempt);
                 }
                 UpstreamEvent::Deadline => {
-                    continue;
+                    self.facts.terminal = Some(TerminalEvent::UpstreamError);
+                    return self
+                        .machine
+                        .step(AttemptEvent::UpstreamError(self.facts.clone()))
+                        .map_err(DriverError::Attempt);
                 }
             }
         }
@@ -654,6 +668,10 @@ where
         if let Some(hold) = self.hold.take() {
             hold.settle(unknown_facts(false, TerminalEvent::UnexpectedEnd));
         }
+        self.release_active(outcome);
+    }
+
+    fn release_active(&mut self, outcome: LeaseOutcome) {
         if let Some(mut active) = self.active.take() {
             active.guard.terminal(outcome);
         }
@@ -670,7 +688,7 @@ where
         self.pending_guard.take();
         Ok(DriverReport {
             response: self.response,
-            headers: std::mem::take(&mut self.headers),
+            body: std::mem::take(&mut self.body),
             frames: std::mem::take(&mut self.frames),
             facts,
             refusal: self.refusal.take(),
@@ -1134,7 +1152,7 @@ mod tests {
                 status,
                 retry_after_ms: None,
             },
-            headers: Vec::new(),
+            body: Vec::new(),
         })
     }
 
@@ -1149,7 +1167,7 @@ mod tests {
                     status: 403,
                     retry_after_ms: None,
                 },
-                headers: b"balance marker".to_vec(),
+                body: b"balance marker".to_vec(),
             })],
             [],
         );
@@ -1484,7 +1502,7 @@ mod tests {
         ));
         let report = report.expect("full driver");
         assert_eq!(report.response.map(|response| response.status), Some(200));
-        assert!(report.headers.is_empty());
+        assert!(report.body.is_empty());
         assert!(report.frames.is_empty());
         assert_eq!(report.facts.terminal, Some(TerminalEvent::StreamEnd));
         let money_record = money.record.lock().expect("money record").clone();
