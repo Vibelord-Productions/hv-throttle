@@ -384,6 +384,55 @@ fn usage_operations(
         .collect()
 }
 
+/// A count as a person reads it, with a comma between each three digits.
+fn with_thousands(count: usize) -> String {
+    // Decimal digits are ASCII, so every group of three bytes is text.
+    let digits = count.to_string();
+    let groups: Vec<&str> = digits
+        .as_bytes()
+        .rchunks(3)
+        .rev()
+        .map(|group| std::str::from_utf8(group).unwrap_or_default())
+        .collect();
+    groups.join(",")
+}
+
+/// The one operation a usage read names, when it names one: a read that
+/// names the same operation more than once still names one operation.
+fn the_one_operation_named(
+    operations: &[hv_contracts::ident::OperationId],
+) -> Option<hv_contracts::ident::OperationId> {
+    let (first, rest) = operations.split_first()?;
+    rest.iter()
+        .all(|other| other == first)
+        .then(|| first.clone())
+}
+
+/// The sentence a person reads when a usage read is over the fact bound. The
+/// machine word `usage_facts_too_many` is put in front of it by the refusal.
+///
+/// The words are the design board's FINAL (words file
+/// `vibe3886-usage-facts-too-many-words-20261129.md`, sha256
+/// `5cf819a6e97f6c3c36ef8907489f7b997e35ee99a1f866dd13de0998e15b56ec`, the
+/// table of its FINAL section). There are two forms. A read that names several
+/// operations can be made smaller, so its last sentence says how. A read that
+/// names one operation cannot, so its last sentence says that this version
+/// can't read it; it names the operation as the person named it.
+fn usage_facts_too_many_detail(
+    bound: usize,
+    one_operation: Option<&hv_contracts::ident::OperationId>,
+) -> String {
+    let bound = with_thousands(bound);
+    match one_operation {
+        Some(operation) => format!(
+            "operation {operation} holds more than {bound} usage records, and one read returns at most {bound}, so none were returned. This version can't read that operation's usage."
+        ),
+        None => format!(
+            "more than {bound} usage records match the operations you named, and one read returns at most {bound}, so none were returned. Name fewer operations and read again."
+        ),
+    }
+}
+
 async fn usage_read(request: Request) -> Response {
     let Some(connection) = request.extensions().get::<NativeConnection>().cloned() else {
         return refusal_response(
@@ -430,6 +479,7 @@ async fn usage_read(request: Request) -> Response {
             "usage reader capacity is full",
         );
     };
+    let one_operation = the_one_operation_named(&operations);
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         sink.read(&scope, &operations)
@@ -446,9 +496,7 @@ async fn usage_read(request: Request) -> Response {
             response
         }
         Ok(Err(UsageReadFailure::FactsOverBound { bound })) => {
-            let detail = format!(
-                "more than {bound} usage facts match the named operations; one usage read returns at most {bound} and never truncates"
-            );
+            let detail = usage_facts_too_many_detail(bound, one_operation.as_ref());
             refusal_response(NativeRefusal::UsageFactsTooMany, None, None, &detail)
         }
         _ => refusal_response(
