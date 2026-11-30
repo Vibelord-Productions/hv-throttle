@@ -14,7 +14,6 @@ use axum::extract::Request;
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
-use reqwest::Client;
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -146,7 +145,7 @@ async fn metrics_expose_containment_series_and_amplification() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     for _ in 0..N {
         let resp = client

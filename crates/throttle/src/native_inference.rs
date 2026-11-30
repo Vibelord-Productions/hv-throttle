@@ -350,6 +350,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(409, "operation_conflict", Final),
     site(409, "operation_in_custody", Final),
     site(400, "usage_operations_too_many", Final),
+    site(400, "usage_facts_too_many", Final),
     site(422, "stream_retention_exceeded", Final),
 ];
 
@@ -388,6 +389,9 @@ pub enum NativeRefusal {
     /// The usage read contains more operation ids than a run receipt can
     /// carry. The owner refuses the request instead of truncating it.
     UsageOperationsTooMany,
+    /// The usage read contains more facts than a run receipt can carry. The
+    /// owner refuses the request instead of truncating it.
+    UsageFactsTooMany,
 }
 
 impl NativeRefusal {
@@ -411,6 +415,7 @@ impl NativeRefusal {
             Self::OperationConflict => "operation_conflict",
             Self::OperationInCustody => "operation_in_custody",
             Self::UsageOperationsTooMany => "usage_operations_too_many",
+            Self::UsageFactsTooMany => "usage_facts_too_many",
         }
     }
 
@@ -471,6 +476,9 @@ pub fn refusal_error(
             reason: format!("{}: {detail}", refusal.code()),
         },
         NativeRefusal::UsageOperationsTooMany => InferenceError::NotAdmitted {
+            reason: format!("{}: {detail}", refusal.code()),
+        },
+        NativeRefusal::UsageFactsTooMany => InferenceError::NotAdmitted {
             reason: format!("{}: {detail}", refusal.code()),
         },
     }
@@ -559,6 +567,14 @@ pub const CAPACITY_STATUS: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 /// whose local pool it is; a typed `concurrency` or `budget` cause comes
 /// with the admission checks that know it (team wave PR 6).
 pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
+    capacity_response_with(CapacityCause::Pool, headers, detail)
+}
+
+/// [`capacity_response`] under `cause`: the pool's own refusal is
+/// [`CapacityCause::Pool`]; a refusal of the model service's own intake
+/// (VIBE-4059) is [`CapacityCause::Concurrency`], since the ingress
+/// manifest says its pressure is not a provider or pool capacity statement.
+pub fn capacity_response_with(cause: CapacityCause, headers: &HeaderMap, detail: &str) -> Response {
     let retry_after_ms = headers
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -567,7 +583,7 @@ pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
     let detail_text = ShortText::new(detail)
         .unwrap_or_else(|_| ShortText::new("no capacity").expect("a static text"));
     let error = InferenceError::Capacity {
-        cause: CapacityCause::Pool,
+        cause,
         scope: CapacityScope::Person,
         retry_after_ms,
         run_budget: None,
@@ -613,16 +629,42 @@ pub fn serves_native_route(provider: &Provider) -> bool {
 }
 
 /// The names of the configured accounts an API key serves on the native
-/// route (provider `anthropic-api`). The paid overflow lane's account is one
-/// of them; the serve loop's own `paid` mark tells its attempts apart, and an
-/// attempt is never both.
+/// route: every account that bills per call ([`account_bills_per_call`]).
+/// The paid overflow lane's account is one of them; the serve loop's own
+/// `paid` mark tells its attempts apart, and an attempt is never both.
 pub fn api_key_account_names(config: &crate::config::Config) -> HashSet<String> {
     config
         .accounts
         .iter()
-        .filter(|account| account.provider == Provider::AnthropicApi)
+        .filter(|account| account_bills_per_call(account))
         .map(|account| account.name.clone())
         .collect()
+}
+
+/// Whether a configured account serves the native route billed per call
+/// (VIBE-3851): provider `anthropic-api`, or provider `anthropic` holding an
+/// API key, whether the key was written inline, named by an environment
+/// variable or kept in the local store (each resolves to the same
+/// credential). A signed-in account and an account with no credential are
+/// not. The recorded test account is billed by no provider and is not
+/// counted, by its KEY alone: a key that names a recording (the recorded
+/// source's marker, or the replay key the daemon mints). The recorded plan
+/// alone never exempts an account (recorded_binding.rs: the plan alone never
+/// makes an account recorded); the loader refuses a file that names that plan
+/// or writes a key with the replay prefix (review-inference's P1 and
+/// rocket-review's P1, the coordinator's rulings, 29 Nov).
+pub fn account_bills_per_call(account: &crate::config::AccountConfig) -> bool {
+    if !serves_native_route(&account.provider) {
+        return false;
+    }
+    if account.provider == Provider::AnthropicApi {
+        return true;
+    }
+    matches!(
+        &account.credential,
+        Some(crate::credential::Credential::Apikey { key })
+            if !crate::credential::is_recorded_key(key)
+    )
 }
 
 /// Whether a configured account can serve the native route: an Anthropic
@@ -748,6 +790,15 @@ pub enum UsageFact {
     NotThisWriter,
 }
 
+/// Why a personal usage read did not produce its document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageReadFailure {
+    /// The matching facts exceed the run receipt document bound.
+    FactsOverBound { bound: usize },
+    /// The reader could not answer for an operational reason.
+    Unavailable(String),
+}
+
 /// The one writer seam for personal native-route usage facts.
 pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     /// Persist one completed native call without changing its outcome, and
@@ -837,8 +888,10 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         &self,
         _scope: &str,
         _operations: &[hv_contracts::ident::OperationId],
-    ) -> Result<hv_contracts::run_receipt::UsageReadDocument, String> {
-        Err("usage reader is unavailable".to_owned())
+    ) -> Result<hv_contracts::run_receipt::UsageReadDocument, UsageReadFailure> {
+        Err(UsageReadFailure::Unavailable(
+            "usage reader is unavailable".to_owned(),
+        ))
     }
 
     /// Read client-journal rows for the admitted scope.
@@ -2991,6 +3044,11 @@ pub enum UnservedAnswer {
     /// operation's claim released. The caller may send the same operation
     /// again, and the engine does.
     Capacity,
+    /// The model service's own intake refused the call after its claim,
+    /// before any provider attempt (VIBE-4059): the port's capacity answer
+    /// under [`CapacityCause::Concurrency`], with the intake's Retry-After,
+    /// and the claim released as a refusal.
+    LocalCapacity,
     /// A failed call: the attempts' lines and one `Failed` line under this
     /// status. The engine sends nothing again on it.
     Failed(StatusCode),
@@ -3018,6 +3076,41 @@ pub fn unserved_answer(status: StatusCode, attempts: &[NativeAttempt]) -> Unserv
     } else {
         UnservedAnswer::Capacity
     }
+}
+
+/// The header that names a typed refusal of the serve pipeline
+/// (`IngressRefusal::render`), and the prefix of the intake's own codes.
+const PIPELINE_REFUSAL_HEADER: &str = "x-throttle-refusal";
+const INGRESS_REFUSAL_PREFIX: &str = "ingress_";
+
+/// The answer for `status` with its `headers` after `attempts`
+/// ([`unserved_answer`], plus VIBE-4059): a 503 the serve pipeline's own
+/// intake made (`x-throttle-refusal: ingress_…`), retryable (it carries a
+/// `Retry-After`), after NO provider attempt, is
+/// [`UnservedAnswer::LocalCapacity`]. A 503 after an attempt, or with no
+/// intake code, is a provider's answer and stays a failed call.
+pub fn unserved_answer_with(
+    status: StatusCode,
+    headers: &HeaderMap,
+    attempts: &[NativeAttempt],
+) -> UnservedAnswer {
+    if status == StatusCode::SERVICE_UNAVAILABLE
+        && attempts.is_empty()
+        && headers.contains_key(header::RETRY_AFTER)
+        && ingress_refusal_code(headers).is_some()
+    {
+        return UnservedAnswer::LocalCapacity;
+    }
+    unserved_answer(status, attempts)
+}
+
+/// The intake's refusal code in `headers`, when the serve pipeline's intake
+/// made the answer.
+fn ingress_refusal_code(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(PIPELINE_REFUSAL_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|code| code.starts_with(INGRESS_REFUSAL_PREFIX))
 }
 
 /// The reason word of a call that ended failed after an attempt on an
@@ -3055,10 +3148,16 @@ pub fn answer_unserved(
     request: &InferenceRequest,
     context: &NativeRouteContext,
 ) -> Response {
-    match unserved_answer(status, &context.attempts()) {
+    match unserved_answer_with(status, headers, &context.attempts()) {
         UnservedAnswer::Capacity => {
             claim.release_refused();
             capacity_response(headers, "the pool has no capacity for this call now")
+        }
+        UnservedAnswer::LocalCapacity => {
+            claim.release_refused();
+            // The detail is the intake's own refusal code, a machine word.
+            let code = ingress_refusal_code(headers).unwrap_or(INGRESS_REFUSAL_PREFIX);
+            capacity_response_with(CapacityCause::Concurrency, headers, code)
         }
         UnservedAnswer::Failed(status) => {
             claim.release();
@@ -3184,6 +3283,85 @@ mod tests {
             payload_digest: payload_digest(b"{}"),
             catalog_revision: String::new(),
         }
+    }
+
+    /// The headers of a real intake refusal, as the serve pipeline renders
+    /// them (`x-throttle-refusal`, `Retry-After`, `x-should-retry`).
+    fn intake_refusal_headers(refusal: crate::ingress_manifest::IngressRefusal) -> HeaderMap {
+        refusal.render(7).headers().clone()
+    }
+
+    /// VIBE-4059: a 503 the serve pipeline's own intake made after the claim,
+    /// before any provider attempt, is the port's capacity answer under
+    /// `concurrency`, with the intake's Retry-After; every retryable intake
+    /// refusal is.
+    #[test]
+    fn a_local_intake_refusal_with_no_attempt_is_the_capacity_answer() {
+        use crate::ingress_manifest::IngressRefusal;
+        for refusal in [
+            IngressRefusal::StreamsSaturated,
+            IngressRefusal::BytesSaturated,
+            IngressRefusal::ParseSaturated,
+            IngressRefusal::ParseTimeout,
+        ] {
+            let headers = intake_refusal_headers(refusal);
+            assert_eq!(
+                unserved_answer_with(StatusCode::SERVICE_UNAVAILABLE, &headers, &[]),
+                UnservedAnswer::LocalCapacity,
+                "OBSERVED a failed call for the intake refusal {}; EXPECTED the capacity answer",
+                refusal.code()
+            );
+        }
+        let response = capacity_response_with(
+            CapacityCause::Concurrency,
+            &intake_refusal_headers(IngressRefusal::ParseTimeout),
+            "ingress_parse_timeout",
+        );
+        assert_eq!(response.status(), CAPACITY_STATUS);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("7")
+        );
+    }
+
+    /// VIBE-4059's counterexamples: a provider's own 503 (after an attempt,
+    /// or with no intake code) stays a failed call, as does an intake code
+    /// after an attempt and an intake refusal that is not retryable.
+    #[test]
+    fn a_real_upstream_503_stays_a_failed_call() {
+        use crate::ingress_manifest::IngressRefusal;
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let mut plain = HeaderMap::new();
+        plain.insert(header::RETRY_AFTER, HeaderValue::from_static("7"));
+        assert_eq!(
+            unserved_answer_with(unavailable, &plain, &[attempt(false, 503)]),
+            UnservedAnswer::Failed(unavailable),
+            "a provider's 503 after an attempt"
+        );
+        assert_eq!(
+            unserved_answer_with(unavailable, &plain, &[]),
+            UnservedAnswer::Failed(unavailable),
+            "a 503 with no intake code"
+        );
+        assert_eq!(
+            unserved_answer_with(
+                unavailable,
+                &intake_refusal_headers(IngressRefusal::ParseTimeout),
+                &[attempt(false, 503)]
+            ),
+            UnservedAnswer::Failed(unavailable),
+            "an intake code after a provider attempt"
+        );
+        let mut not_retryable = intake_refusal_headers(IngressRefusal::ParseTimeout);
+        not_retryable.remove(header::RETRY_AFTER);
+        assert_eq!(
+            unserved_answer_with(unavailable, &not_retryable, &[]),
+            UnservedAnswer::Failed(unavailable),
+            "an intake refusal with no Retry-After"
+        );
     }
 
     fn requested() -> ModelRef {
@@ -5145,6 +5323,152 @@ mod tests {
             context.usage_fact(),
             Some(UsageFact::WithoutAmount),
             "OBSERVED the fact noted on the call's context; EXPECTED the sink's answer"
+        );
+    }
+}
+
+/// VIBE-3851: which configured accounts the native route reads as billed
+/// per call. Shared with run_budget's tests.
+#[cfg(test)]
+pub(crate) mod per_call_account_tests {
+    use super::*;
+    use crate::config::{AccountConfig, Config};
+    use crate::credential::Credential;
+
+    /// An account of `provider` holding `credential`, under `plan_type`.
+    pub(crate) fn account(
+        name: &str,
+        plan_type: &str,
+        provider: Provider,
+        credential: Option<Credential>,
+    ) -> AccountConfig {
+        AccountConfig {
+            fable_subscription_share: crate::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
+            billing_target: Default::default(),
+            fable_credit_budget_usd: None,
+            on_credit_cap: Default::default(),
+            name: name.to_owned(),
+            plan_type: plan_type.to_owned(),
+            provider,
+            credential,
+            broker_lease: None,
+            upstream_url: None,
+            model: None,
+            team_id: None,
+        }
+    }
+
+    /// A key-shaped value for a test; never a real key.
+    pub(crate) fn key(value: &str) -> Option<Credential> {
+        Some(Credential::Apikey {
+            key: value.to_owned(),
+        })
+    }
+
+    /// A configuration holding exactly `accounts`.
+    pub(crate) fn config_with(accounts: Vec<AccountConfig>) -> Config {
+        Config {
+            schema_version: crate::config::CONFIG_SCHEMA_VERSION,
+            server: Default::default(),
+            accounts,
+            config_file: "/dev/null".into(),
+            model_mapping: Default::default(),
+            api_overflow: Default::default(),
+            pools: Default::default(),
+            secrets: Default::default(),
+            classifier: Default::default(),
+            bridge: Default::default(),
+            capacity: Default::default(),
+            budgets: Default::default(),
+            context: Default::default(),
+            tier_targets: Default::default(),
+        }
+    }
+
+    /// A hand-written account of provider `anthropic` that holds an API key
+    /// (inline, from the environment or from the local store: each resolves
+    /// to the same credential) is billed per call, as `anthropic-api` is. A
+    /// signed-in account and an account with no credential are not. The
+    /// recorded test account is billed by no provider and is not counted, by
+    /// its key alone (the replay key the daemon mints, or the recorded
+    /// source's marker): an account of the recorded plan that holds a real
+    /// key bills per call like any other (review-inference's P1, 29 Nov).
+    #[test]
+    fn every_account_that_holds_an_api_key_is_read_as_billed_per_call() {
+        let config = config_with(vec![
+            account(
+                "hand-written-key",
+                "max",
+                Provider::Anthropic,
+                key("planted-hand-written-key-0001"),
+            ),
+            account(
+                "api",
+                "api",
+                Provider::AnthropicApi,
+                key("planted-api-key-0002"),
+            ),
+            account(
+                "signed-in",
+                "max",
+                Provider::Anthropic,
+                Some(Credential::Oauth(crate::oauth::OAuthCredential {
+                    email: None,
+                    access_token: "planted-sign-in-access".into(),
+                    refresh_token: "planted-sign-in-refresh".into(),
+                    expires_at: u64::MAX / 2,
+                    id_token: None,
+                    chatgpt_account_id: None,
+                    chatgpt_account_is_fedramp: false,
+                    kimi_device_id: None,
+                })),
+            ),
+            account("no-credential", "max", Provider::Anthropic, None),
+            account(
+                "recorded-replay",
+                "max",
+                Provider::Anthropic,
+                key("recorded-0123456789abcdef0123456789abcdef"),
+            ),
+            account(
+                "recorded-marker",
+                "max",
+                Provider::Anthropic,
+                key(crate::credential::RECORDED_MARKER),
+            ),
+            account(
+                "recorded-plan-with-a-real-key",
+                "recorded",
+                Provider::Anthropic,
+                key("planted-replay-0003"),
+            ),
+            account(
+                "deepseek-key",
+                "api",
+                Provider::DeepSeek,
+                key("planted-deepseek-key-0004"),
+            ),
+            account(
+                "muse-key",
+                "api",
+                Provider::MuseCode,
+                key("planted-muse-key-0005"),
+            ),
+        ]);
+        let mut names: Vec<String> = api_key_account_names(&config).into_iter().collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "api".to_owned(),
+                "hand-written-key".to_owned(),
+                "recorded-plan-with-a-real-key".to_owned()
+            ],
+            "OBSERVED the accounts read as billed per call; EXPECTED every account holding an API \
+             key on the native route (provider anthropic or anthropic-api), and not the \
+             signed-in account, the account with no credential, a recording's key or a key of \
+             a provider the native route does not serve; the recorded plan alone exempts \
+             nothing"
         );
     }
 }

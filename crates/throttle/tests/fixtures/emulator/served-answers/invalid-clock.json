@@ -1,0 +1,17 @@
+{
+  "body": {
+    "error": {
+      "message": "wall-clock authority unavailable",
+      "type": "api_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "invalid-clock",
+  "refusal": "invalid_clock",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 503,
+  "wire": "anthropic"
+}

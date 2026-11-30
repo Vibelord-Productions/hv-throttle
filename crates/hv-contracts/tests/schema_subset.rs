@@ -22,6 +22,7 @@ use hv_contracts::conversation::rocket_app::word6::WORD6_MEMBERS;
 use hv_contracts::conversation::rocket_app::word7::{WORD7_MEMBERS, WORD7_VALUES};
 use hv_contracts::conversation::rocket_app::word8::{WORD8_MEMBERS, WORD8_VALUES};
 use hv_contracts::conversation::rocket_app::word9::{WORD9_MEMBERS, WORD9_VALUES};
+use hv_contracts::conversation::rocket_app::word10::WORD10_MEMBERS;
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -425,6 +426,7 @@ fn every_document_stays_inside_the_subset() {
         .chain(WORD7_MEMBERS)
         .chain(WORD8_MEMBERS)
         .chain(WORD9_MEMBERS)
+        .chain(WORD10_MEMBERS)
         .copied()
         .collect();
     let (admitted, findings) = absent_only_exceptions(&documents, &rows, &listed_type_schema);
@@ -1683,6 +1685,8 @@ fn word7_items() -> Vec<Item> {
             serde_json::json!({"kind": "grant", "body": {"scope": "all_tools_but_shell"}}),
             "fetch",
         ),
+        // Word 10: a call the session's standing /lfg admitted (AdmittedBy lfg).
+        (990, serde_json::json!({"kind": "lfg", "body": {}}), "edit"),
     ] {
         let mut value = serde_json::to_value(&tool).expect("encode the tool body");
         value["admitted_by"] = admitted_by;

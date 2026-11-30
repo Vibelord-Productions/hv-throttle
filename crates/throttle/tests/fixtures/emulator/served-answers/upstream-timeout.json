@@ -1,0 +1,17 @@
+{
+  "body": {
+    "error": {
+      "message": "upstream response headers did not arrive within the configured request timeout",
+      "type": "timeout_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "upstream-timeout",
+  "refusal": "upstream_timeout",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 504,
+  "wire": "anthropic"
+}
