@@ -74,7 +74,7 @@ impl WireAdapter for AnthropicAdapter {
         Ok(match response.status {
             401 => Verdict::AuthenticationRejected,
             403 => Verdict::AuthenticationRejected,
-            400 => Verdict::RequestRejected,
+            400 => classify_400(body),
             500 | 502 | 503 | 504 => Verdict::RetryableFailure,
             529 => Verdict::Overloaded,
             _ => Verdict::TerminalFailure,
@@ -124,6 +124,19 @@ impl WireAdapter for AnthropicAdapter {
         output.clear();
         output.extend_from_slice(&current);
         Ok(())
+    }
+}
+
+fn classify_400(body: &[u8]) -> Verdict {
+    let text = String::from_utf8_lossy(body);
+    if text.contains("long context beta")
+        || text.contains("not yet available for this subscription")
+    {
+        Verdict::LongContextRejected
+    } else if text.contains("speed") {
+        Verdict::SpeedRejected
+    } else {
+        Verdict::RequestRejected
     }
 }
 

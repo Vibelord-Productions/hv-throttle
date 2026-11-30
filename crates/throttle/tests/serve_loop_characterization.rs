@@ -1287,6 +1287,90 @@ async fn char_400_long_context_self_heals_by_stripping_beta() {
     );
 }
 
+/// The legacy loop drops the paid hold when it continues after a long-context
+/// 400. The guard therefore books the full first-attempt reservation before
+/// the second attempt takes its own hold.
+#[tokio::test]
+async fn char_400_long_context_heal_books_the_first_attempts_hold_in_full() {
+    let caps = Captures::default();
+    let state = StateStore::new_empty();
+    let observed = Arc::new(Mutex::new(None::<(f64, f64)>));
+    let observed_state = state.clone();
+    let observed_values = Arc::clone(&observed);
+    let responder: Responder = Arc::new(move |_auth: String, idx: usize| {
+        if idx == 0 {
+            return Response::builder()
+                .status(400)
+                .body(Body::from(
+                    r#"{"type":"error","error":{"type":"invalid_request_error","message":"The long context beta is not yet available for this subscription"}}"#,
+                ))
+                .unwrap();
+        }
+        if idx == 1 {
+            let spend = observed_state.account_spend_today_usd("api-overflow");
+            let reserved = observed_state.reserved_today_usd("api-overflow");
+            *observed_values.lock().unwrap() = Some((spend, reserved));
+        }
+        ok_json()
+    });
+    let upstream = TestServer::start(programmable_upstream(
+        caps.clone(),
+        "/v1/messages",
+        responder,
+    ))
+    .await;
+    let overflow = ApiOverflowConfig {
+        enabled: true,
+        account: Some("api-overflow".into()),
+        daily_budget_usd: 100.0,
+        warmup_requests: 0,
+        warmup_ms: 0,
+        ..ApiOverflowConfig::default()
+    };
+    let cfg = overflow_cfg(
+        upstream.url(),
+        vec![apikey_account(
+            "api-overflow",
+            "sk-overflow",
+            Some(upstream.url()),
+        )],
+        overflow,
+    );
+    let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
+    let proxy = TestServer::start(app).await;
+    let client = Client::new();
+
+    let response = client
+        .post(format!("{}/v1/messages", proxy.url()))
+        .header("content-type", "application/json")
+        .header("anthropic-beta", "context-1m-2025-08-07")
+        .body(r#"{"model":"claude-fable-5","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+
+    assert_eq!(caps.len(), 2, "the paid lane retries the same request");
+    assert_eq!(caps.auth(0), "Bearer sk-overflow");
+    assert_eq!(caps.auth(1), "Bearer sk-overflow");
+    let (spend_after_first, reserved_for_second) = observed
+        .lock()
+        .unwrap()
+        .expect("the second paid dispatch observes the first settlement");
+    assert!(spend_after_first > 0.0);
+    assert!(reserved_for_second > 0.0);
+    assert_eq!(
+        spend_after_first, reserved_for_second,
+        "the first 400 books the full hold before the second hold"
+    );
+    let rows = state.recent_requests_snapshot();
+    assert!(rows
+        .iter()
+        .any(|row| row.account == "api-overflow" && row.paid));
+    assert_eq!(state.reserved_today_usd("api-overflow"), 0.0);
+}
+
 /// A 400 that is NOT the long-context rejection is returned unchanged, no retry.
 #[tokio::test]
 async fn char_400_non_long_context_is_returned_unchanged() {
