@@ -38,8 +38,8 @@ pub use tokio_util::sync::CancellationToken as ShutdownToken;
 use super::{
     accepts_v1, capacity_response, presents_credential, refusal_body, refusal_response,
     CredentialRouteRefusal, NativeConnection, NativePrincipal, NativeRefusal, NativeServices,
-    CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE,
-    NATIVE_ROUTE_PATH,
+    UsageReadFailure, CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH,
+    MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
@@ -445,6 +445,12 @@ async fn usage_read(request: Request) -> Response {
             );
             response
         }
+        Ok(Err(UsageReadFailure::FactsOverBound { bound })) => {
+            let detail = format!(
+                "more than {bound} usage facts match the named operations; one usage read returns at most {bound} and never truncates"
+            );
+            refusal_response(NativeRefusal::UsageFactsTooMany, None, None, &detail)
+        }
         _ => refusal_response(
             NativeRefusal::CatalogUnavailable,
             None,
@@ -785,7 +791,7 @@ async fn serve_with_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_inference::{NativeIdentity, PersonalUsageSink};
+    use crate::native_inference::{NativeIdentity, PersonalUsageSink, UsageReadFailure};
     use hv_contracts::ports::inference::CapacityClass;
     use std::sync::Condvar;
     use tokio::io::AsyncReadExt as _;
@@ -914,7 +920,7 @@ mod tests {
             &self,
             _scope: &str,
             _operations: &[hv_contracts::ident::OperationId],
-        ) -> Result<hv_contracts::run_receipt::UsageReadDocument, String> {
+        ) -> Result<hv_contracts::run_receipt::UsageReadDocument, UsageReadFailure> {
             let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.maximum.fetch_max(active, Ordering::SeqCst);
             let (released, changed) = &*self.released;
@@ -923,7 +929,44 @@ mod tests {
                 released = changed.wait(released).unwrap();
             }
             self.active.fetch_sub(1, Ordering::SeqCst);
-            Err("test read released".to_owned())
+            Err(UsageReadFailure::Unavailable(
+                "test read released".to_owned(),
+            ))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailureUsage {
+        failure: UsageReadFailure,
+    }
+
+    impl PersonalUsageSink for FailureUsage {
+        fn record(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> crate::native_inference::UsageFact {
+            crate::native_inference::UsageFact::NotWritten
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<CapacityClass>,
+        ) -> crate::native_inference::UsageFact {
+            crate::native_inference::UsageFact::NotWritten
+        }
+
+        fn read(
+            &self,
+            _scope: &str,
+            _operations: &[hv_contracts::ident::OperationId],
+        ) -> Result<hv_contracts::run_receipt::UsageReadDocument, UsageReadFailure> {
+            Err(self.failure.clone())
         }
     }
 
@@ -1637,6 +1680,54 @@ mod tests {
         wait_until(|| active.load(Ordering::SeqCst) == 0).await;
         drop(release_on_failure);
         shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable() {
+        async fn response_for(failure: UsageReadFailure) -> String {
+            let services = Arc::new(NativeServices {
+                usage: Some(Arc::new(FailureUsage { failure })),
+                ..NativeServices::default()
+            });
+            let counters = Arc::new(NativeServeCounters::default());
+            let (_dir, path, shutdown) = start_with_config(
+                Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+                services,
+                test_limits(),
+                counters,
+            )
+            .await;
+            let response = exchange(&path, USAGE_REQUEST).await;
+            shutdown.cancel();
+            response
+        }
+
+        let unavailable = response_for(UsageReadFailure::Unavailable(
+            "the store could not answer".to_owned(),
+        ))
+        .await;
+        assert!(
+            unavailable.starts_with("HTTP/1.1 503"),
+            "OBSERVED {unavailable:?}; EXPECTED 503 native_catalog_unavailable"
+        );
+        assert!(
+            unavailable.ends_with("\"unreachable\""),
+            "OBSERVED {unavailable:?}; EXPECTED the existing unreachable body"
+        );
+
+        let over_bound = response_for(UsageReadFailure::FactsOverBound { bound: 4096 }).await;
+        assert!(
+            over_bound.starts_with("HTTP/1.1 400"),
+            "OBSERVED {over_bound:?}; EXPECTED 400 usage_facts_too_many"
+        );
+        let body = over_bound.split("\r\n\r\n").nth(1).unwrap_or_default();
+        let error: hv_contracts::ports::inference::InferenceError =
+            serde_json::from_str(body).unwrap();
+        assert!(
+            matches!(&error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4096")),
+            "OBSERVED {error:?}; EXPECTED usage_facts_too_many with bound 4096"
+        );
+        println!("a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable_cases=2");
     }
 }
 
