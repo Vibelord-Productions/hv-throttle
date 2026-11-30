@@ -16,12 +16,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::json::{self, Kind, Node};
-use super::{ProfileError, MAX_BODY_BYTES, MAX_NAMES, MAX_NAME_BYTES};
+use super::{ProfileError, CLAUDE_CODE_VERSION, MAX_BODY_BYTES, MAX_NAMES, MAX_NAME_BYTES};
 
 const SDK_IDENTITY: &str = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 const NATIVE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 const BILLING_PREFIX: &str = "x-anthropic-billing-header:";
-const VERSION: &str = "2.1.280";
 const SALT: &str = "59cf53e54c78";
 type Edits = Vec<(Range<usize>, Vec<u8>)>;
 
@@ -324,11 +323,11 @@ fn billing_header(text: &str) -> String {
     let sample = String::from_utf16_lossy(&units);
     let suffix = format!(
         "{:x}",
-        Sha256::digest(format!("{SALT}{sample}{VERSION}").as_bytes())
+        Sha256::digest(format!("{SALT}{sample}{CLAUDE_CODE_VERSION}").as_bytes())
     );
     let cch = format!("{:x}", Sha256::digest(text.as_bytes()));
     format!(
-        "{BILLING_PREFIX} cc_version={VERSION}.{}; cc_entrypoint=sdk-cli; cch={};",
+        "{BILLING_PREFIX} cc_version={CLAUDE_CODE_VERSION}.{}; cc_entrypoint=sdk-cli; cch={};",
         &suffix[..3],
         &cch[..5]
     )
@@ -551,16 +550,18 @@ mod tests {
 
     #[test]
     fn billing_matches_pinned_pure_js_ascii_and_utf16_vectors() {
-        // Captured from dist/cch.js under Bun's node:crypto, no provider I/O.
+        // Captured from dist/cch.js under Bun's node:crypto at version 2.1.332,
+        // no provider I/O. The official 2.1.332 binary sends suffix 9a2 for
+        // "Hello", the same value.
         for (text, suffix, cch) in [
-            ("", "d7b", "e3b0c"),
-            ("Hello", "790", "185f8"),
-            ("abcdefghijklmnopqrstuvwxyz", "c6d", "71c48"),
-            ("😀😀😀😀😀😀😀😀😀😀😀", "861", "8aee6"),
-            ("abcd😀x😀abcdefghijk😀", "e70", "632e2"),
-            ("\0abc😀xy0123456789012😀", "f15", "5c15c"),
+            ("", "18b", "e3b0c"),
+            ("Hello", "9a2", "185f8"),
+            ("abcdefghijklmnopqrstuvwxyz", "12c", "71c48"),
+            ("😀😀😀😀😀😀😀😀😀😀😀", "db7", "8aee6"),
+            ("abcd😀x😀abcdefghijk😀", "e73", "632e2"),
+            ("\0abc😀xy0123456789012😀", "b0d", "5c15c"),
         ] {
-            assert_eq!(billing_header(text), format!("x-anthropic-billing-header: cc_version=2.1.280.{suffix}; cc_entrypoint=sdk-cli; cch={cch};"));
+            assert_eq!(billing_header(text), format!("x-anthropic-billing-header: cc_version=2.1.332.{suffix}; cc_entrypoint=sdk-cli; cch={cch};"));
         }
     }
 

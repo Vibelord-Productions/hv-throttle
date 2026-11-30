@@ -44,11 +44,11 @@ const ACCESS_A: &str = "synthetic-profile-access-a";
 const ACCESS_B: &str = "synthetic-profile-access-b";
 const PAID_KEY: &str = "sk-ant-oat01-synthetic-but-typed-api-key";
 const CALLER_UA: &str = "synthetic-raw-http-client/1";
-const PROFILE_UA: &str = "claude-cli/2.1.280 (external, cli)";
+const PROFILE_UA: &str = "claude-cli/2.1.332 (external, cli)";
 const SDK_IDENTITY: &str = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 const NATIVE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 const BILLING_HELLO: &str =
-    "x-anthropic-billing-header: cc_version=2.1.280.790; cc_entrypoint=sdk-cli; cch=185f8;";
+    "x-anthropic-billing-header: cc_version=2.1.332.9a2; cc_entrypoint=sdk-cli; cch=185f8;";
 const SHORT_TOOL: &str = "lookup";
 const SHORT_ALIAS: &str = "mcp_TbG9va3Vw";
 // 23 characters, 46 UTF-8 bytes: the hash arm, not the <=44-byte arm.
