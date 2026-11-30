@@ -938,6 +938,12 @@ pub const TASK_LIST_RECORD_UNFIT: &str = "task_list_record_unfit";
 /// the sentence a person reads.
 pub const TASK_RECORD_UNFIT: &str = "task_record_unfit";
 
+/// The refusal word of a call that would continue a run a person cancelled
+/// (`hyper work cancel <run>`): a model call or a submit on it, or a new run
+/// begun by the session that held it. It crosses the wire inside a
+/// `WorkReply` of kind `error`, as `{"refused": {"reason": "run_cancelled"}}`.
+pub const RUN_CANCELLED: &str = "run_cancelled";
+
 /// Why Work refused a call.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
