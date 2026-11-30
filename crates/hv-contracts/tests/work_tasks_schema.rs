@@ -246,6 +246,7 @@ fn the_schema_members_are_the_encoders_members() {
             "outcome": "an outcome",
             "open_commission": "commission-1",
             "project": project.as_str(),
+            "last_run": "cancelled",
         }],
         "next": "task-1",
         "complete": false,
