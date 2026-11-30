@@ -470,6 +470,9 @@ pub type WorkspaceEnrollReply = WorkReply<WorkspaceEnrollAnswer>;
 /// `command.work.show`'s answer (row 4).
 pub type WorkShowReply = WorkReply<crate::ports::work::TaskView>;
 
+/// `action.work.cancel`'s answer (the cancel row).
+pub type WorkCancelReply = WorkReply<crate::ports::work::RunCancelReceipt>;
+
 /// The wire-level request family. This is useful to the holder before it
 /// dispatches to the method-specific JSON-RPC variant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

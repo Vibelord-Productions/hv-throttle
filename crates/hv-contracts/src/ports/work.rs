@@ -69,6 +69,7 @@
 
 pub mod admission;
 mod commission;
+pub mod run_cancel;
 pub mod task_view;
 pub mod task_view_schema;
 pub mod tasks_schema;
@@ -78,6 +79,10 @@ pub mod wire;
 pub use commission::{
     AcceptanceContract, CommissionAdmission, CommissionBudget, CommissionDeadline, CommissionState,
     CommissionView, RecipePin, TaskSpec,
+};
+pub use run_cancel::{
+    ATTEMPTS_MORE_BESIDE_ROOM, NO_RUNNING_RUN, NO_RUNNING_RUN_RUNS_MAX, RunCancelAttempt,
+    RunCancelReceipt, WorkCancelRequest,
 };
 pub use task_view::{
     BlockedView, CandidateView, ChangedFile, DispositionView, RejectView, RunView, TaskCommission,
@@ -1949,6 +1954,27 @@ pub trait WorkPort {
         scope: &WorkScope,
         request: &WorkShowRequest,
     ) -> Result<TaskView, WorkError> {
+        let _ = (scope, request);
+        Err(WorkError::Unavailable)
+    }
+
+    /// Cancel one run of a commission of `scope` (`hyper work cancel
+    /// <run>`; the cancel row): a Cancel of each of its tool attempts that
+    /// is not settled, the run ended Cancelled, and the receipt. A run that
+    /// had ended answers its ending with `already` and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkError::NotFound`] for an unknown commission or run, and for
+    /// one of another scope; a refusal by [`NO_RUNNING_RUN`] when the
+    /// request names no run and none is running. The default answers
+    /// [`WorkError::Unavailable`], so a port that does not serve the cancel
+    /// fails closed; Work's owner implements it.
+    fn cancel_run(
+        &mut self,
+        scope: &WorkScope,
+        request: &WorkCancelRequest,
+    ) -> Result<RunCancelReceipt, WorkError> {
         let _ = (scope, request);
         Err(WorkError::Unavailable)
     }
