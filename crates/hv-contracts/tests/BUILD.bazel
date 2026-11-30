@@ -1352,6 +1352,12 @@ hv_integration_test(
     crate_name = "migration",
     crate_root = "migration.rs",
     srcs = ["migration.rs"],
+    compile_data = [
+        "fixtures/backup/backup-api.sqlite",
+        "fixtures/backup/raw-wal-copy.sqlite",
+        "fixtures/backup/truncate-copy.sqlite",
+        "fixtures/backup/vacuum-into.sqlite",
+    ],
     features = [
         "conformance",
         "conv-rocket-app",
