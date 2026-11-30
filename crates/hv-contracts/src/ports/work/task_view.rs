@@ -500,14 +500,19 @@ pub struct ToolAttemptView {
     pub run: u32,
     /// The tool that ran it.
     pub tool: EncodedText<TOOL_SHOWN_MAX_BYTES>,
-    /// The call's one-line form, cut at [`COMMAND_SHOWN_MAX_BYTES`] encoded
+    /// The call's one-line form in its REDACTED form: every
+    /// credential-shaped value (a secret variable's value, an Authorization
+    /// header or Bearer token, a URL password, a password, token or secret
+    /// flag's value, `-u user:pass`) replaced before it is served, never the
+    /// stored text. Then it is cut at [`COMMAND_SHOWN_MAX_BYTES`] encoded
     /// bytes (row 4's J2).
     pub command: EncodedText<COMMAND_SHOWN_MAX_BYTES>,
     /// Whether `command` is the whole command: false when it was cut or a
     /// character outside the text alphabet was replaced. The whole command
     /// stays on the attempt's own read.
     pub command_complete: bool,
-    /// The working directory, when the call names one.
+    /// The working directory, when the call names one, in its REDACTED
+    /// form (as `command`), never the stored text.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
