@@ -74,6 +74,35 @@ pub fn managed_local_client_token(pool: &str) -> String {
         .to_owned()
 }
 
+/// VIBE-3916: a pool port serves only its own pool's managed client token, so
+/// a test client presents it the way managed clients do. Every request of
+/// this client carries the Claude pool's token on `x-api-key` and the Codex
+/// pool's on `Authorization: Bearer`; each listener reads the one its pool
+/// takes (the Claude listener takes only its own token on the bearer carrier,
+/// so the Codex bearer beside it changes nothing). A request that sets either
+/// header itself keeps its own value: reqwest fills a default only where the
+/// request has none. A test of another pool (Kimi, DeepSeek, Z.ai, Muse Code)
+/// presents that pool's token itself.
+#[allow(dead_code)]
+pub fn managed_client() -> reqwest::Client {
+    use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-api-key",
+        HeaderValue::from_str(&managed_local_client_token("claude"))
+            .expect("a managed token is a header value"),
+    );
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", managed_local_client_token("codex")))
+            .expect("a managed token is a header value"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .expect("a test client with the managed tokens")
+}
+
 /// `throttle::proxy::create_app_with_state` over this process's isolated
 /// identity: the production constructor minus its ambient identity read.
 #[allow(dead_code)] // includers that only need the reserved-capacity constructor (BEY-7913)

@@ -1322,10 +1322,13 @@ async fn data_plane_post_v1_lanes_messages_is_404_and_the_text_never_reaches_the
                 "{method} {path} combined={combined}"
             );
         }
-        // Positive control: an ordinary model turn IS forwarded.
+        // Positive control: an ordinary model turn IS forwarded. It presents
+        // the claude pool's managed token, as a managed client does
+        // (VIBE-3916: a pool port without a remote key serves only that).
         let marker = format!("POSITIVE-CONTROL-{combined}");
         let _ = client
             .post(format!("http://{addr}/v1/messages"))
+            .header("x-api-key", &claude)
             .header("content-type", "application/json")
             .header("anthropic-version", "2023-06-01")
             .body(format!(

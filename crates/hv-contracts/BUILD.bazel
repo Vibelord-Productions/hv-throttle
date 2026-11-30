@@ -12,10 +12,12 @@ package(default_visibility = ["//visibility:public"])
 exports_files(
     [
         "Cargo.toml",
+        "conformance/client-rules/dispositions.json",
         "conformance/client-rules/protected.json",
         "conformance/client-rules/stretch.json",
         "conformance/client-rules/turn-commands.json",
         "conformance/lanes-workspace-id/cases.json",
+        "conformance/operations/sections.json",
         "conformance/rocket.app-rpc/cursor_of_another_thread/request.json",
         "conformance/rocket.app-rpc/cursor_of_another_thread/response.json",
         "conformance/rocket.app/agents_workflow/events.jsonl",
@@ -58,6 +60,7 @@ exports_files(
         "conformance/rocket.app/tool_refused/expect.json",
         "conformance/rocket.app/transcript/events.jsonl",
         "conformance/rocket.app/transcript/expect.json",
+        "conformance/web-open/body-without-place.json",
         "schema/device-grants/device_grants.schema.json",
         "schema/session-list/session_list.schema.json",
         "schema/session-list/session_list_request.schema.json",
@@ -103,6 +106,7 @@ exports_files(
         "src/conversation/rocket_app/telemetry.rs",
         "src/conversation/rocket_app/thread.rs",
         "src/conversation/rocket_app/turn_instructions.rs",
+        "src/conversation/rocket_app/word10.rs",
         "src/conversation/rocket_app/word12.rs",
         "src/conversation/rocket_app/word4.rs",
         "src/conversation/rocket_app/word5.rs",

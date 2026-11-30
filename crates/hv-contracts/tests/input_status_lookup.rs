@@ -1,13 +1,11 @@
 //! RPC conformance: `input/status`, the lookup a client makes after a
 //! reconnect in place of sending again (PRD RKT-RT-2: query, never resend).
-//! Two cases, each a request and its answer: an input that became a turn
-//! reads `delivered`, and an operation another scope holds reads as not
-//! found, in an answer that names no operation and no scope.
-//!
-//! Not pinned here: an id no input has. The engine answers it invalid
-//! params today; the ruling of 15 November 2026 makes it the same bytes as
-//! another scope's, with the member that adds `input/cancel` (VIBE-3123),
-//! and its case joins this file then.
+//! Three cases, each a request and its answer: an input that became a turn
+//! reads `delivered`; an operation another scope holds reads as not found,
+//! in an answer that names no operation and no scope; and an id no input
+//! has reads the same bytes as another scope's (VIBE-3943; HYP-FR-07: "An
+//! unknown operation and another scope's operation answer
+//! byte-identically"), so a caller learns nothing of whether an id exists.
 //! Bless only in a managed job, with HV_CONFORMANCE_BLESS and HV_CONFORMANCE_OUT.
 #![cfg(feature = "conv-rocket-app")]
 
@@ -37,7 +35,7 @@ fn ask(id: u64) -> Message {
 }
 
 /// Each case: its folder, then its request and its answer.
-fn cases() -> [(&'static str, [(&'static str, Message); 2]); 2] {
+fn cases() -> [(&'static str, [(&'static str, Message); 2]); 3] {
     [
         (
             "input_status_delivered",
@@ -81,7 +79,45 @@ fn cases() -> [(&'static str, [(&'static str, Message); 2]); 2] {
                 ),
             ],
         ),
+        (
+            "input_status_unknown",
+            [
+                ("request.json", ask(13)),
+                (
+                    "response.json",
+                    Message::Error(ErrorResponse::new(
+                        Some(13),
+                        RpcError {
+                            code: ROCKET_ERROR,
+                            message: short("no such operation"),
+                            data: Some(ErrorData {
+                                reason: name("operation_not_found"),
+                                generation: None,
+                                revision: None,
+                                operation_id: None,
+                            }),
+                        },
+                    )),
+                ),
+            ],
+        ),
     ]
+}
+
+#[test]
+fn an_unknown_operation_reads_byte_identically_to_another_scopes() {
+    // HYP-FR-07's acceptance on the wire: past the request id, the unknown
+    // case's answer is the another-scope case's, byte for byte.
+    let all = cases();
+    let error = |files: &[(&str, Message); 2]| match &files[1].1 {
+        Message::Error(refused) => codec::encode(
+            &Message::Error(ErrorResponse::new(None, refused.error.clone())),
+            BODY_MAX,
+        )
+        .expect("encode the refusal"),
+        _ => panic!("the case answers an error"),
+    };
+    assert_eq!(error(&all[2].1), error(&all[1].1));
 }
 
 #[test]

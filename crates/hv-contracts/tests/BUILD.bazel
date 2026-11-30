@@ -49,6 +49,8 @@ exports_files(
         "fixtures/cad-3768-final-f1862ba1.json",
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
+        "fixtures/operations/all-not-served.json",
+        "fixtures/operations/mixed.json",
         "fixtures/ports/inference/catalog.capabilities.json",
         "fixtures/ports/inference/request.unset_controls.json",
         "fixtures/ports/inference/usage.read.json",
@@ -185,6 +187,7 @@ exports_files(
         "project_label.rs",
         "projection_facts.rs",
         "projection_facts_export.rs",
+        "record_word10.rs",
         "record_word12.rs",
         "record_word4.rs",
         "record_word5.rs",
@@ -1352,6 +1355,12 @@ hv_integration_test(
     crate_name = "migration",
     crate_root = "migration.rs",
     srcs = ["migration.rs"],
+    compile_data = [
+        "fixtures/backup/backup-api.sqlite",
+        "fixtures/backup/raw-wal-copy.sqlite",
+        "fixtures/backup/truncate-copy.sqlite",
+        "fixtures/backup/vacuum-into.sqlite",
+    ],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -2017,6 +2026,25 @@ hv_integration_test(
     crate_name = "projection_facts_export",
     crate_root = "projection_facts_export.rs",
     srcs = ["projection_facts_export.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "record_word10",
+    package = "crates/hv-contracts",
+    crate_name = "record_word10",
+    crate_root = "record_word10.rs",
+    srcs = ["record_word10.rs"],
     features = [
         "conformance",
         "conv-rocket-app",

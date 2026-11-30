@@ -542,6 +542,7 @@ impl WireSchema for super::item::AdmittedBy {
                     "grant",
                     object(vec![required::<crate::model::GrantScope>("scope")]),
                 ),
+                ("lfg", empty()),
             ],
         )
     }

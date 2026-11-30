@@ -31,7 +31,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use bytes::Bytes;
-use reqwest::Client;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
@@ -281,7 +280,7 @@ async fn self_loopback_compat_collapses_double_schedule_to_one_pass() {
     };
     let _proxy = serve_on(counted_app, own_listener);
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("http://{own_addr}/v1/chat/completions"))
         .header("content-type", "application/json")
         .json(&openai_chat_body())
@@ -316,6 +315,55 @@ async fn self_loopback_compat_collapses_double_schedule_to_one_pass() {
     );
 }
 
+// VIBE-3916: the compatibility ingress refuses a caller with no accepted
+// credential before its in-process re-entry, which presents the pool's
+// managed token: a token-less `/v1/chat/completions` must never ride that
+// token into a served request. Refused 401, the upstream never hit.
+#[tokio::test]
+async fn a_tokenless_compat_request_is_refused_before_the_self_loopback_reentry() {
+    let upstream_caps = Captures::default();
+    let upstream = anthropic_mock(upstream_caps.clone()).await;
+    let own_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let own_addr = own_listener.local_addr().unwrap();
+    let own_port = own_addr.port();
+    let config = cfg(
+        vec![anthropic_account("anthropic-1", &upstream.url())],
+        upstream.url(),
+        "127.0.0.1".into(),
+        own_port,
+    );
+    assert!(config.server.remote_key.is_none());
+    let self_url = format!("http://127.0.0.1:{own_port}");
+    let (app, _, _) =
+        create_app_with_state(config, StateStore::new_empty(), Some(self_url)).unwrap();
+    let _proxy = serve_on(app, own_listener);
+
+    for (case, key) in [
+        ("no credential", None),
+        ("an unknown key", Some("not-a-token")),
+    ] {
+        let mut request = reqwest::Client::new()
+            .post(format!("http://{own_addr}/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .json(&openai_chat_body());
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let resp = request.send().await.unwrap();
+        assert_eq!(
+            resp.status(),
+            401,
+            "OBSERVED {} for a compatibility request with {case}; EXPECTED 401",
+            resp.status()
+        );
+    }
+    assert_eq!(
+        upstream_caps.len(),
+        0,
+        "a refused compatibility request must never reach the upstream"
+    );
+}
+
 // ===========================================================================
 // (b) EXTERNAL passthrough — combo-4 topology stays BYTE-IDENTICAL (preserved)
 // ===========================================================================
@@ -336,7 +384,7 @@ async fn external_compat_passthrough_stamps_headers_single_hop() {
         create_app_with_state(config, StateStore::new_empty(), Some(upstream.url())).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&openai_chat_body())
@@ -403,7 +451,7 @@ async fn external_compat_passthrough_raw_status_error() {
         create_app_with_state(config, StateStore::new_empty(), Some(upstream.url())).unwrap();
     let proxy = TestServer::start(app).await;
 
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/v1/chat/completions", proxy.url()))
         .header("content-type", "application/json")
         .json(&openai_chat_body())

@@ -236,7 +236,7 @@ async fn char_non_streaming_200_passthrough_and_records_account() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -314,7 +314,7 @@ async fn char_streaming_sse_passthrough_byte_preserving() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -381,7 +381,7 @@ async fn char_tool_use_round_trip_preserved_both_directions() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Request carries a tools array and a prior tool_result — the full
     // tool-calling shape a Claude Code turn sends.
@@ -490,7 +490,7 @@ async fn char_429_fails_over_to_second_account() {
 
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -610,7 +610,7 @@ async fn char_rate_limit_headers_parsed_into_window_utilization() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -675,7 +675,7 @@ async fn char_usage_tokens_extracted_into_request_log_and_throughput() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))
@@ -761,7 +761,7 @@ async fn char_requested_vs_served_model_recorded() {
     )
     .unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let resp = client
         .post(format!("{}/v1/messages", proxy.url()))

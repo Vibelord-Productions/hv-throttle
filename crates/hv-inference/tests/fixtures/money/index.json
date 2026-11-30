@@ -1,0 +1,144 @@
+{
+  "schema": "hypervibe.emulator-fixtures/1",
+  "root": "crates/hv-inference/tests/fixtures/money",
+  "owner": "@hypervibe.throttle-runtime",
+  "line": "0c360f20b4442fbe75ab8186d31d4622619b38b0",
+  "surface": "usage and money facts a client draws, from Throttle's and the model service's own records (hv.inference/1 usage read, the receipt's line cost, the commission budget's figures and its capacity refusal)",
+  "note": "VIBE-3861 section 3 item 8: money comes from Throttle and model-service records, never from rocket.app. Written by throttle-refactor; the path owner of the root is throttle-runtime. Every file is written by its form's own encoder in a managed job (crates/hv-inference/tests/money_fixtures.rs, the bless test) and copied unchanged; a file that expects ok decodes and re-encodes byte for byte (pretty JSON and one newline); every document under refused/ is refused whole by its reader. Readers are named <module>#<type>: the type's serde decoder is the reader. A line cost file is what UsageRecord::cost gives for the fact of the usage read listed before it. An unknown cost carries a reason and no amount, so it can never read as zero. The figures read 'at least' while unpriced_calls is not zero.",
+  "rows": [
+    {
+      "id": "money-known-cost",
+      "cases": {
+        "positive": [
+          {
+            "file": "usage-read-known.json",
+            "reader": "hv_contracts::run_receipt#UsageReadDocument",
+            "expect": "ok"
+          },
+          {
+            "file": "line-cost-settled.json",
+            "reader": "hv_contracts::run_receipt#LineCost",
+            "expect": "ok"
+          },
+          {
+            "file": "run-budget-state-complete.json",
+            "reader": "hv_contracts::ports::inference#RunBudgetState",
+            "expect": "ok"
+          }
+        ],
+        "partial": {
+          "not_applicable": "a cost that is not settled yet is the partial case of money-unknown-cost"
+        },
+        "unknown": {
+          "not_applicable": "the unknown cost has its own row, money-unknown-cost"
+        },
+        "refused": [
+          {
+            "file": "refused/usage-read-settled-member-absent.json",
+            "reader": "hv_contracts::run_receipt#UsageReadDocument",
+            "expect": "refused"
+          }
+        ]
+      }
+    },
+    {
+      "id": "money-unknown-cost",
+      "cases": {
+        "positive": [
+          {
+            "file": "usage-read-unknown.json",
+            "reader": "hv_contracts::run_receipt#UsageReadDocument",
+            "expect": "ok"
+          },
+          {
+            "file": "line-cost-unknown.json",
+            "reader": "hv_contracts::run_receipt#LineCost",
+            "expect": "ok"
+          }
+        ],
+        "partial": [
+          {
+            "file": "usage-read-pending.json",
+            "reader": "hv_contracts::run_receipt#UsageReadDocument",
+            "expect": "ok"
+          },
+          {
+            "file": "line-cost-pending-settlement.json",
+            "reader": "hv_contracts::run_receipt#LineCost",
+            "expect": "ok"
+          }
+        ],
+        "unknown": {
+          "not_applicable": "this row is the unknown state itself; its positive files carry it with the reason not_priced"
+        },
+        "refused": [
+          {
+            "file": "refused/line-cost-unknown-as-zero.json",
+            "reader": "hv_contracts::run_receipt#LineCost",
+            "expect": "refused"
+          }
+        ]
+      }
+    },
+    {
+      "id": "money-at-least-sum",
+      "cases": {
+        "positive": [
+          {
+            "file": "run-budget-state-at-least.json",
+            "reader": "hv_contracts::ports::inference#RunBudgetState",
+            "expect": "ok"
+          }
+        ],
+        "partial": {
+          "not_applicable": "the incomplete sum is the partial reading of a run's cost; the complete one is run-budget-state-complete.json under money-known-cost"
+        },
+        "unknown": {
+          "not_applicable": "figures that are not known at all are carried by no state (a refusal without run_budget), not by a document of this form"
+        },
+        "refused": [
+          {
+            "file": "refused/run-budget-state-unheld-over-unpriced.json",
+            "reader": "hv_contracts::ports::inference#RunBudgetState",
+            "expect": "refused"
+          },
+          {
+            "file": "refused/run-budget-state-member-absent.json",
+            "reader": "hv_contracts::ports::inference#RunBudgetState",
+            "expect": "refused"
+          }
+        ]
+      }
+    },
+    {
+      "id": "money-refused-unpriced",
+      "cases": {
+        "positive": [
+          {
+            "file": "run-budget-refuse-unpriced.json",
+            "reader": "hv_contracts::ports::inference#RunBudget",
+            "expect": "ok"
+          },
+          {
+            "file": "refusal-unpriced.json",
+            "reader": "hv_contracts::ports::inference#InferenceError",
+            "expect": "ok"
+          }
+        ],
+        "partial": {
+          "not_applicable": "a refusal before any upstream byte has no partial form"
+        },
+        "unknown": {
+          "not_applicable": "the refusal is a typed answer; an unanswered dispatch is not a document of this form"
+        },
+        "refused": [
+          {
+            "file": "refused/run-budget-zero-ceiling.json",
+            "reader": "hv_contracts::ports::inference#RunBudget",
+            "expect": "refused"
+          }
+        ]
+      }
+    }
+  ]
+}

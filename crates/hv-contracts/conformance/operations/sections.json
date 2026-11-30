@@ -1,0 +1,28 @@
+{
+  "schema": "hypervibe.operations-sections/1",
+  "reader": "Operations health glance on web, terminal and phone",
+  "source_fixtures": [
+    "tests/fixtures/operations/all-not-served.json",
+    "tests/fixtures/operations/mixed.json"
+  ],
+  "sections": [
+    {
+      "id": "health",
+      "items": [
+        "reactor/installation.readiness",
+        "throttle/pools",
+        "throttle/paid",
+        "throttle/paid_routes",
+        "lanes/host.cpu_stall",
+        "lanes/host.load",
+        "lanes/host.memory_stall",
+        "lanes/host.io_stall",
+        "lanes/host.level",
+        "platform/hosts.connected",
+        "platform/hosts.registered",
+        "platform/hosts.unknown",
+        "platform/hosts.coverage"
+      ]
+    }
+  ]
+}

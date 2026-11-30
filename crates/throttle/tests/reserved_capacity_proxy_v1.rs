@@ -1756,7 +1756,7 @@ async fn sqlite_busy_corruption_and_same_generation_mismatch_refuse_before_provi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn combined_loopback_preserves_legacy_exemption_but_never_exempts_reserved_control() {
+async fn combined_loopback_requires_control_auth_on_legacy_and_reserved_routes() {
     let scratch = ScratchDir::new("reserved-combined-loopback-auth");
     let policy = policy();
     let service = ReservedCapacityService::open_with_credentials(
@@ -1783,15 +1783,32 @@ async fn combined_loopback_preserves_legacy_exemption_but_never_exempts_reserved
         .build()
         .unwrap();
 
+    // VIBE-3916 removed the combined app's token-less loopback exemption: a
+    // legacy management route takes control auth too (before, it was served
+    // without a credential on a loopback bind), and the managed token opens it.
     let legacy_status = client
         .get(format!("{}/status", server.url()))
         .send()
         .await
         .expect("call legacy loopback management route");
-    assert_ne!(
+    assert_eq!(
         legacy_status.status(),
         StatusCode::UNAUTHORIZED,
-        "reserved auth hardening must not remove the legacy loopback exemption"
+        "a legacy management route without a credential is refused on a loopback bind"
+    );
+    let legacy_authenticated = client
+        .get(format!("{}/status", server.url()))
+        .header(
+            "x-api-key",
+            isolated_install_identity::managed_local_client_token("claude"),
+        )
+        .send()
+        .await
+        .expect("call legacy loopback management route with the managed token");
+    assert_ne!(
+        legacy_authenticated.status(),
+        StatusCode::UNAUTHORIZED,
+        "the managed token opens the legacy management route"
     );
 
     for (method, path) in [

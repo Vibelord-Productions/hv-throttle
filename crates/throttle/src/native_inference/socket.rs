@@ -38,8 +38,8 @@ pub use tokio_util::sync::CancellationToken as ShutdownToken;
 use super::{
     accepts_v1, capacity_response, presents_credential, refusal_body, refusal_response,
     CredentialRouteRefusal, NativeConnection, NativePrincipal, NativeRefusal, NativeServices,
-    CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE,
-    NATIVE_ROUTE_PATH,
+    UsageReadFailure, CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH,
+    MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
@@ -384,6 +384,55 @@ fn usage_operations(
         .collect()
 }
 
+/// A count as a person reads it, with a comma between each three digits.
+fn with_thousands(count: usize) -> String {
+    // Decimal digits are ASCII, so every group of three bytes is text.
+    let digits = count.to_string();
+    let groups: Vec<&str> = digits
+        .as_bytes()
+        .rchunks(3)
+        .rev()
+        .map(|group| std::str::from_utf8(group).unwrap_or_default())
+        .collect();
+    groups.join(",")
+}
+
+/// The one operation a usage read names, when it names one: a read that
+/// names the same operation more than once still names one operation.
+fn the_one_operation_named(
+    operations: &[hv_contracts::ident::OperationId],
+) -> Option<hv_contracts::ident::OperationId> {
+    let (first, rest) = operations.split_first()?;
+    rest.iter()
+        .all(|other| other == first)
+        .then(|| first.clone())
+}
+
+/// The sentence a person reads when a usage read is over the fact bound. The
+/// machine word `usage_facts_too_many` is put in front of it by the refusal.
+///
+/// The words are the design board's FINAL (words file
+/// `vibe3886-usage-facts-too-many-words-20261129.md`, sha256
+/// `5cf819a6e97f6c3c36ef8907489f7b997e35ee99a1f866dd13de0998e15b56ec`, the
+/// table of its FINAL section of 04:00Z). There are two forms. A read that
+/// names several operations can be made smaller, so its last sentence says
+/// how. A read that names one operation cannot, so its last sentence says that
+/// this version can't read it; it names the operation as the person named it.
+fn usage_facts_too_many_detail(
+    bound: usize,
+    one_operation: Option<&hv_contracts::ident::OperationId>,
+) -> String {
+    let bound = with_thousands(bound);
+    match one_operation {
+        Some(operation) => format!(
+            "operation {operation} holds more than {bound} usage records, and one read returns at most {bound}, so none were returned. This version can't read that operation's usage."
+        ),
+        None => format!(
+            "more than {bound} usage records match the operations you named, and one read returns at most {bound}, so none were returned. Name fewer operations and read again."
+        ),
+    }
+}
+
 async fn usage_read(request: Request) -> Response {
     let Some(connection) = request.extensions().get::<NativeConnection>().cloned() else {
         return refusal_response(
@@ -430,6 +479,7 @@ async fn usage_read(request: Request) -> Response {
             "usage reader capacity is full",
         );
     };
+    let one_operation = the_one_operation_named(&operations);
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         sink.read(&scope, &operations)
@@ -444,6 +494,10 @@ async fn usage_read(request: Request) -> Response {
                 axum::http::HeaderValue::from_static(MEDIA_TYPE),
             );
             response
+        }
+        Ok(Err(UsageReadFailure::FactsOverBound { bound })) => {
+            let detail = usage_facts_too_many_detail(bound, one_operation.as_ref());
+            refusal_response(NativeRefusal::UsageFactsTooMany, None, None, &detail)
         }
         _ => refusal_response(
             NativeRefusal::CatalogUnavailable,
@@ -785,7 +839,7 @@ async fn serve_with_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_inference::{NativeIdentity, PersonalUsageSink};
+    use crate::native_inference::{NativeIdentity, PersonalUsageSink, UsageReadFailure};
     use hv_contracts::ports::inference::CapacityClass;
     use std::sync::Condvar;
     use tokio::io::AsyncReadExt as _;
@@ -914,7 +968,7 @@ mod tests {
             &self,
             _scope: &str,
             _operations: &[hv_contracts::ident::OperationId],
-        ) -> Result<hv_contracts::run_receipt::UsageReadDocument, String> {
+        ) -> Result<hv_contracts::run_receipt::UsageReadDocument, UsageReadFailure> {
             let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.maximum.fetch_max(active, Ordering::SeqCst);
             let (released, changed) = &*self.released;
@@ -923,7 +977,44 @@ mod tests {
                 released = changed.wait(released).unwrap();
             }
             self.active.fetch_sub(1, Ordering::SeqCst);
-            Err("test read released".to_owned())
+            Err(UsageReadFailure::Unavailable(
+                "test read released".to_owned(),
+            ))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailureUsage {
+        failure: UsageReadFailure,
+    }
+
+    impl PersonalUsageSink for FailureUsage {
+        fn record(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _outcome: &hv_contracts::ports::inference::InferenceOutcome,
+        ) -> crate::native_inference::UsageFact {
+            crate::native_inference::UsageFact::NotWritten
+        }
+
+        fn record_interrupted(
+            &self,
+            _identity: &NativeIdentity,
+            _request: &hv_contracts::ports::inference::InferenceRequest,
+            _served_model: Option<&str>,
+            _usage: &hv_contracts::ports::inference::Usage,
+            _capacity: Option<CapacityClass>,
+        ) -> crate::native_inference::UsageFact {
+            crate::native_inference::UsageFact::NotWritten
+        }
+
+        fn read(
+            &self,
+            _scope: &str,
+            _operations: &[hv_contracts::ident::OperationId],
+        ) -> Result<hv_contracts::run_receipt::UsageReadDocument, UsageReadFailure> {
+            Err(self.failure.clone())
         }
     }
 
@@ -1637,6 +1728,125 @@ mod tests {
         wait_until(|| active.load(Ordering::SeqCst) == 0).await;
         drop(release_on_failure);
         shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable() {
+        async fn response_for(failure: UsageReadFailure) -> String {
+            let services = Arc::new(NativeServices {
+                usage: Some(Arc::new(FailureUsage { failure })),
+                ..NativeServices::default()
+            });
+            let counters = Arc::new(NativeServeCounters::default());
+            let (_dir, path, shutdown) = start_with_config(
+                Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+                services,
+                test_limits(),
+                counters,
+            )
+            .await;
+            let response = exchange(&path, USAGE_REQUEST).await;
+            shutdown.cancel();
+            response
+        }
+
+        let unavailable = response_for(UsageReadFailure::Unavailable(
+            "the store could not answer".to_owned(),
+        ))
+        .await;
+        assert!(
+            unavailable.starts_with("HTTP/1.1 503"),
+            "OBSERVED {unavailable:?}; EXPECTED 503 native_catalog_unavailable"
+        );
+        assert!(
+            unavailable.ends_with("\"unreachable\""),
+            "OBSERVED {unavailable:?}; EXPECTED the existing unreachable body"
+        );
+
+        let over_bound = response_for(UsageReadFailure::FactsOverBound { bound: 4096 }).await;
+        assert!(
+            over_bound.starts_with("HTTP/1.1 400"),
+            "OBSERVED {over_bound:?}; EXPECTED 400 usage_facts_too_many"
+        );
+        let body = over_bound.split("\r\n\r\n").nth(1).unwrap_or_default();
+        let error: hv_contracts::ports::inference::InferenceError =
+            serde_json::from_str(body).unwrap();
+        assert!(
+            matches!(&error, hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } if reason.starts_with("usage_facts_too_many:") && reason.contains("4,096")),
+            "OBSERVED {error:?}; EXPECTED usage_facts_too_many with the bound written 4,096"
+        );
+        println!("a_usage_reader_failure_other_than_the_fact_bound_stays_unavailable_cases=2");
+    }
+
+    // The sentence a person reads is the design board's FINAL (words file
+    // vibe3886-usage-facts-too-many-words-20261129.md, sha256
+    // 5cf819a6e97f6c3c36ef8907489f7b997e35ee99a1f866dd13de0998e15b56ec, the
+    // table of its FINAL section). Both forms are held letter for letter.
+    #[tokio::test]
+    async fn a_usage_read_over_the_fact_bound_says_the_final_words_in_both_forms() {
+        const FIRST: &str = "0192a4c2-7d3e-7a10-8b2c-000000000001";
+        const SECOND: &str = "0192a4c2-7d3e-7a10-8b2c-000000000002";
+        async fn reason_for(operations: &str) -> String {
+            let services = Arc::new(NativeServices {
+                usage: Some(Arc::new(FailureUsage {
+                    failure: UsageReadFailure::FactsOverBound { bound: 4096 },
+                })),
+                ..NativeServices::default()
+            });
+            let (_dir, path, shutdown) = start_with_config(
+                Arc::new(Fixed(Ok(NativePrincipal::local_person(1000)))),
+                services,
+                test_limits(),
+                Arc::new(NativeServeCounters::default()),
+            )
+            .await;
+            let response = exchange(
+                &path,
+                &format!(
+                    "GET /hv.inference/1/usage?operations={operations} HTTP/1.1\r\nhost: hv\r\naccept: application/vnd.hypervibe.inference.v1+json\r\nconnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            shutdown.cancel();
+            assert!(
+                response.starts_with("HTTP/1.1 400"),
+                "OBSERVED {response:?}; EXPECTED 400 usage_facts_too_many"
+            );
+            let body = response.split("\r\n\r\n").nth(1).unwrap_or_default();
+            match serde_json::from_str(body).unwrap() {
+                hv_contracts::ports::inference::InferenceError::NotAdmitted { reason } => reason,
+                other => panic!("OBSERVED {other:?}; EXPECTED not admitted"),
+            }
+        }
+
+        let several = "usage_facts_too_many: more than 4,096 usage records match the operations you named, and one read returns at most 4,096, so none were returned. Name fewer operations and read again.";
+        let one = format!(
+            "usage_facts_too_many: operation {FIRST} holds more than 4,096 usage records, and one read returns at most 4,096, so none were returned. This version can't read that operation's usage."
+        );
+        let cases = [
+            (
+                format!("{FIRST},{SECOND}"),
+                several.to_owned(),
+                "two operations named",
+            ),
+            (FIRST.to_owned(), one.clone(), "one operation named"),
+            (
+                format!("{FIRST},{FIRST}"),
+                one,
+                "one operation named twice is one operation",
+            ),
+        ];
+        for (operations, expected, case) in &cases {
+            let observed = reason_for(operations).await;
+            assert_eq!(
+                &observed, expected,
+                "OBSERVED {observed:?} for {case}; EXPECTED the FINAL words"
+            );
+        }
+        println!(
+            "a_usage_read_over_the_fact_bound_says_the_final_words_in_both_forms_cases={}",
+            cases.len()
+        );
     }
 }
 
