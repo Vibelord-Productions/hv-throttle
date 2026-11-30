@@ -603,6 +603,54 @@ mod parity {
     }
 
     #[test]
+    fn a_400_naming_the_long_context_beta_is_long_context_rejected() {
+        let adapter = AnthropicAdapter::new();
+        for body in [
+            br#"{"error":{"message":"long context beta rejected"}}"#.as_slice(),
+            br#"{"error":{"message":"not yet available for this subscription"}}"#.as_slice(),
+        ] {
+            let actual = adapter
+                .classify(
+                    &ResponseFacts {
+                        status: 400,
+                        retry_after_ms: None,
+                    },
+                    body,
+                )
+                .expect("long-context marker is classifiable");
+            assert_eq!(actual, Verdict::LongContextRejected);
+        }
+    }
+
+    #[test]
+    fn a_400_naming_speed_is_speed_rejected() {
+        let actual = AnthropicAdapter::new()
+            .classify(
+                &ResponseFacts {
+                    status: 400,
+                    retry_after_ms: None,
+                },
+                br#"{"error":{"message":"unknown parameter speed"}}"#,
+            )
+            .expect("speed marker is classifiable");
+        assert_eq!(actual, Verdict::SpeedRejected);
+    }
+
+    #[test]
+    fn any_other_400_stays_request_rejected() {
+        let actual = AnthropicAdapter::new()
+            .classify(
+                &ResponseFacts {
+                    status: 400,
+                    retry_after_ms: None,
+                },
+                br#"{"error":{"message":"bad max_tokens"}}"#,
+            )
+            .expect("ordinary bad request is classifiable");
+        assert_eq!(actual, Verdict::RequestRejected);
+    }
+
+    #[test]
     fn anthropic_provider_429_arms_match_legacy_helpers() {
         assert!(!LEGACY_PROVIDER_429_RESPONSES.is_empty());
         let mut count = 0usize;
