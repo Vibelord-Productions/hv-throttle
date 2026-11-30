@@ -454,7 +454,12 @@ async fn reset_before_headers_with_a_healthy_sibling_completes_on_the_requested_
     let state = StateStore::new_empty();
     let proxy = start_proxy(pair(upstream), state.clone()).await;
 
-    let response = post_messages(&Client::new(), &proxy, &request(json!({}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &request(json!({})),
+    )
+    .await;
     assert_eq!(response.status(), 200, "the sibling serves the request");
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["content"][0]["text"], "ok");
@@ -498,7 +503,12 @@ async fn a_503_rotates_to_a_sibling_success_and_benches_only_the_family() {
         let state = StateStore::new_empty();
         let proxy = start_proxy(pair(server.url()), state.clone()).await;
 
-        let response = post_messages(&Client::new(), &proxy, &request(json!({}))).await;
+        let response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &request(json!({})),
+        )
+        .await;
         assert_eq!(response.status(), 200, "{status}: the sibling serves");
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["content"][0]["text"], "ok", "{status}");
@@ -547,7 +557,12 @@ async fn a_request_with_server_executed_or_unknown_tools_is_never_dispatched_twi
         ))
         .await;
         let proxy = start_proxy(pair(server.url()), StateStore::new_empty()).await;
-        let response = post_messages(&Client::new(), &proxy, &request(form.clone())).await;
+        let response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &request(form.clone()),
+        )
+        .await;
         assert_eq!(
             response.status(),
             503,
@@ -564,7 +579,12 @@ async fn a_request_with_server_executed_or_unknown_tools_is_never_dispatched_twi
         let calls = Calls::default();
         let upstream = raw_reset_upstream(calls.clone(), usize::MAX).await;
         let proxy = start_proxy(pair(upstream), StateStore::new_empty()).await;
-        let response = post_messages(&Client::new(), &proxy, &request(form.clone())).await;
+        let response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &request(form.clone()),
+        )
+        .await;
         assert_eq!(response.status(), 502, "{form}");
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["error"]["type"], "api_error", "{form}");
@@ -584,7 +604,12 @@ async fn a_request_with_server_executed_or_unknown_tools_is_never_dispatched_twi
         {"name": "read_file", "description": "read", "input_schema": {"type": "object"}},
         {"type": "custom", "name": "write_file", "input_schema": {"type": "object"}}
     ]});
-    let response = post_messages(&Client::new(), &proxy, &request(custom)).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &request(custom),
+    )
+    .await;
     assert_eq!(response.status(), 200);
     assert_eq!(calls.len(), 2, "custom tools rotate to the sibling");
 }
@@ -622,7 +647,7 @@ async fn a_faulted_paid_lane_is_never_dispatched_again_within_the_request() {
     state.set_cooldown("acct-a", 400);
     let proxy = start_proxy(cfg, state.clone()).await;
 
-    let response = Client::new()
+    let response = isolated_install_identity::managed_client()
         .post(format!("{}/v1/messages", proxy.url()))
         .header("content-type", "application/json")
         .header("x-throttle-trace", "host/wt/resilience-session/agent")
@@ -667,7 +692,12 @@ async fn a_non_streaming_response_slower_than_the_idle_timeout_completes() {
     cfg.server.request_timeout_secs = 5;
     let proxy = start_proxy(cfg, StateStore::new_empty()).await;
 
-    let response = post_messages(&Client::new(), &proxy, &request(json!({}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &request(json!({})),
+    )
+    .await;
     assert_eq!(
         response.status(),
         200,
@@ -698,7 +728,12 @@ async fn a_response_past_the_configured_deadline_times_out() {
     let proxy = start_proxy(cfg, state.clone()).await;
 
     let started = Instant::now();
-    let response = post_messages(&Client::new(), &proxy, &request(json!({}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &request(json!({})),
+    )
+    .await;
     assert_eq!(response.status(), 504);
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["type"], "error");
@@ -740,7 +775,12 @@ async fn a_rotated_request_times_out_at_the_shared_request_deadline() {
     let proxy = start_proxy(cfg, state.clone()).await;
 
     let started = Instant::now();
-    let response = post_messages(&Client::new(), &proxy, &request(json!({}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &request(json!({})),
+    )
+    .await;
     let elapsed = started.elapsed();
     assert_eq!(
         response.status(),
@@ -792,7 +832,12 @@ async fn a_fault_with_too_little_budget_left_is_never_redispatched() {
     let proxy = start_proxy(cfg, StateStore::new_empty()).await;
 
     let started = Instant::now();
-    let response = post_messages(&Client::new(), &proxy, &request(json!({}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &request(json!({})),
+    )
+    .await;
     let elapsed = started.elapsed();
     assert_eq!(response.status(), 504, "{elapsed:?}");
     let body: Value = response.json().await.unwrap();
@@ -835,7 +880,12 @@ async fn an_event_stream_longer_than_the_request_timeout_completes() {
     let proxy = start_proxy(cfg, StateStore::new_empty()).await;
 
     let started = Instant::now();
-    let response = post_messages(&Client::new(), &proxy, &request(json!({"stream": true}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &request(json!({"stream": true})),
+    )
+    .await;
     assert_eq!(response.status(), 200);
     let text = response.text().await.expect("the stream completes");
     assert!(
@@ -882,8 +932,12 @@ async fn a_mid_content_cut_produces_zero_redispatch_and_a_bounded_family_bench()
         let state = StateStore::new_empty();
         let proxy = start_proxy(cfg, state.clone()).await;
 
-        let mut response =
-            post_messages(&Client::new(), &proxy, &request(json!({"stream": true}))).await;
+        let mut response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &request(json!({"stream": true})),
+        )
+        .await;
         assert_eq!(response.status(), 200, "headers were already committed");
         let mut received = Vec::new();
         let cut = loop {
@@ -956,6 +1010,10 @@ async fn a_client_disconnect_stops_future_dispatch() {
     let outcome = impatient
         .post(format!("{}/v1/messages", proxy.url()))
         .header("content-type", "application/json")
+        .header(
+            "x-api-key",
+            isolated_install_identity::managed_local_client_token("claude"),
+        )
         .json(&request(json!({})))
         .send()
         .await;
@@ -1048,7 +1106,12 @@ async fn a_cut_after_headers_before_content_replays_once_on_a_healthy_sibling() 
     let state = StateStore::new_empty();
     let proxy = start_proxy(pair(server.url()), state.clone()).await;
 
-    let response = post_messages(&Client::new(), &proxy, &stream_request(json!({}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &stream_request(json!({})),
+    )
+    .await;
     assert_eq!(response.status(), 200);
     let (text, errored) = read_stream(response).await;
     assert!(!errored, "the client never sees the pre-content cut");
@@ -1096,7 +1159,12 @@ async fn a_first_event_overload_on_a_200_recovers_on_a_sibling() {
         let state = StateStore::new_empty();
         let proxy = start_proxy(pair(server.url()), state.clone()).await;
 
-        let response = post_messages(&Client::new(), &proxy, &stream_request(json!({}))).await;
+        let response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &stream_request(json!({})),
+        )
+        .await;
         assert_eq!(response.status(), 200, "{label}");
         let (text, errored) = read_stream(response).await;
         assert!(!errored, "{label}");
@@ -1164,7 +1232,12 @@ async fn content_or_tool_activity_then_a_failure_produces_zero_replays() {
         ))
         .await;
         let proxy = start_proxy(pair(server.url()), StateStore::new_empty()).await;
-        let response = post_messages(&Client::new(), &proxy, &stream_request(json!({}))).await;
+        let response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &stream_request(json!({})),
+        )
+        .await;
         assert_eq!(response.status(), 200, "{label}");
         let (text, errored) = read_stream(response).await;
         assert_eq!(text, prefix, "{label}: committed exactly as sent");
@@ -1209,8 +1282,12 @@ async fn hosted_or_unknown_tool_forms_are_never_dispatched_twice_before_content(
             ))
             .await;
             let proxy = start_proxy(pair(server.url()), StateStore::new_empty()).await;
-            let response =
-                post_messages(&Client::new(), &proxy, &stream_request(form.clone())).await;
+            let response = post_messages(
+                &isolated_install_identity::managed_client(),
+                &proxy,
+                &stream_request(form.clone()),
+            )
+            .await;
             assert_eq!(response.status(), 200, "{form} reset={reset}");
             let (text, errored) = read_stream(response).await;
             if reset {
@@ -1252,7 +1329,12 @@ async fn hosted_or_unknown_tool_forms_are_never_dispatched_twice_before_content(
         {"name": "read_file", "description": "read", "input_schema": {"type": "object"}},
         {"type": "custom", "name": "write_file", "input_schema": {"type": "object"}}
     ]});
-    let response = post_messages(&Client::new(), &proxy, &stream_request(custom)).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &stream_request(custom),
+    )
+    .await;
     let (text, _) = read_stream(response).await;
     assert_eq!(text, full_stream());
     assert_eq!(calls.len(), 2, "custom tools are replayed on the sibling");
@@ -1300,7 +1382,12 @@ async fn proxy_replays_are_capped_at_two_inside_the_attempt_ceiling() {
         let mut cfg = quad(server.url());
         cfg.pools.claude.traffic_control.max_upstream_attempts = max_attempts;
         let proxy = start_proxy(cfg, StateStore::new_empty()).await;
-        let response = post_messages(&Client::new(), &proxy, &stream_request(json!({}))).await;
+        let response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &stream_request(json!({})),
+        )
+        .await;
         assert_eq!(response.status(), 200, "{label}");
         let (text, errored) = read_stream(response).await;
         assert!(!errored, "{label}");
@@ -1344,7 +1431,12 @@ async fn a_prefix_past_the_byte_bound_is_committed_and_never_replayed() {
     ))
     .await;
     let proxy = start_proxy(pair(server.url()), StateStore::new_empty()).await;
-    let response = post_messages(&Client::new(), &proxy, &stream_request(json!({}))).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &proxy,
+        &stream_request(json!({})),
+    )
+    .await;
     let (text, _) = read_stream(response).await;
     assert_eq!(text, padded, "the original prefix is flushed unchanged");
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1408,7 +1500,12 @@ async fn a_prefix_hold_never_outlasts_the_remaining_request_budget() {
         let proxy = start_proxy(cfg, StateStore::new_empty()).await;
 
         let started = Instant::now();
-        let response = post_messages(&Client::new(), &proxy, &stream_request(json!({}))).await;
+        let response = post_messages(
+            &isolated_install_identity::managed_client(),
+            &proxy,
+            &stream_request(json!({})),
+        )
+        .await;
         let headers_at = started.elapsed();
         assert_eq!(response.status(), 200, "{label}");
         assert!(
@@ -1524,7 +1621,7 @@ async fn a_replaced_or_terminal_less_paid_attempt_books_its_full_hold() {
         let in_flight = {
             let proxy_url = proxy.url();
             tokio::spawn(async move {
-                let response = Client::new()
+                let response = isolated_install_identity::managed_client()
                     .post(format!("{proxy_url}/v1/messages"))
                     .header("content-type", "application/json")
                     .header("x-throttle-trace", "host/wt/replay-session/agent")
@@ -1598,7 +1695,7 @@ async fn a_replay_to_the_paid_lane_needs_its_own_hold_before_dispatch() {
         let in_flight = {
             let proxy_url = proxy.url();
             tokio::spawn(async move {
-                let response = Client::new()
+                let response = isolated_install_identity::managed_client()
                     .post(format!("{proxy_url}/v1/messages"))
                     .header("content-type", "application/json")
                     .json(&body)
@@ -1712,7 +1809,7 @@ async fn provider_accepts_then_resets_then_the_proxy_restarts_with_budget_for_on
         let proxy_url = proxy.url();
         let body = body.clone();
         tokio::spawn(async move {
-            let response = Client::new()
+            let response = isolated_install_identity::managed_client()
                 .post(format!("{proxy_url}/v1/messages"))
                 .header("content-type", "application/json")
                 .header("x-throttle-trace", "host/wt/replay-session/agent")
@@ -1749,7 +1846,7 @@ async fn provider_accepts_then_resets_then_the_proxy_restarts_with_budget_for_on
     let mut cfg = config(paid_url.clone(), vec![paid_account(paid_url.clone())]);
     cfg.api_overflow = overflow_config(hold * 1.5, false);
     let proxy = start_proxy(cfg, restarted.clone()).await;
-    let response = post_messages(&Client::new(), &proxy, &body).await;
+    let response = post_messages(&isolated_install_identity::managed_client(), &proxy, &body).await;
     assert_ne!(response.status(), 200, "the retry is refused");
     let _ = response.bytes().await;
     assert_eq!(
@@ -1764,7 +1861,12 @@ async fn provider_accepts_then_resets_then_the_proxy_restarts_with_budget_for_on
     let mut cfg = config(paid_url.clone(), vec![paid_account(paid_url.clone())]);
     cfg.api_overflow = overflow_config(hold * 1.5, false);
     let control = start_proxy(cfg, StateStore::new_empty()).await;
-    let response = post_messages(&Client::new(), &control, &body).await;
+    let response = post_messages(
+        &isolated_install_identity::managed_client(),
+        &control,
+        &body,
+    )
+    .await;
     assert_eq!(response.status(), 200, "one attempt fits the budget");
     let _ = response.bytes().await;
     assert_eq!(paid_calls.len(), 2);

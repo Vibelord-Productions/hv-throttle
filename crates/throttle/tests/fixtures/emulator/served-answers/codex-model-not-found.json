@@ -1,0 +1,21 @@
+{
+  "body": {
+    "error": {
+      "code": "model_not_found",
+      "message": "every Codex account that can serve this request refused the requested model upstream; its model lane is benched, so an identical request cannot succeed now",
+      "param": "model",
+      "reason": "model_entitlement",
+      "type": "invalid_request_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-should-retry": "false"
+  },
+  "id": "codex-model-not-found",
+  "refusal": "codex_unavailable",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 404,
+  "wire": "openai"
+}

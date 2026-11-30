@@ -1111,8 +1111,8 @@ impl ClassifierRuntime {
 /// Lanes grant's `credential_ref` match and the ingress principal share are
 /// all keyed on this reference, never on a separate parse of the headers, so
 /// a decoy header beside the accepted credential cannot choose the mode or
-/// the principal. A `local_open` listener verifies no credential, so it
-/// carries none.
+/// the principal. Since VIBE-3916 no pool listener is `local_open`: without a
+/// remote key it takes this pool's managed client token.
 struct RequestAuthorization {
     credential_ref: Option<String>,
 }
@@ -1126,14 +1126,9 @@ impl RequestAuthorization {
         }
     }
 
-    fn local_open() -> Self {
-        Self {
-            credential_ref: None,
-        }
-    }
-
-    /// The accepted credential's reference; `None` on a `local_open`
-    /// listener, where presentation is self-asserted.
+    /// The accepted credential's reference. Every pool listener verifies a
+    /// credential (VIBE-3916), so a request that reaches the pipeline has one;
+    /// the `Option` stays for the in-process callers' own reference.
     fn credential_ref(&self) -> Option<&str> {
         self.credential_ref.as_deref()
     }
@@ -1978,8 +1973,23 @@ impl ControlAuth {
     }
 
     fn accepts(&self, provided: &str) -> bool {
-        self.remote_key.as_deref() == Some(provided)
-            || self.local_token.as_deref() == Some(provided)
+        token_matches(Some(provided), self.remote_key.as_deref())
+            || token_matches(Some(provided), self.local_token.as_deref())
+    }
+}
+
+/// Whether `presented` is `expected`, compared in constant time
+/// (`throttle_base::constant_time_token_eq`). Every check of the operator
+/// remote key or a managed client token goes through this one helper
+/// (VIBE-3989): since VIBE-3916 the managed token is the loopback data ports'
+/// lock, so a comparison that exits early would be the lock's own weakness.
+/// A missing value never matches, as `== Some(..)` did.
+fn token_matches(presented: Option<&str>, expected: Option<&str>) -> bool {
+    match (presented, expected) {
+        (Some(presented), Some(expected)) => {
+            throttle_base::constant_time_token_eq(presented.as_bytes(), expected.as_bytes())
+        }
+        _ => false,
     }
 }
 
@@ -2015,46 +2025,6 @@ async fn control_auth_middleware(
         )
             .into_response()
     }
-}
-
-/// A loopback bind is reachable only from the local host, so the token-less
-/// single-port app may leave its control surface open there (mirrors
-/// `cli::is_loopback_host`, but parses the host so LAN IPs / `0.0.0.0` / real
-/// hostnames are all treated as shared and fail closed). Anything that is not a
-/// loopback IP or `localhost` is a shared bind.
-fn host_is_loopback(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.parse::<IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
-
-/// Control-surface gate for the combined single-port app (`create_app_with_state`).
-/// It fails closed exactly like `control_auth_middleware`, EXCEPT it allows an
-/// unauthenticated call through ONLY when no token is configured AND the bind is
-/// loopback — the legacy token-less local path the characterization tests rely
-/// on. A shared (non-loopback) bind, or any bind with a configured token, always
-/// requires `ControlAuth`.
-#[derive(Clone)]
-struct SinglePortControlGate {
-    auth: ControlAuth,
-    loopback: bool,
-}
-
-async fn single_port_control_auth_middleware(
-    State(gate): State<SinglePortControlGate>,
-    req: Request,
-    next: Next,
-) -> Response {
-    // Allow-through ONLY when NO token is configured AND the bind is loopback.
-    if gate.loopback && gate.auth.remote_key.is_none() {
-        return next.run(req).await;
-    }
-    // Otherwise (shared bind, or a token is configured) require control auth by
-    // delegating to the shared control middleware — reused verbatim.
-    control_auth_middleware(State(gate.auth), req, next).await
 }
 
 /// Standalone compatibility constructor for a control-only app. It establishes
@@ -2247,8 +2217,8 @@ pub fn start_context_ingest_if_enabled(config: &Config) -> bool {
 /// The `ControlAuth` route layer is ALWAYS wired here (N1 / Phase 6 Task 17):
 /// the split control app has NO loopback token-less exemption — an
 /// unauthenticated request on a guarded route is 401 even in share mode. The
-/// only token-less path in the codebase is the combined single-port gate
-/// (`SinglePortControlGate`), and only when loopback AND token-less.
+/// one token-less path there was, the combined single-port app's loopback
+/// exemption, VIBE-3916 removed: no control route is token-less now.
 fn control_router(app_state: AppState, control_auth: ControlAuth) -> Router {
     // Lane bus (W15 H4): its own auth layer (any managed pool token or
     // remote_key; no loopback exemption) from the same captured snapshot.
@@ -2496,9 +2466,9 @@ async fn retired_v2_handler() -> Response {
 }
 
 /// Local-v1 paid-API booking authority. Both split and combined router shapes
-/// wrap this set in the unconditional [`ControlAuth`] middleware. Never merge
-/// it below `SinglePortControlGate`: that gate intentionally preserves a
-/// token-less loopback exception for older management routes.
+/// wrap this set in the unconditional [`ControlAuth`] middleware (since
+/// VIBE-3916 every management route takes it; no token-less loopback
+/// exception remains).
 fn reserved_control_routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -2712,17 +2682,12 @@ fn finish_combined_app(
 ) -> anyhow::Result<(Router, LiveCredentials, Option<TelemetryClient>)> {
     app_state.reserved_capacity = reserved_capacity;
     let telemetry = app_state.telemetry.clone();
-    // The combined app previously left EVERY management route unauthenticated;
-    // on a shared (non-loopback) bind that exposed mutating writes + PII reads to
-    // the LAN. Build the gate from the same startup-captured token authority as
-    // request state, keeping the token-less loopback characterization intact.
-    let gate = SinglePortControlGate {
-        auth: ControlAuth::from_config_and_tokens(
-            &app_state.config,
-            &app_state.managed_local_tokens,
-        ),
-        loopback: host_is_loopback(&app_state.config.server.host),
-    };
+    // The combined app's management routes take control auth on every bind,
+    // from the same startup-captured token authority as request state, as the
+    // split control app always has. VIBE-3916 removed the token-less loopback
+    // exemption it kept for a characterization.
+    let gate =
+        ControlAuth::from_config_and_tokens(&app_state.config, &app_state.managed_local_tokens);
     // Reserved bookings and model catalog ownership never inherit the legacy
     // token-less loopback exemption.
     let reserved_control_auth =
@@ -2761,7 +2726,7 @@ fn finish_combined_app(
     // Guarded routes: every mutating write + every PII read, gated by the
     // single-port control middleware (fails closed off loopback / with a token).
     let guarded = combined_legacy_control_guarded_routes().route_layer(
-        middleware::from_fn_with_state(gate, single_port_control_auth_middleware),
+        middleware::from_fn_with_state(gate, control_auth_middleware),
     );
     let reserved_guarded = reserved_control_routes()
         .merge(model_catalog_routes())
@@ -10223,21 +10188,17 @@ fn presented_data_plane_authority(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
     let remote_matches = match pool {
-        "claude" | "kimi" => api_key
-            .zip(s.config.server.remote_key.as_deref())
-            .is_some_and(|(provided, expected)| provided == expected),
+        "claude" | "kimi" => token_matches(api_key, s.config.server.remote_key.as_deref()),
         // DeepSeek shares the Codex carrier: dsh authenticates with
         // `Authorization: Bearer` (measured — pinned-cli-facts auth.header/
         // auth.scheme); the operator remote key is accepted on either surface.
         // Muse Code and Z.ai clients reach the Anthropic wire either as
         // Claude-shaped `x-api-key` (Claude Code) or as `Authorization:
         // Bearer` (ZCode sends both; OpenAI SDKs send only Bearer).
-        "codex" | "deepseek" | "muse-code" | "zai" => s
-            .config
-            .server
-            .remote_key
-            .as_deref()
-            .is_some_and(|expected| api_key == Some(expected) || bearer == Some(expected)),
+        "codex" | "deepseek" | "muse-code" | "zai" => {
+            let expected = s.config.server.remote_key.as_deref();
+            token_matches(api_key, expected) || token_matches(bearer, expected)
+        }
         _ => false,
     };
     if remote_matches {
@@ -10245,12 +10206,12 @@ fn presented_data_plane_authority(
     }
     let local_token = s.managed_local_tokens.for_pool(pool)?;
     let managed = match pool {
-        "kimi" => api_key == Some(local_token),
-        "codex" | "deepseek" => bearer == Some(local_token),
+        "kimi" => token_matches(api_key, Some(local_token)),
+        "codex" | "deepseek" => token_matches(bearer, Some(local_token)),
         // WP-2 step 0 (BEY-7180): Claude Code's opt-in gateway mode presents
         // the Claude pool's managed token as `Authorization: Bearer`.
         "claude" | "muse-code" | "zai" => {
-            api_key == Some(local_token) || bearer == Some(local_token)
+            token_matches(api_key, Some(local_token)) || token_matches(bearer, Some(local_token))
         }
         _ => false,
     };
@@ -11006,11 +10967,12 @@ fn compat_caller_credential(
     headers: &HeaderMap,
 ) -> Result<Option<String>, ProxyError> {
     let presented = compat_authenticated_credential(s, headers);
-    if presented.is_none()
-        && s.config.server.remote_key.is_some()
-        && s.config.server.lanes_binding.is_active()
-    {
-        warn!("compatibility request without an accepted credential refused while Lanes binding admission is active");
+    // VIBE-3916: every pool listener takes a credential, so the compatibility
+    // ingress refuses a caller that presented no accepted one, with or
+    // without a remote key (before, only with a remote key while Lanes
+    // binding admission was active).
+    if presented.is_none() {
+        warn!("compatibility request without an accepted credential refused");
         return Err(ProxyError::Unauthorized);
     }
     Ok(presented)
@@ -11036,7 +10998,9 @@ fn compat_authenticated_credential(s: &AppState, headers: &HeaderMap) -> Option<
         .into_iter()
         .flatten()
         .find(|presented| {
-            !presented.is_empty() && (Some(*presented) == remote || Some(*presented) == managed)
+            !presented.is_empty()
+                && (token_matches(Some(*presented), remote)
+                    || token_matches(Some(*presented), managed))
         })
         .map(|accepted| crate::execution_grant::lanes_credential_ref(accepted.as_bytes()))
 }
@@ -11759,16 +11723,30 @@ fn authorize_openai_credential(
             .unwrap_or("");
         // One deterministic authority wins. In particular, an unaccepted
         // x-api-key cannot split a request authorized by the exact bearer.
-        if api_key == expected || bearer == expected {
+        if token_matches(Some(api_key), Some(expected))
+            || token_matches(Some(bearer), Some(expected))
+        {
             return Ok(RequestAuthorization::credential(expected));
         }
-        if bearer.starts_with("throttle_") && s.managed_local_tokens.for_pool(pool) == Some(bearer)
+        if bearer.starts_with("throttle_")
+            && token_matches(Some(bearer), s.managed_local_tokens.for_pool(pool))
         {
             return Ok(RequestAuthorization::credential(bearer));
         }
         return Err(ProxyError::Unauthorized);
     }
-    Ok(RequestAuthorization::local_open())
+    // VIBE-3916: with no remote key, only this pool's managed client token on
+    // `Authorization: Bearer` (the carrier its managed clients use) is served.
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    match s.managed_local_tokens.for_pool(pool) {
+        Some(local) if token_matches(bearer, Some(local)) => {
+            Ok(RequestAuthorization::credential(local))
+        }
+        _ => Err(ProxyError::Unauthorized),
+    }
 }
 
 impl Dialect for CodexDialect {
@@ -14037,21 +14015,45 @@ impl Dialect for AnthropicDialect {
                     // `x-api-key`.
                     self.accepts_bearer()
                         || (self.pool == "claude"
-                            && s.managed_local_tokens.for_pool("claude") == Some(*token))
+                            && token_matches(
+                                Some(*token),
+                                s.managed_local_tokens.for_pool("claude"),
+                            ))
                 });
             for provided in [api_key, bearer].into_iter().flatten() {
-                if provided == expected {
+                if token_matches(Some(provided), Some(expected)) {
                     return Ok(RequestAuthorization::credential(expected));
                 }
                 if provided.starts_with("throttle_")
-                    && s.managed_local_tokens.for_pool(self.pool) == Some(provided)
+                    && token_matches(Some(provided), s.managed_local_tokens.for_pool(self.pool))
                 {
                     return Ok(RequestAuthorization::credential(provided));
                 }
             }
             return Err(ProxyError::Unauthorized);
         }
-        Ok(RequestAuthorization::local_open())
+        // VIBE-3916: with no remote key, the pool's loopback port takes only
+        // this pool's install-derived managed client token, on the carriers
+        // its managed clients use (`x-api-key`; `Authorization: Bearer` on
+        // the Claude, Muse Code and Z.ai listeners). Before, it served any
+        // local process with no credential at all.
+        let Some(local) = s.managed_local_tokens.for_pool(self.pool) else {
+            return Err(ProxyError::Unauthorized);
+        };
+        let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+        let bearer = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .filter(|_| self.accepts_bearer() || self.pool == "claude");
+        if [api_key, bearer]
+            .into_iter()
+            .flatten()
+            .any(|provided| token_matches(Some(provided), Some(local)))
+        {
+            return Ok(RequestAuthorization::credential(local));
+        }
+        Err(ProxyError::Unauthorized)
     }
 
     fn check_rate_limit(&self, s: &AppState, req: &Request) -> Result<(), ProxyError> {
@@ -21938,12 +21940,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     if !rendered.betas.is_empty() {
         builder = builder.header("anthropic-beta", rendered.betas.join(","));
     }
-    if s.config.server.remote_key.is_some() {
-        if let Some(token) = s.managed_local_tokens.for_pool("claude") {
-            builder = builder.header("x-api-key", token);
-        } else if let Some(key) = s.config.server.remote_key.as_deref() {
-            builder = builder.header("x-api-key", key);
-        }
+    // VIBE-3916: the native socket's caller is already admitted by peer
+    // credentials, and every pool listener takes a credential, so this
+    // in-process request always presents the Claude pool's managed token
+    // (the remote key only where no managed token exists).
+    if let Some(token) = s.managed_local_tokens.for_pool("claude") {
+        builder = builder.header("x-api-key", token);
+    } else if let Some(key) = s.config.server.remote_key.as_deref() {
+        builder = builder.header("x-api-key", key);
     }
     if let Some(timing) = timing {
         builder = builder.extension(timing);
@@ -22380,8 +22384,14 @@ async fn openai_compat_handler(
             .header("anthropic-version", "2023-06-01")
             .header("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
             .header("x-throttle-compat", "openai");
+        // The outer caller was authenticated above (compat_caller_credential);
+        // the in-process request presents the remote key, or without one the
+        // Claude pool's managed token: the re-entry runs on the Claude
+        // dialect, whatever pool took the outer request (VIBE-3916).
         if let Some(ref key) = s.config.server.remote_key {
             builder = builder.header("x-api-key", key.as_str());
+        } else if let Some(token) = s.managed_local_tokens.for_pool("claude") {
+            builder = builder.header("x-api-key", token);
         }
         if let Some(timing) = inherited_timing {
             builder = builder.extension(timing);
@@ -24392,12 +24402,38 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     Ok(Bytes::from(rewritten))
 }
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/served_answer_fixtures.rs"] mod served_answer_fixtures;
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_anthropic_parity_tests.rs"] mod wire_anthropic_parity_tests;
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_codex_parity_tests.rs"] mod wire_codex_parity_tests;
 #[rustfmt::skip] #[cfg(test)] #[path = "proxy/wire_openai_compat_parity_tests.rs"] mod wire_openai_compat_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VIBE-3916: with no remote key a pool listener serves only its own
+    /// pool's managed client token, so a test request that reaches the pool
+    /// pipeline presents the token of the SAME snapshot `s` was built over,
+    /// on the carrier that pool's managed clients use (`Authorization:
+    /// Bearer` for Codex and DeepSeek, `x-api-key` for the Anthropic-wire
+    /// pools).
+    fn as_managed_client(s: &AppState, pool: &str, mut request: Request) -> Request {
+        let token = s
+            .managed_local_tokens
+            .for_pool(pool)
+            .unwrap_or_else(|| panic!("no managed local client token for pool {pool:?}"));
+        let (name, value) = match pool {
+            "codex" | "deepseek" => (axum::http::header::AUTHORIZATION, format!("Bearer {token}")),
+            _ => (
+                axum::http::HeaderName::from_static("x-api-key"),
+                token.to_owned(),
+            ),
+        };
+        request.headers_mut().insert(
+            name,
+            axum::http::HeaderValue::from_str(&value).expect("a managed token is a header value"),
+        );
+        request
+    }
 
     #[test]
     fn cp16_strict_admission_refused_debug_redacts_every_payload() {
@@ -24562,8 +24598,10 @@ mod tests {
                 ))
                 .unwrap();
             if openai {
+                let request = as_managed_client(&state, "codex", request);
                 let _ = run_pipeline(state, request, CodexDialect).await;
             } else {
+                let request = as_managed_client(&state, "claude", request);
                 let _ = run_pipeline(state, request, AnthropicDialect::CLAUDE).await;
             }
             server.abort();
@@ -25936,10 +25974,16 @@ mod tests {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap();
+        // VIBE-3916: the Z.ai listener serves only its own managed token.
+        let zai_token = tokens
+            .for_pool("zai")
+            .expect("a managed Z.ai token")
+            .to_owned();
         let send = |addr: std::net::SocketAddr| {
             client
                 .post(format!("http://{addr}/v1/messages"))
                 .header("anthropic-version", "2023-06-01")
+                .header("x-api-key", &zai_token)
                 .json(&json!({
                     "model": "claude-sonnet-4-6",
                     "max_tokens": 8,
@@ -26204,6 +26248,200 @@ mod tests {
         assert!(
             !is_deepseek_quota_exhausted_body(&[]),
             "unavailable body evidence must remain unknown/transient, not fabricated exhaustion"
+        );
+    }
+
+    /// VIBE-3989 (review-fable's condition bdc34216 on VIBE-3916): since the
+    /// managed client token is the loopback data ports' lock, every check of
+    /// it, and of the operator remote key, compares in constant time. A
+    /// comparison's timing cannot be seen by a behaviour test, so this reads
+    /// the production source, as the replay key's check does (T10): the one
+    /// helper compares through `throttle_base::constant_time_token_eq`, each
+    /// of the five checks calls it, and none keeps a plain comparison.
+    #[test]
+    fn every_token_check_compares_through_the_constant_time_helper() {
+        let source = include_str!("proxy.rs");
+        let production = source
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("the production part");
+        let body = |start: &str, end: &str| -> String {
+            let at = production
+                .find(start)
+                .unwrap_or_else(|| panic!("the production source holds {start:?}"));
+            let rest = &production[at..];
+            let stop = rest
+                .find(end)
+                .unwrap_or_else(|| panic!("{start:?} ends with {end:?}"));
+            rest[..stop].to_owned()
+        };
+        let helper = body("fn token_matches(", "\n}\n");
+        assert!(
+            helper.contains("throttle_base::constant_time_token_eq("),
+            "OBSERVED token_matches without the constant-time comparison: {helper}"
+        );
+        let anthropic = {
+            let block = body("impl Dialect for AnthropicDialect {", "\n}\n");
+            let at = block
+                .find("fn authorize(")
+                .expect("the Claude listener's authorize");
+            let rest = &block[at..];
+            rest[..rest.find("\n    }\n").expect("its end")].to_owned()
+        };
+        let checks = [
+            (
+                "ControlAuth::accepts",
+                body("    fn accepts(&self, provided: &str)", "\n    }\n"),
+            ),
+            (
+                "presented_data_plane_authority",
+                body("fn presented_data_plane_authority(", "\n}\n"),
+            ),
+            (
+                "compat_authenticated_credential",
+                body("fn compat_authenticated_credential(", "\n}\n"),
+            ),
+            (
+                "authorize_openai_credential",
+                body("fn authorize_openai_credential(", "\n}\n"),
+            ),
+            ("AnthropicDialect::authorize", anthropic),
+        ];
+        let plain_shapes = [
+            "== Some(",
+            "== expected",
+            "== local",
+            "== remote",
+            "== managed",
+            "provided ==",
+            "bearer ==",
+            "api_key ==",
+            "presented) ==",
+        ];
+        for (name, text) in checks {
+            let plain = plain_shapes
+                .iter()
+                .filter(|shape| text.contains(**shape))
+                .collect::<Vec<_>>();
+            assert!(
+                text.contains("token_matches(") && plain.is_empty(),
+                "OBSERVED {name}: the helper called: {}, plain token comparisons: {plain:?}; \
+                 EXPECTED every token check through token_matches and none plain",
+                text.contains("token_matches(")
+            );
+        }
+    }
+
+    /// VIBE-3916: with no remote key every pool dialect serves only its own
+    /// managed client token, on the carrier its managed clients use: no
+    /// credential and another pool's token are refused, never `local_open`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn without_a_remote_key_every_pool_serves_only_its_managed_token() {
+        let config = config_with_accounts(Vec::new());
+        assert!(config.server.remote_key.is_none());
+        let runtime = Arc::new(Runtime::new());
+        let (state, _) =
+            build_app_state(config, StateStore::new_empty(), None, None, &runtime).unwrap();
+        let token = |pool: &str| {
+            state
+                .managed_local_tokens
+                .for_pool(pool)
+                .unwrap_or_else(|| panic!("a managed token for {pool}"))
+                .to_owned()
+        };
+        let api_key = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-api-key", value.parse().unwrap());
+            headers
+        };
+        let bearer = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {value}").parse().unwrap(),
+            );
+            headers
+        };
+        let refused = |result: Result<RequestAuthorization, ProxyError>, case: &str| {
+            assert!(
+                matches!(result, Err(ProxyError::Unauthorized)),
+                "OBSERVED {case} admitted with no remote key; EXPECTED 401"
+            );
+        };
+        let served = |result: Result<RequestAuthorization, ProxyError>, case: &str| {
+            let authorization = result.unwrap_or_else(|_| panic!("{case}: refused"));
+            assert!(authorization.credential_ref().is_some(), "{case}");
+        };
+        let empty = HeaderMap::new();
+
+        // The Anthropic-wire pools take their token on x-api-key.
+        for (dialect, pool, foreign) in [
+            (AnthropicDialect::CLAUDE, "claude", "codex"),
+            (AnthropicDialect::KIMI, "kimi", "claude"),
+            (AnthropicDialect::MUSE_CODE, "muse-code", "claude"),
+            (AnthropicDialect::ZAI, "zai", "claude"),
+        ] {
+            refused(
+                dialect.authorize(&state, &empty),
+                &format!("{pool}: no credential"),
+            );
+            refused(
+                dialect.authorize(&state, &api_key("not-a-managed-token")),
+                &format!("{pool}: an unknown key"),
+            );
+            refused(
+                dialect.authorize(&state, &api_key(&token(foreign))),
+                &format!("{pool}: the {foreign} pool's token"),
+            );
+            served(
+                dialect.authorize(&state, &api_key(&token(pool))),
+                &format!("{pool}: its own token on x-api-key"),
+            );
+        }
+        // Kimi takes no bearer carrier; Claude, Muse Code and Z.ai do.
+        refused(
+            AnthropicDialect::KIMI.authorize(&state, &bearer(&token("kimi"))),
+            "kimi: its token on the bearer carrier",
+        );
+        for (dialect, pool) in [
+            (AnthropicDialect::CLAUDE, "claude"),
+            (AnthropicDialect::MUSE_CODE, "muse-code"),
+            (AnthropicDialect::ZAI, "zai"),
+        ] {
+            served(
+                dialect.authorize(&state, &bearer(&token(pool))),
+                &format!("{pool}: its own token on the bearer carrier"),
+            );
+        }
+
+        // The OpenAI-shaped pools take their token on Bearer only.
+        refused(
+            CodexDialect.authorize(&state, &empty),
+            "codex: no credential",
+        );
+        refused(
+            CodexDialect.authorize(&state, &bearer(&token("claude"))),
+            "codex: the claude pool's token",
+        );
+        refused(
+            CodexDialect.authorize(&state, &api_key(&token("codex"))),
+            "codex: its token on x-api-key",
+        );
+        served(
+            CodexDialect.authorize(&state, &bearer(&token("codex"))),
+            "codex: its own token on the bearer carrier",
+        );
+        refused(
+            DeepSeekDialect.authorize(&state, &empty),
+            "deepseek: no credential",
+        );
+        refused(
+            DeepSeekDialect.authorize(&state, &bearer(&token("codex"))),
+            "deepseek: the codex pool's token",
+        );
+        served(
+            DeepSeekDialect.authorize(&state, &bearer(&token("deepseek"))),
+            "deepseek: its own token on the bearer carrier",
         );
     }
 
@@ -26646,6 +26884,7 @@ mod tests {
                 .unwrap(),
             ))
             .unwrap();
+        let request = as_managed_client(&state, "kimi", request);
         let response = run_pipeline(state, request, AnthropicDialect::KIMI)
             .await
             .expect("the real Kimi pipeline must reach the upstream");
@@ -27386,8 +27625,9 @@ mod tests {
         config
     }
 
-    fn sec06_messages_request() -> Request {
-        Request::builder()
+    /// Presents the Claude pool's managed token of `s` (VIBE-3916).
+    fn sec06_messages_request(s: &AppState) -> Request {
+        let request = Request::builder()
             .method("POST")
             .uri("/v1/messages")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -27399,7 +27639,8 @@ mod tests {
                 }))
                 .unwrap(),
             ))
-            .unwrap()
+            .unwrap();
+        as_managed_client(s, "claude", request)
     }
 
     /// VIBE-3025 (FLE-217): a paid 503 BEFORE CONTENT through the REAL Claude
@@ -27422,7 +27663,7 @@ mod tests {
             );
             let _ = run_pipeline(
                 s.clone(),
-                sec06_messages_request(),
+                sec06_messages_request(&s),
                 AnthropicDialect::CLAUDE,
             )
             .await;
@@ -27495,7 +27736,7 @@ mod tests {
         );
         let _ = run_pipeline(
             s.clone(),
-            sec06_messages_request(),
+            sec06_messages_request(&s),
             AnthropicDialect::CLAUDE,
         )
         .await;
@@ -27673,6 +27914,7 @@ mod tests {
                 .unwrap(),
             ))
             .unwrap();
+        let request = as_managed_client(&claude, "claude", request);
         let _ = run_pipeline(claude.clone(), request, AnthropicDialect::CLAUDE).await;
         server.abort();
         assert_eq!(
@@ -27702,6 +27944,7 @@ mod tests {
                 serde_json::to_vec(&json!({"model": codex_model, "input": "hello"})).unwrap(),
             ))
             .unwrap();
+        let request = as_managed_client(&codex, "codex", request);
         let refused = run_pipeline(codex.clone(), request, CodexDialect).await;
         server.abort();
         // BEY-7181: the Codex route renders the same typed refusal as a
@@ -27793,6 +28036,7 @@ mod tests {
                     serde_json::to_vec(&request).unwrap(),
                 ))
                 .unwrap();
+            let request = as_managed_client(&codex, "codex", request);
             let refused = run_pipeline(codex.clone(), request, CodexDialect).await;
             assert!(
                 matches!(
@@ -27913,8 +28157,9 @@ mod tests {
         config
     }
 
-    fn sec06_codex_request(stream: bool) -> Request {
-        Request::builder()
+    /// Presents the Codex pool's managed token of `s` (VIBE-3916).
+    fn sec06_codex_request(s: &AppState, stream: bool) -> Request {
+        let request = Request::builder()
             .method("POST")
             .uri("/backend-api/codex/responses")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -27924,7 +28169,8 @@ mod tests {
                 )
                 .unwrap(),
             ))
-            .unwrap()
+            .unwrap();
+        as_managed_client(s, "codex", request)
     }
 
     /// Q18 (SEC-06, D6): each `CodexDialect::serve` error arm — transport
@@ -27976,7 +28222,7 @@ mod tests {
             };
             let recorder = Arc::new(SettlementRecorder::default());
             let s = compose_with_sink(codex_paid_config(&url), StateStore::new_empty(), &recorder);
-            let _ = run_pipeline(s.clone(), sec06_codex_request(false), CodexDialect).await;
+            let _ = run_pipeline(s.clone(), sec06_codex_request(&s, false), CodexDialect).await;
             if let Some(server) = server {
                 server.abort();
             }
@@ -28033,7 +28279,7 @@ mod tests {
             let (url, hits, server) = spawn_codex_paid_upstream(reply).await;
             let recorder = Arc::new(SettlementRecorder::default());
             let s = compose_with_sink(codex_paid_config(&url), StateStore::new_empty(), &recorder);
-            let response = run_pipeline(s.clone(), sec06_codex_request(stream), CodexDialect)
+            let response = run_pipeline(s.clone(), sec06_codex_request(&s, stream), CodexDialect)
                 .await
                 .unwrap_or_else(|_| panic!("{label}: the HTTP-200 failure is served"));
             let _ = axum::body::to_bytes(response.into_body(), 1024 * 1024).await;
@@ -28086,7 +28332,7 @@ mod tests {
         let (url, hits, server) = spawn_codex_paid_upstream(CodexPaidReply::FailedSse).await;
         let recorder = Arc::new(SettlementRecorder::default());
         let s = compose_with_sink(codex_paid_config(&url), StateStore::new_empty(), &recorder);
-        let response = run_pipeline(s.clone(), sec06_codex_request(true), CodexDialect)
+        let response = run_pipeline(s.clone(), sec06_codex_request(&s, true), CodexDialect)
             .await
             .unwrap_or_else(|_| panic!("the HTTP-200 failure is served"));
         let _ = axum::body::to_bytes(response.into_body(), 1024 * 1024).await;
@@ -28167,7 +28413,7 @@ mod tests {
     /// Serve one buffered Codex request through the real serve loop and
     /// return the newest request-log row it recorded.
     async fn codex_route_row(s: &AppState) -> crate::state::RequestLog {
-        let response = run_pipeline(s.clone(), sec06_codex_request(false), CodexDialect)
+        let response = run_pipeline(s.clone(), sec06_codex_request(s, false), CodexDialect)
             .await
             .unwrap_or_else(|_| panic!("the Codex request is served"));
         let _ = axum::body::to_bytes(response.into_body(), 1024 * 1024).await;
@@ -28519,6 +28765,7 @@ mod tests {
                     .unwrap(),
                 ))
                 .unwrap();
+            let request = as_managed_client(&s, "claude", request);
             let _ = run_pipeline(s.clone(), request, AnthropicDialect::CLAUDE).await;
             server.abort();
 
@@ -28600,7 +28847,7 @@ mod tests {
         let s = compose_with_sink(paid_refusal_config(&upstream), store, &recorder);
         let _ = run_pipeline(
             s.clone(),
-            sec06_messages_request(),
+            sec06_messages_request(&s),
             AnthropicDialect::CLAUDE,
         )
         .await;
@@ -30494,9 +30741,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_app_with_state_allows_tokenless_control_on_loopback() {
-        // Loopback bind, NO token → the legacy token-less single-port path stays
-        // open so the ~7 token-less loopback characterization files stay green.
+    async fn create_app_with_state_requires_control_auth_on_loopback() {
+        // VIBE-3916: a loopback bind with NO remote key no longer leaves the
+        // single-port control surface token-less (it did, for the token-less
+        // loopback characterization files): a request without a credential
+        // is refused, and the install's managed Claude token opens it.
         let mut cfg = config_with_accounts(Vec::new());
         cfg.server.host = "127.0.0.1".into();
         let (app, _creds, _tel) =
@@ -30509,10 +30758,24 @@ mod tests {
             .send()
             .await
             .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "token-less loopback single-port control must be refused"
+        );
+        let token = crate::config::local_client_token("claude")
+            .expect("the install's managed Claude token");
+        let resp = reqwest::Client::new()
+            .post(format!("http://{addr}/override/strategy"))
+            .header("x-api-key", token)
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
         assert_ne!(
             resp.status(),
             reqwest::StatusCode::UNAUTHORIZED,
-            "token-less loopback single-port control must still be reachable"
+            "the managed token opens loopback single-port control"
         );
 
         let _ = tx.send(());
@@ -39404,7 +39667,6 @@ output = ["text"]
         const ATTEMPT: &str = "rr-attempt/2026-09-16/carrier-0001";
         const QUALIFIED_MODEL: &str = "gpt-5-codex";
         const ACCOUNT_TOKEN: &str = "account-access-token";
-        const RELAY_BEARER: &str = "relay-capability-not-a-credential";
         const CODEX_ACCOUNT: &str = "codex/attempt-pool";
 
         fn unix_now() -> u64 {
@@ -39809,6 +40071,11 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
         struct Harness {
             url: String,
             state: StateStore,
+            /// The relay's own bearer: the Codex pool's managed client token
+            /// of the snapshot this app was built over (VIBE-3916: the Codex
+            /// listener takes only it on `Authorization: Bearer`). It is a
+            /// local-proxy credential, never forwarded upstream.
+            relay_bearer: String,
             _task: tokio::task::JoinHandle<()>,
         }
 
@@ -39849,6 +40116,11 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
                 build_app_state(config, state.clone(), None, None, &runtime).expect("app state");
             app_state.execution_authority = authority;
             app_state.sabotage_skip_attempt_carrier = sabotage_skip_attempt_carrier;
+            let relay_bearer = app_state
+                .managed_local_tokens
+                .for_pool("codex")
+                .expect("a managed Codex client token")
+                .to_owned();
             let (router, _, _) =
                 finish_combined_app(app_state, credentials, None).expect("combined app");
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -39861,6 +40133,7 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
             Harness {
                 url,
                 state,
+                relay_bearer,
                 _task: task,
             }
         }
@@ -39881,7 +40154,7 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
         ) -> reqwest::Response {
             let mut request = reqwest::Client::new()
                 .post(format!("{}{path}", harness.url))
-                .header("authorization", format!("Bearer {RELAY_BEARER}"))
+                .header("authorization", format!("Bearer {}", harness.relay_bearer))
                 .json(&body);
             if let Some(carrier) = carrier {
                 request = request.header(ATTEMPT_CARRIER_HEADER, carrier);
@@ -40008,7 +40281,7 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
                 format!("Bearer {ACCOUNT_TOKEN}").as_bytes(),
             ));
             // Never the grant, never the relay's own bearer.
-            let relay_fp = fingerprint(format!("Bearer {RELAY_BEARER}").as_bytes());
+            let relay_fp = fingerprint(format!("Bearer {}", harness.relay_bearer).as_bytes());
             for request in recorder.requests() {
                 assert!(
                     request

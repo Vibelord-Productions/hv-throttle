@@ -1,0 +1,27 @@
+{
+  "facts": [
+    {
+      "capacity_basis": "api_key",
+      "catalog_revision": "0123456789abc",
+      "fact_seq": 1,
+      "holder": null,
+      "list_micros": 1250,
+      "model": "claude-sonnet-4-6",
+      "operation_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "request_class": "main",
+      "request_id": "01890a5d-ac96-774b-bcce-b302099a8058",
+      "settlement": "known",
+      "tokens": {
+        "cache_read_tokens": null,
+        "cache_write_tokens": null,
+        "input_tokens": 1200,
+        "output_tokens": 350,
+        "reasoning_tokens": null
+      },
+      "valuation": "list_price"
+    }
+  ],
+  "facts_scope": "local",
+  "facts_through": 1,
+  "usage_generation": 0
+}

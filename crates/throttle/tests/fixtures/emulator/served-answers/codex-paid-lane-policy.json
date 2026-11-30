@@ -1,0 +1,22 @@
+{
+  "body": {
+    "error": {
+      "code": "paid_lane_policy",
+      "message": "the paid Codex overflow lane refused this request by its price or budget policy",
+      "reason": "overflow_unpriced",
+      "retry_after_seconds": 30,
+      "type": "rate_limit_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "30",
+    "x-should-retry": "true"
+  },
+  "id": "codex-paid-lane-policy",
+  "refusal": "codex_unavailable",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "openai"
+}

@@ -116,10 +116,17 @@ fn start_child_sampler(
     })
 }
 
-/// One real non-streamed `/v1/messages` request through the pool port.
-async fn one_pool_request(client: &reqwest::Client, pool_url: &str) -> Result<(), String> {
+/// One real non-streamed `/v1/messages` request through the pool port,
+/// presenting the pool's managed client token as a managed client does
+/// (VIBE-3916: a pool port without a remote key serves only that token).
+async fn one_pool_request(
+    client: &reqwest::Client,
+    pool_url: &str,
+    token: &str,
+) -> Result<(), String> {
     let resp = client
         .post(format!("{pool_url}/v1/messages"))
+        .header("x-api-key", token)
         .header("content-type", "application/json")
         .header("anthropic-version", "2023-06-01")
         .body(
@@ -265,9 +272,10 @@ async fn supervised_handoff_serializes_children_and_retains_listeners() {
     d.disable_burst_pacing().await;
 
     let client = request_client();
+    let token = d.pool_token("claude");
 
     // Baseline: requests succeed BEFORE the handoff.
-    one_pool_request(&client, &d.pool_url())
+    one_pool_request(&client, &d.pool_url(), &token)
         .await
         .expect("baseline request before handoff");
 
@@ -362,7 +370,7 @@ async fn supervised_handoff_serializes_children_and_retains_listeners() {
 
     // AFTER the handoff: strict application-level success.
     for _ in 0..3 {
-        one_pool_request(&client, &d.pool_url())
+        one_pool_request(&client, &d.pool_url(), &token)
             .await
             .expect("request after handoff complete");
     }
@@ -382,7 +390,8 @@ async fn readiness_sabotage_fails_after_old_child_stops() {
     guard.track(old_child);
 
     let client = request_client();
-    one_pool_request(&client, &d.pool_url())
+    let token = d.pool_token("claude");
+    one_pool_request(&client, &d.pool_url(), &token)
         .await
         .expect("baseline request");
 
@@ -442,10 +451,11 @@ async fn supervisor_death_leaves_child_serving() {
     d.kill9();
 
     let client = request_client();
+    let token = d.pool_token("claude");
     assert!(pid_alive(child), "daemon child died with its supervisor");
     let health = d.health().await;
     assert_eq!(health["status"], "ok", "orphaned child must answer /health");
-    one_pool_request(&client, &d.pool_url())
+    one_pool_request(&client, &d.pool_url(), &token)
         .await
         .expect("orphaned child must keep proxying requests");
 

@@ -147,6 +147,15 @@ pub struct SqliteStore {
     conn: Connection,
 }
 
+/// The outcome of a bounded usage-facts read.
+#[derive(Debug)]
+pub enum BoundedFacts {
+    /// The read found no more than the run receipt bound.
+    Within(Vec<UsageRecord>),
+    /// The read found more facts than the run receipt bound and carries no rows.
+    OverBound { bound: usize },
+}
+
 impl SqliteStore {
     /// Commit a live proof's spend. `false` means this key already spent it.
     /// Prune only proofs strictly past their freshness window.
@@ -448,6 +457,21 @@ impl SqliteStore {
         scope: &str,
         operations: &[OperationId],
     ) -> Result<Vec<UsageRecord>, StoreError> {
+        match self.facts_within_bound(scope, operations)? {
+            BoundedFacts::Within(rows) => Ok(rows),
+            BoundedFacts::OverBound { bound } => Err(StoreError::InvalidInput(format!(
+                "more than {bound} usage facts exceed the run receipt bound {bound}"
+            ))),
+        }
+    }
+
+    /// Read usage facts for a bounded set of operation ids and report an
+    /// over-bound result without returning a partial list.
+    pub fn facts_within_bound(
+        &self,
+        scope: &str,
+        operations: &[OperationId],
+    ) -> Result<BoundedFacts, StoreError> {
         let scope = valid_scope(scope)?;
         if operations.len() > RUN_RECEIPT_LINES_MAX {
             return Err(StoreError::InvalidInput(format!(
@@ -457,7 +481,7 @@ impl SqliteStore {
             )));
         }
         if operations.is_empty() {
-            return Ok(Vec::new());
+            return Ok(BoundedFacts::Within(Vec::new()));
         }
         // Static SQL: the operation ids travel as one JSON array parameter
         // and `json_each` unnests them, so no SQL text is assembled from the
@@ -474,10 +498,11 @@ impl SqliteStore {
         // refused whole, so the rows past the extra one are never wanted.
         let read_at_most = i64::try_from(RUN_RECEIPT_LINES_MAX + 1)
             .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
-        let over_the_bound = || {
-            StoreError::InvalidInput(format!(
-                "more than {RUN_RECEIPT_LINES_MAX} usage facts exceed the run receipt bound {RUN_RECEIPT_LINES_MAX}"
-            ))
+        // Over the bound is an outcome with no rows (VIBE-3886): the probe and
+        // the read below both answer it, and `facts_for_operations` turns it
+        // into its refusal.
+        let over_the_bound = || BoundedFacts::OverBound {
+            bound: RUN_RECEIPT_LINES_MAX,
         };
         // The probe first (VIBE-3864 b): it visits at most the bound plus one
         // matching entries, and an ask over the bound ends here.
@@ -494,7 +519,7 @@ impl SqliteStore {
         }
         drop(entries);
         if matching > RUN_RECEIPT_LINES_MAX {
-            return Err(over_the_bound());
+            return Ok(over_the_bound());
         }
         let mut statement = self
             .conn
@@ -509,9 +534,9 @@ impl SqliteStore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_err)?;
         if rows.len() > RUN_RECEIPT_LINES_MAX {
-            return Err(over_the_bound());
+            return Ok(over_the_bound());
         }
-        Ok(rows)
+        Ok(BoundedFacts::Within(rows))
     }
 
     /// Fold facts for one commission in one counting scope. Missing settled
@@ -3080,6 +3105,61 @@ mod tests {
             !details.iter().any(|detail| detail.contains("TEMP B-TREE")),
             "OBSERVED {details:?}; EXPECTED no temporary B-tree: the probe must stop at its LIMIT, not sort first"
         );
+    }
+
+    #[test]
+    fn facts_over_the_bound_are_a_typed_outcome_carrying_the_bound_and_no_rows() {
+        let mut store = migrated();
+        let over_operation =
+            OperationId::new("0192a4c2-7d3e-7a10-8b2c-000000000001").expect("operation id");
+        let exact_operation =
+            OperationId::new("0192a4c2-7d3e-7a10-8b2c-000000000002").expect("operation id");
+        let fact = |n: usize, operation: &OperationId| {
+            let mut fact = FactRow::new_local(
+                &format!("00000000-0000-4000-8000-{n:012x}"),
+                i64::try_from(n).expect("fact timestamp"),
+                "11111111-1111-4111-8111-111111111111",
+                "request",
+                "edge",
+                &format!("local-{n}"),
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact.operation_id = Some(operation.to_string());
+            fact
+        };
+        let mut facts: Vec<FactRow> = (1..=RUN_RECEIPT_LINES_MAX)
+            .map(|n| fact(n, &exact_operation))
+            .collect();
+        facts.extend(
+            (RUN_RECEIPT_LINES_MAX + 1..=2 * RUN_RECEIPT_LINES_MAX + 1)
+                .map(|n| fact(n, &over_operation)),
+        );
+        store.insert_facts(&facts).expect("local facts");
+
+        assert!(matches!(
+            store.facts_within_bound("local", std::slice::from_ref(&over_operation)),
+            Ok(BoundedFacts::OverBound { bound }) if bound == RUN_RECEIPT_LINES_MAX
+        ));
+        assert!(matches!(
+            store.facts_within_bound("local", &[exact_operation]),
+            Ok(BoundedFacts::Within(rows)) if rows.len() == RUN_RECEIPT_LINES_MAX
+        ));
+
+        let too_many_operations: Vec<OperationId> = (0..=RUN_RECEIPT_LINES_MAX)
+            .map(|n| {
+                OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}"))
+                    .expect("operation id")
+            })
+            .collect();
+        assert!(matches!(
+            store.facts_for_operations("local", &too_many_operations),
+            Err(StoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.facts_for_operations("local", std::slice::from_ref(&over_operation)),
+            Err(StoreError::InvalidInput(_))
+        ));
+        println!("facts_over_the_bound_are_a_typed_outcome_carrying_the_bound_and_no_rows_cases=4");
     }
 
     #[test]

@@ -1,0 +1,17 @@
+{
+  "body": {
+    "error": {
+      "message": "upstream request failed",
+      "type": "api_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "upstream",
+  "refusal": "upstream",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 502,
+  "wire": "anthropic"
+}
