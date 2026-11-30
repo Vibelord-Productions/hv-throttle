@@ -19,8 +19,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    CommissionId, PROJECT_ID_PREFIX, ProjectId, TASKS_PAGE_MAX, TaskStageKey, TaskSummary,
-    TasksPage,
+    CommissionId, PROJECT_ID_PREFIX, ProjectId, RunAttemptEnding, TASKS_PAGE_MAX, TaskStageKey,
+    TaskSummary, TasksPage,
 };
 use crate::ident::{BoundedVec, ID_MAX_BYTES, Id, ShortText};
 use crate::schema::{
@@ -70,6 +70,7 @@ impl WireSchema for TaskSummary {
             required::<ShortText>("outcome"),
             optional::<CommissionId>("open_commission"),
             optional::<ProjectId>("project"),
+            optional_schema("last_run", enum_schema::<RunAttemptEnding>()),
         ])
     }
 }

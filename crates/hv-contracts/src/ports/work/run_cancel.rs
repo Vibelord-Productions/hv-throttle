@@ -93,7 +93,9 @@ impl RunCancelReceipt {
     ///
     /// [`ATTEMPTS_MORE_BESIDE_ROOM`].
     pub fn check(&self) -> Result<(), &'static str> {
-        let _ = self;
+        if self.attempts_more > 0 && self.attempts.as_slice().len() < TOOL_ATTEMPTS_SHOWN_MAX {
+            return Err(ATTEMPTS_MORE_BESIDE_ROOM);
+        }
         Ok(())
     }
 }

@@ -2035,6 +2035,17 @@ pub struct TaskSummary {
         deserialize_with = "crate::ident::present"
     )]
     pub project: Option<ProjectId>,
+    /// The newest run's ending, when that run ended with one recorded:
+    /// absent while a run is live or none ran. A reader draws it beside the
+    /// stage ("Last run cancelled · nothing running", the coordinator's
+    /// ruling of 30 Nov 2026 on the cancel row), so a stage never reads as
+    /// live work. Absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub last_run: Option<RunAttemptEnding>,
 }
 
 /// One page of [`WorkPort::tasks`].
