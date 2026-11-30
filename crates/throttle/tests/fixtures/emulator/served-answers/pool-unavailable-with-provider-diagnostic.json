@@ -1,0 +1,19 @@
+{
+  "body": {
+    "error": {
+      "message": "Number of request tokens has exceeded your per-minute rate limit",
+      "type": "rate_limit_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "30",
+    "x-should-retry": "true"
+  },
+  "id": "pool-unavailable-with-provider-diagnostic",
+  "refusal": "all_accounts_unavailable_with_provider",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "anthropic"
+}

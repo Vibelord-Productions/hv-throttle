@@ -2637,6 +2637,56 @@ async fn a_subscription_attempt_that_breaks_before_its_head_still_answers_capaci
     );
 }
 
+// THE HANDLER TEST WITH A STAND-IN ON THE METERED LANE (VIBE-3851; bound
+// by rocket-review's read of the 0.7 row, condition 4, to the first build
+// that offers a key billed per call). The daemon's one account is
+// hand-written: provider `anthropic`, holding an API key, so it bills per
+// call. Its attempt is sent and the connection breaks before any head: the
+// call may still be billed. Through the handler the call ends with the
+// Failed line of its own word, not retryable, so nothing sends it again;
+// the stand-in read ONE request, and still one after a wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_written_key_attempt_that_breaks_before_its_head_ends_failed_and_is_sent_once() {
+    let (url, seen) = start_closing_upstream();
+    let handle = throttle::test_support::daemon::start_daemon(
+        throttle::test_support::daemon::DaemonSpec::new()
+            .upstream(url)
+            .with_config(|config| {
+                for account in &mut config.accounts {
+                    account.credential = Some(throttle::credential::Credential::Apikey {
+                        key: "planted-hand-written-key-0001".to_owned(),
+                    });
+                }
+            }),
+    )
+    .await;
+    let daemon = daemon_from_handle(handle, Upstream::default());
+    let call = under_a_fresh_operation(&attributed(&daemon, "list files"));
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    let word = InferenceEvent::Failed {
+        reason: Name::new("metered_attempt_unanswered").unwrap(),
+        retryable: false,
+    };
+    let last = (reply.status == 200)
+        .then(|| decode_events(&reply).last().cloned())
+        .flatten();
+    assert_eq!(
+        last.as_ref(),
+        Some(&word),
+        "OBSERVED status {} ({}); EXPECTED the Failed line of a metered attempt sent and never \
+         answered, not retryable, after an attempt on a hand-written account that holds an API key",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        1,
+        "OBSERVED the requests at the stand-in; EXPECTED one: the call was sent once and \
+         nothing sent it again"
+    );
+}
+
 #[test]
 fn a_header_stage_attempt_reads_unknown_and_is_never_served() {
     let context = NativeRouteContext::new(
@@ -4811,5 +4861,70 @@ async fn the_cache_marks_reach_the_calls_first_account_and_never_a_replay_on_ano
         attempts,
         (1, 0),
         "OBSERVED (first attempt, replay) cache marks {attempts:?}; EXPECTED (1, 0)"
+    );
+}
+
+/// VIBE-4059 (THR-FR-31; the port's rule: "A call Throttle does not admit for
+/// capacity is `InferenceError::Capacity`: an admission refusal, answered with
+/// HTTP 503 and never 429"): a refusal the in-process serve pipeline's own
+/// ingress makes after the operation is in custody, with no provider attempt,
+/// is the port's capacity answer, carrying the ingress Retry-After. The
+/// ingress's parse deadline is set to 1 ms and the call's prompt is about 7 MiB
+/// of newlines (14 MiB escaped), far slower to parse, so the pipeline refuses
+/// `ingress_parse_timeout` (as the ingress manifest's own parse-deadline test
+/// does). Before, it reached the engine as `Failed { upstream_status_503 }`,
+/// with the Retry-After dropped.
+#[tokio::test]
+async fn a_local_ingress_refusal_after_custody_is_the_capacity_answer() {
+    let daemon = start_daemon_with(|config| {
+        config.server.ingress.inline_parse_max_bytes = 1024;
+        config.server.ingress.parse_workers = 1;
+        config.server.ingress.parse_queue = 1;
+        config.server.ingress.parse_timeout_ms = 1;
+        config.server.ingress.retry_after_secs = 7;
+    })
+    .await;
+    // One user message of 48 text parts of 150 KiB of newlines each (a text
+    // part holds at most 160 KiB, a message at most 64 parts): about 7 MiB
+    // of text, twice that once escaped, far slower to parse than 1 ms.
+    let part = "\n".repeat(150 * 1024);
+    let parts = (0..48)
+        .map(|_| Part::Text {
+            text: Content::new(&part).unwrap(),
+        })
+        .collect();
+    let call = request(
+        daemon.revision,
+        sonnet(),
+        vec![message(PromptRole::User, parts)],
+        None,
+    );
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(
+        daemon.upstream.len(),
+        0,
+        "the ingress refused before any provider attempt"
+    );
+    let error: Result<hv_contracts::ports::inference::InferenceError, _> =
+        serde_json::from_slice(&reply.body);
+    assert!(
+        reply.status == 503
+            && matches!(
+                error,
+                Ok(hv_contracts::ports::inference::InferenceError::Capacity {
+                    cause: hv_contracts::ports::inference::CapacityCause::Concurrency,
+                    retry_after_ms: Some(7_000),
+                    ..
+                })
+            ),
+        "OBSERVED status {} and body {} for a local ingress refusal after custody; EXPECTED HTTP 503 \
+         and the port's Capacity answer, cause concurrency, with retry_after_ms 7000",
+        reply.status,
+        String::from_utf8_lossy(&reply.body[..reply.body.len().min(400)])
+    );
+    assert!(
+        reply.head.contains("retry-after: 7\r\n"),
+        "OBSERVED the head {:?}; EXPECTED the ingress Retry-After, 7",
+        reply.head
     );
 }

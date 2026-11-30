@@ -1,0 +1,18 @@
+{
+  "body": {
+    "error": {
+      "message": "pool capacity temporarily unavailable; retry shortly",
+      "type": "rate_limit_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-should-retry": "true"
+  },
+  "id": "pool-unavailable-classifier-fast-fail",
+  "refusal": "all_accounts_unavailable",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "anthropic"
+}

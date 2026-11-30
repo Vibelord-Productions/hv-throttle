@@ -158,3 +158,37 @@ fn the_exported_value_is_the_declaration() {
     let back: Presentation = serde_json::from_value(value.clone()).expect("decode the value");
     assert_eq!(back, presentation());
 }
+
+/// The statuses an engine already writes to session journals are declared for their kind (integration's ruling of
+/// 29 November 2026, on Rocket!'s trace at 335e20d9ee78): reasoning ended Failed by a failed stream, an error item's
+/// settled outcome Refused, Completed or Cancelled, and an omission started Running, or closed Interrupted by
+/// recovery's sweep when a crash fell between its start and its end. A reader renders every journalled
+/// record, so the declaration holds them.
+#[test]
+fn the_statuses_an_engine_journals_are_declared() {
+    let declaration = presentation();
+    for (kind, statuses) in [
+        (ItemKind::Reasoning, vec![ItemStatus::Failed]),
+        (
+            ItemKind::Error,
+            vec![
+                ItemStatus::Refused,
+                ItemStatus::Completed,
+                ItemStatus::Cancelled,
+            ],
+        ),
+        (
+            ItemKind::Omission,
+            vec![ItemStatus::Running, ItemStatus::Interrupted],
+        ),
+    ] {
+        let declared = declaration.declaration(kind).expect("declared");
+        for status in statuses {
+            assert!(
+                declared.statuses.contains(&status),
+                "OBSERVED {kind} declares {:?}; EXPECTED it to declare {status}, which an engine journals",
+                declared.statuses
+            );
+        }
+    }
+}

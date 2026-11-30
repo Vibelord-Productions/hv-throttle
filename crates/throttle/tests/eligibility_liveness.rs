@@ -388,7 +388,7 @@ async fn distinct_sessions_spread_across_idle_equal_accounts() {
     let cfg = spread_cfg(upstream.url());
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // Six DISTINCT sessions, sequential so every placement decision sees the
     // same idle, state-equal pool (no in-flight skew, no timing dependence).
@@ -423,7 +423,7 @@ async fn same_session_binding_stays_sticky_under_spread() {
     let cfg = spread_cfg(upstream.url());
     let (app, _, _) = create_app_with_state(cfg, StateStore::new_empty(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     // One session, four follow-ups: placements must never churn while the
     // placed account stays healthy — spread applies to NEW sessions only.

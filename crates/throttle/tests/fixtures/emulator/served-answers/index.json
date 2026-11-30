@@ -1,0 +1,199 @@
+{
+  "fixtures": [
+    {
+      "id": "unauthorized",
+      "path": "unauthorized.json",
+      "refusal": "unauthorized",
+      "should_retry": false,
+      "status": 401,
+      "wire": "anthropic"
+    },
+    {
+      "id": "body-read",
+      "path": "body-read.json",
+      "refusal": "body_read",
+      "should_retry": null,
+      "status": 400,
+      "wire": "anthropic"
+    },
+    {
+      "id": "upstream",
+      "path": "upstream.json",
+      "refusal": "upstream",
+      "should_retry": null,
+      "status": 502,
+      "wire": "anthropic"
+    },
+    {
+      "id": "upstream-timeout",
+      "path": "upstream-timeout.json",
+      "refusal": "upstream_timeout",
+      "should_retry": null,
+      "status": 504,
+      "wire": "anthropic"
+    },
+    {
+      "id": "upstream-transport",
+      "path": "upstream-transport.json",
+      "refusal": "upstream_transport",
+      "should_retry": null,
+      "status": 502,
+      "wire": "anthropic"
+    },
+    {
+      "id": "invalid-clock",
+      "path": "invalid-clock.json",
+      "refusal": "invalid_clock",
+      "should_retry": null,
+      "status": 503,
+      "wire": "anthropic"
+    },
+    {
+      "id": "pool-unavailable-with-retry-after",
+      "path": "pool-unavailable-with-retry-after.json",
+      "refusal": "all_accounts_unavailable",
+      "should_retry": true,
+      "status": 429,
+      "wire": "anthropic"
+    },
+    {
+      "id": "pool-unavailable-classifier-fast-fail",
+      "path": "pool-unavailable-classifier-fast-fail.json",
+      "refusal": "all_accounts_unavailable",
+      "should_retry": true,
+      "status": 429,
+      "wire": "anthropic"
+    },
+    {
+      "id": "pool-unavailable-with-provider-diagnostic",
+      "path": "pool-unavailable-with-provider-diagnostic.json",
+      "refusal": "all_accounts_unavailable_with_provider",
+      "should_retry": true,
+      "status": 429,
+      "wire": "anthropic"
+    },
+    {
+      "id": "pool-access-blocked",
+      "path": "pool-access-blocked.json",
+      "refusal": "pool_access_blocked",
+      "should_retry": false,
+      "status": 403,
+      "wire": "anthropic"
+    },
+    {
+      "id": "rate-limited",
+      "path": "rate-limited.json",
+      "refusal": "rate_limited",
+      "should_retry": true,
+      "status": 429,
+      "wire": "anthropic"
+    },
+    {
+      "id": "compatibility-invalid-request",
+      "path": "compatibility-invalid-request.json",
+      "refusal": "compatibility",
+      "should_retry": null,
+      "status": 400,
+      "wire": "anthropic"
+    },
+    {
+      "id": "compatibility-unsupported-tools",
+      "path": "compatibility-unsupported-tools.json",
+      "refusal": "compatibility",
+      "should_retry": null,
+      "status": 400,
+      "wire": "anthropic"
+    },
+    {
+      "id": "compatibility-limit",
+      "path": "compatibility-limit.json",
+      "refusal": "compatibility",
+      "should_retry": null,
+      "status": 400,
+      "wire": "anthropic"
+    },
+    {
+      "id": "compatibility-invalid-response",
+      "path": "compatibility-invalid-response.json",
+      "refusal": "compatibility",
+      "should_retry": null,
+      "status": 400,
+      "wire": "anthropic"
+    },
+    {
+      "id": "compatibility-unoffered-tool",
+      "path": "compatibility-unoffered-tool.json",
+      "refusal": "compatibility",
+      "should_retry": null,
+      "status": 400,
+      "wire": "anthropic"
+    },
+    {
+      "id": "compatibility-work-unavailable",
+      "path": "compatibility-work-unavailable.json",
+      "refusal": "compatibility",
+      "should_retry": null,
+      "status": 503,
+      "wire": "anthropic"
+    },
+    {
+      "id": "codex-usage-limit-reached",
+      "path": "codex-usage-limit-reached.json",
+      "refusal": "codex_unavailable",
+      "should_retry": false,
+      "status": 429,
+      "wire": "openai"
+    },
+    {
+      "id": "codex-capacity-wait",
+      "path": "codex-capacity-wait.json",
+      "refusal": "codex_unavailable",
+      "should_retry": true,
+      "status": 429,
+      "wire": "openai"
+    },
+    {
+      "id": "codex-local-deadline",
+      "path": "codex-local-deadline.json",
+      "refusal": "codex_unavailable",
+      "should_retry": false,
+      "status": 429,
+      "wire": "openai"
+    },
+    {
+      "id": "codex-capacity-unknown",
+      "path": "codex-capacity-unknown.json",
+      "refusal": "codex_unavailable",
+      "should_retry": true,
+      "status": 429,
+      "wire": "openai"
+    },
+    {
+      "id": "codex-paid-lane-policy",
+      "path": "codex-paid-lane-policy.json",
+      "refusal": "codex_unavailable",
+      "should_retry": true,
+      "status": 429,
+      "wire": "openai"
+    },
+    {
+      "id": "codex-model-not-found",
+      "path": "codex-model-not-found.json",
+      "refusal": "codex_unavailable",
+      "should_retry": false,
+      "status": 404,
+      "wire": "openai"
+    },
+    {
+      "id": "codex-capacity-wait-local",
+      "path": "codex-capacity-wait-local.json",
+      "refusal": "codex_unavailable",
+      "should_retry": true,
+      "status": 429,
+      "wire": "openai"
+    }
+  ],
+  "note": "Recorded from crates/throttle/src/proxy.rs ProxyError::into_response by proxy::served_answer_fixtures; HV_BLESS_SERVED_ANSWERS=1 in a managed job writes them anew. Each document is the status, every header and the body a pool port serves when Throttle itself refuses the request; unauthorized is the token refusal. Not in this corpus (named owner gaps for later members): the Lanes ingress, lane and dispatch refusals (render_ingress_refusal, render_lanes_refusal, render_dispatch_refusal), the reserved-capacity and override control answers, and hv-inferenced's Unix-socket native route.",
+  "root": "crates/throttle/tests/fixtures/emulator/served-answers",
+  "schema": "hypervibe.throttle-served-answers/1"
+}

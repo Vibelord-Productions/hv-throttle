@@ -897,6 +897,11 @@ pub enum AdmittedBy {
         /// The grant's scope.
         scope: GrantScope,
     },
+    /// The session's standing /lfg (allow without asking), under the same
+    /// floors (VIBE-3724; CAD-3873 FINAL). Its own source, never a grant the
+    /// person did not make; the body is empty, and a member added later is a
+    /// later record word (record word 10, [`super::word10`]).
+    Lfg {},
 }
 
 wire_enum! {

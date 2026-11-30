@@ -8,6 +8,11 @@
 //! is the one source, and the schema export writes it as
 //! `presentation.json` beside its schema, so the drift test and the export
 //! digest cover it.
+//!
+//! A kind's statuses are those this protocol version lets it take: every
+//! status an engine writes for the kind is among them (an engine may write
+//! fewer), and a client renders every declared status (integration's rulings
+//! of 29 November 2026).
 
 use serde::{Deserialize, Serialize};
 
@@ -140,10 +145,13 @@ fn declared(kind: ItemKind) -> Declared {
         ItemKind::Reasoning => Declared {
             compact: "reasoning.form_digest",
             body_kinds: &[B::ReasoningDigest, B::Markdown],
+            // Failed: a stream that fails while reasoning streams ends the
+            // open reasoning item failed (the engine's close_open).
             statuses: &[
                 S::Pending,
                 S::Running,
                 S::Completed,
+                S::Failed,
                 S::Interrupted,
                 S::Cancelled,
             ],
@@ -216,7 +224,9 @@ fn declared(kind: ItemKind) -> Declared {
         ItemKind::Error => Declared {
             compact: "error.message_code",
             body_kinds: &[],
-            statuses: &[S::Failed],
+            // An effect's settled outcome writes its error item Completed,
+            // Cancelled or Refused (the engine's effect_settled).
+            statuses: &[S::Completed, S::Failed, S::Cancelled, S::Refused],
             risk_flags: false,
             actions: vec![ACTION_ITEM_EXPAND, ACTION_ITEM_COPY],
             pageable: &[],
@@ -356,7 +366,10 @@ fn declared(kind: ItemKind) -> Declared {
         ItemKind::Omission => Declared {
             compact: "omission.reason_count",
             body_kinds: &[],
-            statuses: &[S::Completed],
+            // An omission starts Running in its durable item_started and
+            // completes at once; recovery's sweep closes one still open at a
+            // crash Interrupted.
+            statuses: &[S::Running, S::Completed, S::Interrupted],
             risk_flags: false,
             actions: vec![ACTION_ITEM_EXPAND],
             pageable: &[],

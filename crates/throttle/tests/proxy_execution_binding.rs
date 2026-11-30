@@ -814,10 +814,12 @@ async fn a_decoy_header_beside_a_managed_credential_never_yields_unbound_traffic
     assert_eq!(recorder.hits(), 2);
 }
 
-/// A `local_open` listener verifies no credential: only `default_mode`
-/// decides, a listed credential could never bind (config load refuses such a
-/// table; a table built in code fails closed), and a grant is admitted only
-/// for the one credential the edge recognizes — its managed local token.
+/// A listener with no remote key (formerly `local_open`, which verified no
+/// credential) now serves only its managed local token (VIBE-3916): any other
+/// presentation is refused 401 before the binding is read. For the managed
+/// token only `default_mode` decides, a listed credential could never bind
+/// (config load refuses such a table; a table built in code fails closed),
+/// and a grant is admitted only for that managed token.
 #[tokio::test]
 async fn a_local_open_listener_binds_every_request_or_none_never_a_listed_credential() {
     let recorder = Recorder::bind(always_ok()).await;
@@ -834,27 +836,25 @@ async fn a_local_open_listener_binds_every_request_or_none_never_a_listed_creden
         .validate_for_listener(false)
         .unwrap();
     let app = App::serve(config, shared(&authority)).await;
-    for token in [
-        None,
-        Some(CLIENT_TOKEN),
-        Some("anything"),
-        Some(other_token()),
-    ] {
+    for token in [None, Some(CLIENT_TOKEN), Some("anything")] {
         let (status, code, doc) = refusal(app.codex(SUB_MODEL, token, None).await).await;
-        assert_eq!(
-            (status, code.as_deref()),
-            (403, Some("authority_forbidden")),
-            "{token:?}: {doc}"
-        );
+        assert_eq!((status, code.as_deref()), (401, None), "{token:?}: {doc}");
     }
-    // A grant bound to a credential this edge cannot verify is refused.
+    let (status, code, doc) = refusal(app.codex(SUB_MODEL, Some(other_token()), None).await).await;
+    assert_eq!(
+        (status, code.as_deref()),
+        (403, Some("authority_forbidden")),
+        "the managed token without a grant: {doc}"
+    );
+    // A grant bound to a credential this edge cannot verify is refused: the
+    // credential itself is refused first.
     let unverifiable = sign(&included(&[SUB_MODEL]));
     let (status, _, doc) = refusal(
         app.codex(SUB_MODEL, Some(CLIENT_TOKEN), Some(&unverifiable))
             .await,
     )
     .await;
-    assert_eq!(status, 403, "{doc}");
+    assert_eq!(status, 401, "{doc}");
     assert_eq!(recorder.hits(), 0);
     // A grant bound to the install's managed Codex token, presented with it.
     let local = sign(&bound_to(included(&[SUB_MODEL]), other_token()));
@@ -881,7 +881,11 @@ async fn a_local_open_listener_binds_every_request_or_none_never_a_listed_creden
         .validate_for_listener(false)
         .is_err());
     let app = App::serve(config, shared(&authority)).await;
+    // An unknown credential is refused before the list is read; the
+    // install's managed token, accepted but not listed, is managed too.
     let (status, code, doc) = refusal(app.codex(SUB_MODEL, Some("unlisted"), None).await).await;
+    assert_eq!((status, code.as_deref()), (401, None), "{doc}");
+    let (status, code, doc) = refusal(app.codex(SUB_MODEL, Some(other_token()), None).await).await;
     assert_eq!(
         (status, code.as_deref()),
         (403, Some("authority_forbidden")),

@@ -528,7 +528,18 @@ async fn spawn_replay_app(fx: &IncidentFixture) -> (ReplayApp, Arc<AtomicU64>) {
     let (app, _creds, _tel) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
 
+    // VIBE-3916: the pool port (and the combined app's `/status`) serves only
+    // the Claude pool's managed client token, presented as managed clients do.
+    let mut managed = reqwest::header::HeaderMap::new();
+    managed.insert(
+        "x-api-key",
+        reqwest::header::HeaderValue::from_str(
+            &isolated_install_identity::managed_local_client_token("claude"),
+        )
+        .expect("a managed token is a header value"),
+    );
     let client = Client::builder()
+        .default_headers(managed)
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap();
@@ -1019,7 +1030,7 @@ async fn hard_rejection_replay_clamps_and_staggers_codex_429() {
     // Epoch-ms reference (matches now_ms()) captured just before the sweep, so we
     // can bound each account's cooldown deadline.
     let before = epoch_ms();
-    let resp = Client::new()
+    let resp = isolated_install_identity::managed_client()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
         .header("content-type", "application/json")
         .body(r#"{"model":"gpt-5-codex","stream":true,"input":"hi"}"#)

@@ -833,29 +833,34 @@ async fn a_tokenless_or_foreign_token_request_claiming_a_lane_trace_reads_nothin
     );
     assert!(
         config.server.remote_key.is_none(),
-        "default local_open data plane"
+        "the default data plane: no remote key"
     );
     let proxy = proxy_for(config).await;
     let client = Client::new();
     let reads = inbox.reads();
     let skipped = delivery_counter("lanes_delivery_skipped");
 
+    // VIBE-3916: with no remote key the listener serves only its own managed
+    // token, so a token-less or foreign-token request is refused 401 before
+    // any delivery is considered (before, it was served `local_open` and
+    // its delivery skipped).
     for auth in [Auth::None, Auth::Foreign("codex"), Auth::Foreign("kimi")] {
         assert_eq!(
             post_as(&client, &proxy, "/v1/messages", trace, TURN, &[], auth).await,
-            200,
-            "the request itself is served"
+            401,
+            "the request itself is refused"
         );
     }
 
-    assert_eq!(caps.len(), 3);
-    for capture in caps.all() {
-        assert_eq!(capture.body.as_ref(), TURN, "canonical bytes upstream");
-    }
+    assert_eq!(caps.len(), 0, "nothing reached the upstream");
     assert!(inbox.deliveries_of(std::slice::from_ref(&id)).is_empty());
     assert_eq!(inbox.row(&id).delivered_at, None);
     assert_eq!(inbox.reads(), reads, "not even has_pending ran");
-    assert_eq!(delivery_counter("lanes_delivery_skipped"), skipped + 3);
+    assert_eq!(
+        delivery_counter("lanes_delivery_skipped"),
+        skipped,
+        "a refused request reaches no delivery decision"
+    );
 
     // Positive controls: the pool's own managed token reads and delivers on
     // the gateway bearer carrier (WP-2, BEY-7180) exactly as on `x-api-key`.
@@ -865,8 +870,8 @@ async fn a_tokenless_or_foreign_token_request_claiming_a_lane_trace_reads_nothin
             post_as(&client, &proxy, "/v1/messages", trace, TURN, &[], auth).await,
             200
         );
-        assert_eq!(caps.len(), 4 + index);
-        single_insertion(TURN, &caps.body(3 + index));
+        assert_eq!(caps.len(), 1 + index);
+        single_insertion(TURN, &caps.body(index));
         assert_eq!(
             delivered(inbox, std::slice::from_ref(&id)).await,
             vec![vec![id.clone()]]
@@ -1304,6 +1309,8 @@ async fn codex_synchronous_sibling_rotation_completes_with_its_pool_permit() {
 
     let response = Client::new()
         .post(format!("{}/backend-api/codex/responses", proxy.url()))
+        // VIBE-3916: the Codex listener serves only its managed client token.
+        .header("authorization", format!("Bearer {}", token("codex")))
         .header("content-type", "application/json")
         .body(CODEX_REQUEST.to_vec())
         .send()

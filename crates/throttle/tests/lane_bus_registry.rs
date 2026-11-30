@@ -1498,9 +1498,11 @@ async fn data_plane_get_v1_lanes_addresses_is_404_lane_bus_control_only_and_neve
     let _ = stop.send(());
     handle.await.unwrap();
 
-    // A default data plane (no remote key) admits token-less requests
-    // `local_open`: they are served, but only a request carrying THIS
-    // listener's managed token registers its trace.
+    // A default data plane (no remote key) serves only THIS listener's
+    // managed token (VIBE-3916; before, it admitted token-less requests
+    // `local_open` and served them): a token-less request, another pool's
+    // token and an unknown key are refused 401, reach no upstream and
+    // register no trace; the listener's own token is served and registers.
     let (addr, stop, handle) = serve(data_plane(None)).await;
     let claude_token = tokens.for_pool("claude").unwrap().to_owned();
     let tokenless = trace(&format!("dp-tokenless-{}", uuid::Uuid::new_v4().simple()));
@@ -1508,7 +1510,7 @@ async fn data_plane_get_v1_lanes_addresses_is_404_lane_bus_control_only_and_neve
     let owned = trace(&format!("dp-owned-{}", uuid::Uuid::new_v4().simple()));
     assert_eq!(
         model_request(&client, addr, None, tokenless.as_str(), "glm-5.3").await,
-        200
+        401
     );
     assert_eq!(
         model_request(
@@ -1519,7 +1521,7 @@ async fn data_plane_get_v1_lanes_addresses_is_404_lane_bus_control_only_and_neve
             "glm-5.3"
         )
         .await,
-        200
+        401
     );
     assert_eq!(
         model_request(
@@ -1530,9 +1532,9 @@ async fn data_plane_get_v1_lanes_addresses_is_404_lane_bus_control_only_and_neve
             "glm-5.3"
         )
         .await,
-        200
+        401
     );
-    assert_eq!(hits_now(&hits), 7, "all three were served upstream");
+    assert_eq!(hits_now(&hits), 4, "none of the three reached the upstream");
     assert!(
         LaneRegistry::global().get(&tokenless).is_none(),
         "a token-less request registered a trace"
@@ -1552,7 +1554,7 @@ async fn data_plane_get_v1_lanes_addresses_is_404_lane_bus_control_only_and_neve
     );
     assert_lane_bus_refused(&client, addr, &zai_token, "default data plane").await;
     assert_raw_lane_bus_refused(addr, &zai_token, "default data plane").await;
-    assert_eq!(hits_now(&hits), 8);
+    assert_eq!(hits_now(&hits), 5);
     let _ = stop.send(());
     handle.await.unwrap();
 

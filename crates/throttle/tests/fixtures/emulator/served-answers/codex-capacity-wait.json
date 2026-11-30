@@ -1,0 +1,22 @@
+{
+  "body": {
+    "error": {
+      "code": "capacity_wait",
+      "message": "no eligible Codex account can serve this request now; retry after the Retry-After delay",
+      "reason": "all_cooling",
+      "retry_after_seconds": 30,
+      "type": "rate_limit_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "30",
+    "x-should-retry": "true"
+  },
+  "id": "codex-capacity-wait",
+  "refusal": "codex_unavailable",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "openai"
+}
