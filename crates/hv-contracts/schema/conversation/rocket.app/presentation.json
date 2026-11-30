@@ -53,6 +53,7 @@
         "pending",
         "running",
         "completed",
+        "failed",
         "interrupted",
         "cancelled"
       ]
@@ -153,7 +154,10 @@
       "pageable": [],
       "risk_flags": false,
       "statuses": [
-        "failed"
+        "completed",
+        "failed",
+        "cancelled",
+        "refused"
       ]
     },
     {
@@ -350,7 +354,9 @@
       "pageable": [],
       "risk_flags": false,
       "statuses": [
-        "completed"
+        "running",
+        "completed",
+        "interrupted"
       ]
     },
     {
