@@ -1338,7 +1338,7 @@ async fn char_400_long_context_heal_books_the_first_attempts_hold_in_full() {
     );
     let (app, _, _) = create_app_with_state(cfg, state.clone(), None).unwrap();
     let proxy = TestServer::start(app).await;
-    let client = Client::new();
+    let client = isolated_install_identity::managed_client();
 
     let response = client
         .post(format!("{}/v1/messages", proxy.url()))
