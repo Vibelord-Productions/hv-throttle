@@ -59,7 +59,9 @@
               "backlog",
               "in_progress",
               "in_review",
-              "done"
+              "done",
+              "cancelled",
+              "duplicate"
             ],
             "type": "string"
           },
