@@ -948,13 +948,19 @@
       },
       "maxItems": 64,
       "type": "array"
+    },
+    "unknown_more": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "required": [
     "task",
     "commissions",
     "complete",
-    "unknown"
+    "unknown",
+    "unknown_more"
   ],
   "title": "Work task view (WorkPort::task, command.work.show)",
   "type": "object"
