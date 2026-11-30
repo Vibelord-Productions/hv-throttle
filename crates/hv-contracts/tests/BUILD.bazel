@@ -49,6 +49,8 @@ exports_files(
         "fixtures/cad-3768-final-f1862ba1.json",
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
+        "fixtures/operations/all-not-served.json",
+        "fixtures/operations/mixed.json",
         "fixtures/ports/inference/catalog.capabilities.json",
         "fixtures/ports/inference/request.unset_controls.json",
         "fixtures/ports/inference/usage.read.json",
