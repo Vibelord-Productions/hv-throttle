@@ -63,7 +63,7 @@ fn required(root: &Value, node: &Value) -> Vec<String> {
 }
 
 #[test]
-fn the_task_view_schema_is_exported_with_its_bounded_parts_and_an_uncut_unknown_list() {
+fn the_task_view_schema_is_exported_with_its_bounded_parts_and_a_counted_unknown_list() {
     const EXPORT: &str = "work-task-view/task_view.schema.json";
     let view = read_export(EXPORT);
     assert!(
@@ -419,6 +419,40 @@ mod contract {
         assert!(
             refused.to_string().contains("only the newest"),
             "OBSERVED {refused}"
+        );
+    }
+
+    #[test]
+    fn a_count_of_more_unknown_effects_beside_a_list_with_room_is_refused_by_name() {
+        // Mutation that must make this red (integration's FIX at
+        // ce15b2781acc): the reader admits "3 shown, 5 more" when the writer
+        // could have shown all 8, a cut the contract would allow silently.
+        let mut short = maximal();
+        let unknown = short["unknown"].as_array_mut().expect("unknown");
+        unknown.truncate(3);
+        short["unknown_more"] = Value::from(5);
+        let refused = serde_json::from_value::<TaskView>(short).expect_err("a count beside room");
+        assert!(
+            refused
+                .to_string()
+                .contains("only beside a full unknown list"),
+            "OBSERVED {refused}; EXPECTED the refusal by name"
+        );
+        let mut full = maximal();
+        full["unknown_more"] = Value::from(5);
+        assert!(
+            serde_json::from_value::<TaskView>(full).is_ok(),
+            "a count beside a full list decodes"
+        );
+        let mut whole = maximal();
+        whole["unknown"]
+            .as_array_mut()
+            .expect("unknown")
+            .truncate(3);
+        whole["unknown_more"] = Value::from(0);
+        assert!(
+            serde_json::from_value::<TaskView>(whole).is_ok(),
+            "a short list with no count decodes"
         );
     }
 
