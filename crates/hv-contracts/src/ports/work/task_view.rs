@@ -16,8 +16,9 @@
 //!   not hide the task. Every other stored member over its bound refuses the
 //!   show by [`TASK_RECORD_UNFIT`](super::TASK_RECORD_UNFIT).
 //! - **Unknown is kept.** [`TaskView::unknown`] names every effect Work
-//!   cannot name an end for, across the whole record, served or not. It is
-//!   never cut: above [`UNKNOWN_MAX`] the show is refused by name.
+//!   cannot name an end for, across the whole record, served or not, the
+//!   first [`UNKNOWN_MAX`] in order; [`TaskView::unknown_more`] counts the
+//!   rest, so a reader says the list is not whole. Never a silent cut.
 //! - **Absent, never null.** Every optional member is left out when Work
 //!   holds nothing for it, and an explicit `null` is refused.
 
@@ -100,8 +101,14 @@ pub struct TaskView {
     /// yet whole.
     pub complete: bool,
     /// Every effect Work cannot name an end for, across the whole record,
-    /// served or not. Unknown is not proof that nothing happened.
+    /// served or not, the first [`UNKNOWN_MAX`] in order. Unknown is not
+    /// proof that nothing happened.
     pub unknown: BoundedVec<UnknownEffect, UNKNOWN_MAX>,
+    /// How many more unknown effects the record holds beyond `unknown`,
+    /// counted over every commission: 0 when `unknown` names them all. A
+    /// reader says the list is not whole and names this count (the
+    /// coordinator's ruling of 30 Nov 2026), never a silent cut.
+    pub unknown_more: u32,
 }
 
 /// The refusal of a view that breaks the newest-only rule.
@@ -136,6 +143,7 @@ struct TaskViewWire {
     commissions: BoundedVec<TaskCommission, COMMISSIONS_SHOWN_MAX>,
     complete: bool,
     unknown: BoundedVec<UnknownEffect, UNKNOWN_MAX>,
+    unknown_more: u32,
 }
 
 impl TryFrom<TaskViewWire> for TaskView {
@@ -147,6 +155,7 @@ impl TryFrom<TaskViewWire> for TaskView {
             commissions: wire.commissions,
             complete: wire.complete,
             unknown: wire.unknown,
+            unknown_more: wire.unknown_more,
         };
         view.check()?;
         Ok(view)

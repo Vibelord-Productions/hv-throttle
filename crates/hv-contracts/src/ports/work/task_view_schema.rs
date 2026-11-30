@@ -263,6 +263,7 @@ impl WireSchema for TaskView {
             required::<BoundedVec<TaskCommission, COMMISSIONS_SHOWN_MAX>>("commissions"),
             required::<bool>("complete"),
             required::<BoundedVec<UnknownEffect, UNKNOWN_MAX>>("unknown"),
+            required::<u32>("unknown_more"),
         ])
     }
 }

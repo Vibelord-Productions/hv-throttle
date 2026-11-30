@@ -73,7 +73,7 @@ fn the_task_view_schema_is_exported_with_its_bounded_parts_and_an_uncut_unknown_
     );
     let view = view.expect("the export");
     let top = required(&view, &view);
-    for member in ["task", "commissions", "complete", "unknown"] {
+    for member in ["task", "commissions", "complete", "unknown", "unknown_more"] {
         assert!(
             top.iter().any(|name| name == member),
             "OBSERVED required {top:?}; EXPECTED {member:?} always present"
@@ -370,6 +370,7 @@ mod contract {
             "commissions": commissions,
             "complete": false,
             "unknown": vec![unknown; 64],
+            "unknown_more": u32::MAX,
         })
     }
 
