@@ -115,6 +115,12 @@ pub struct TaskView {
 pub const EARLIER_COMMISSION_CARRIES_RUNS: &str =
     "an earlier commission carries run or tool attempts; only the newest does";
 
+/// The refusal of a view that counts more unknown effects beside an
+/// `unknown` list with room: a writer that could have shown them all would
+/// read as a cut (integration's rule, 30 Nov 2026).
+pub const UNKNOWN_MORE_BESIDE_ROOM: &str =
+    "unknown_more counts effects only beside a full unknown list";
+
 impl TaskView {
     /// Check the newest-only rule: every commission after the first has no
     /// run attempts and no tool attempts served.
@@ -130,6 +136,9 @@ impl TaskView {
             {
                 return Err(EARLIER_COMMISSION_CARRIES_RUNS);
             }
+        }
+        if self.unknown_more > 0 && self.unknown.as_slice().len() < UNKNOWN_MAX {
+            return Err(UNKNOWN_MORE_BESIDE_ROOM);
         }
         Ok(())
     }
