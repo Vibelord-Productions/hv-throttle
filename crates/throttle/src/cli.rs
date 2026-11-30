@@ -12321,6 +12321,9 @@ fn print_client_token_hint() {
 /// through the same `local_client_token`, so it fails for the same reason.
 /// `error` is the install identity's reason (its path and an I/O or format
 /// reason); no token exists when it fails, so none can be printed.
+/// Compiled where it is used: the dsh launch (`cmd_sessions_start`, sqlite)
+/// and the words test (`tests::the_client_token_lines_are_the_final_words`).
+#[cfg(any(feature = "sqlite", test))]
 fn dsh_no_client_token_line(error: &anyhow::Error) -> String {
     format!(
         "dsh did not start: the DeepSeek pool port now takes only this install's client token, \
