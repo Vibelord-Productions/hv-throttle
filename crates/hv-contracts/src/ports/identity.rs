@@ -557,6 +557,16 @@ pub trait SessionRegistryPort {
     /// Record one metadata-only observation.
     fn observe(&mut self, observation: SessionObservation) -> Result<(), IdentityError>;
 
+    /// Offer one advisory observation during shutdown. Return immediately.
+    /// An adapter may accept it into a bounded queue. If the queue is full
+    /// or closed, return an error so the caller can count the failed offer.
+    /// The default declines the observation without calling [`Self::observe`].
+    fn try_observe(&mut self, _observation: SessionObservation) -> Result<(), IdentityError> {
+        Err(IdentityError::Unavailable {
+            reason: "observation_not_confirmed".to_owned(),
+        })
+    }
+
     /// Resolve a reference to a session.
     fn resolve(&self, reference: &SessionRef) -> Result<ResolvedSession, IdentityError>;
 

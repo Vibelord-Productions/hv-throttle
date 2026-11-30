@@ -1,0 +1,18 @@
+{
+  "body": {
+    "error": {
+      "message": "invalid or missing local Throttle client credential",
+      "type": "authentication_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-should-retry": "false"
+  },
+  "id": "unauthorized",
+  "refusal": "unauthorized",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 401,
+  "wire": "anthropic"
+}

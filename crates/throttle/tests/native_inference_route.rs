@@ -2637,6 +2637,56 @@ async fn a_subscription_attempt_that_breaks_before_its_head_still_answers_capaci
     );
 }
 
+// THE HANDLER TEST WITH A STAND-IN ON THE METERED LANE (VIBE-3851; bound
+// by rocket-review's read of the 0.7 row, condition 4, to the first build
+// that offers a key billed per call). The daemon's one account is
+// hand-written: provider `anthropic`, holding an API key, so it bills per
+// call. Its attempt is sent and the connection breaks before any head: the
+// call may still be billed. Through the handler the call ends with the
+// Failed line of its own word, not retryable, so nothing sends it again;
+// the stand-in read ONE request, and still one after a wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_written_key_attempt_that_breaks_before_its_head_ends_failed_and_is_sent_once() {
+    let (url, seen) = start_closing_upstream();
+    let handle = throttle::test_support::daemon::start_daemon(
+        throttle::test_support::daemon::DaemonSpec::new()
+            .upstream(url)
+            .with_config(|config| {
+                for account in &mut config.accounts {
+                    account.credential = Some(throttle::credential::Credential::Apikey {
+                        key: "planted-hand-written-key-0001".to_owned(),
+                    });
+                }
+            }),
+    )
+    .await;
+    let daemon = daemon_from_handle(handle, Upstream::default());
+    let call = under_a_fresh_operation(&attributed(&daemon, "list files"));
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    let word = InferenceEvent::Failed {
+        reason: Name::new("metered_attempt_unanswered").unwrap(),
+        retryable: false,
+    };
+    let last = (reply.status == 200)
+        .then(|| decode_events(&reply).last().cloned())
+        .flatten();
+    assert_eq!(
+        last.as_ref(),
+        Some(&word),
+        "OBSERVED status {} ({}); EXPECTED the Failed line of a metered attempt sent and never \
+         answered, not retryable, after an attempt on a hand-written account that holds an API key",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        1,
+        "OBSERVED the requests at the stand-in; EXPECTED one: the call was sent once and \
+         nothing sent it again"
+    );
+}
+
 #[test]
 fn a_header_stage_attempt_reads_unknown_and_is_never_served() {
     let context = NativeRouteContext::new(

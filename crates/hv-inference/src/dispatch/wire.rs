@@ -30,6 +30,10 @@ pub enum Verdict {
     ModelUnavailable,
     /// The provider rejected the request shape or a registered control.
     RequestRejected,
+    /// The provider rejected the registered long-context beta control.
+    LongContextRejected,
+    /// The provider rejected the registered fast-mode control.
+    SpeedRejected,
     /// The provider reports insufficient paid balance or a terminal quota balance.
     BalanceExhausted,
     /// A transient transport or upstream failure may be retried before commitment.
@@ -57,13 +61,15 @@ const BALANCE_MARKERS: &[&[u8]] = &[
 
 impl Verdict {
     /// Every closed verdict, in declaration order.
-    pub const ALL: [Verdict; 9] = [
+    pub const ALL: [Verdict; 11] = [
         Self::Accepted,
         Self::RateLimited,
         Self::Overloaded,
         Self::AuthenticationRejected,
         Self::ModelUnavailable,
         Self::RequestRejected,
+        Self::LongContextRejected,
+        Self::SpeedRejected,
         Self::BalanceExhausted,
         Self::RetryableFailure,
         Self::TerminalFailure,
@@ -146,6 +152,8 @@ impl Verdict {
             Self::Overloaded => "overloaded",
             Self::RateLimited => "rate_limited",
             Self::RequestRejected => "request_rejected",
+            Self::LongContextRejected => "long_context_rejected",
+            Self::SpeedRejected => "speed_rejected",
             Self::RetryableFailure => "retryable_failure",
             Self::TerminalFailure => "terminal_failure",
         }
@@ -280,6 +288,25 @@ pub enum WireEdit {
     RemoveSpeed,
 }
 
+/// A request repair that the driver may apply once before sending again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestRepair {
+    /// Remove the long-context beta and normalize the supplied model name.
+    LongContext,
+    /// Remove the fast-mode request control.
+    FastMode,
+}
+
+impl RequestRepair {
+    /// Return the stable key used by receipts and adapter records.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::LongContext => "long_context",
+            Self::FastMode => "fast_mode",
+        }
+    }
+}
+
 /// Adapter failures expose a closed reason, never provider content or credential values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WireError {
@@ -308,6 +335,8 @@ pub enum WireError {
 /// * an authentication rejection emits [`Verdict::AuthenticationRejected`];
 /// * a model or capability refusal emits [`Verdict::ModelUnavailable`];
 /// * an invalid request or unsupported control emits [`Verdict::RequestRejected`];
+/// * a long-context control rejection emits [`Verdict::LongContextRejected`];
+/// * a fast-mode control rejection emits [`Verdict::SpeedRejected`];
 /// * an insufficient-balance response emits [`Verdict::BalanceExhausted`];
 /// * a transient transport or upstream failure emits [`Verdict::RetryableFailure`];
 /// * every other well-formed terminal provider failure emits [`Verdict::TerminalFailure`].
@@ -365,10 +394,12 @@ mod tests {
             "authentication_rejected",
             "balance_exhausted",
             "model_unavailable",
+            "long_context_rejected",
             "overloaded",
             "rate_limited",
             "request_rejected",
             "retryable_failure",
+            "speed_rejected",
             "terminal_failure",
         ];
         keys.sort_unstable();
@@ -378,11 +409,13 @@ mod tests {
                 "accepted",
                 "authentication_rejected",
                 "balance_exhausted",
+                "long_context_rejected",
                 "model_unavailable",
                 "overloaded",
                 "rate_limited",
                 "request_rejected",
                 "retryable_failure",
+                "speed_rejected",
                 "terminal_failure",
             ]
         );
@@ -547,6 +580,8 @@ data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded
                 | Verdict::AuthenticationRejected
                 | Verdict::ModelUnavailable
                 | Verdict::RequestRejected
+                | Verdict::LongContextRejected
+                | Verdict::SpeedRejected
                 | Verdict::BalanceExhausted
                 | Verdict::RetryableFailure
                 | Verdict::TerminalFailure => {}
@@ -561,6 +596,6 @@ data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), count);
-        assert_eq!(count, 9);
+        assert_eq!(count, 11);
     }
 }

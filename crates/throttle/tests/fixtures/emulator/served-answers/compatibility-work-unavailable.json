@@ -1,0 +1,18 @@
+{
+  "body": {
+    "error": {
+      "code": "claude_compatibility",
+      "message": "Anthropic compatibility formatter temporarily unavailable",
+      "type": "invalid_request_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "compatibility-work-unavailable",
+  "refusal": "compatibility",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 503,
+  "wire": "anthropic"
+}

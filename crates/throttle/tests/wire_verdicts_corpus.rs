@@ -190,6 +190,20 @@ const CORPUS: &[CorpusResponse] = &[
         expected: Verdict::BalanceExhausted,
     },
     CorpusResponse {
+        name: "wire_verdicts/request-repair-long-context-400.body.json",
+        status: 400,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"long context beta"}}"#,
+        expected: Verdict::RequestRejected,
+    },
+    CorpusResponse {
+        name: "wire_verdicts/request-repair-speed-400.body.json",
+        status: 400,
+        retry_after_ms: None,
+        body: br#"{"error":{"message":"unknown parameter speed"}}"#,
+        expected: Verdict::RequestRejected,
+    },
+    CorpusResponse {
         // Source recording: `proxy::tests::entitlement_denial_detects_the_real_production_body`.
         name: "wire_verdicts/proxy-entitlement-denial.body.json",
         status: 403,
@@ -234,6 +248,8 @@ const SORTED_CORPUS_NAMES: &[&str] = &[
     "provider/zai/429-1310-bracketed-message.body.json",
     "wire_verdicts/proxy-entitlement-denial.body.json",
     "wire_verdicts/proxy-rate-limit-diagnostic.body.json",
+    "wire_verdicts/request-repair-long-context-400.body.json",
+    "wire_verdicts/request-repair-speed-400.body.json",
 ];
 
 #[test]

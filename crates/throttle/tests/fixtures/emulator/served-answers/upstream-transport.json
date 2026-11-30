@@ -1,0 +1,18 @@
+{
+  "body": {
+    "error": {
+      "code": "upstream_transport",
+      "message": "the upstream connection failed before response headers; the outcome is unknown and Throttle did not re-send the request",
+      "type": "api_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "id": "upstream-transport",
+  "refusal": "upstream_transport",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 502,
+  "wire": "anthropic"
+}

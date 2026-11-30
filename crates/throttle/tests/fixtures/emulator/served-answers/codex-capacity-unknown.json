@@ -1,0 +1,22 @@
+{
+  "body": {
+    "error": {
+      "code": "capacity_unknown",
+      "message": "no Codex account can serve this request now and no recovery time is known",
+      "reason": "provider_exhausted",
+      "retry_after_seconds": 30,
+      "type": "rate_limit_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "30",
+    "x-should-retry": "true"
+  },
+  "id": "codex-capacity-unknown",
+  "refusal": "codex_unavailable",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "openai"
+}

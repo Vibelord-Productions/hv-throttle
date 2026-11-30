@@ -10,7 +10,7 @@
 use crate::admission::owner::core::{Lease, LeaseOutcome, Refusal, RefusalReason, Tick};
 
 use super::tap::{StreamFacts, TerminalEvent, UsageFacts};
-use super::wire::{ResponseFacts, Verdict};
+use super::wire::{RequestRepair, ResponseFacts, Verdict};
 
 /// Attempt phases; commitment permits only settlement, and Done accepts no events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +133,8 @@ pub enum AttemptAction {
     Rotate(LeaseOutcome),
     /// Retry before content commitment, consuming the shared attempt budget.
     Replay,
+    /// Apply a registered request repair and send again on the same lease.
+    Repair(RequestRepair),
     /// Wait until the caller-supplied monotonic time.
     Backoff(Tick),
     /// Cross the irreversible content boundary; only Settle can follow.
@@ -244,6 +246,8 @@ pub struct AttemptMachine {
     max_upstream_attempts: u32,
     upstream_attempts: u32,
     active_lease: bool,
+    long_context_repaired: bool,
+    fast_mode_repaired: bool,
 }
 
 impl AttemptMachine {
@@ -257,6 +261,8 @@ impl AttemptMachine {
             max_upstream_attempts,
             upstream_attempts: 0,
             active_lease: false,
+            long_context_repaired: false,
+            fast_mode_repaired: false,
         })
     }
 
@@ -361,6 +367,28 @@ impl AttemptMachine {
             Verdict::RequestRejected | Verdict::TerminalFailure => {
                 self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
             }
+            Verdict::LongContextRejected => {
+                if !self.long_context_repaired
+                    && self.upstream_attempts < self.max_upstream_attempts
+                {
+                    self.long_context_repaired = true;
+                    self.upstream_attempts += 1;
+                    self.state = AttemptState::Sending;
+                    Ok(vec![AttemptAction::Repair(RequestRepair::LongContext)])
+                } else {
+                    self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+                }
+            }
+            Verdict::SpeedRejected => {
+                if !self.fast_mode_repaired && self.upstream_attempts < self.max_upstream_attempts {
+                    self.fast_mode_repaired = true;
+                    self.upstream_attempts += 1;
+                    self.state = AttemptState::Sending;
+                    Ok(vec![AttemptAction::Repair(RequestRepair::FastMode)])
+                } else {
+                    self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+                }
+            }
         }
     }
 
@@ -435,6 +463,7 @@ mod tests {
     use super::*;
     use crate::admission::owner::core::{LeaseId, ModelFamily};
     use crate::admission::trace::WaitTrace;
+    use crate::dispatch::wire::RequestRepair;
     use hv_contracts::account_identity::AccountRef;
     use hv_contracts::ident::Name;
 
@@ -468,6 +497,110 @@ mod tests {
         }
     }
 
+    fn sending_machine(max_upstream_attempts: u32) -> AttemptMachine {
+        let mut machine = AttemptMachine::new(max_upstream_attempts).unwrap();
+        machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();
+        machine.step(AttemptEvent::RequestSent).unwrap();
+        machine
+    }
+
+    #[test]
+    fn a_long_context_rejection_under_budget_repairs_once_and_sends_again() {
+        let mut machine = sending_machine(2);
+        let actions = machine.step(headers(Verdict::LongContextRejected)).unwrap();
+        assert_eq!(
+            actions,
+            vec![AttemptAction::Repair(RequestRepair::LongContext)]
+        );
+        assert_eq!(machine.state(), AttemptState::Sending);
+        assert_eq!(machine.upstream_attempts(), 2);
+    }
+
+    #[test]
+    fn a_second_long_context_rejection_settles() {
+        let mut machine = sending_machine(3);
+        assert_eq!(
+            machine.step(headers(Verdict::LongContextRejected)).unwrap(),
+            vec![AttemptAction::Repair(RequestRepair::LongContext)]
+        );
+        machine.step(AttemptEvent::RequestSent).unwrap();
+        let actions = machine.step(headers(Verdict::LongContextRejected)).unwrap();
+        assert_eq!(
+            actions,
+            vec![AttemptAction::Settle(unknown_facts(
+                false,
+                TerminalEvent::UpstreamError,
+            ))]
+        );
+        assert_eq!(machine.state(), AttemptState::Done);
+        assert_eq!(machine.upstream_attempts(), 2);
+    }
+
+    #[test]
+    fn a_speed_rejection_under_budget_repairs_once_and_sends_again() {
+        let mut machine = sending_machine(2);
+        let actions = machine.step(headers(Verdict::SpeedRejected)).unwrap();
+        assert_eq!(
+            actions,
+            vec![AttemptAction::Repair(RequestRepair::FastMode)]
+        );
+        assert_eq!(machine.state(), AttemptState::Sending);
+        assert_eq!(machine.upstream_attempts(), 2);
+    }
+
+    #[test]
+    fn a_second_speed_rejection_settles() {
+        let mut machine = sending_machine(3);
+        assert_eq!(
+            machine.step(headers(Verdict::SpeedRejected)).unwrap(),
+            vec![AttemptAction::Repair(RequestRepair::FastMode)]
+        );
+        machine.step(AttemptEvent::RequestSent).unwrap();
+        let actions = machine.step(headers(Verdict::SpeedRejected)).unwrap();
+        assert_eq!(
+            actions,
+            vec![AttemptAction::Settle(unknown_facts(
+                false,
+                TerminalEvent::UpstreamError,
+            ))]
+        );
+        assert_eq!(machine.state(), AttemptState::Done);
+        assert_eq!(machine.upstream_attempts(), 2);
+    }
+
+    #[test]
+    fn one_of_each_kind_in_one_request_gives_two_repairs() {
+        let mut machine = sending_machine(3);
+        assert_eq!(
+            machine.step(headers(Verdict::LongContextRejected)).unwrap(),
+            vec![AttemptAction::Repair(RequestRepair::LongContext)]
+        );
+        machine.step(AttemptEvent::RequestSent).unwrap();
+        assert_eq!(
+            machine.step(headers(Verdict::SpeedRejected)).unwrap(),
+            vec![AttemptAction::Repair(RequestRepair::FastMode)]
+        );
+        assert_eq!(machine.upstream_attempts(), 3);
+    }
+
+    #[test]
+    fn a_repair_at_the_attempt_budget_settles() {
+        let mut machine = sending_machine(2);
+        assert_eq!(
+            machine.step(headers(Verdict::LongContextRejected)).unwrap(),
+            vec![AttemptAction::Repair(RequestRepair::LongContext)]
+        );
+        machine.step(AttemptEvent::RequestSent).unwrap();
+        assert_eq!(
+            machine.step(headers(Verdict::SpeedRejected)).unwrap(),
+            vec![AttemptAction::Settle(unknown_facts(
+                false,
+                TerminalEvent::UpstreamError,
+            ))]
+        );
+        assert_eq!(machine.state(), AttemptState::Done);
+    }
+
     #[test]
     fn state_event_table_is_total() {
         let mut pairs = 0;
@@ -483,7 +616,7 @@ mod tests {
 
     #[test]
     fn headers_verdicts_follow_the_legacy_loops() {
-        const VERDICTS: [Verdict; 9] = [
+        const VERDICTS: [Verdict; 11] = [
             // Legacy arm proxy.rs:15995 and proxy.rs:13420.
             Verdict::Accepted,
             // Legacy arm proxy.rs:16352-16490 and proxy.rs:13229-13387.
@@ -496,6 +629,8 @@ mod tests {
             Verdict::ModelUnavailable,
             // Legacy arm proxy.rs:16779, 16955 and proxy.rs:13576-13594.
             Verdict::RequestRejected,
+            Verdict::LongContextRejected,
+            Verdict::SpeedRejected,
             // Legacy arm proxy.rs:16352-16490 and quota.rs:275-300.
             Verdict::BalanceExhausted,
             // Legacy arm proxy.rs:16903 and proxy.rs:13105-13387.
@@ -503,7 +638,7 @@ mod tests {
             // Legacy arm proxy.rs:16955 and proxy.rs:13596.
             Verdict::TerminalFailure,
         ];
-        assert_eq!(VERDICTS.len(), 9);
+        assert_eq!(VERDICTS.len(), 11);
 
         for verdict in VERDICTS {
             let expected = match verdict {
@@ -517,6 +652,8 @@ mod tests {
                 Verdict::RequestRejected | Verdict::TerminalFailure => {
                     AttemptAction::Settle(unknown_facts(false, TerminalEvent::UpstreamError))
                 }
+                Verdict::LongContextRejected => AttemptAction::Repair(RequestRepair::LongContext),
+                Verdict::SpeedRejected => AttemptAction::Repair(RequestRepair::FastMode),
             };
             let mut machine = AttemptMachine::new(2).unwrap();
             machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();

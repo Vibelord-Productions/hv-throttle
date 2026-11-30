@@ -147,6 +147,23 @@ pub trait ContextStorePort {
     /// state whether an append committed answers [`StoreError::Unknown`].
     fn append(&mut self, record: StoreRecord) -> Result<u64, StoreError>;
 
+    /// Confirm one append by the absolute Unix deadline, in milliseconds.
+    /// Success confirms a durable sequence, as for [`Self::append`]. An
+    /// adapter with an outstanding write returns [`StoreError::Unknown`]
+    /// by the deadline and reconciles that write at its original stream
+    /// position before retrying it. The caller keeps the unconfirmed record.
+    ///
+    /// The default returns `Unknown` immediately without issuing a write.
+    fn append_until(
+        &mut self,
+        _record: StoreRecord,
+        _deadline_unix_ms: u64,
+    ) -> Result<u64, StoreError> {
+        Err(StoreError::Unknown {
+            reason: "append_not_confirmed".to_owned(),
+        })
+    }
+
     /// Append `records` as one unit that commits all or nothing: every
     /// record, each after the last record of its own thread, or none of
     /// them. The records may belong to more than one thread, and the

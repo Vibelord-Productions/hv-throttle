@@ -1,0 +1,19 @@
+{
+  "body": {
+    "error": {
+      "message": "too many requests — slow down",
+      "type": "rate_limit_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "60",
+    "x-should-retry": "true"
+  },
+  "id": "rate-limited",
+  "refusal": "rate_limited",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 429,
+  "wire": "anthropic"
+}

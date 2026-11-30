@@ -1,0 +1,19 @@
+{
+  "body": {
+    "error": {
+      "code": "pool_access_blocked",
+      "message": "no configured account currently has provider inference access; check subscription billing or organization policy",
+      "type": "permission_error"
+    },
+    "type": "error"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-should-retry": "false"
+  },
+  "id": "pool-access-blocked",
+  "refusal": "pool_access_blocked",
+  "schema": "hypervibe.throttle-served-answer/1",
+  "status": 403,
+  "wire": "anthropic"
+}

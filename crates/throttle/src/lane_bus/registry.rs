@@ -3033,8 +3033,8 @@ mod tests {
                     crate::provider::Provider::Anthropic,
                     "http://127.0.0.1:9",
                 )]);
-                // Loopback bind: the combined app's legacy token-less
-                // exemption is live when no remote_key is configured.
+                // Loopback bind: since VIBE-3916 the combined app keeps no
+                // token-less exemption for its legacy routes either.
                 config.server.host = "127.0.0.1".into();
                 config.server.remote_key = remote_key.clone();
                 let app = if combined {
@@ -3135,12 +3135,16 @@ mod tests {
                     .await;
                     assert_eq!(status, 401, "remote key GET messages");
                 } else if combined {
-                    // Positive control: the loopback exemption really is live
-                    // on this bind for the legacy guarded routes...
+                    // VIBE-3916: the legacy guarded routes take control auth on
+                    // this loopback bind too (before, a token-less exemption
+                    // served them here); the managed token opens them, and the
+                    // lane bus keeps its own layer (asserted above).
                     let legacy = format!("http://{addr}/throughput");
                     let (status, _) = get_status(&client, &legacy, None, None).await;
-                    assert_ne!(status, 401, "legacy loopback exemption expected");
-                    // ...and the lane bus never inherits it (asserted above).
+                    assert_eq!(status, 401, "no legacy loopback exemption");
+                    let (status, _) =
+                        get_status(&client, &legacy, Some(claude.as_str()), None).await;
+                    assert_ne!(status, 401, "the managed token opens the legacy route");
                 }
                 // The same layer guards every lane-bus route; a managed token
                 // passes it (the inbox then answers its own refusal).
