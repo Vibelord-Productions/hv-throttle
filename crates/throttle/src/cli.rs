@@ -1397,6 +1397,7 @@ enum HandlerId {
     ClientToken,
     Shannon,
     ShannonGateway,
+    #[cfg(feature = "swarm")]
     Bridge,
     Tools,
     Website,
@@ -1405,6 +1406,7 @@ enum HandlerId {
     Inventory,
     DeleteCredential,
     Logout,
+    #[cfg(feature = "monitor")]
     Monitor,
     Connect,
     Disconnect,
@@ -9880,10 +9882,11 @@ async fn commit_account_attachment(
 }
 
 /// Team slug shape (strategy doc §3.1 `teams.slug`): 2-64 chars of lowercase
-/// ASCII alphanumerics and hyphens. Shared by `add-account --team` and
-/// `monitor --team`. The slug is operator-controlled free text everywhere
-/// else (key material is length-prefixed per §3.2 T2); this validates the
-/// CLI-facing spelling only.
+/// ASCII alphanumerics and hyphens. Its one caller is `monitor --team`
+/// ([`monitor_team_argument_is_direct_id`]), so it takes that caller's cfg.
+/// The slug is operator-controlled free text everywhere else (key material is
+/// length-prefixed per §3.2 T2); this validates the CLI-facing spelling only.
+#[cfg(any(feature = "monitor", test))]
 fn validate_team_slug(slug: &str) -> Result<()> {
     let valid = (2..=64).contains(&slug.len())
         && slug
