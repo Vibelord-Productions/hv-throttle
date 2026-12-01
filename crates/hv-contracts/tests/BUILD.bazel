@@ -188,6 +188,7 @@ exports_files(
         "projection_facts.rs",
         "projection_facts_export.rs",
         "record_word10.rs",
+        "record_word12.rs",
         "record_word4.rs",
         "record_word5.rs",
         "record_word6.rs",
@@ -2044,6 +2045,25 @@ hv_integration_test(
     crate_name = "record_word10",
     crate_root = "record_word10.rs",
     srcs = ["record_word10.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "record_word12",
+    package = "crates/hv-contracts",
+    crate_name = "record_word12",
+    crate_root = "record_word12.rs",
+    srcs = ["record_word12.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
