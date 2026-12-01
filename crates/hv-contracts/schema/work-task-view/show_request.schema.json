@@ -1,0 +1,39 @@
+{
+  "$id": "show_request.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "commission": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        }
+      },
+      "required": [
+        "commission"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "Work show request (command.work.show)"
+}

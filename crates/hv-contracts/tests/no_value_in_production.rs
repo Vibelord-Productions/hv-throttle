@@ -68,6 +68,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the task list page (VIBE-3861 section 6): the work-tasks schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/ports/work/task_view_schema.rs",
+        "the task view (row 4, command.work.show): the work-task-view schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/conversation/schema.rs",
         "LNS-FR-15 and LNS-FR-16, Lanes': the decision documents' schema export builds JSON Schema documents",
     ),

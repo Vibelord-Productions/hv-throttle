@@ -63,6 +63,7 @@ exports_files(
         "src/store/rollup.rs",
         "src/store/sql.rs",
         "src/store/sqlite.rs",
+        "src/store/sqlite/backup_copy.rs",
         "src/store/sqlite/client_journal.rs",
         "src/store/sqlite/peek.rs",
         "src/store/sqlite/team_budget.rs",

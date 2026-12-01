@@ -164,6 +164,21 @@ pub enum StructuredResult {
         matches: Vec<GrepMatch>,
         /// Every match, including those cut.
         total: u64,
+        /// The entries the answer left out because they could not be read
+        /// (permission refused or an I/O error; nothing under an unreadable
+        /// folder is counted) or because their names cannot be shown, each
+        /// counted once: ONE count, so a stored answer never passes as
+        /// complete. The kinds and the reasons are the outcome's and the
+        /// text's, not the wire's. Absent when none (record word 12,
+        /// VIBE-4048 and VIBE-4019): a present 0 or null is refused, so a
+        /// result with nothing left out keeps its bytes. Apart from `total`
+        /// (what was found) and from `truncated` (a limit cut the walk).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        unread: Option<std::num::NonZeroU64>,
     },
     /// Matched paths.
     Glob {
@@ -180,6 +195,21 @@ pub enum StructuredResult {
         paths: Vec<String>,
         /// Every match, including those cut.
         total: u64,
+        /// The entries the answer left out because they could not be read
+        /// (permission refused or an I/O error; nothing under an unreadable
+        /// folder is counted) or because their names cannot be shown, each
+        /// counted once: ONE count, so a stored answer never passes as
+        /// complete. The kinds and the reasons are the outcome's and the
+        /// text's, not the wire's. Absent when none (record word 12,
+        /// VIBE-4048 and VIBE-4019): a present 0 or null is refused, so a
+        /// result with nothing left out keeps its bytes. Apart from `total`
+        /// (what was found) and from `truncated` (a limit cut the walk).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        unread: Option<std::num::NonZeroU64>,
     },
     /// A listing.
     Ls {
@@ -196,6 +226,21 @@ pub enum StructuredResult {
         entries: Vec<LsEntry>,
         /// Every entry, including those cut.
         total: u64,
+        /// The entries the answer left out because they could not be read
+        /// (permission refused or an I/O error; nothing under an unreadable
+        /// folder is counted) or because their names cannot be shown, each
+        /// counted once: ONE count, so a stored answer never passes as
+        /// complete. The kinds and the reasons are the outcome's and the
+        /// text's, not the wire's. Absent when none (record word 12,
+        /// VIBE-4048 and VIBE-4019): a present 0 or null is refused, so a
+        /// result with nothing left out keeps its bytes. Apart from `total`
+        /// (what was found) and from `truncated` (a limit cut the walk).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        unread: Option<std::num::NonZeroU64>,
     },
     /// A shell command or session.
     Shell {

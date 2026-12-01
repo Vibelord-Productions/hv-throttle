@@ -21,6 +21,16 @@
       "items": {
         "additionalProperties": false,
         "properties": {
+          "last_run": {
+            "enum": [
+              "completed",
+              "failed",
+              "cancelled",
+              "timed_out",
+              "lost"
+            ],
+            "type": "string"
+          },
           "open_commission": {
             "maxLength": 128,
             "minLength": 1,
@@ -59,7 +69,9 @@
               "backlog",
               "in_progress",
               "in_review",
-              "done"
+              "done",
+              "cancelled",
+              "duplicate"
             ],
             "type": "string"
           },
