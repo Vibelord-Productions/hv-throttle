@@ -29,6 +29,15 @@ pub(super) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_NAMES: usize = 1024;
 pub(super) const MAX_NAME_BYTES: usize = 64 * 1024;
+/// The Claude Code release the profile reports in `user-agent` and in the
+/// billing block's `cc_version`. Anthropic refuses an OAuth request for a model
+/// that needs a newer client (400 `claude_code_version_too_old`), so this must
+/// be at least the release each served Claude model requires.
+pub(super) const CLAUDE_CODE_VERSION: &str = "2.1.332";
+/// The profile's `user-agent`. It must name [`CLAUDE_CODE_VERSION`]; a test
+/// pins the two together (a plain constant, not a macro: the RC11 scanner
+/// refuses unreviewed production macros).
+const USER_AGENT: &str = "claude-cli/2.1.332 (external, cli)";
 
 // Only bounded formatting work uses these dedicated OS threads. In particular,
 // it never queues bulk JSON work on Tokio's blocking pool shared with DNS. The
@@ -242,10 +251,8 @@ pub(crate) async fn prepare(
         "anthropic-beta",
         HeaderValue::from_str(&betas.join(",")).map_err(|_| ProfileError::InvalidRequest)?,
     );
-    wire.headers.insert(
-        "user-agent",
-        HeaderValue::from_static("claude-cli/2.1.280 (external, cli)"),
-    );
+    wire.headers
+        .insert("user-agent", HeaderValue::from_static(USER_AGENT));
     if !wire.headers.contains_key("anthropic-version") {
         wire.headers
             .insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
@@ -256,6 +263,16 @@ pub(crate) async fn prepare(
 #[cfg(test)]
 mod tests {
     use super::{prepare, AnthropicOauthProfileMode, Credential, ForwardRequest, Provider};
+
+    /// #1282: the `user-agent` and the billing block's `cc_version` report one
+    /// Claude Code release; a bump of one without the other is red here.
+    #[test]
+    fn user_agent_names_the_reported_claude_code_version() {
+        assert_eq!(
+            super::USER_AGENT,
+            format!("claude-cli/{} (external, cli)", super::CLAUDE_CODE_VERSION)
+        );
+    }
     use crate::oauth::OAuthCredential;
     use axum::http::{HeaderMap, Method};
     use bytes::Bytes;
@@ -412,7 +429,7 @@ mod tests {
         assert!(!output.headers.contains_key("authorization"));
         assert_eq!(
             output.headers["user-agent"],
-            "claude-cli/2.1.280 (external, cli)"
+            "claude-cli/2.1.332 (external, cli)"
         );
         assert_eq!(output.headers["anthropic-version"], "2023-06-01");
         let betas = output.headers["anthropic-beta"].to_str().unwrap();
