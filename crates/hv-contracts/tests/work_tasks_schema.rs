@@ -91,7 +91,7 @@ fn summary(stage: &str) -> Value {
 }
 
 #[test]
-fn the_task_list_schema_states_exactly_works_four_stages() {
+fn the_task_list_schema_states_exactly_works_stage_table() {
     let keys: Vec<String> = TaskStageKey::ALL
         .iter()
         .map(|key| key.wire().to_owned())
@@ -246,6 +246,7 @@ fn the_schema_members_are_the_encoders_members() {
             "outcome": "an outcome",
             "open_commission": "commission-1",
             "project": project.as_str(),
+            "last_run": "cancelled",
         }],
         "next": "task-1",
         "complete": false,

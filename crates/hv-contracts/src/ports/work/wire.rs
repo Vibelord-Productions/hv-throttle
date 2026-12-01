@@ -467,6 +467,11 @@ pub type WorkCommissionRecordReadReply = WorkReply<WorkCommissionRecord>;
 pub type WorkExecutionClaimReply = WorkReply<ClaimAnswer>;
 pub type WorkExecutionReportReply = WorkReply<ReportAck>;
 pub type WorkspaceEnrollReply = WorkReply<WorkspaceEnrollAnswer>;
+/// `command.work.show`'s answer (row 4).
+pub type WorkShowReply = WorkReply<crate::ports::work::TaskView>;
+
+/// `action.work.cancel`'s answer (the cancel row).
+pub type WorkCancelReply = WorkReply<crate::ports::work::RunCancelReceipt>;
 
 /// The wire-level request family. This is useful to the holder before it
 /// dispatches to the method-specific JSON-RPC variant.
@@ -732,7 +737,7 @@ mod tests {
         fifth["stage"] = serde_json::json!("blocked");
         assert!(
             serde_json::from_value::<crate::ports::work::TaskSummary>(fifth).is_err(),
-            "EXPECTED a stage outside the four keys to refuse"
+            "EXPECTED a stage outside the table to refuse"
         );
         let mut long_task = good;
         long_task["task"] = serde_json::json!(long);
@@ -740,6 +745,32 @@ mod tests {
             serde_json::from_value::<crate::ports::work::TaskSummary>(long_task).is_err(),
             "EXPECTED an over-long task id to refuse"
         );
+    }
+
+    #[test]
+    fn the_task_record_unfit_word_is_pinned_letter_for_letter() {
+        // Mutation that must make this red (row 4, integration's change 9):
+        // any one character of the constant changed. Each host matches the
+        // word as a code.
+        assert_eq!(
+            crate::ports::work::TASK_RECORD_UNFIT,
+            "task_record_unfit",
+            "EXPECTED the wire word letter for letter"
+        );
+        let reply: WorkShowReply = WorkReply::from_result(Err(WorkError::Refused {
+            reason: format!(
+                "{}: the stored criteria of task \"task-1\"",
+                crate::ports::work::TASK_RECORD_UNFIT
+            ),
+        }));
+        let text = serde_json::to_string(&reply).expect("encode");
+        assert_eq!(
+            text,
+            r#"{"kind":"error","body":{"error":{"refused":{"reason":"task_record_unfit: the stored criteria of task \"task-1\""}}}}"#,
+            "EXPECTED the refusal to cross the wire beginning with the pinned word"
+        );
+        let decoded: WorkShowReply = serde_json::from_str(&text).expect("decode");
+        assert_eq!(decoded, reply);
     }
 
     #[test]

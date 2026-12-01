@@ -23,6 +23,7 @@ use hv_contracts::conversation::rocket_app::word7::{WORD7_MEMBERS, WORD7_VALUES}
 use hv_contracts::conversation::rocket_app::word8::{WORD8_MEMBERS, WORD8_VALUES};
 use hv_contracts::conversation::rocket_app::word9::{WORD9_MEMBERS, WORD9_VALUES};
 use hv_contracts::conversation::rocket_app::word10::WORD10_MEMBERS;
+use hv_contracts::conversation::rocket_app::word12::{WORD12_MEMBERS, WORD12_VALUES};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
 use serde::Serialize;
@@ -417,8 +418,8 @@ fn every_document_stays_inside_the_subset() {
         subset_violations(document, name, &mut violations);
     }
     // Word 4's rows, word 5's one row, word 6's rows, word 7's rows, word
-    // 8's rows and word 9's rows are the only optional members admitted beyond
-    // older places.
+    // 8's rows, word 9's rows, word 10's rows and word 12's rows are the only
+    // optional members admitted beyond older places.
     let rows: Vec<AbsentOnlyMember> = ABSENT_ONLY_MEMBERS
         .iter()
         .chain(WORD5_MEMBERS)
@@ -427,6 +428,7 @@ fn every_document_stays_inside_the_subset() {
         .chain(WORD8_MEMBERS)
         .chain(WORD9_MEMBERS)
         .chain(WORD10_MEMBERS)
+        .chain(WORD12_MEMBERS)
         .copied()
         .collect();
     let (admitted, findings) = absent_only_exceptions(&documents, &rows, &listed_type_schema);
@@ -896,6 +898,8 @@ fn every_closed_value_set_is_the_earlier_one_or_a_listed_value() {
                 .chain(WORD8_VALUES)
                 // Word 9 lists throttle_call_failed on ExitReason (VIBE-3832).
                 .chain(WORD9_VALUES)
+                // Word 12 lists no closed value (VIBE-4048 adds one member).
+                .chain(WORD12_VALUES)
                 .any(|listed| listed.value == value.as_str() && listed_set(listed) == now_set);
             // A method no record holds needs no record word (integration's
             // ruling of 23 November 2026), and only on a set that is the
