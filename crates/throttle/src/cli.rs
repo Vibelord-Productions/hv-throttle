@@ -1397,6 +1397,7 @@ enum HandlerId {
     ClientToken,
     Shannon,
     ShannonGateway,
+    #[cfg(feature = "swarm")]
     Bridge,
     Tools,
     Website,
@@ -1405,6 +1406,7 @@ enum HandlerId {
     Inventory,
     DeleteCredential,
     Logout,
+    #[cfg(feature = "monitor")]
     Monitor,
     Connect,
     Disconnect,
@@ -9880,10 +9882,11 @@ async fn commit_account_attachment(
 }
 
 /// Team slug shape (strategy doc §3.1 `teams.slug`): 2-64 chars of lowercase
-/// ASCII alphanumerics and hyphens. Shared by `add-account --team` and
-/// `monitor --team`. The slug is operator-controlled free text everywhere
-/// else (key material is length-prefixed per §3.2 T2); this validates the
-/// CLI-facing spelling only.
+/// ASCII alphanumerics and hyphens. Its one caller is `monitor --team`
+/// ([`monitor_team_argument_is_direct_id`]), so it takes that caller's cfg.
+/// The slug is operator-controlled free text everywhere else (key material is
+/// length-prefixed per §3.2 T2); this validates the CLI-facing spelling only.
+#[cfg(any(feature = "monitor", test))]
 fn validate_team_slug(slug: &str) -> Result<()> {
     let valid = (2..=64).contains(&slug.len())
         && slug
@@ -12321,6 +12324,9 @@ fn print_client_token_hint() {
 /// through the same `local_client_token`, so it fails for the same reason.
 /// `error` is the install identity's reason (its path and an I/O or format
 /// reason); no token exists when it fails, so none can be printed.
+/// Compiled where it is used: the dsh launch (`cmd_sessions_start`, sqlite)
+/// and the words test (`tests::the_client_token_lines_are_the_final_words`).
+#[cfg(any(feature = "sqlite", test))]
 fn dsh_no_client_token_line(error: &anyhow::Error) -> String {
     format!(
         "dsh did not start: the DeepSeek pool port now takes only this install's client token, \
