@@ -225,6 +225,8 @@ exports_files(
         "web_module_parity.rs",
         "wire_a43_vectors.rs",
         "work_execution_frames.rs",
+        "work_run_cancel.rs",
+        "work_task_view.rs",
         "work_tasks_schema.rs",
         "work_unresolved.rs",
         "workspace_enrollment.rs",
@@ -2860,6 +2862,44 @@ hv_integration_test(
         "fixtures/execution_handoff/refusals.json",
         "fixtures/execution_handoff/spec.json",
     ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "work_run_cancel",
+    package = "crates/hv-contracts",
+    crate_name = "work_run_cancel",
+    crate_root = "work_run_cancel.rs",
+    srcs = ["work_run_cancel.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "work_task_view",
+    package = "crates/hv-contracts",
+    crate_name = "work_task_view",
+    crate_root = "work_task_view.rs",
+    srcs = ["work_task_view.rs"],
     features = [
         "conformance",
         "conv-rocket-app",

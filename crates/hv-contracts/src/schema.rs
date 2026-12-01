@@ -220,6 +220,19 @@ impl<const MAX: usize> WireSchema for Text<MAX> {
     }
 }
 
+impl<const MAX: usize> WireSchema for crate::ident::EncodedText<MAX> {
+    fn schema() -> Value {
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX,
+            "x-lanes-max-bytes": MAX,
+            "x-lanes-max-encoded-bytes": MAX,
+            "x-lanes-alphabet": ALPHABET_TEXT
+        })
+    }
+}
+
 /// A person label's schema is a label's (`text`, at most
 /// `LABEL_MAX_BYTES`): the wire shape does not change. The nine direction
 /// controls it also refuses are the decoder's rule, named here in words.

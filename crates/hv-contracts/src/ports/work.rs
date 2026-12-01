@@ -69,6 +69,9 @@
 
 pub mod admission;
 mod commission;
+pub mod run_cancel;
+pub mod task_view;
+pub mod task_view_schema;
 pub mod tasks_schema;
 pub mod unresolved;
 pub mod wire;
@@ -76,6 +79,15 @@ pub mod wire;
 pub use commission::{
     AcceptanceContract, CommissionAdmission, CommissionBudget, CommissionDeadline, CommissionState,
     CommissionView, RecipePin, TaskSpec,
+};
+pub use run_cancel::{
+    ATTEMPTS_MORE_BESIDE_ROOM, NO_RUNNING_RUN, NO_RUNNING_RUN_RUNS_MAX, RunCancelAttempt,
+    RunCancelReceipt, WorkCancelRequest,
+};
+pub use task_view::{
+    BlockedView, CandidateView, ChangedFile, DispositionView, RejectView, RunView, TaskCommission,
+    TaskPart, TaskView, ToolAttemptState, ToolAttemptView, UnknownEffect, UnknownKind, VerdictView,
+    VerificationWord, WorkShowRequest,
 };
 
 use std::fmt;
@@ -922,6 +934,20 @@ pub enum Lookup {
 /// read, so no part of the list is shown." then `code task_list_record_unfit`;
 /// the reason's member and task id go in Details, never in the sentence.
 pub const TASK_LIST_RECORD_UNFIT: &str = "task_list_record_unfit";
+
+/// The refusal word of a task show whose stored record holds a member over
+/// its bound or one that is not a contract value: the show is refused by
+/// name, never shown short (row 4; the list's rule). The reason is
+/// `task_record_unfit: the stored ‹member› of task ‹shown_id›`. It crosses
+/// the wire inside a `WorkReply` of kind `error`; rocket-ux-mockup gives
+/// the sentence a person reads.
+pub const TASK_RECORD_UNFIT: &str = "task_record_unfit";
+
+/// The refusal word of a call that would continue a run a person cancelled
+/// (`hyper work cancel <run>`): a model call or a submit on it, or a new run
+/// begun by the session that held it. It crosses the wire inside a
+/// `WorkReply` of kind `error`, as `{"refused": {"reason": "run_cancelled"}}`.
+pub const RUN_CANCELLED: &str = "run_cancelled";
 
 /// Why Work refused a call.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
@@ -1910,6 +1936,48 @@ pub trait WorkPort {
         let _ = (scope, after);
         Err(WorkError::Unavailable)
     }
+
+    /// One task's whole record in the caller's record scope, read at one
+    /// cut of Work's store (row 4, `command.work.show`): asked by its task,
+    /// or by one of its commissions. Writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkError::NotFound`] for an unknown task or commission, and for
+    /// one of another scope, with no word of it; a refusal by
+    /// [`TASK_RECORD_UNFIT`] when a stored member is over its bound or not
+    /// a contract value. The default answers [`WorkError::Unavailable`], so
+    /// a port that does not serve the show fails closed; Work's owner
+    /// implements it.
+    fn task(
+        &mut self,
+        scope: &WorkScope,
+        request: &WorkShowRequest,
+    ) -> Result<TaskView, WorkError> {
+        let _ = (scope, request);
+        Err(WorkError::Unavailable)
+    }
+
+    /// Cancel one run of a commission of `scope` (`hyper work cancel
+    /// <run>`; the cancel row): a Cancel of each of its tool attempts that
+    /// is not settled, the run ended Cancelled, and the receipt. A run that
+    /// had ended answers its ending with `already` and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkError::NotFound`] for an unknown commission or run, and for
+    /// one of another scope; a refusal by [`NO_RUNNING_RUN`] when the
+    /// request names no run and none is running. The default answers
+    /// [`WorkError::Unavailable`], so a port that does not serve the cancel
+    /// fails closed; Work's owner implements it.
+    fn cancel_run(
+        &mut self,
+        scope: &WorkScope,
+        request: &WorkCancelRequest,
+    ) -> Result<RunCancelReceipt, WorkError> {
+        let _ = (scope, request);
+        Err(WorkError::Unavailable)
+    }
 }
 
 /// The most tasks in one [`TasksPage`].
@@ -1917,7 +1985,8 @@ pub const TASKS_PAGE_MAX: usize = 100;
 
 wire_enum! {
     /// A task's stage, the closed set of Work's one stage table (hv-control
-    /// `work::stage`): a reading of Work's records, never a stored word.
+    /// `work::stage`): a reading of Work's records, never a stored word. The
+    /// last two keys are planned and read only: Work writes neither yet.
     pub enum TaskStageKey {
         /// Nothing admitted yet.
         Backlog = "backlog",
@@ -1927,6 +1996,13 @@ wire_enum! {
         InReview = "in_review",
         /// Its receiver accepted the exact candidate.
         Done = "done",
+        /// Planned, reader side only: the task was cancelled. Work writes
+        /// neither planned key yet (MA-0016 section 3.3); a reader draws it
+        /// when a later writer does.
+        Cancelled = "cancelled",
+        /// Planned, reader side only: the task duplicates another. Work
+        /// writes neither planned key yet (MA-0016 section 3.3).
+        Duplicate = "duplicate",
     }
 }
 
@@ -1959,6 +2035,17 @@ pub struct TaskSummary {
         deserialize_with = "crate::ident::present"
     )]
     pub project: Option<ProjectId>,
+    /// The newest run's ending, when that run ended with one recorded:
+    /// absent while a run is live or none ran. A reader draws it beside the
+    /// stage ("Last run cancelled · nothing running", the coordinator's
+    /// ruling of 30 Nov 2026 on the cancel row), so a stage never reads as
+    /// live work. Absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub last_run: Option<RunAttemptEnding>,
 }
 
 /// One page of [`WorkPort::tasks`].
