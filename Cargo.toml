@@ -1,0 +1,46 @@
+# hv-throttle workspace: the six crates extracted from Vibelord-Productions/hypervibe
+# at 92cd7041908dc0074d77290b33291a4f7a3a6887 (main, 7 Dec 2026). `throttle` and
+# the path-dependency closure it needs to build. [workspace.package] and
+# [workspace.lints] reproduce the Hypervibe root manifest fields the members
+# inherit; profile tables reproduce the Hypervibe root overrides.
+[workspace]
+members = [
+    "crates/hv-contracts",
+    "crates/hv-inference",
+    "crates/hv-sys",
+    "crates/throttle",
+    "crates/throttle-base",
+    "crates/throttle-providers",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+rust-version = "1.97"
+# Licence pending: MIT once public; until then all rights reserved. There is
+# no LICENSE file yet; members inherit this field, so it names the README,
+# whose "Licence" section states the terms.
+license-file = "README.md"
+
+[workspace.dependencies]
+bytes = "1.12.1"
+proptest = "1.12.0"
+tempfile = "3.27.0"
+thiserror = "2.0.18"
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+
+[workspace.lints.clippy]
+# `.clippy.toml` names disallowed methods; packages start from allow and every
+# production crate root restores deny (as in Hypervibe).
+disallowed_methods = "allow"
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

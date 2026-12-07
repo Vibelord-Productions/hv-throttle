@@ -1,0 +1,49 @@
+# Triaged false positives (hv-throttle staging extraction, 7 Dec 2026): every entry is a
+# test vector or a non-secret value: fake ES256/none JWTs (12/24-char signatures), a sequential
+# fake ghp_ token in a redaction test, a glk- test lease token, SHA-256 digests/thumbprints of
+# fixed strings, an env-var name, an anthropic-beta header name, a model-id fixture and a
+# temp-dir test credential. Fingerprints are commit:file:rule:line, so a moved or new
+# finding is reported again.
+18da4ea5fd1cb78586c35f760bbc10ab0cf85f0d:crates/throttle/src/native_inference.rs:generic-api-key:3198
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/anthropic_refusal.rs:jwt:357
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/cli.rs:generic-api-key:31560
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/cli.rs:generic-api-key:31578
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/config.rs:generic-api-key:9897
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/config.rs:generic-api-key:9935
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/config.rs:generic-api-key:9996
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/model_catalog/METADATA.md:generic-api-key:460
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/src/model_catalog/metadata.rs:generic-api-key:1004
+807c0a9ccc4cb838c6784b900112139b85dd3699:crates/throttle/tests/anthropic_oauth_profile.rs:generic-api-key:132
+ac869c4bbe5559090fb420cf7c330bf1b83b5c95:crates/hv-contracts/tests/tools_secret.rs:github-pat:98
+ad9779528bb8413b4eb3dbb6f939476dc382998e:crates/hv-contracts/tests/device_socket.rs:jwt:112
+ad9779528bb8413b4eb3dbb6f939476dc382998e:crates/hv-contracts/tests/device_socket.rs:jwt:134
+ad9779528bb8413b4eb3dbb6f939476dc382998e:crates/hv-contracts/tests/device_socket.rs:jwt:140
+dd1cd2ae788a30ddeddbb1e736e33f268d0fd427:crates/hv-contracts/src/identity/introspection.rs:generic-api-key:18
+dd1cd2ae788a30ddeddbb1e736e33f268d0fd427:crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.other_schema.json:generic-api-key:1
+dd1cd2ae788a30ddeddbb1e736e33f268d0fd427:crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.session_not_uuid.json:generic-api-key:1
+dd1cd2ae788a30ddeddbb1e736e33f268d0fd427:crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.thumbprint_padded.json:generic-api-key:1
+dd1cd2ae788a30ddeddbb1e736e33f268d0fd427:crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.unknown_member.json:generic-api-key:1
+dd1cd2ae788a30ddeddbb1e736e33f268d0fd427:crates/hv-contracts/tests/fixtures/identity/introspection/request.json:generic-api-key:1
+dd1cd2ae788a30ddeddbb1e736e33f268d0fd427:crates/hv-contracts/tests/identity_introspection.rs:generic-api-key:267
+# Same triaged values at the tip, for working-tree (gitleaks dir) scans: file:rule:line.
+work/crates/hv-contracts/src/identity/introspection.rs:generic-api-key:18
+work/crates/hv-contracts/tests/device_socket.rs:jwt:117
+work/crates/hv-contracts/tests/device_socket.rs:jwt:139
+work/crates/hv-contracts/tests/device_socket.rs:jwt:145
+work/crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.other_schema.json:generic-api-key:1
+work/crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.session_not_uuid.json:generic-api-key:1
+work/crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.thumbprint_padded.json:generic-api-key:1
+work/crates/hv-contracts/tests/fixtures/identity/introspection/refused/request.unknown_member.json:generic-api-key:1
+work/crates/hv-contracts/tests/fixtures/identity/introspection/request.json:generic-api-key:1
+work/crates/hv-contracts/tests/identity_introspection.rs:generic-api-key:270
+work/crates/hv-contracts/tests/tools_secret.rs:github-pat:166
+work/crates/throttle/src/anthropic_refusal.rs:jwt:357
+work/crates/throttle/src/cli.rs:generic-api-key:31444
+work/crates/throttle/src/cli.rs:generic-api-key:31462
+work/crates/throttle/src/config.rs:generic-api-key:12753
+work/crates/throttle/src/config.rs:generic-api-key:12791
+work/crates/throttle/src/config.rs:generic-api-key:12852
+work/crates/throttle/src/model_catalog/METADATA.md:generic-api-key:480
+work/crates/throttle/src/model_catalog/metadata.rs:generic-api-key:1090
+work/crates/throttle/src/native_inference.rs:generic-api-key:5511
+work/crates/throttle/tests/anthropic_oauth_profile.rs:generic-api-key:132
